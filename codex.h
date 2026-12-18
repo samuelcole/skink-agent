@@ -1,8 +1,8 @@
 #pragma once
+#include "cli.h"
 #include "provider.h"
 #include <atomic>
 #include <chrono>
-#include <sys/types.h>
 
 class Codex final : public Provider {
   using Json = nlohmann::json;
@@ -10,8 +10,7 @@ class Codex final : public Provider {
   std::string model;
   std::string directory, buffer, threadId, session;
   Json expected, catalog;
-  int channel = -1;
-  pid_t pid = -1;
+  std::unique_ptr<Cli> cli;
   int serial = 0;
 
   void closeServer();

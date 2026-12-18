@@ -1,22 +1,15 @@
 #include "codex.h"
 #include "chat_payload.h"
+#include "platform.h"
 #include <algorithm>
-#include <csignal>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
-#include <poll.h>
 #include <regex>
-#include <spawn.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <thread>
-#include <unistd.h>
+#include <uv.h>
 
 using namespace std;
 using namespace std::chrono_literals;
 using Clock = chrono::steady_clock;
-extern char **environ;
 
 namespace {
 void check(bool condition) {
@@ -41,9 +34,11 @@ vector<string> command() {
   }
   // Codex merges table overrides. An empty mcp_servers table does not disable
   // existing entries. Verify the effective config again before starting a chat.
-  const char *home = getenv("HOME");
-  check(home != nullptr);
-  ifstream config(string(home) + "/.codex/config.toml");
+  size_t size = 32768;
+  string home(size, '\0');
+  check(uv_os_homedir(home.data(), &size) == 0);
+  home.resize(size);
+  ifstream config(nativePath(home) / ".codex/config.toml");
   static const regex section(
       R"re(^\s*\[\s*mcp_servers\s*\.\s*["']?([a-zA-Z0-9_-]+)["']?\s*\])re");
   for (string line; getline(config, line);) {
@@ -61,7 +56,7 @@ Codex::Codex(const atomic_bool &stop, const string &root)
       directory(store + "/workspace") {}
 
 string Codex::start() {
-  filesystem::create_directories(directory);
+  filesystem::create_directories(nativePath(directory));
   connectServer();
   return model;
 }
@@ -69,42 +64,14 @@ string Codex::start() {
 Codex::~Codex() { closeServer(); }
 
 void Codex::closeServer() {
-  if (channel >= 0)
-    close(channel);
-  channel = -1;
+  cli.reset();
   buffer.clear();
   threadId.clear();
   expected = nullptr;
-  if (pid <= 0)
-    return;
-  kill(pid, SIGTERM);
-  for (int i = 0; i < 40; ++i) {
-    if (waitpid(pid, nullptr, WNOHANG) == pid) {
-      pid = -1;
-      return;
-    }
-    this_thread::sleep_for(25ms);
-  }
-  kill(pid, SIGKILL);
-  while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
-  }
-  pid = -1;
 }
 
 void Codex::sendMessage(const Json &msg) {
-  string text = msg.dump() + "\n";
-  size_t pos = 0;
-  auto until = Clock::now() + 10s;
-  while (pos < text.size()) {
-    check(!stopped && Clock::now() < until);
-    auto n = send(channel, text.data() + pos, text.size() - pos, MSG_DONTWAIT);
-    if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
-      this_thread::sleep_for(10ms);
-      continue;
-    }
-    check(n > 0);
-    pos += n;
-  }
+  cli->send(msg.dump() + "\n", stopped);
 }
 
 Codex::Json Codex::receive(Deadline deadline) {
@@ -121,15 +88,7 @@ Codex::Json Codex::receive(Deadline deadline) {
       }
       return msg;
     }
-    pollfd fd{channel, POLLIN, 0};
-    int ready = poll(&fd, 1, 60);
-    if (!ready || (ready < 0 && errno == EINTR))
-      continue;
-    check(ready > 0);
-    char bytes[16384];
-    auto n = read(channel, bytes, sizeof bytes);
-    check(n > 0 && buffer.size() < 8 * 1024 * 1024);
-    buffer.append(bytes, n);
+    cli->poll(buffer);
   }
   throw runtime_error("Codex interrupted");
 }
@@ -146,35 +105,7 @@ Codex::Json Codex::call(const string &method, Json params) {
 }
 
 void Codex::connectServer() {
-  auto args = command();
-  vector<char *> argv;
-  for (auto &word : args)
-    argv.push_back(word.data());
-  argv.push_back(nullptr);
-  int pair[2];
-  check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
-  channel = pair[0];
-  int yes = 1;
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawnattr_t attr;
-  posix_spawnattr_init(&attr);
-  int err =
-      posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) ||
-      setsockopt(channel, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes) ||
-      posix_spawn_file_actions_addchdir_np(&actions, directory.c_str()) ||
-      posix_spawn_file_actions_adddup2(&actions, pair[1], STDIN_FILENO) ||
-      posix_spawn_file_actions_adddup2(&actions, pair[1], STDOUT_FILENO) ||
-      posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
-                                       O_WRONLY, 0) ||
-      posix_spawnp(&pid, argv[0], &actions, &attr, argv.data(), environ);
-  posix_spawnattr_destroy(&attr);
-  posix_spawn_file_actions_destroy(&actions);
-  close(pair[1]);
-  if (err) {
-    pid = -1;
-    throw runtime_error("Cannot launch Codex");
-  }
+  cli = make_unique<Cli>(command(), directory);
   call("initialize",
        {{"clientInfo", {{"name", "skink"}, {"version", "0.2.0"}}}});
   sendMessage({{"method", "initialized"}, {"params", Json::object()}});
@@ -198,7 +129,7 @@ common_chat_msg Codex::generate(const Generation &step) try {
   const auto &sid = step.session;
   const auto &chunk = step.chunk;
   auto [messages, tools] = ChatPayload(step);
-  if (pid < 0)
+  if (!cli)
     connectServer();
   bool reuse = session == sid && !expected.empty() &&
                messages.size() > expected.size() &&

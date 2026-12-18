@@ -49,7 +49,7 @@ int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
 
 string postJson(const string &url, const string &auth,
                 const nlohmann::json &payload, const atomic_bool *stop,
-                const string &socket, const LineHandler &line) {
+                const LineHandler &line) {
   require(!stop || !*stop);
   unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(),
                                                    curl_easy_cleanup);
@@ -64,9 +64,6 @@ string postJson(const string &url, const string &auth,
   if (!auth.empty())
     require(
         curl_slist_append(headers.get(), ("Authorization: " + auth).c_str()));
-  if (!socket.empty())
-    require(curl_easy_setopt(h, CURLOPT_UNIX_SOCKET_PATH, socket.c_str()) ==
-            CURLE_OK);
   curl_easy_setopt(h, CURLOPT_URL, url.c_str());
   curl_easy_setopt(h, CURLOPT_PROXY, "");
   curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);

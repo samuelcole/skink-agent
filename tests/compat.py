@@ -1,6 +1,7 @@
 """Exercise the real binary and an installed GGUF or signed-in Codex CLI without a browser or relay."""
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -8,7 +9,8 @@ import tempfile
 from pathlib import Path
 
 binary, model = sys.argv[1:]
-signal.alarm(180)
+if hasattr(signal, "alarm"):
+    signal.alarm(180)
 
 
 def write(method, params, index=None):
@@ -135,6 +137,25 @@ with tempfile.TemporaryDirectory() as store:
             finally:
                 proc.stdin.close()
                 assert proc.wait(10) == 0
+    history = Path(store, "codex" if model == "--codex" else "", "chats.json")
+    if os.name == "nt":
+        import win32security as security
+
+        descriptor = security.GetFileSecurity(
+            str(history), security.DACL_SECURITY_INFORMATION
+        )
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        assert control & security.SE_DACL_PROTECTED, (
+            "chat file must block inherited permissions"
+        )
+        acl = descriptor.GetSecurityDescriptorDacl()
+        assert acl is not None and acl.GetAceCount() == 1
+        (kind, flags), mask, identity = acl.GetAce(0)
+        assert kind == security.ACCESS_ALLOWED_ACE_TYPE and flags == 0
+        assert security.ConvertSidToStringSid(identity) == "S-1-3-4"  # OWNER RIGHTS
+        assert mask == 0x1F01FF  # FILE_ALL_ACCESS
+    else:
+        assert history.stat().st_mode & 0o077 == 0
     assert other.read_text() == '{"unrelated":"untouched"}'
 print("PASS ACP initialize, stream, cancel, follow-up, process exit, list and replay")
 

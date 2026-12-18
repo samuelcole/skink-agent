@@ -1,0 +1,66 @@
+name: Portable agent
+on:
+  push:
+    branches: [main, "sam/skk-*"]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: portable-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  agent:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev ninja-build
+      - if: runner.os == 'macOS'
+        run: brew install ninja
+      - if: runner.os == 'Windows'
+        run: |
+          export VCPKG_ROOT="$(cygpath -m "$(dirname "$(command -v vcpkg)")")"
+          python -m pip install pywin32==311
+          vcpkg install curl:x64-windows
+          echo "EXE=.exe" >> "$GITHUB_ENV"
+          echo "CMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DGGML_METAL=OFF
+      - name: Compile platform sources
+        run: ninja -C build -j 4 $(ninja -C build -t targets all | awk '/^CMakeFiles\/skink-agent.dir\/[a-z]+[.]cpp.o(bj)?:/ {sub(/:$/, "", $1); print $1}')
+      - name: Build
+        run: cmake --build build --target skink-agent codex-fixture --parallel 4
+      - name: Simulated Codex
+        timeout-minutes: 3
+        run: python tests/isolation.py "build/skink-agent${EXE}"
+      - name: Gateway
+        timeout-minutes: 3
+        run: python tests/gateway.py "build/skink-agent${EXE}"
+      - name: Local CPU
+        timeout-minutes: 8
+        run: |
+          curl -fsSL --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o build/model.gguf
+          python -c "import hashlib; assert hashlib.file_digest(open('build/model.gguf','rb'), 'sha256').hexdigest() == '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'"
+          python tests/compat.py "build/skink-agent${EXE}" "build/model.gguf"
+
+      - name: Lifecycle
+        timeout-minutes: 3
+        run: |
+          python -m pip install psutil==7.0.0
+          python tests/lifecycle.py "build/skink-agent${EXE}" "build/model.gguf"
