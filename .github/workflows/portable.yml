@@ -30,12 +30,22 @@ jobs:
         with:
           arch: x64
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libuv1-dev ninja-build
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev ninja-build
       - if: runner.os == 'macOS'
-        run: brew install libuv ninja
+        run: brew install ninja
+      - if: runner.os == 'Windows'
+        run: |
+          vcpkg install 'curl[core,schannel]:x64-windows'
+          echo "EXE=.exe" >> "$GITHUB_ENV"
+          echo "CMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DGGML_METAL=OFF
-      - name: Compile agent sources
-        run: ninja -C build $(ninja -C build -t targets all | awk '/^CMakeFiles\/skink-agent.dir\/[a-z]+.cpp.o(bj)?:/ {sub(/:$/, "", $1); print $1}')
       - name: Build
-        run: cmake --build build --target skink-agent --parallel 3
+        run: cmake --build build --target skink-agent --parallel 4
+      - name: Gateway
+        run: python tests/gateway.py "build/skink-agent${EXE}"
+      - name: Local CPU
+        run: |
+          curl -fsSL --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o build/model.gguf
+          python -c "import hashlib; assert hashlib.file_digest(open('build/model.gguf','rb'), 'sha256').hexdigest() == '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'"
+          python tests/compat.py "build/skink-agent${EXE}" "build/model.gguf"

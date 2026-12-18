@@ -1,0 +1,17 @@
+#pragma once
+#include <atomic>
+#include <memory>
+#include <string>
+#include <vector>
+
+// One private bidirectional stdio connection. No shell or listening socket.
+class Cli {
+  struct State;
+  std::unique_ptr<State> state;
+
+public:
+  Cli(std::vector<std::string> args, const std::string &cwd);
+  ~Cli();
+  void send(std::string message, const std::atomic_bool &stop);
+  void poll(std::string &buffer);
+};

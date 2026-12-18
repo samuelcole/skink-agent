@@ -1,23 +1,19 @@
 #include "agent.h"
 #include "http.h"
-#include "inference.h"
+#include "platform.h"
 #include "provider.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <ctime>
 #include <curl/curl.h>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <mutex>
 #include <regex>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 using namespace agent_cpp;
 using namespace std;
 using json = nlohmann::json;
@@ -175,11 +171,15 @@ struct Limit : Callback {
   }
 };
 json sessions = json::object();
-string storePath;
+filesystem::path storePath;
 string now() {
   time_t t = time(nullptr);
   tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &t);
+#else
   gmtime_r(&t, &utc);
+#endif
   char stamp[32];
   strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
   return stamp;
@@ -205,22 +205,14 @@ void commitTurn(const string &question, const string &answer) {
   auto &entry = next.at(sid);
   entry["turns"].push_back({{"user", question}, {"assistant", answer}});
   entry["updatedAt"] = now();
-  string tmp = storePath + ".tmp";
-  ofstream out(tmp);
-  out.exceptions(ios::badbit | ios::failbit);
-  out << next.dump();
-  out.close();
-  require(rename(tmp.c_str(), storePath.c_str()) == 0);
+  saveStore(storePath, next.dump());
   sessions.swap(next);
 }
 void openStore(const char *dir) {
   require(dir && *dir);
-  filesystem::create_directories(dir);
-  storePath = string(dir) + "/chats.json";
-  // One agent per data root. Reject overlapping writers.
-  static int fd =
-      open((storePath + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-  require(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0);
+  auto directory = filesystem::u8path(dir);
+  lockStore(directory);
+  storePath = directory / "chats.json";
   if (filesystem::exists(storePath)) {
     sessions = json::parse(ifstream(storePath));
     require(sessions.is_object());
@@ -493,14 +485,21 @@ void serve(Provider *provider, const string &modelName) {
     worker.join();
 }
 } // namespace
+#ifdef _WIN32
+int wmain(int argc, wchar_t **wide) {
+  vector<string> argv;
+  for (int i = 0; i < argc; ++i) {
+    auto utf8 = filesystem::path(wide[i]).u8string();
+    argv.emplace_back(utf8.begin(), utf8.end());
+  }
+#else
 int main(int argc, char **argv) {
-  umask(0077);
+#endif
+  initializePlatform();
   if (argc == 2 && string(argv[1]) == "--version") {
     cout << "skink-agent 0.2.0" << endl;
     return 0;
   }
-  if (argc == 4 && string(argv[1]) == "--model-worker")
-    return run_model(argv);
   if (argc != 4 || (string(argv[1]) != "acp" && string(argv[1]) != "gecko")) {
     cerr << "Usage: skink-agent acp MODEL.gguf|--codex|--gateway|--setup STORE"
          << endl;
@@ -509,7 +508,7 @@ int main(int argc, char **argv) {
   if (curl_global_init(CURL_GLOBAL_DEFAULT))
     return 1;
   try {
-    auto provider = selectProvider(argv[0], argv[2], argv[3], stopped);
+    auto provider = selectProvider(argv[2], argv[3], stopped);
     string model;
     if (provider) {
       openStore(provider->store.c_str());

@@ -13,7 +13,8 @@ from pathlib import Path
 KEY = "test-only-bearer"
 PAGE = "test-only-page-token"
 TOOL = "tale_fyi_page__search_tales"
-signal.alarm(60)
+if hasattr(signal, "alarm"):
+    signal.alarm(60)
 
 
 class Fixture(BaseHTTPRequestHandler):

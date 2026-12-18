@@ -31,7 +31,6 @@ public:
   virtual common_chat_msg generate(const Generation &step) = 0;
 };
 
-std::unique_ptr<Provider> selectProvider(const std::string &binary,
-                                         const std::string &source,
+std::unique_ptr<Provider> selectProvider(const std::string &source,
                                          const std::string &root,
                                          const std::atomic_bool &stop);

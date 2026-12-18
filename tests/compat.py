@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 
 binary, model = sys.argv[1:]
-signal.alarm(180)
+if hasattr(signal, "alarm"):
+    signal.alarm(180)
 
 
 def write(method, params, index=None):

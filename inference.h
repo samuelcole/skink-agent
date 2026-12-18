@@ -1,18 +1,16 @@
 #pragma once
-#include <string>
-#include <sys/types.h>
+#include "http.h"
+#include <memory>
 
-// Owns one llama.cpp worker for the lifetime of this ACP connection.
+// The model and its queue live entirely inside the ACP process.
 class Inference {
-  pid_t pid = -1;
-  std::string directory;
+  struct State;
+  std::unique_ptr<State> state;
 
 public:
-  std::string socket;
-  void start(const char *binary, const char *model);
+  Inference();
   ~Inference();
-  Inference() = default;
-  Inference(const Inference &) = delete;
-  Inference &operator=(const Inference &) = delete;
+  void start(const std::string &model);
+  void complete(const std::string &body, const std::atomic_bool &stop,
+                const LineHandler &line);
 };
-int run_model(char **argv);
