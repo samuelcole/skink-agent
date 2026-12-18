@@ -1,0 +1,30 @@
+{
+  "version": 5,
+  "configurePresets": [
+    {
+      "name": "cpu",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "GGML_CCACHE": "OFF",
+        "GGML_METAL": "OFF"
+      }
+    },
+    {
+      "name": "metal",
+      "inherits": "cpu",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
+      "cacheVariables": { "GGML_METAL": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "cpu", "configurePreset": "cpu", "targets": ["skink-agent", "agent-tests"] },
+    { "name": "metal", "configurePreset": "metal", "targets": ["skink-agent", "agent-tests"] }
+  ],
+  "testPresets": [
+    { "name": "cpu", "configurePreset": "cpu", "output": { "outputOnFailure": true } },
+    { "name": "metal", "configurePreset": "metal", "output": { "outputOnFailure": true } }
+  ]
+}
