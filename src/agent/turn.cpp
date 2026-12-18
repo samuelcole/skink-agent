@@ -42,10 +42,10 @@ std::string Session::hint() const {
   if (hasControls())
     prefix = "[Open named items with pages__browser_choose. Page zoom "
              "and scrolling are available via pages__browser_control.]\n";
-  if (localTools && !pageTool("play").empty())
+  if (localTurn && !pageTool("play").empty())
     prefix += "[For audiobook playback use " + pageTool("play") +
               " directly, without a click or browser_control.]\n";
-  if (localTools && !pageTool("go_to").empty() &&
+  if (localTurn && !pageTool("go_to").empty() &&
       !pageTool("outline_tale").empty())
     prefix += "[Chapter navigation: first call " + pageTool("outline_tale") +
               " for the current book, then call " + pageTool("go_to") +
@@ -120,6 +120,8 @@ void Session::anticipate(Provider &provider, const json &p) {
   if (key != catalogSession || !live.contains(key) || words.empty() ||
       words.size() > 512 || token.empty() || token.size() > 64)
     return;
+  if (live.at(key).lastProvider != provider.id)
+    return;
   auto messages = live.at(key).history;
   common_chat_msg system, user;
   system.role = "system";
@@ -148,11 +150,29 @@ void Session::discardPreview() {
 
 void Session::run(Provider &provider, json id, string question, string visible,
                   string recall, bool typed) {
-  auto &history = live.at(sid).history;
+  auto &chat = live.at(sid);
   auto plan = std::move(preview);
   preview.reset();
-  auto next = history;
   try {
+    vector<common_chat_msg> next;
+    if (chat.lastProvider == provider.id) {
+      next = chat.history;
+    } else {
+      // Cross destinations with the same visible turns a restart replays.
+      // Never forward tool payloads, model-only nudges or recall resources.
+      lock_guard lock(approval);
+      for (const auto &turn : store.turns(sid, chat.cwd)) {
+        if (turn.contains("controlId"))
+          continue;
+        for (auto role : {"user", "assistant"}) {
+          common_chat_msg item;
+          item.role = role;
+          item.content = turn.at(role).get<string>();
+          next.push_back(std::move(item));
+        }
+      }
+    }
+    const auto userIndex = next.size();
     common_chat_msg user;
     user.role = "user";
     auto &guard = live.at(sid).restoreGuard;
@@ -216,7 +236,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 chunk(reply.content);
             }
             if (!reused) {
-              if (localTools && left < 11) {
+              if (localTurn && left < 11) {
                 auto bounded = messages;
                 compactResults(bounded);
                 if (reader.remoteOnly) {
@@ -280,7 +300,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
     require(!stopped);
     if (!visible.empty())
       store.commit(sid, visible, next.back().content, live.at(sid).recalled);
-    if (localTools) {
+    if (localTurn) {
+      auto receipt = next.back().content;
+      next.resize(userIndex);
       // Mirror session/load: snapshots and tool calls describe the previous
       // document. Keep them only for the loop that requested them.
       if (!visible.empty()) {
@@ -288,14 +310,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
         request.role = "user";
         request.content = visible;
         answer.role = "assistant";
-        answer.content = next.back().content;
-        history.push_back(std::move(request));
-        history.push_back(std::move(answer));
+        answer.content = std::move(receipt);
+        next.push_back(std::move(request));
+        next.push_back(std::move(answer));
       }
     } else {
-      next.at(history.size()).content = question;
-      history.swap(next);
+      next.at(userIndex).content = question;
     }
+    chat.history.swap(next);
+    chat.lastProvider = provider.id;
     plan.reset();
     if (typed && memoryEnabled) {
       lock.unlock();

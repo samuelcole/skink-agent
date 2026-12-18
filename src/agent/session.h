@@ -27,6 +27,9 @@ private:
   int serial = 0;
   json catalog;
   bool localTools = false;
+  bool localTurn = false;
+  std::string storeRoot;
+  std::unique_ptr<Provider> alternateLocal;
   bool browserClient = false, memoryEnabled = false;
   std::unique_ptr<MemoryService> memory;
   MemoryService &service(Provider &provider);
@@ -59,6 +62,7 @@ private:
     bool denied = false;
     bool recalled = false;
     std::vector<std::string> restoreGuard;
+    std::string cwd, lastProvider;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can

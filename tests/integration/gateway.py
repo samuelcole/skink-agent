@@ -57,7 +57,13 @@ class Fixture(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         assert PAGE not in str(request) and KEY not in str(request)
-        assert request["model"] == "test-model" and request["stream"]
+        if self.path == "/other/chat/completions":
+            assert request["model"] == "other-model"
+            assert "freesia" not in str(request) and "tool_call_id" not in str(request)
+            assert "hello approved" in str(request)
+        else:
+            assert request["model"] == "test-model"
+        assert request["stream"]
         prompt = request["messages"][-1]
         text = prompt["content"]
         if text == "check-history":
@@ -294,6 +300,14 @@ def exercise(server, store):
             assert server.calls == before
             assert prompt("search", allow=True)[1] == "hello approved"
             assert server.calls == before + 1
+            route = {"api": base + "/other", "model": "other-model", "key": KEY}
+            turn = {"sessionId": sid, "prompt": [{"type": "text", "text": "next"}],
+                    "route": route}
+            assert "error" in rpc(p, "_skink/prompt", dict(turn, route={**route, "api": "file:///tmp"}))[0]
+            assert rpc(p, "_skink/prompt", turn)[1] == "hello next"
+            assert server.paths.pop() == "/other/chat/completions"
+            assert rpc(p, "session/prompt", turn)[1] == "hello next"
+            assert server.paths[-1] == path + "/chat/completions"
         assert set(server.paths) == {path + "/chat/completions"}
         server.paths.clear()
     assert sessions[0] != sessions[1]

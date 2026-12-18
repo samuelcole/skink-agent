@@ -49,7 +49,7 @@ json Session::tools() {
         name == "pages__webpane_tool_list" ||
         name == "pages__webpane_tool_run" ||
         name.starts_with("pages__linked__") || name == searchName ||
-        (localTools && (siteTool(name) || name == "pages__browser_control" ||
+        (localTurn && (siteTool(name) || name == "pages__browser_control" ||
                         name == "pages__browser_choose"))) {
       t["name"] = name;
       list.push_back(t);
@@ -147,21 +147,21 @@ string Session::execute(const string &name, const json &args) {
     live.at(sid).denied = true;
     terminalReply =
         "The site action did not complete. Check the page before trying again.";
-  } else if (localTools && failed &&
+  } else if (localTurn && failed &&
              (name == "pages__browser_control" ||
               name == "pages__browser_choose")) {
     terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (localTools && failed &&
+  } else if (localTurn && failed &&
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
     terminalReply = text == "Stopped" ? "Stopped."
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
   }
-  if (localTools)
+  if (localTurn)
     reader.observe(name, failed, text);
-  if (localTools && failed) {
+  if (localTurn && failed) {
     if (name == "pages__webpane_point")
       terminalReply = "I couldn't highlight that passage on the current page.";
     else if (name == "pages__webpane_act" || name == "pages__webpane_open")
@@ -175,7 +175,7 @@ string Session::execute(const string &name, const json &args) {
     terminalReply = "Completed " + quickControl + ".";
   }
   catalog = tools();
-  return localTools ? toolContext(name, text) : text;
+  return localTurn ? toolContext(name, text) : text;
 }
 pair<string, string> Session::endpoint(const json &server) {
   require(server.at("name") == "pages");
