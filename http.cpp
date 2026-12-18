@@ -10,15 +10,23 @@ void require(bool ok) {
     throw runtime_error("Invalid or interrupted response");
 }
 struct Body {
+  CURL *handle;
   const LineHandler &line;
   const atomic_bool *stop;
   string data;
+  size_t received = 0;
   static size_t write(char *bytes, size_t size, size_t count,
                       void *ctx) noexcept {
     auto &b = *static_cast<Body *>(ctx);
     try {
+      long status = 0;
+      if (curl_easy_getinfo(b.handle, CURLINFO_RESPONSE_CODE, &status) !=
+              CURLE_OK ||
+          status < 200 || status >= 300)
+        return 0;
+      b.received += size * count;
+      require(b.received < 8 * 1024 * 1024);
       b.data.append(bytes, size * count);
-      require(b.data.size() < 8 * 1024 * 1024);
       if (b.line) {
         size_t end;
         while ((end = b.data.find('\n')) != string::npos) {
@@ -48,7 +56,7 @@ string postJson(const string &url, const string &auth,
   auto h = c.get();
   require(h);
   string body = payload.dump();
-  Body b{line, stop, {}};
+  Body b{h, line, stop, {}};
   unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, "Content-Type: application/json"),
       curl_slist_free_all);

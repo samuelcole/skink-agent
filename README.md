@@ -1,6 +1,6 @@
 # Skink agent
 
-A text agent with local GGUF and opt-in Codex inference for Apple silicon. Build with Xcode command line tools, CMake 3.24+ and Ninja. The first configure downloads checksum-pinned sources for [agent.cpp PR 30](https://github.com/mozilla-ai/agent.cpp/pull/30) and its llama.cpp revision. No browser or Goose checkout is needed.
+A text agent with local GGUF, Codex and compatible Chat Completions gateways for Apple silicon. Build with Xcode command line tools, CMake 3.24+ and Ninja. The first configure downloads checksum-pinned sources for [agent.cpp PR 30](https://github.com/mozilla-ai/agent.cpp/pull/30) and its llama.cpp revision. No browser or Goose checkout is needed.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF
@@ -18,6 +18,14 @@ Use `--setup` in place of MODEL to serve empty provider defaults for onboarding.
 Use `--codex` to send prompts, tool definitions and tool results to OpenAI via an installed Codex CLI signed in with ChatGPT. Use a trusted PATH and HOME. The agent opens a persistent app-server and requests ephemeral threads with the default model. It disables CLI integrations including shell, web search and MCP, checks the effective MCP settings, and accepts only text or a proposed action from the current Skink tool list. Skink handles execution and approvals. A cancelled generation closes the connection. The next turn reconnects. Completed chats live separately in STORE/codex/chats.json.
 
 Run `python3 tests/isolation.py ./build/skink-agent` for offline CLI checks. To exercise real remote inference with synthetic prompts, run `python3 tests/compat.py ./build/skink-agent --codex`. This uses your ChatGPT account.
+
+## Chat Completions gateways
+
+Launch with `--gateway` in place of MODEL. Before waiting for readiness, the trusted launcher must write one JSON line to private stdin with `api` (for example `https://gateway.example/v1`), `model` (the selected tool-capable model ID) and `key` (the bearer credential). Keep this line out of logs and shell arguments. The launcher owns sign-in, model discovery, user consent and termination on revocation.
+
+The agent sends streamed requests to `api` plus `/chat/completions`. Use HTTPS, or HTTP on loopback for development. Omit the trailing slash. Redirects and failed requests never switch providers. The agent stores chats in `STORE/gateways/<SHA-256 of api>/chats.json`. Models and accounts at the same API share that history.
+
+Run `python3 tests/gateway.py ./build/skink-agent` for two simulated gateways and a page tool on loopback.
 
 ## Adding a provider
 

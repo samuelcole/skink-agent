@@ -502,7 +502,8 @@ int main(int argc, char **argv) {
   if (argc == 4 && string(argv[1]) == "--model-worker")
     return run_model(argv);
   if (argc != 4 || (string(argv[1]) != "acp" && string(argv[1]) != "gecko")) {
-    cerr << "Usage: skink-agent acp MODEL.gguf|--codex|--setup STORE" << endl;
+    cerr << "Usage: skink-agent acp MODEL.gguf|--codex|--gateway|--setup STORE"
+         << endl;
     return 2;
   }
   if (curl_global_init(CURL_GLOBAL_DEFAULT))
