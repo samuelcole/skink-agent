@@ -127,7 +127,15 @@ common_chat_msg chatCompletion(const Generation &step,
     throw Truncated{};
   require(stream.reason ==
           (stream.msg.tool_calls.empty() ? "stop" : "tool_calls"));
-  require((!stream.msg.content.empty() || !stream.msg.tool_calls.empty()));
+  // A local model can stop immediately after a tool response. Never
+  // retry an action just to generate a final message.
+  if (stream.msg.content.empty() && stream.msg.tool_calls.empty()) {
+    require(!socket.empty() && !step.messages.empty() &&
+            step.messages.back().role == "tool");
+    stream.msg.content = "See the tool result above.";
+    if (step.chunk)
+      step.chunk(stream.msg.content);
+  }
   if (!key.empty()) {
     for (const auto &call : stream.msg.tool_calls)
       require(call.id.find(key) == string::npos &&

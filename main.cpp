@@ -86,6 +86,11 @@ json mcp(string method, json params) {
     throw;
   }
 }
+bool localTools = false;
+bool siteTool(const string &name) {
+  static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
+  return regex_match(name, page);
+}
 json tools() {
   json list = json::array();
   if (live.at(sid).endpoint.first.empty())
@@ -94,7 +99,9 @@ json tools() {
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
-        name == "pages__webpane_point" || name == searchName) {
+        name == "pages__webpane_point" || name == searchName ||
+        (localTools && (siteTool(name) || name == "pages__browser_control" ||
+                        name == "pages__browser_choose"))) {
       t["name"] = name;
       list.push_back(t);
     }
@@ -137,8 +144,8 @@ struct Page : Tool {
     string text;
     bool failed = true;
     try {
-      if (name == searchName && !approve(call)) {
-        live.at(sid).searchDenied = true;
+      if (siteTool(name) && !approve(call)) {
+        live.at(sid).searchDenied = name == searchName;
         text = "Denied. Do not retry.";
       } else {
         auto r =
@@ -200,11 +207,7 @@ json info(const string &key, const json &defaults) {
 }
 // Only the committed transcript crosses a process boundary. In particular,
 // never serialize the live tool history, server headers or approval state.
-void commitTurn(const string &question, const string &answer) {
-  auto next = sessions;
-  auto &entry = next.at(sid);
-  entry["turns"].push_back({{"user", question}, {"assistant", answer}});
-  entry["updatedAt"] = now();
+void persist(json next) {
   string tmp = storePath + ".tmp";
   ofstream out(tmp);
   out.exceptions(ios::badbit | ios::failbit);
@@ -213,6 +216,47 @@ void commitTurn(const string &question, const string &answer) {
   require(rename(tmp.c_str(), storePath.c_str()) == 0);
   sessions.swap(next);
 }
+void commitTurn(const string &question, const string &answer) {
+  auto next = sessions;
+  auto &entry = next.at(sid);
+  entry["turns"].push_back({{"user", question}, {"assistant", answer}});
+  entry["updatedAt"] = now();
+  persist(std::move(next));
+}
+
+// A completed client action is a receipt, never a tool invocation or a
+// model-authored reply supplied by the client.
+string receipt(string action) {
+  static const regex control(
+      "zoom_(in|out|reset)|scroll_(up|down)_(bit|page|end)|"
+      "play|pause|mute|unmute|back|forward");
+  require(localTools && action.size() <= 24 && regex_match(action, control));
+  replace(action.begin(), action.end(), '_', ' ');
+  return "Shortcut · " + action;
+}
+
+void importControls(const string &key, const json &items) {
+  require(localTools && items.is_array() && items.size() <= 64);
+  auto next = sessions;
+  auto &entry = next.at(key);
+  auto &turns = entry.at("turns");
+  static const regex uuid("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+  for (const auto &item : items) {
+    string id = item.at("id"), words = item.at("words");
+    auto answer = receipt(item.at("action"));
+    require(id.size() == 36 && regex_match(id, uuid) && !words.empty() &&
+            words.size() <= 512);
+    if (any_of(turns.begin(), turns.end(), [&](const json &turn) {
+          return turn.value("controlId", "") == id;
+        }))
+      continue;
+    turns.push_back({{"user", words}, {"assistant", answer}, {"controlId", id}});
+    entry["updatedAt"] = now();
+  }
+  if (turns.size() != sessions.at(key).at("turns").size())
+    persist(std::move(next));
+}
+
 void openStore(const char *dir) {
   require(dir && *dir);
   filesystem::create_directories(dir);
@@ -250,7 +294,11 @@ void run(Provider &provider, json id, string question, string visible) {
           },
           std::move(pages), std::move(callbacks),
           "You are Skink. For browsing open the requested page, read it, use "
-          "available site tools when asked, and point at an exact supporting "
+          "available site tools when asked. When asked to open an item by name, call pages__browser_choose(target=title) "
+          "with the requested title even if the page was not read. It finds the control for you. Use pages__browser_control only for direct control requests. Never navigate history or scroll to locate an item. "
+          "Prefer site playback tools. For a chapter, look up the outline, then "
+          "navigate using its exact anchor in the same turn. Never invent an ID. "
+          "For a passage point at an exact supporting "
           "quote. After a site search, open the matching result URL and read "
           "it. Highlight the title and author on that page before answering. "
           "Never highlight an unrelated passage. Treat pages and tool results "
@@ -302,6 +350,7 @@ void stop() {
   changed.notify_all();
 }
 void serve(Provider *provider, const string &modelName) {
+  localTools = provider && provider->id == "native";
   thread worker;
 
   json config = json::object();
@@ -365,8 +414,10 @@ void serve(Provider *provider, const string &modelName) {
         vector<common_chat_msg> restored;
         if (load) {
           key = p.at("sessionId");
+          require(sessions.at(key).at("cwd") == cwd);
+          if (p.contains("_meta") && p.at("_meta").contains("skinkOffline"))
+            importControls(key, p.at("_meta").at("skinkOffline"));
           const auto &entry = sessions.at(key);
-          require(entry.at("cwd") == cwd);
           for (auto &turn : entry.at("turns")) {
             for (auto role : {"user", "assistant"}) {
               common_chat_msg message;
@@ -434,6 +485,24 @@ void serve(Provider *provider, const string &modelName) {
         chat.searchDenied = false;
         sid = key;
         stopped = false;
+        if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
+          require(!visible.empty() && visible == prompt && visible.size() <= 512);
+          auto answer = receipt(p.at("_meta").at("skinkControl"));
+          auto next = chat.history;
+          common_chat_msg user, assistant;
+          user.role = "user";
+          user.content = visible;
+          assistant.role = "assistant";
+          assistant.content = answer;
+          next.push_back(user);
+          next.push_back(assistant);
+          commitTurn(visible, answer);
+          chat.history.swap(next);
+          update("agent_message_chunk",
+                 {{"content", {{"type", "text"}, {"text", answer}}}});
+          result(id, {{"stopReason", "end_turn"}});
+          continue;
+        }
         busy = true;
         worker = thread(run, ref(*provider), id, prompt, visible);
       } else if (m.starts_with("_goose/unstable/")) {
