@@ -36,6 +36,7 @@ struct LiveChat {
   pair<string, string> endpoint;
   vector<common_chat_msg> history;
   bool searchDenied = false;
+  bool denied = false;
 };
 // The UI can return to an already mounted editor without another session/load.
 // One prompt runs at a time. Only a successful load or new can bind a chat.
@@ -144,7 +145,8 @@ struct Page : Tool {
     string text;
     bool failed = true;
     try {
-      if (siteTool(name) && !approve(call)) {
+      if (live.at(sid).denied || (siteTool(name) && !approve(call))) {
+        live.at(sid).denied = true;
         live.at(sid).searchDenied = name == searchName;
         text = "Denied. Do not retry.";
       } else {
@@ -483,6 +485,7 @@ void serve(Provider *provider, const string &modelName) {
           continue;
         }
         chat.searchDenied = false;
+        chat.denied = false;
         sid = key;
         stopped = false;
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
