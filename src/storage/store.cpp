@@ -6,6 +6,8 @@
 #include <ctime>
 #include <limits>
 #include <fstream>
+#include <unicode.h>
+#include <vector>
 using namespace std;
 using json = nlohmann::json;
 static string now() {
@@ -95,11 +97,61 @@ void ChatStore::open(const char *dir) {
   sequence = max(sequence, reserved);
 }
 
+static string foldAscii(string text) {
+  for (auto &c : text)
+    if (c >= 'A' && c <= 'Z')
+      c += 'a' - 'A';
+  return text;
+}
+
+static bool matchesTranscript(const json &turns, const vector<string> &terms) {
+  if (terms.empty())
+    return true;
+  for (const auto &turn : turns)
+    for (const auto *role : {"user", "assistant"}) {
+      auto text = foldAscii(turn.at(role).get<string>());
+      for (const auto &term : terms)
+        if (text.find(term) != string::npos)
+          return true;
+    }
+  return false;
+}
+
+// Rust's split_whitespace uses the Unicode White_Space property.
+static bool separator(uint32_t c) {
+  return (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 ||
+         c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 ||
+         c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+static vector<string> keywords(const string &query) {
+  vector<string> terms;
+  size_t start = 0;
+  for (size_t offset = 0; offset < query.size();) {
+    auto cp = common_parse_utf8_codepoint(query, offset);
+    require(cp.status == utf8_parse_result::SUCCESS);
+    if (separator(cp.codepoint)) {
+      if (start < offset)
+        terms.push_back(foldAscii(query.substr(start, offset - start)));
+      start = offset + cp.bytes_consumed;
+    }
+    offset += cp.bytes_consumed;
+  }
+  if (start < query.size())
+    terms.push_back(foldAscii(query.substr(start)));
+  return terms;
+}
+
 json ChatStore::list(const json &p, const json &defaults) const {
+  vector<string> terms;
+  if (p.contains("_meta") && p.at("_meta").contains("query"))
+    terms = keywords(p.at("_meta").at("query").get_ref<const string &>());
+
   json list = json::array();
   for (const auto &[key, entry] : sessions.items())
     if (!entry.at("turns").empty() &&
-        (!p.contains("cwd") || p.at("cwd") == entry.at("cwd")))
+        (!p.contains("cwd") || p.at("cwd") == entry.at("cwd")) &&
+        matchesTranscript(entry.at("turns"), terms))
       list.push_back(info(key, defaults));
   return list;
 }

@@ -264,6 +264,20 @@ def exercise(server, store):
         second = rpc(p, "session/new", {"cwd": store, "mcpServers": []})[0]["result"]["sessionId"]
         assert prompt("erase-me", sid=second, p=p)[1] == "hello erase-me"
         path = next(file for file in files if second in json.loads(file.read_text()))
+
+        def search(query, **params):
+            params["_meta"] = {"query": query}
+            rows = rpc(p, "session/list", params)[0]["result"]["sessions"]
+            return {row["sessionId"] for row in rows}
+
+        assert search("ERASE") == {second}
+        assert search("missing\u00a0ERASE\u3000other") == {second}
+        assert search("Orchid") == set()
+        assert search("approved") == {first}
+        assert search("world\tERASE") == {first, second}
+        assert search("  ") == {first, second}
+        assert search("% _") == set()
+        assert search("erase", cwd=store + "/elsewhere") == set()
         original = path.read_bytes()
         blocked = path.with_suffix(".json.tmp")
         blocked.mkdir()
@@ -284,6 +298,7 @@ def exercise(server, store):
         assert "error" in rpc(p, "session/delete", {"sessionId": second})[0]
         assert "error" in prompt("deleted", sid=second, p=p)[0]
         assert "erase-me" not in path.read_text()
+        assert search("erase") == set()
     with agent(base + "/api/v1", store) as p:
         row, = rpc(p, "session/list", {})[0]["result"]["sessions"]
         assert row["sessionId"] == first and row["title"] == "Orchid"
