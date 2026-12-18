@@ -282,9 +282,19 @@ void run(Provider &provider, json id, string question, string visible, string re
   try {
     common_chat_msg user;
     user.role = "user";
-    user.content = recall + question;
-    next.push_back(user);
     catalog = tools();
+    // A previous no-page refusal can otherwise outweigh the current tool
+    // catalog. Keep this capability reminder out of saved chat and recall.
+    const auto hasControls = [] {
+      return any_of(catalog.begin(), catalog.end(), [](const auto &t) {
+        return t.at("name") == "pages__browser_control";
+      });
+    };
+    if (hasControls())
+      user.content = "[Current page supports zoom, scrolling, history and media "
+                     "via pages__browser_control.]\n";
+    user.content += recall + question;
+    next.push_back(user);
     int left = 12;
     while (true) {
       vector<unique_ptr<Tool>> pages;
@@ -292,10 +302,7 @@ void run(Provider &provider, json id, string question, string visible, string re
         pages.push_back(make_unique<Page>(t));
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(left));
-      const bool controls = any_of(catalog.begin(), catalog.end(), [](const auto &t) {
-        return t.at("name") == "pages__browser_control";
-      });
-      const string browser = controls
+      const string browser = hasControls()
           ? "Once a page opens, use the current tools even if they were unavailable earlier. "
             "An explicit zoom request means browser zoom. Immediately call "
             "pages__browser_control with the matching action from its schema. "
@@ -311,10 +318,13 @@ void run(Provider &provider, json id, string question, string visible, string re
           },
           std::move(pages), std::move(callbacks),
           "You are Skink, a browser with page controls. " + browser +
-          "When a search engine is specified, open its search results for the "
-          "query and stop there unless asked to follow a result. "
+          "For a named search engine use pages__webpane_open on the engine's "
+          "search results URL with the encoded query. Stay on the results page unless asked to follow a result. "
+          "For an explicit site tool request use that tool instead. "
           "For browsing open the requested page, read it, use "
-          "available site tools when asked. Only close a pane on explicit request. "
+          "available site tools when asked. Leave the page open after answering. "
+          "Never call pages__webpane_close as cleanup. Only call it if the user "
+          "explicitly requests closing the browser pane. "
           "If opening a URL to answer a question, call pages__webpane_read if "
           "the open result lacks page text. Answer using the page text. "
           "Never navigate history or scroll to locate an item. "
@@ -345,8 +355,7 @@ void run(Provider &provider, json id, string question, string visible, string re
     if (!visible.empty())
       commitTurn(visible, next.back().content);
     // Recalled context is for this turn only. Do not replay it after opt-out.
-    if (!recall.empty())
-      next.at(history.size()).content = question;
+    next.at(history.size()).content = question;
     history.swap(next);
     busy = false;
     result(id, {{"stopReason", "end_turn"}});
