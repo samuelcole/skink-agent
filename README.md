@@ -51,6 +51,8 @@ Launch with `--gateway` in place of MODEL. Before waiting for readiness, the tru
 
 The agent sends streamed requests to `api` plus `/chat/completions`. Use HTTPS, or HTTP on loopback for development. Omit the trailing slash. Redirects and failed requests never switch providers. The agent stores chats in `STORE/gateways/<SHA-256 of api>/chats.json`. Models and accounts at the same API share that history.
 
+In Gecko mode the trusted launcher may send `_skink/prompt` on private stdin with the ordinary prompt fields and a `route` containing the same gateway configuration or the string `local` for the installed Nemotron model. The launcher verifies the model and confirms sharing before switching destinations. The original store owns the conversation. A change of destination replays only committed visible messages from this chat. Tool payloads, voice receipts and private recall context stay behind. Ordinary `session/prompt` ignores route fields.
+
 Run `python3 tests/integration/gateway.py ./build/cpu/skink-agent` for two simulated gateways and a page tool on loopback.
 
 ## Adding a provider

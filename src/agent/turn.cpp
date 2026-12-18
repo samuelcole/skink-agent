@@ -23,9 +23,27 @@ struct Limit : Callback {
 } // namespace
 void Session::run(Provider &provider, json id, string question, string visible,
                   string recall, bool typed) {
-  auto &history = live.at(sid).history;
-  auto next = history;
+  auto &chat = live.at(sid);
   try {
+    vector<common_chat_msg> next;
+    if (chat.lastProvider == provider.id) {
+      next = chat.history;
+    } else {
+      // Cross destinations with the same visible turns a restart replays.
+      // Never forward tool payloads, model-only nudges or recall resources.
+      lock_guard lock(approval);
+      for (const auto &turn : store.turns(sid, chat.cwd)) {
+        if (turn.contains("controlId"))
+          continue;
+        for (auto role : {"user", "assistant"}) {
+          common_chat_msg item;
+          item.role = role;
+          item.content = turn.at(role).get<string>();
+          next.push_back(std::move(item));
+        }
+      }
+    }
+    const auto userIndex = next.size();
     common_chat_msg user;
     user.role = "user";
     auto &guard = live.at(sid).restoreGuard;
@@ -53,10 +71,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
       user.content =
           "[Open named items with pages__browser_choose. Page zoom "
           "and scrolling are available via pages__browser_control.]\n";
-    if (localTools && !pageTool("play").empty())
+    if (localTurn && !pageTool("play").empty())
       user.content += "[For audiobook playback use " + pageTool("play") +
                       " directly, without a click or browser_control.]\n";
-    if (localTools && !pageTool("go_to").empty() &&
+    if (localTurn && !pageTool("go_to").empty() &&
         !pageTool("outline_tale").empty())
       user.content += "[Chapter navigation: first call " +
                       pageTool("outline_tale") +
@@ -165,8 +183,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
     if (!visible.empty())
       store.commit(sid, visible, next.back().content, live.at(sid).recalled);
     // Recalled context is for this turn only. Do not replay it after opt-out.
-    next.at(history.size()).content = question;
-    history.swap(next);
+    next.at(userIndex).content = question;
+    chat.history.swap(next);
+    chat.lastProvider = provider.id;
     if (typed && memoryEnabled) {
       lock.unlock();
       lock_guard access(memoryAccess);

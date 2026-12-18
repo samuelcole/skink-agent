@@ -33,7 +33,13 @@ public:
 unique_ptr<Provider> gateway(const string &root, const atomic_bool &stop) {
   string line;
   require(bool(getline(cin, line)) && line.size() <= 16384);
-  const auto config = json::parse(line);
+  return configuredGateway(root, stop, json::parse(line));
+}
+
+unique_ptr<Provider> configuredGateway(const string &root,
+                                       const atomic_bool &stop,
+                                       const json &config) {
+  require(config.dump().size() <= 16384);
   const string api = config.at("api"), model = config.at("model"),
                key = config.at("key");
   static const regex endpoint(
