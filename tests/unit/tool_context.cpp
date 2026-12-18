@@ -1,5 +1,5 @@
-#include "../tool_context.h"
-#include <cassert>
+#include "tools/tool_context.h"
+#include "agent/check.h"
 
 int main() {
   using json = nlohmann::json;
@@ -11,12 +11,13 @@ int main() {
                         {"url", std::string(240, 'x')}});
   auto outline = json{{"sections", sections}}.dump();
   auto index = toolContext(name, outline);
-  assert(index.size() < 12288);
-  assert(index.find("Chapter 2 \"Title\" \"chapter-1-1-2\"") != std::string::npos);
-  assert(index.find("Chapter 300 ") != std::string::npos);
-  assert(toolContext(name, "not JSON") == "not JSON");
-  assert(toolContext("read", "short") == "short");
+  require(index.size() < 12288);
+  require(index.find("Chapter 2 \"Title\" \"chapter-1-1-2\"") !=
+          std::string::npos);
+  require(index.find("Chapter 300 ") != std::string::npos);
+  require(toolContext(name, "not JSON") == "not JSON");
+  require(toolContext("read", "short") == "short");
   auto clipped = toolContext("read", std::string(12287, 'x') + "📚");
-  assert(clipped.at(12287) == '\n');
-  assert(clipped.ends_with("[remaining tool output omitted]"));
+  require(clipped.at(12287) == '\n');
+  require(clipped.ends_with("[remaining tool output omitted]"));
 }

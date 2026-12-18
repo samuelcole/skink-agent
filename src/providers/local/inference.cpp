@@ -1,6 +1,6 @@
 #include "inference.h"
 #include "arg.h"
-#include "platform.h"
+#include "platform/platform.h"
 #include "server-context.h"
 #include <filesystem>
 #include <sstream>

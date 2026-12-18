@@ -1,0 +1,42 @@
+find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
+add_executable(codex-fixture fixtures/codex.cpp)
+target_compile_features(codex-fixture PRIVATE cxx_std_20)
+target_include_directories(codex-fixture PRIVATE ${llama_dir}/vendor)
+set_target_properties(codex-fixture PROPERTIES OUTPUT_NAME codex
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fixture")
+add_custom_target(agent-tests DEPENDS codex-fixture)
+
+add_executable(core-test unit/core.cpp)
+target_link_libraries(core-test PRIVATE skink-core)
+add_dependencies(agent-tests core-test)
+add_test(NAME core COMMAND core-test)
+
+set(SKINK_TEST_MODEL "" CACHE FILEPATH "GGUF for local inference and lifecycle checks")
+function(agent_test name script)
+  add_test(NAME ${name} COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/${script}.py"
+    "$<TARGET_FILE:skink-agent>" ${ARGN})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 300)
+endfunction()
+
+agent_test(codex isolation)
+agent_test(gateway gateway)
+if(SKINK_TEST_MODEL)
+  if(NOT EXISTS "${SKINK_TEST_MODEL}")
+    message(FATAL_ERROR "Missing SKINK_TEST_MODEL: ${SKINK_TEST_MODEL}")
+  endif()
+  agent_test(local compat "${SKINK_TEST_MODEL}")
+  agent_test(controls controls "${SKINK_TEST_MODEL}")
+  agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
+else()
+  message(STATUS "Set SKINK_TEST_MODEL to enable local and lifecycle tests")
+endif()
+
+add_test(NAME install-agent COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/install.py"
+  "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}")
+
+add_executable(tool-context-test unit/tool_context.cpp)
+target_link_libraries(tool-context-test PRIVATE skink-core)
+add_dependencies(agent-tests tool-context-test)
+add_test(NAME tool-context COMMAND tool-context-test)

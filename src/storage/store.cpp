@@ -1,0 +1,213 @@
+#include "store.h"
+#include "agent/check.h"
+#include "platform/platform.h"
+#include <algorithm>
+#include <charconv>
+#include <ctime>
+#include <fstream>
+#include <limits>
+#include <regex>
+#include <unicode.h>
+#include <vector>
+using namespace std;
+using json = nlohmann::json;
+static string now() {
+  time_t t = time(nullptr);
+  tm utc{};
+#ifdef _WIN32
+  gmtime_s(&utc, &t);
+#else
+  gmtime_r(&t, &utc);
+#endif
+  char stamp[32];
+  strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return stamp;
+}
+json ChatStore::info(const string &key, const json &defaults) const {
+  const auto &entry = sessions.at(key);
+  auto count = entry.at("turns").size() * 2;
+  return {{"sessionId", key},
+          {"cwd", entry.at("cwd")},
+          {"title", entry.at("title")},
+          {"updatedAt", entry.at("updatedAt")},
+          {"_meta",
+           {{"providerId", defaults.at("providerId")},
+            {"modelId", defaults.at("modelId")},
+            {"sessionType", "user"},
+            {"messageCount", count},
+            {"createdAt", entry.at("createdAt")}}}};
+}
+// Only the committed transcript crosses a process boundary. In particular,
+// never serialize the live tool history, server headers or approval state.
+void ChatStore::commit(const string &sid, const string &question,
+                       const string &answer) {
+  auto next = sessions;
+  auto &entry = next.at(sid);
+  entry["turns"].push_back({{"user", question}, {"assistant", answer}});
+  entry["updatedAt"] = now();
+  persist(std::move(next));
+}
+
+void ChatStore::rename(const string &key, const string &title) {
+  require(title.find_first_not_of(" \t\r\n") != string::npos &&
+          title.find_first_of("\r\n\0", 0, 3) == string::npos);
+  auto next = sessions;
+  next.at(key)["title"] = title;
+  persist(std::move(next));
+}
+
+void ChatStore::erase(const string &key) {
+  auto next = sessions;
+  require(next.erase(key) == 1);
+  persist(std::move(next));
+}
+
+void ChatStore::persist(json next) {
+  saveStore(storePath, next.dump());
+  sessions.swap(next);
+}
+void ChatStore::open(const char *dir) {
+  require(dir && *dir);
+  auto directory = nativePath(dir);
+  lockStore(directory);
+  storePath = directory / "chats.json";
+  if (filesystem::exists(storePath)) {
+    sessions = json::parse(ifstream(storePath));
+    require(sessions.is_object());
+    for (const auto &[key, entry] : sessions.items()) {
+      const char *end = key.data() + key.size();
+      auto dash = key.rfind('-');
+      require(dash != string::npos);
+      uint64_t number;
+      auto parsed = from_chars(key.data() + dash + 1, end, number);
+      require(parsed.ec == errc{} && parsed.ptr == end);
+      sequence = max(sequence, number);
+    }
+  }
+  // Reserve IDs independently of transcripts, including when the newest
+  // chat or every chat is deleted before the next launch.
+  auto counter = directory / "chat-sequence";
+  uint64_t reserved = 0;
+  if (filesystem::exists(counter)) {
+    auto saved = json::parse(ifstream(counter));
+    require(saved.is_number_unsigned());
+    reserved = saved.get<uint64_t>();
+  }
+  if (sequence > reserved)
+    saveStore(counter, to_string(sequence));
+  sequence = max(sequence, reserved);
+}
+
+static string foldAscii(string text) {
+  for (auto &c : text)
+    if (c >= 'A' && c <= 'Z')
+      c += 'a' - 'A';
+  return text;
+}
+
+static bool matchesTranscript(const json &turns, const vector<string> &terms) {
+  if (terms.empty())
+    return true;
+  for (const auto &turn : turns)
+    for (const auto *role : {"user", "assistant"}) {
+      auto text = foldAscii(turn.at(role).get<string>());
+      for (const auto &term : terms)
+        if (text.find(term) != string::npos)
+          return true;
+    }
+  return false;
+}
+
+// Rust's split_whitespace uses the Unicode White_Space property.
+static bool separator(uint32_t c) {
+  return (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 ||
+         c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 ||
+         c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+static vector<string> keywords(const string &query) {
+  vector<string> terms;
+  size_t start = 0;
+  for (size_t offset = 0; offset < query.size();) {
+    auto cp = common_parse_utf8_codepoint(query, offset);
+    require(cp.status == utf8_parse_result::SUCCESS);
+    if (separator(cp.codepoint)) {
+      if (start < offset)
+        terms.push_back(foldAscii(query.substr(start, offset - start)));
+      start = offset + cp.bytes_consumed;
+    }
+    offset += cp.bytes_consumed;
+  }
+  if (start < query.size())
+    terms.push_back(foldAscii(query.substr(start)));
+  return terms;
+}
+
+json ChatStore::list(const json &p, const json &defaults) const {
+  vector<string> terms;
+  if (p.contains("_meta") && p.at("_meta").contains("query"))
+    terms = keywords(p.at("_meta").at("query").get_ref<const string &>());
+
+  json list = json::array();
+  for (const auto &[key, entry] : sessions.items())
+    if (!entry.at("turns").empty() &&
+        (!p.contains("cwd") || p.at("cwd") == entry.at("cwd")) &&
+        matchesTranscript(entry.at("turns"), terms))
+      list.push_back(info(key, defaults));
+  return list;
+}
+const json &ChatStore::turns(const string &key, const string &cwd) const {
+  const auto &entry = sessions.at(key);
+  require(entry.at("cwd") == cwd);
+  return entry.at("turns");
+}
+string ChatStore::create(const string &providerId, const string &cwd) {
+  require(sequence < numeric_limits<uint64_t>::max());
+  auto number = to_string(sequence + 1);
+  if (!storePath.empty())
+    saveStore(storePath.parent_path() / "chat-sequence", number);
+  ++sequence;
+  string key = providerId + "-" + number;
+  require(!sessions.contains(key));
+  auto stamp = now();
+  sessions[key] = {{"cwd", cwd},
+                   {"title", "Native chat " + number},
+                   {"createdAt", stamp},
+                   {"updatedAt", stamp},
+                   {"turns", json::array()}};
+  return key;
+}
+
+// A completed client action is a receipt, never a tool invocation or a
+// model-authored reply supplied by the client.
+string ChatStore::receipt(string action) {
+  static const regex control(
+      "zoom_(in|out|reset)|scroll_(up|down)_(bit|page|end)|"
+      "play|pause|mute|unmute|back|forward");
+  require(action.size() <= 24 && regex_match(action, control));
+  replace(action.begin(), action.end(), '_', ' ');
+  return "Shortcut · " + action;
+}
+
+void ChatStore::importControls(const string &key, const json &items) {
+  require(items.is_array() && items.size() <= 64);
+  auto next = sessions;
+  auto &entry = next.at(key);
+  auto &turns = entry.at("turns");
+  static const regex uuid("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+  for (const auto &item : items) {
+    string id = item.at("id"), words = item.at("words");
+    auto answer = receipt(item.at("action"));
+    require(id.size() == 36 && regex_match(id, uuid) && !words.empty() &&
+            words.size() <= 512);
+    if (any_of(turns.begin(), turns.end(), [&](const json &turn) {
+          return turn.value("controlId", "") == id;
+        }))
+      continue;
+    turns.push_back(
+        {{"user", words}, {"assistant", answer}, {"controlId", id}});
+    entry["updatedAt"] = now();
+  }
+  if (turns.size() != sessions.at(key).at("turns").size())
+    persist(std::move(next));
+}

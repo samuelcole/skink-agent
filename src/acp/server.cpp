@@ -1,0 +1,277 @@
+#include "agent/check.h"
+#include "agent/session.h"
+#include <algorithm>
+#include <iostream>
+#include <thread>
+using namespace std;
+using namespace agent_cpp;
+using json = nlohmann::json;
+void Session::send(json msg) {
+  msg["jsonrpc"] = "2.0";
+  lock_guard guard(output);
+  cout << msg.dump() << endl;
+}
+void Session::result(json id, json body) {
+  send({{"id", id}, {"result", body}});
+}
+void Session::errorReply(json id, int code) {
+  send(
+      {{"id", id},
+       {"error",
+        {{"code", code}, {"message", "Unsupported or failed agent request"}}}});
+}
+void Session::update(string type, json data) {
+  data["sessionUpdate"] = type;
+  send({{"method", "session/update"},
+        {"params", {{"sessionId", sid}, {"update", data}}}});
+}
+void Session::serve(Provider *provider, const string &modelName) {
+  localTools = provider && provider->id == "native";
+  thread worker;
+  bool sampling = false;
+
+  json config = json::object();
+  json defaults =
+      !provider ? json::object()
+                : json{{"providerId", provider->id}, {"modelId", modelName}};
+  string line;
+  while (getline(cin, line)) {
+    json id;
+    try {
+      auto msg = json::parse(line);
+      id = msg["id"];
+      if (!msg.contains("method")) {
+        lock_guard lock(approval);
+        if (!pending.empty() && id == pending && !decision) {
+          auto outcome = msg["result"]["outcome"];
+          decision = outcome.is_object() && outcome["outcome"] == "selected" &&
+                     outcome["optionId"] == "allow";
+          changed.notify_all();
+        }
+        continue;
+      }
+      string m = msg.at("method");
+      auto p = msg.value("params", json::object());
+      if (m == "session/cancel") {
+        if (busy && p["sessionId"] == sid)
+          stop();
+        if (!id.is_null())
+          result(id);
+        continue;
+      }
+      if (id.is_null())
+        continue;
+      if (sampling && (m == "session/new" || m == "session/load" ||
+                       m == "session/prompt" || m == "session/close")) {
+        if (busy)
+          stop();
+        worker.join();
+        sampling = false;
+      }
+      if (m == "initialize") {
+        result(id, {{"protocolVersion", 1},
+                    {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
+                    {"agentCapabilities",
+                     {{"loadSession", true},
+                      {"sessionCapabilities",
+                       {{"list", json::object()},
+                        {"delete", json::object()},
+                        {"close", json::object()}}},
+                      {"mcpCapabilities", {{"http", true}}}}}});
+      } else if (m == "session/list") {
+        lock_guard lock(approval);
+        result(id, {{"sessions", store.list(p, defaults)}});
+      } else if (m == "session/new" || m == "session/load") {
+        require(provider);
+        require(!busy);
+        if (worker.joinable())
+          worker.join();
+        openChat(*provider, p, m == "session/load", id);
+      } else if (m == "session/delete") {
+        require(provider && !busy);
+        auto key = p.at("sessionId").get<string>();
+        store.erase(key);
+        live.erase(key);
+        result(id);
+      } else if (m == "session/close") {
+        require(!busy);
+        require(live.erase(p.at("sessionId").get<string>()) == 1);
+        result(id);
+      } else if (m == "session/prompt") {
+        require(!busy);
+        string key = p.at("sessionId");
+        require(provider && live.contains(key));
+        string prompt, visible, recall;
+        for (auto &part : p.at("prompt")) {
+          if (part.at("type") == "resource") {
+            auto resource = part.at("resource");
+            if (provider->id == "native" &&
+                resource.value("uri", "").starts_with(
+                    "skink-memory://recall/") &&
+                resource.value("mimeType", "") == "text/plain" &&
+                part.value("annotations", json::object())
+                        .value("audience", json::array()) ==
+                    json::array({"assistant"})) {
+              recall += resource.at("text").get<string>() + "\n\n";
+              require(recall.size() <= 65536);
+            }
+            continue;
+          }
+          require(part.at("type") == "text");
+          const auto &text = part.at("text").get_ref<const string &>();
+          prompt += text;
+          // Gecko sends assistant-only pointing nudges through session/prompt.
+          auto annotations = part.value("annotations", json::object());
+          if (!annotations.contains("audience") ||
+              std::count(annotations.at("audience").begin(),
+                         annotations.at("audience").end(), "user"))
+            visible += text;
+        }
+        require(!prompt.empty());
+        if (worker.joinable())
+          worker.join();
+        // Gecko can request an automatic highlight after a denial, even
+        // though the rejected search produced no passage to point at.
+        auto &chat = live.at(key);
+        if (visible.empty() && chat.denied) {
+          result(id, {{"stopReason", "end_turn"}});
+          continue;
+        }
+        chat.denied = false;
+        sid = key;
+        stopped = false;
+        if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
+          require(localTools && !visible.empty() && visible == prompt &&
+                  visible.size() <= 512);
+          auto answer = ChatStore::receipt(p.at("_meta").at("skinkControl"));
+          store.importControls(
+              key,
+              json::array({{{"id", p.at("_meta").at("skinkControlId")},
+                            {"words", visible},
+                            {"action", p.at("_meta").at("skinkControl")}}}));
+          update("agent_message_chunk",
+                 {{"content", {{"type", "text"}, {"text", answer}}}});
+          result(id, {{"stopReason", "end_turn"}});
+          continue;
+        }
+
+        busy = true;
+        worker = thread(&Session::run, this, ref(*provider), id, prompt,
+                        visible, recall);
+      } else if (m.starts_with("_goose/unstable/")) {
+        m.erase(0, string("_goose/unstable/").size());
+        if (m == "providers/complete") {
+          // The memory service never sends data to a hosted provider.
+          require(provider && provider->id == "native" && !busy);
+          if (worker.joinable())
+            worker.join();
+          sampling = false;
+          vector<common_chat_msg> messages;
+          auto add = [&](string role, string content) {
+            common_chat_msg item;
+            item.role = role;
+            item.content = content;
+            messages.push_back(std::move(item));
+          };
+          if (p.contains("system"))
+            add("system", p.at("system"));
+          require(p.at("messages").is_array() && !p.at("messages").empty());
+          for (auto &part : p.at("messages")) {
+            string role = part.at("role");
+            require(role == "user" || role == "assistant");
+            add(role, part.at("text"));
+          }
+          stopped = false;
+          busy = true;
+          worker = thread([this, provider, id, messages = std::move(messages)] {
+            try {
+              auto reply = provider->generate({"memory", messages, {}, {}});
+              busy = false;
+              result(id, {{"text", reply.content}});
+            } catch (...) {
+              busy = false;
+              errorReply(id, -32603);
+            }
+          });
+          sampling = true;
+        } else if (m == "defaults/read")
+          result(id, defaults);
+        else if (m == "config/read")
+          result(id, {{"value", config[p.at("key").get<string>()]}});
+        else if (m == "config/upsert") {
+          config[p.at("key").get<string>()] = p.at("value");
+          result(id);
+        } else if (m == "config/read-all")
+          result(id, {{"config", config}});
+        else if (m == "providers/list" && !provider)
+          result(id, {{"entries", json::array()}});
+        else if (m == "providers/list")
+          result(id,
+                 {{"entries", json::array({{{"providerId", provider->id},
+                                            {"providerName", provider->name},
+                                            {"description", provider->name},
+                                            {"featured", false},
+                                            {"visibleInSetup", false},
+                                            {"deprecated", false},
+                                            {"setupSteps", json::array()},
+                                            {"supportsRefresh", false},
+                                            {"refreshing", false},
+                                            {"models", json::array()},
+                                            {"stale", false},
+                                            {"defaultModel", modelName},
+                                            {"configured", true},
+                                            {"available", true},
+                                            {"providerType", "Custom"},
+                                            {"configKeys", json::array()}}})}});
+        else if (m == "session/live-voice/availability")
+          result(id, {{"status", "unavailable"}, {"message", "No voice"}});
+        else if (m == "config/extensions/list" ||
+                 m == "session/extensions/list")
+          result(id, {{"extensions", json::array()}});
+        else if (m == "tools/list")
+          result(id, {{"tools", json::array()}});
+        else if (m == "session/rename") {
+          require(provider);
+          lock_guard lock(approval);
+          store.rename(p.at("sessionId"), p.at("title"));
+          result(id);
+        } else if (m == "session/info") {
+          lock_guard lock(approval);
+          result(id, {{"session", store.info(p.at("sessionId"), defaults)}});
+        } else if (m == "session/extensions/add") {
+          require(!busy);
+          auto &bound = live.at(p.at("sessionId")).endpoint;
+          auto incoming = endpoint(p.at("extension").at("server"));
+          require(bound.first.empty() || incoming == bound);
+          bound = std::move(incoming);
+          result(id);
+        } else if (m == "providers/canonical-model-info" ||
+                   m == "session/system-prompt/set" ||
+                   m == "config/extensions/add")
+          result(id);
+        else
+          errorReply(id, -32601);
+      } else
+        errorReply(id, -32601);
+    } catch (...) {
+      if (!id.is_null())
+        errorReply(id, -32602);
+    }
+  }
+  stop();
+  if (worker.joinable())
+    worker.join();
+}
+
+void Session::start(const string &source, const string &root, bool gecko) {
+  auto provider = selectProvider(source, root, stopped);
+  string model;
+  if (provider) {
+    store.open(provider->store.c_str());
+    model = provider->start();
+    require(!model.empty());
+  }
+  if (gecko)
+    cout << "skink-agent 0.2.0" << endl;
+  serve(provider.get(), model);
+}
