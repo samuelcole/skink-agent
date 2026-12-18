@@ -292,18 +292,32 @@ void run(Provider &provider, json id, string question, string visible, string re
         pages.push_back(make_unique<Page>(t));
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(left));
+      const bool controls = any_of(catalog.begin(), catalog.end(), [](const auto &t) {
+        return t.at("name") == "pages__browser_control";
+      });
+      const string browser = controls
+          ? "Once a page opens, use the current tools even if they were unavailable earlier. "
+            "An explicit zoom request means browser zoom. Immediately call "
+            "pages__browser_control with the matching action from its schema. "
+            "Do not ask for clarification or give keyboard instructions for zoom. "
+            "When asked to open an item by name, call pages__browser_choose(target=title) "
+            "with the requested title even if the page was not read. "
+            "Use pages__browser_control only for direct control requests. "
+          : "If a page control is unavailable, ask which page to open before controlling it. ";
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &tools,
               const ResponseCallback &chunk) {
             return provider.generate({sid, messages, tools, chunk});
           },
           std::move(pages), std::move(callbacks),
-          "You are Skink. For browsing open the requested page, read it, use "
+          "You are Skink, a browser with page controls. " + browser +
+          "When a search engine is specified, open its search results for the "
+          "query and stop there unless asked to follow a result. "
+          "For browsing open the requested page, read it, use "
           "available site tools when asked. Only close a pane on explicit request. "
           "If opening a URL to answer a question, call pages__webpane_read if "
           "the open result lacks page text. Answer using the page text. "
-          "When asked to open an item by name, call pages__browser_choose(target=title) "
-          "with the requested title even if the page was not read. It finds the control for you. Use pages__browser_control only for direct control requests. Never navigate history or scroll to locate an item. "
+          "Never navigate history or scroll to locate an item. "
           "Prefer site playback tools. For a chapter, look up the outline, then "
           "navigate using its exact anchor in the same turn. Never invent an ID. "
           "For a passage point at an exact supporting "
@@ -317,9 +331,14 @@ void run(Provider &provider, json id, string question, string visible, string re
           update("agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", text}}}});
         });
-        break;
       } catch (Refresh &) {
+        // The engine prepends its system message. Rebuild it for the new
+        // catalog instead of retaining stale instructions across navigation.
+        next.erase(next.begin());
+        continue;
       }
+      next.erase(next.begin());
+      break;
     }
     lock_guard lock(approval);
     require(!stopped);
