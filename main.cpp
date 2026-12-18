@@ -1,4 +1,5 @@
 #include "agent.h"
+#include "codex.h"
 #include "inference.h"
 #include <algorithm>
 #include <atomic>
@@ -29,7 +30,8 @@ condition_variable changed;
 string pending;
 optional<bool> decision;
 string modelSocket;
-const string modelName = "local";
+string modelName = "local", provider = "native";
+unique_ptr<Codex> codex;
 int serial = 0;
 int tokenLimit = 1024;
 json catalog;
@@ -193,6 +195,8 @@ common_chat_msg complete(const vector<common_chat_msg> &messages,
                      {{"name", t.name},
                       {"parameters", json::parse(t.parameters)},
                       {"description", t.description}}}});
+  if (codex)
+    return codex->generate(sid, input, defs, on_chunk);
   Stream stream;
   stream.on_chunk = on_chunk;
   stream.msg.role = "assistant";
@@ -338,7 +342,7 @@ json info(const string &key) {
           {"title", entry.at("title")},
           {"updatedAt", entry.at("updatedAt")},
           {"_meta",
-           {{"providerId", "native"},
+           {{"providerId", provider},
             {"modelId", modelName},
             {"sessionType", "user"},
             {"messageCount", count},
@@ -447,7 +451,9 @@ void serve() {
   thread worker;
 
   json config = json::object();
-  json defaults = {{"providerId", "native"}, {"modelId", modelName}};
+  json defaults = provider.empty()
+                      ? json::object()
+                      : json{{"providerId", provider}, {"modelId", modelName}};
   string line;
   while (getline(cin, line)) {
     json id;
@@ -491,6 +497,7 @@ void serve() {
             list.push_back(info(key));
         result(id, {{"sessions", list}});
       } else if (m == "session/new" || m == "session/load") {
+        require(!provider.empty());
         require(!busy);
         if (worker.joinable())
           worker.join();
@@ -516,7 +523,7 @@ void serve() {
           }
         } else {
           auto number = to_string(sessions.size() + 1);
-          key = "native-" + number;
+          key = provider + "-" + number;
           require(!sessions.contains(key));
           auto stamp = now();
           sessions[key] = {{"cwd", cwd},
@@ -586,15 +593,19 @@ void serve() {
           result(id);
         } else if (m == "config/read-all")
           result(id, {{"config", config}});
+        else if (m == "providers/list" && provider.empty())
+          result(id, {{"entries", json::array()}});
         else if (m == "providers/list")
-          result(id,
-                 {{"entries", json::array({{{"providerId", "native"},
-                                            {"providerName", "Native"},
-                                            {"defaultModel", modelName},
-                                            {"configured", true},
-                                            {"available", true},
-                                            {"providerType", "Custom"},
-                                            {"configKeys", json::array()}}})}});
+          result(
+              id,
+              {{"entries",
+                json::array({{{"providerId", provider},
+                              {"providerName", codex ? "Codex" : "Local GGUF"},
+                              {"defaultModel", modelName},
+                              {"configured", true},
+                              {"available", true},
+                              {"providerType", "Custom"},
+                              {"configKeys", json::array()}}})}});
         else if (m == "session/live-voice/availability")
           result(id, {{"status", "unavailable"}, {"message", "No voice"}});
         else if (m == "config/extensions/list" ||
@@ -633,24 +644,37 @@ void serve() {
 int main(int argc, char **argv) {
   umask(0077);
   if (argc == 2 && string(argv[1]) == "--version") {
-    cout << "skink-agent 0.1.0" << endl;
+    cout << "skink-agent 0.2.0" << endl;
     return 0;
   }
   if (argc == 4 && string(argv[1]) == "--model-worker")
     return run_model(argv);
   if (argc != 4 || (string(argv[1]) != "acp" && string(argv[1]) != "gecko")) {
-    cerr << "Usage: skink-agent acp MODEL.gguf STORE" << endl;
+    cerr << "Usage: skink-agent acp MODEL.gguf|--codex|--setup STORE" << endl;
     return 2;
   }
   if (curl_global_init(CURL_GLOBAL_DEFAULT))
     return 1;
   try {
-    openStore(argv[3]);
     Inference worker;
-    worker.start(argv[0], argv[2]);
-    modelSocket = worker.socket;
+    string source = argv[2];
+    if (source == "--setup") {
+      provider.clear();
+    } else if (source == "--codex") {
+      provider = "codex";
+      string dir = string(argv[3]) + "/codex";
+      openStore(dir.c_str());
+      auto cwd = dir + "/workspace";
+      filesystem::create_directories(cwd);
+      codex = make_unique<Codex>(stopped, cwd);
+      modelName = codex->model;
+    } else {
+      openStore(argv[3]);
+      worker.start(argv[0], argv[2]);
+      modelSocket = worker.socket;
+    }
     if (string(argv[1]) == "gecko")
-      cout << "skink-agent 0.1.0" << endl;
+      cout << "skink-agent 0.2.0" << endl;
     serve();
   } catch (const std::exception &) {
     cerr << "Skink agent startup failed" << endl;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(skink_agent VERSION 0.1.0 LANGUAGES C CXX)
+project(skink_agent VERSION 0.2.0 LANGUAGES C CXX)
 include(FetchContent)
 FetchContent_Declare(engine
   URL https://codeload.github.com/mozilla-ai/agent.cpp/tar.gz/581aecbc71aec0efc50feefee70b7daf9535fdbb
@@ -26,7 +26,7 @@ set(LLAMA_BUILD_EXAMPLES OFF)
 # once, sharing it between the agent loop and its private inference worker.
 set(llama_dir ${llamasrc_SOURCE_DIR})
 add_subdirectory(${llama_dir} llama EXCLUDE_FROM_ALL)
-add_executable(skink-agent main.cpp inference.cpp ${engine_SOURCE_DIR}/src/agent.cpp ${engine_SOURCE_DIR}/src/model.cpp)
+add_executable(skink-agent main.cpp codex.cpp inference.cpp ${engine_SOURCE_DIR}/src/agent.cpp ${engine_SOURCE_DIR}/src/model.cpp)
 target_compile_features(skink-agent PRIVATE cxx_std_20)
 target_include_directories(skink-agent PRIVATE ${engine_SOURCE_DIR}/src ${llama_dir}/vendor)
 target_link_libraries(skink-agent PRIVATE llama-server-impl llama-common llama "-lcurl")

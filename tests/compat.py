@@ -1,10 +1,11 @@
-"""Exercise the real binary and an installed GGUF without a browser or relay."""
+"""Exercise the real binary and an installed GGUF or signed-in Codex CLI without a browser or relay."""
 
 import json
 import signal
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 binary, model = sys.argv[1:]
 signal.alarm(180)
@@ -31,6 +32,32 @@ def rpc(index, method, cancel=False, **params):
         if message.get("id") == index:
             return message["result"], chunks
     raise RuntimeError("agent disconnected")
+
+
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root, "unopened")
+    requests = [
+        {"jsonrpc": "2.0", "id": i, "method": method, "params": {}}
+        for i, method in enumerate(
+            [
+                "_goose/unstable/defaults/read",
+                "_goose/unstable/providers/list",
+                "session/new",
+            ]
+        )
+    ]
+    run = subprocess.run(
+        [binary, "acp", "--setup", store],
+        input="".join(json.dumps(req) + "\n" for req in requests),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    defaults, providers, chat = map(json.loads, run.stdout.splitlines())
+    assert defaults["result"] == {}
+    assert providers["result"] == {"entries": []}
+    assert "error" in chat and not store.exists()
 
 
 with tempfile.TemporaryDirectory() as store:
@@ -85,9 +112,9 @@ with tempfile.TemporaryDirectory() as store:
 print("PASS ACP initialize, stream, cancel, follow-up, process exit, list and replay")
 
 with tempfile.TemporaryDirectory() as store:
-    from pathlib import Path
-
-    Path(store, "chats.json").write_text('{"text":"private-marker')
+    directory = Path(store, "codex") if model == "--codex" else Path(store)
+    directory.mkdir(exist_ok=True)
+    (directory / "chats.json").write_text('{"text":"private-marker')
     failed = subprocess.run(
         [binary, "acp", model, store], capture_output=True, timeout=10, check=False
     )
