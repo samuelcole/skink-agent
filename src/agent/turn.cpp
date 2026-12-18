@@ -197,6 +197,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
               return reply;
             }
             common_chat_msg reply;
+            // A run of identical confirmations can teach a small model to
+            // echo the last receipt without making another tool call.
+            const bool verifyControl = left == 11 && !quickControl.empty();
             bool reused = false;
             if (plan && plan->generation.valid()) {
               try {
@@ -209,7 +212,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 // A failed preview never substitutes for a confirmed request.
               }
               require(!stopped);
-              if (reused && chunk && !reply.content.empty())
+              if (reused && !verifyControl && chunk && !reply.content.empty())
                 chunk(reply.content);
             }
             if (!reused) {
@@ -228,8 +231,27 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 } else {
                   reply = provider.generate({sid, bounded, tools, chunk});
                 }
+              } else if (verifyControl) {
+                reply = provider.generate({sid, messages, tools, {}});
               } else {
                 reply = provider.generate({sid, messages, tools, chunk});
+              }
+            }
+            if (verifyControl) {
+              require(!stopped);
+              if (reply.tool_calls.empty()) {
+                // No tool ran. Replan once without prior receipts, retaining
+                // the real user request and all normal tool checks.
+                vector<common_chat_msg> retry{messages.front(),
+                                              messages.back()};
+                reply = provider.generate({sid, retry, tools, {}});
+                require(!stopped);
+              }
+              reply.content.clear();
+              if (reply.tool_calls.empty()) {
+                reply.content = "I couldn't apply that browser control.";
+                if (chunk)
+                  chunk(reply.content);
               }
             }
             if (left != 11 || reply.tool_calls.size() != 1 ||
