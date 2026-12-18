@@ -59,6 +59,10 @@ class Fixture(BaseHTTPRequestHandler):
         assert request["model"] == "test-model" and request["stream"]
         prompt = request["messages"][-1]
         text = prompt["content"]
+        if text == "check-history":
+            assert [m["content"] for m in request["messages"][-3:]] == [
+                "erase-me", "hello erase-me", "check-history"
+            ]
         if auth != "Bearer " + KEY or text in (
             "unauthorized",
             "unavailable",
@@ -228,6 +232,13 @@ def exercise(server, store):
             before = server.calls
             assert prompt("search")[1] == "hello denied"
             assert server.calls == before
+            # An automatic highlight is not consent to retry a denied tool.
+            reply, chunks = rpc(p, "session/prompt", {
+                "sessionId": sid,
+                "prompt": [{"type": "text", "text": "search", "annotations": {"audience": ["assistant"]}}],
+            }, allow=True)
+            assert reply["result"]["stopReason"] == "end_turn" and not chunks
+            assert server.calls == before
             assert prompt("search", allow=True)[1] == "hello approved"
             assert server.calls == before + 1
         assert set(server.paths) == {path + "/chat/completions"}
@@ -294,6 +305,7 @@ def exercise(server, store):
     path.with_name("chat-sequence").write_text("1")
     with agent(base + "/api/v1", store) as p:
         assert "result" in rpc(p, "session/load", {"sessionId": second, "cwd": store})[0]
+        assert prompt("check-history", sid=second, p=p)[1] == "hello check-history"
         assert "result" in rpc(p, "session/delete", {"sessionId": second})[0]
         assert "error" in rpc(p, "session/delete", {"sessionId": second})[0]
         assert "error" in prompt("deleted", sid=second, p=p)[0]

@@ -26,6 +26,7 @@ void Session::update(string type, json data) {
         {"params", {{"sessionId", sid}, {"update", data}}}});
 }
 void Session::serve(Provider *provider, const string &modelName) {
+  localTools = provider && provider->id == "native";
   thread worker;
   bool sampling = false;
 
@@ -132,13 +133,28 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
         auto &chat = live.at(key);
-        if (visible.empty() && chat.searchDenied) {
+        if (visible.empty() && chat.denied) {
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
-        chat.searchDenied = false;
+        chat.denied = false;
         sid = key;
         stopped = false;
+        if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
+          require(localTools && !visible.empty() && visible == prompt &&
+                  visible.size() <= 512);
+          auto answer = ChatStore::receipt(p.at("_meta").at("skinkControl"));
+          store.importControls(
+              key,
+              json::array({{{"id", p.at("_meta").at("skinkControlId")},
+                            {"words", visible},
+                            {"action", p.at("_meta").at("skinkControl")}}}));
+          update("agent_message_chunk",
+                 {{"content", {{"type", "text"}, {"text", answer}}}});
+          result(id, {{"stopReason", "end_turn"}});
+          continue;
+        }
+
         busy = true;
         worker = thread(&Session::run, this, ref(*provider), id, prompt,
                         visible, recall);

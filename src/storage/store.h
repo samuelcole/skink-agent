@@ -17,6 +17,8 @@ public:
   json list(const json &p, const json &defaults) const;
   std::string create(const std::string &providerId, const std::string &cwd);
   const json &turns(const std::string &key, const std::string &cwd) const;
+  static std::string receipt(std::string action);
+  void importControls(const std::string &key, const json &items);
   void rename(const std::string &key, const std::string &title);
   void erase(const std::string &key);
   void commit(const std::string &sid, const std::string &question,

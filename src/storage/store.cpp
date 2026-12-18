@@ -4,8 +4,9 @@
 #include <algorithm>
 #include <charconv>
 #include <ctime>
-#include <limits>
 #include <fstream>
+#include <limits>
+#include <regex>
 #include <unicode.h>
 #include <vector>
 using namespace std;
@@ -175,4 +176,38 @@ string ChatStore::create(const string &providerId, const string &cwd) {
                    {"updatedAt", stamp},
                    {"turns", json::array()}};
   return key;
+}
+
+// A completed client action is a receipt, never a tool invocation or a
+// model-authored reply supplied by the client.
+string ChatStore::receipt(string action) {
+  static const regex control(
+      "zoom_(in|out|reset)|scroll_(up|down)_(bit|page|end)|"
+      "play|pause|mute|unmute|back|forward");
+  require(action.size() <= 24 && regex_match(action, control));
+  replace(action.begin(), action.end(), '_', ' ');
+  return "Shortcut · " + action;
+}
+
+void ChatStore::importControls(const string &key, const json &items) {
+  require(items.is_array() && items.size() <= 64);
+  auto next = sessions;
+  auto &entry = next.at(key);
+  auto &turns = entry.at("turns");
+  static const regex uuid("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+  for (const auto &item : items) {
+    string id = item.at("id"), words = item.at("words");
+    auto answer = receipt(item.at("action"));
+    require(id.size() == 36 && regex_match(id, uuid) && !words.empty() &&
+            words.size() <= 512);
+    if (any_of(turns.begin(), turns.end(), [&](const json &turn) {
+          return turn.value("controlId", "") == id;
+        }))
+      continue;
+    turns.push_back(
+        {{"user", words}, {"assistant", answer}, {"controlId", id}});
+    entry["updatedAt"] = now();
+  }
+  if (turns.size() != sessions.at(key).at("turns").size())
+    persist(std::move(next));
 }

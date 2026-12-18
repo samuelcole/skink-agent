@@ -13,7 +13,15 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id) {
   vector<common_chat_msg> restored;
   if (load) {
     key = p.at("sessionId");
+    if (p.contains("_meta") && p.at("_meta").contains("skinkOffline")) {
+      require(localTools);
+      store.turns(key, cwd);
+      store.importControls(key, p.at("_meta").at("skinkOffline"));
+    }
     for (auto &turn : store.turns(key, cwd)) {
+      // Replay receipts in the UI without teaching the model to imitate them.
+      if (turn.contains("controlId"))
+        continue;
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -27,9 +35,15 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id) {
   }
   live[key] = {std::move(fresh), std::move(restored)};
   sid = key;
-  for (auto &msg : live.at(key).history)
-    update(msg.role == "user" ? "user_message_chunk" : "agent_message_chunk",
-           {{"content", {{"type", "text"}, {"text", msg.content}}}});
+  if (load) {
+    for (auto &turn : store.turns(key, cwd)) {
+      update("user_message_chunk",
+             {{"content", {{"type", "text"}, {"text", turn.at("user")}}}});
+      update("agent_message_chunk",
+             {{"content", {{"type", "text"}, {"text", turn.at("assistant")}}}});
+    }
+  }
+
   json response = {
       {"_meta", {{"workingDir", cwd}, {"extensionResults", json::array()}}}};
   if (!load)

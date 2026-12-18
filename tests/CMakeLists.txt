@@ -26,6 +26,7 @@ if(SKINK_TEST_MODEL)
     message(FATAL_ERROR "Missing SKINK_TEST_MODEL: ${SKINK_TEST_MODEL}")
   endif()
   agent_test(local compat "${SKINK_TEST_MODEL}")
+  agent_test(controls controls "${SKINK_TEST_MODEL}")
   agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
 else()
   message(STATUS "Set SKINK_TEST_MODEL to enable local and lifecycle tests")
@@ -34,3 +35,8 @@ endif()
 add_test(NAME install-agent COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/install.py"
   "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}")
+
+add_executable(tool-context-test unit/tool_context.cpp)
+target_link_libraries(tool-context-test PRIVATE skink-core)
+add_dependencies(agent-tests tool-context-test)
+add_test(NAME tool-context COMMAND tool-context-test)

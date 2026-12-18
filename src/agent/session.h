@@ -21,11 +21,14 @@ private:
   std::optional<bool> decision;
   int serial = 0;
   json catalog;
+  bool localTools = false;
+  std::string effectFailure;
+  static bool siteTool(const std::string &name);
   ChatStore store;
   struct LiveChat {
     std::pair<std::string, std::string> endpoint;
     std::vector<common_chat_msg> history;
-    bool searchDenied = false;
+    bool denied = false;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
