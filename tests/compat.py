@@ -139,23 +139,21 @@ with tempfile.TemporaryDirectory() as store:
                 assert proc.wait(10) == 0
     history = Path(store, "codex" if model == "--codex" else "", "chats.json")
     if os.name == "nt":
-        powershell = Path(
-            os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/powershell.exe"
+        import win32security as security
+
+        descriptor = security.GetFileSecurity(
+            str(history), security.DACL_SECURITY_INFORMATION
         )
-        subprocess.run(
-            [
-                powershell,
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                """$acl = Get-Acl -LiteralPath $env:CHAT_FILE
-             $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
-             if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne 'S-1-3-4') {exit 1}""",
-            ],
-            env=dict(os.environ, CHAT_FILE=str(history)),
-            check=True,
-            timeout=15,
+        control, _ = descriptor.GetSecurityDescriptorControl()
+        assert control & security.SE_DACL_PROTECTED, (
+            "chat file must block inherited permissions"
         )
+        acl = descriptor.GetSecurityDescriptorDacl()
+        assert acl is not None and acl.GetAceCount() == 1
+        (kind, flags), mask, identity = acl.GetAce(0)
+        assert kind == security.ACCESS_ALLOWED_ACE_TYPE and flags == 0
+        assert security.ConvertSidToStringSid(identity) == "S-1-3-4"  # OWNER RIGHTS
+        assert mask == 0x1F01FF  # FILE_ALL_ACCESS
     else:
         assert history.stat().st_mode & 0o077 == 0
     assert other.read_text() == '{"unrelated":"untouched"}'

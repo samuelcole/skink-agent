@@ -36,6 +36,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: |
           export VCPKG_ROOT="$(cygpath -m "$(dirname "$(command -v vcpkg)")")"
+          python -m pip install pywin32==311
           vcpkg install curl:x64-windows
           echo "EXE=.exe" >> "$GITHUB_ENV"
           echo "CMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"

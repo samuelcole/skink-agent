@@ -37,7 +37,7 @@ python3 -m pip install psutil==7.0.0
 python3 tests/lifecycle.py ./build/skink-agent "$MODEL"
 ```
 
-The CI matrix uses a checksum-pinned Qwen 2.5 0.5B Instruct Q4_K_M model on CPU. It checks setup, real local turns, streaming, Stop and recovery, history replay, gateway isolation, exclusive storage, forced exit and restart. The local model needs to follow the test’s short repetition prompt. On Windows use `python` and include the `.exe` suffix.
+The CI matrix uses a checksum-pinned Qwen 2.5 0.5B Instruct Q4_K_M model on CPU. It checks setup, real local turns, streaming, Stop and recovery, history replay, gateway isolation, exclusive storage, forced exit and restart. The local model needs to follow the test’s short repetition prompt. On Windows install `pywin32==311` for the file permission check, use `python` and include the `.exe` suffix.
 
 The signed-in Codex CLI was exercised on macOS for streaming, cancellation, reconnection and replay. Windows and Linux use the offline CLI fixture. To exercise real remote inference with synthetic prompts, run `python3 tests/compat.py ./build/skink-agent --codex`. This uses your ChatGPT account.
 
