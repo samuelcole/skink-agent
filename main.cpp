@@ -296,7 +296,10 @@ void run(Provider &provider, json id, string question, string visible) {
           },
           std::move(pages), std::move(callbacks),
           "You are Skink. For browsing open the requested page, read it, use "
-          "available site tools when asked. When asked to open an item by name, call pages__browser_choose(target=title) "
+          "available site tools when asked. Only close a pane on explicit request. "
+          "If opening a URL to answer a question, call pages__webpane_read if "
+          "the open result lacks page text. Answer using the page text. "
+          "When asked to open an item by name, call pages__browser_choose(target=title) "
           "with the requested title even if the page was not read. It finds the control for you. Use pages__browser_control only for direct control requests. Never navigate history or scroll to locate an item. "
           "Prefer site playback tools. For a chapter, look up the outline, then "
           "navigate using its exact anchor in the same turn. Never invent an ID. "
@@ -499,7 +502,9 @@ void serve(Provider *provider, const string &modelName) {
           assistant.content = answer;
           next.push_back(user);
           next.push_back(assistant);
-          commitTurn(visible, answer);
+          importControls(key, json::array({{{"id", p.at("_meta").at("skinkControlId")},
+                                           {"words", visible},
+                                           {"action", p.at("_meta").at("skinkControl")}}}));
           chat.history.swap(next);
           update("agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", answer}}}});

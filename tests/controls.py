@@ -24,6 +24,7 @@ def request(method, params, reject=False):
     raise RuntimeError("disconnected")
 
 
+first = dict(id="88888888-1234-1234-1234-123456789abc", words="closer", action="zoom_in")
 with tempfile.TemporaryDirectory() as root:
     for restart in (False, True):
         with subprocess.Popen([binary, "acp", model, root], stdin=-1, stdout=-1, text=True) as proc:
@@ -33,13 +34,13 @@ with tempfile.TemporaryDirectory() as root:
                 if not restart:
                     sid = request("session/new", base)[0]["sessionId"]
                     p = dict(sessionId=sid, prompt=[dict(type="text", text="closer")])
-                    result, chunks = request("session/prompt", dict(p, _meta=dict(skinkControl="zoom_in")))
+                    result, chunks = request("session/prompt", dict(p, _meta=dict(skinkControl="zoom_in", skinkControlId=first["id"])))
                     assert chunks == ["Shortcut · zoom in"], chunks
                     assert result["stopReason"] == "end_turn"
                     request("session/prompt", dict(p, _meta=dict(skinkControl="unknown")), True)
                 else:
                     action = dict(words="further", action="zoom_out", id="12345678-1234-1234-1234-123456789abc")
-                    load = dict(base, sessionId=sid, _meta=dict(skinkOffline=[action]))
+                    load = dict(base, sessionId=sid, _meta=dict(skinkOffline=[first, action]))
                     for _ in range(2):
                         _, replay = request("session/load", load)
                         assert replay == ["closer", "Shortcut · zoom in", "further", "Shortcut · zoom out"], replay
