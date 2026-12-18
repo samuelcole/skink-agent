@@ -39,7 +39,11 @@ MemoryService::MemoryService(Provider &provider, const atomic_bool &stop,
       child(command(provider, runtime, storage), utf8(storage),
             {"HOME=" + utf8(storage), "PATH=/usr/bin:/bin", "HF_HUB_OFFLINE=1",
              "HF_HUB_DISABLE_IMPLICIT_TOKEN=1",
-             "HF_HOME=" + utf8(runtime / "hf-cache")}) {
+             "HF_HOME=" + utf8(runtime / "hf-cache"),
+             // Otherwise skink-memory looks in the new store's empty models
+             // directory.
+             "SENTENCE_TRANSFORMERS_HOME=" +
+                 utf8(runtime / "hf-cache" / "hub")}) {
   request("initialize",
           {{"protocolVersion", "2025-06-18"},
            {"capabilities", {{"sampling", json::object()}}},
