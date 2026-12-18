@@ -39,7 +39,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id) {
     key = store.create(provider.id, cwd);
   }
   live[key] = {std::move(fresh), std::move(restored), false, recalled,
-               std::move(guard)};
+               std::move(guard), cwd, provider.id};
   sid = key;
   if (load) {
     for (auto &turn : store.turns(key, cwd)) {

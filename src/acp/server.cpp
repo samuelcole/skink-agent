@@ -62,7 +62,8 @@ void Session::serve(Provider *provider, const string &modelName) {
       if (id.is_null())
         continue;
       if (sampling && (m == "session/new" || m == "session/load" ||
-                       m == "session/prompt" || m == "session/close")) {
+                       m == "session/prompt" || m == "_skink/prompt" ||
+                       m == "session/close")) {
         if (busy)
           stop();
         worker.join();
@@ -131,15 +132,16 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(!busy);
         require(live.erase(p.at("sessionId").get<string>()) == 1);
         result(id);
-      } else if (m == "session/prompt") {
-        require(!busy);
+      } else if (m == "session/prompt" || m == "_skink/prompt") {
+        const bool routed = m == "_skink/prompt";
+        require(!busy && (!routed || browserClient));
         string key = p.at("sessionId");
         require(provider && live.contains(key));
         string prompt, visible, recall;
         for (auto &part : p.at("prompt")) {
           if (part.at("type") == "resource") {
             auto resource = part.at("resource");
-            if (provider->id == "native" &&
+            if (!routed && provider->id == "native" &&
                 resource.value("uri", "").starts_with(
                     "skink-memory://recall/") &&
                 resource.value("mimeType", "") == "text/plain" &&
@@ -175,7 +177,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         sid = key;
         stopped = false;
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
-          require(localTools && !visible.empty() && visible == prompt &&
+          require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);
           auto answer = ChatStore::receipt(p.at("_meta").at("skinkControl"));
           store.importControls(
@@ -190,12 +192,36 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
 
         bool typed =
-            localTools && !visible.empty() &&
+            !routed && localTools && !visible.empty() &&
             (!browserClient ||
              p.value("_meta", json::object()).value("skinkTyped", false));
+        // Only browser chrome writes this private method. Public prompts
+        // ignore route fields, even in a Gecko process.
+        unique_ptr<Provider> remote;
+        Provider *target = provider;
+        if (routed) {
+          const auto &route = p.at("route");
+          if (route == "local") {
+            require(!localTools);
+            if (!alternateLocal) {
+              const string model = storeRoot + "/../models/"
+                  "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf";
+              auto candidate = localProvider(model, storeRoot, stopped);
+              candidate->start();
+              alternateLocal = std::move(candidate);
+            }
+            target = alternateLocal.get();
+          } else {
+            remote = configuredGateway(storeRoot, stopped, route);
+            target = remote.get();
+          }
+        }
+        localTurn = target->id == "native";
         busy = true;
-        worker = thread(&Session::run, this, ref(*provider), id, prompt,
-                        visible, recall, typed);
+        worker = thread([this, target, keep = std::move(remote), id, prompt,
+                         visible, recall, typed] {
+          run(*target, id, prompt, visible, recall, typed);
+        });
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
@@ -303,6 +329,7 @@ void Session::serve(Provider *provider, const string &modelName) {
 
 void Session::start(const string &source, const string &root, bool gecko) {
   browserClient = gecko;
+  storeRoot = root;
   auto provider = selectProvider(source, root, stopped);
   string model;
   if (provider) {

@@ -2,6 +2,7 @@
 #include "agent.h"
 #include <atomic>
 #include <memory>
+#include <nlohmann/json_fwd.hpp>
 #include <string>
 
 // One synchronous step. Only the agent loop may execute returned tool calls.
@@ -38,5 +39,8 @@ std::unique_ptr<Provider> selectProvider(const std::string &source,
 std::unique_ptr<Provider> localProvider(const std::string &source,
                                         const std::string &root,
                                         const std::atomic_bool &stop);
+std::unique_ptr<Provider> configuredGateway(const std::string &root,
+                                            const std::atomic_bool &stop,
+                                            const nlohmann::json &config);
 std::unique_ptr<Provider> gateway(const std::string &root,
                                   const std::atomic_bool &stop);

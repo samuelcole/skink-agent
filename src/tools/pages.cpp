@@ -48,7 +48,7 @@ json Session::tools() {
         name == "pages__webpane_tool_list" ||
         name == "pages__webpane_tool_run" ||
         name.starts_with("pages__linked__") || name == searchName ||
-        (localTools && (siteTool(name) || name == "pages__browser_control" ||
+        (localTurn && (siteTool(name) || name == "pages__browser_control" ||
                         name == "pages__browser_choose"))) {
       t["name"] = name;
       list.push_back(t);
@@ -127,11 +127,11 @@ string Session::execute(const string &name, const json &args) {
                          {"content", {{"type", "text"}, {"text", text}}}}})}});
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
-  if (localTools && failed &&
+  if (localTurn && failed &&
       (name == "pages__browser_control" || name == "pages__browser_choose")) {
     effectFailure =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (localTools && failed &&
+  } else if (localTurn && failed &&
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
     effectFailure = text == "Stopped" ? "Stopped."
@@ -139,7 +139,7 @@ string Session::execute(const string &name, const json &args) {
                                         "Check the page before trying again.";
   }
   catalog = tools();
-  return localTools ? toolContext(name, text) : text;
+  return localTurn ? toolContext(name, text) : text;
 }
 pair<string, string> Session::endpoint(const json &server) {
   require(server.at("name") == "pages");
