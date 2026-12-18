@@ -41,3 +41,33 @@ inline std::string toolContext(const std::string &name,
     --end;
   return text.substr(0, end) + "\n[remaining tool output omitted]";
 }
+
+// Keep the newest result intact and preserve tool-call IDs and roles. A byte
+// budget bounds repeated large reads without guessing the model's tokenizer.
+template <class Messages> void compactResults(Messages &messages) {
+  size_t remaining = 24576;
+  for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+    if (it->role != "tool")
+      continue;
+    if (it->content.size() > remaining) {
+      it->content = "[Earlier tool result omitted]";
+    } else {
+      remaining -= it->content.size();
+    }
+  }
+}
+
+// The relay can return a book without opening a pane. Only an actual visible
+// navigation can supersede this result, even if a later highlight succeeds.
+struct ReaderOutcome {
+  bool remoteOnly = false;
+  void observe(const std::string &name, bool failed, const std::string &text) {
+    if (failed)
+      return;
+    if (name == "pages__linked__open_reader" &&
+        text.starts_with("Remote reader result only."))
+      remoteOnly = true;
+    else if (name == "pages__webpane_open" || name.ends_with("_page__go_to"))
+      remoteOnly = false;
+  }
+};

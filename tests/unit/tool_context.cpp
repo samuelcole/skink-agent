@@ -20,4 +20,27 @@ int main() {
   auto clipped = toolContext("read", std::string(12287, 'x') + "📚");
   require(clipped.at(12287) == '\n');
   require(clipped.ends_with("[remaining tool output omitted]"));
+  struct Message {
+    std::string role, content;
+  };
+  std::vector<Message> messages{{"user", "question"},
+                                {"tool", "old"},
+                                {"assistant", "call"},
+                                {"tool", std::string(12288, 'x')},
+                                {"tool", std::string(12288, 'y')}};
+  compactResults(messages);
+  require(messages[0].content == "question");
+  require(messages[1].content == "[Earlier tool result omitted]");
+  require(messages[2].content == "call");
+  require(messages[3].content.size() == 12288 &&
+          messages[4].content.size() == 12288);
+  ReaderOutcome reader;
+  reader.observe("pages__linked__open_reader", false,
+                 "Remote reader result only. The visible page did not move.");
+  require(reader.remoteOnly);
+  reader.observe("pages__webpane_point", false, "Highlighted");
+  reader.observe("pages__webpane_open", true, "Failed");
+  require(reader.remoteOnly);
+  reader.observe("pages__webpane_open", false, "Opened");
+  require(!reader.remoteOnly);
 }

@@ -1,8 +1,11 @@
 #pragma once
 #include "memory/service.h"
 #include "providers/provider.h"
+#include "storage/permissions.h"
 #include "storage/store.h"
+#include "tools/tool_context.h"
 #include <condition_variable>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -31,7 +34,23 @@ private:
   json memoryControl(Provider &provider, const json &params);
   std::string recallTurn(Provider &provider, const std::string &text);
   void retainTurn(Provider &provider, const std::string &text);
-  std::string effectFailure;
+  Permissions permissions;
+  bool browserApprovals = false;
+  std::string terminalReply;
+  ReaderOutcome reader;
+  struct Preview {
+    std::string token, session;
+    json catalog;
+    std::vector<common_chat_msg> messages;
+    std::future<common_chat_msg> generation;
+  };
+  std::optional<Preview> preview;
+  std::string catalogSession;
+  std::string quickControl;
+  std::string hint() const;
+  std::string instructions() const;
+  void anticipate(Provider &, const json &);
+  void discardPreview();
   static bool siteTool(const std::string &name);
   ChatStore store;
   struct LiveChat {

@@ -2,6 +2,7 @@
 #include "agent/session.h"
 #include "net/http.h"
 #include "tool_context.h"
+#include <algorithm>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -101,11 +102,25 @@ string Session::execute(const string &name, const json &args) {
   string text;
   bool failed = true;
   try {
-    if (!effectFailure.empty()) {
-      text = effectFailure;
-    } else if (live.at(sid).denied ||
-               ((siteTool(name) || (!browserClient && live.at(sid).recalled)) &&
-                !approve(call))) {
+    const auto denied = [&] {
+      const bool disclosure = !browserClient && live.at(sid).recalled;
+      if (browserApprovals || !siteTool(name))
+        return disclosure && !approve(call);
+      const auto it = find_if(catalog.begin(), catalog.end(),
+                              [&](auto &t) { return t.at("name") == name; });
+      if (it == catalog.end())
+        return true;
+      const auto decision = permissions.decide(*it);
+      if (decision == Permissions::Decision::Refuse)
+        return true;
+      if (!disclosure && decision == Permissions::Decision::Allow)
+        return false;
+      return !approve(call) ||
+             permissions.decide(*it) == Permissions::Decision::Refuse;
+    };
+    if (!terminalReply.empty()) {
+      text = terminalReply;
+    } else if (live.at(sid).denied || denied()) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
     } else {
@@ -127,16 +142,37 @@ string Session::execute(const string &name, const json &args) {
                          {"content", {{"type", "text"}, {"text", text}}}}})}});
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
-  if (localTools && failed &&
-      (name == "pages__browser_control" || name == "pages__browser_choose")) {
-    effectFailure =
+  if (browserApprovals && failed && siteTool(name)) {
+    // A browser refusal must end the turn before another tool can retry it.
+    live.at(sid).denied = true;
+    terminalReply =
+        "The site action did not complete. Check the page before trying again.";
+  } else if (localTools && failed &&
+             (name == "pages__browser_control" ||
+              name == "pages__browser_choose")) {
+    terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
   } else if (localTools && failed &&
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
-    effectFailure = text == "Stopped" ? "Stopped."
+    terminalReply = text == "Stopped" ? "Stopped."
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
+  }
+  if (localTools)
+    reader.observe(name, failed, text);
+  if (localTools && failed) {
+    if (name == "pages__webpane_point")
+      terminalReply = "I couldn't highlight that passage on the current page.";
+    else if (name == "pages__webpane_act" || name == "pages__webpane_open")
+      terminalReply = "I couldn't verify that browser action. Check the page "
+                      "before trying again.";
+  }
+  if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
+      args.contains("action") && args.at("action") == quickControl &&
+      text == "Completed " + quickControl) {
+    replace(quickControl.begin(), quickControl.end(), '_', ' ');
+    terminalReply = "Completed " + quickControl + ".";
   }
   catalog = tools();
   return localTools ? toolContext(name, text) : text;

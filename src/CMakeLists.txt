@@ -6,6 +6,7 @@ add_library(skink-core STATIC
   memory/turns.cpp
   tools/pages.cpp
   storage/store.cpp
+  storage/permissions.cpp
   platform/platform.cpp
   net/http.cpp
   providers/provider.cpp

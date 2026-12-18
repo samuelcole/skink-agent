@@ -61,7 +61,7 @@ Implement `Provider` from `src/providers/provider.h` and select it in `selectPro
 
 ## Transport
 
-One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel, session/delete and session/close. session/update carries replay, streamed text and tool progress. Only the browser's per-chat loopback pages MCP is accepted. The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Tale search requires session/request_permission on each call. No general MCP client.
+One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel, session/delete and session/close. session/update carries replay, streamed text and tool progress. Only the browser's per-chat loopback pages MCP is accepted. The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
 
 Only the local provider accepts assistant-only text resources under `skink-memory://recall/` for the current turn. It also supports `_goose/unstable/providers/complete` for memory requests without chat history or tools.
 
@@ -71,7 +71,7 @@ The pinned renderer also calls methods under `_goose/unstable/`. defaults/read a
 
 ### Local browser controls and history
 
-The native provider also accepts browser_control and browser_choose from the chat's pages server. The browser checks the active document and acting settings. Each page-defined WebMCP invocation requires a fresh ACP permission decision. The Codex provider retains the original tool list.
+The native provider also accepts browser_control and browser_choose from the chat's pages server. The browser checks the active document and acting settings. WebMCP uses the site permissions below. The Codex provider retains the original tool list.
 
 For a completed local shortcut, the browser sends the visible text with a session/prompt metadata field `_meta.skinkControl` containing a reversible action name and `_meta.skinkControlId` containing a UUID shared with any retry. The agent records a receipt without inference or tool execution. A session/load request can include up to 64 pending receipts in `_meta.skinkOffline` with id (UUID), words and action. Imports deduplicate by UUID in that chat. Run `python3 tests/integration/controls.py ./build/skink-agent "$MODEL"` to check restart and replay.
 
@@ -82,3 +82,17 @@ The launcher selects a private store directory per Skink. Use the same directory
 A fresh store starts off. Only the Gecko launcher with a local provider accepts the private memory controls. The agent keeps the consent marker in `memory-enabled` and the service data in `memory/` under the selected store. ACP clients can use already enabled memory by sending a normal user prompt. They cannot enable, disable, import or delete memory. The agent uses visible user text for recall and retains it once after a successful turn. Assistant-only context and shortcut receipts do not become user memories. Missing memory service or a failed lookup leaves the chat usable.
 
 Hidden context stays out of the transcript. The answer the user saw remains in history. A flag on the turn preserves the disclosure requirement when a chat is reloaded. After recall, an ACP client must answer a fresh `session/request_permission` for each outbound tool call. Only an explicit one-time allow dispatches it. Gecko must acknowledge registration of its disclosure guard before the agent uses recalled context.
+
+### Portable site permissions
+
+Keep `STORE/permissions/grants.json` with Skink when moving machines. Providers and ACP clients using that store share explicit site access, site defaults and tool approvals. Per-chat control, temporary access and user gestures stay with the client. A grant does not connect a new service or transfer sign-in state.
+
+Settings clients use a short-lived `skink-agent acp --setup STORE` process. Send one JSON-RPC `skink/permissions` request with empty params to read the version, revision, access list, acting preferences and tool grants. To save a user decision, send the latest revision and the changed sections in a new process. Stale revisions fail. Never expose the settings channel as a model tool.
+
+An ACP client's trusted pages host can attach `_meta.skink` with `origin` (canonical HTTP(S) origin), `tool` (original tool name), and `documentBound: true` to a listed page tool. The host must derive these from the live document and reject calls after navigation or tool replacement. Never forward these values from page input. The agent requires durable site access. Read-only tools can then run. Routine actions also require an explicit site default or a grant matching the exact description, schema and annotations. Other calls still ask. Gecko uses the same store and applies the live document, sensitivity, takeover and session checks in its own approval UI.
+
+### Experimental local voice planning
+
+The local provider accepts a `skink/preview` notification with `sessionId`, `words` and a one-use `token`. It can generate a draft from the last catalog, without running tools, sending output or saving a turn. Send `skink/discard` with that token on cancellation. A confirmed `session/prompt` carrying `_meta.skinkPreview` can reuse the draft only for matching messages and tools. The result then includes `_meta.skinkPreviewUsed`. The optional `_meta.skinkQuick` action can shorten the response after a matching successful browser control. It cannot execute a control by itself.
+
+A saved limit below acting level 3 prevents site actions even if an ACP client would approve them. Removing persistent site access clears page tool approvals for that origin. Recalled memory retains its separate disclosure check.

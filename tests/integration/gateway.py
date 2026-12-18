@@ -32,6 +32,7 @@ class Fixture(BaseHTTPRequestHandler):
                         {
                             "name": name,
                             "description": name,
+                            **(getattr(self.server, "descriptor", {}) if name == TOOL else {}),
                             "inputSchema": {"type": "object"},
                         }
                         for name in (
@@ -174,9 +175,9 @@ def rpc(p, method, params, allow=False, cancel=False):
 
 
 @contextmanager
-def agent(api, store, key=KEY):
+def agent(api, store, key=KEY, mode="gecko"):
     with subprocess.Popen(
-        [sys.argv[1], "gecko", "--gateway", store],
+        [sys.argv[1], mode, "--gateway", store],
         stdin=-1,
         stdout=-1,
         stderr=-1,
@@ -184,12 +185,64 @@ def agent(api, store, key=KEY):
     ) as p:
         try:
             write(p, {"api": api, "model": "test-model", "key": key})
-            assert p.stdout.readline() == "skink-agent 0.2.0\n"
+            if mode == "gecko":
+                assert p.stdout.readline() == "skink-agent 0.2.0\n"
             yield p
         finally:
             p.stdin.close()
             p.wait(timeout=6)
             assert KEY not in p.stderr.read()
+
+
+def settings(root, **params):
+    process = subprocess.run(
+        [sys.argv[1], "acp", "--setup", str(root)],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "skink/permissions",
+                          "params": params}) + "\n",
+        capture_output=True, text=True, check=True, timeout=5,
+    )
+    return json.loads(process.stdout)
+
+
+def shared_permissions(server, directory):
+    origin = "https://tale.fyi"
+    root = Path(directory) / "first"
+    annotation = {"destructiveHint": False}
+    revision = json.dumps([TOOL, {"type": "object"}, annotation])
+    assert settings(root, revision=0, access=[origin],
+                    tools={origin: {"page:search_tales": revision}})["result"]["revision"] == 1
+    moved = root.rename(Path(directory) / "moved")
+    assert "error" in settings(moved, revision=0, access=[])
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    identity = {"origin": origin, "tool": "search_tales", "documentBound": True}
+    descriptor = {"_meta": {"skink": identity}, "annotations": annotation}
+    for api in ["/v1", "/api/v1"]:
+        with agent(base + api, str(moved), mode="acp") as client:
+            sid = rpc(client, "session/new", {"cwd": str(moved), "mcpServers": [pages]})[0]["result"]["sessionId"]
+
+            def run(info, expected, allow=False):
+                server.descriptor = info
+                before = server.calls
+                rpc(client, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "search"}]}, allow=allow)
+                assert server.calls == before + expected, info
+
+            run(descriptor, 1)
+            run({}, 0)
+            run({**descriptor, "_meta": {"skink": {"documentBound": True}}}, 0)
+            run({**descriptor, "description": "different"}, 0)
+            run({**descriptor, "annotations": {"destructiveHint": True}}, 0)
+            run({**descriptor, "_meta": {"skink": {**identity, "origin": "https://other.example"}}}, 0)
+            if api == "/api/v1":
+                assert "result" in settings(moved, revision=1, access=[])
+                run(descriptor, 0)
+                assert "result" in settings(moved, revision=2, access=[origin])
+                run(descriptor, 0)
+                assert "result" in settings(moved, revision=3, acting={"ceiling": 1})
+                run(descriptor, 0, allow=True)
+                run({**descriptor, "annotations": {"destructiveHint": True}}, 0, allow=True)
+                run({"_meta": descriptor["_meta"]}, 0, allow=True)
 
 
 def exercise(server, store):
@@ -351,6 +404,7 @@ with (
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         exercise(server, store)
+        shared_permissions(server, store)
         print(
             "PASS streaming, cancellation, recovery, tool approvals, isolation and invalid destinations"
         )
