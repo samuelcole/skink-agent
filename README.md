@@ -35,6 +35,8 @@ Use `--setup` in place of MODEL to serve empty provider defaults for onboarding.
 
 Use `--codex` to send prompts, tool definitions and tool results to OpenAI via an installed Codex CLI signed in with ChatGPT. Use a trusted PATH with absolute directories and the signed-in user’s home directory. Windows needs a native `codex.exe` on PATH. Command shell wrappers are not launched. The agent opens a persistent app-server and requests ephemeral threads with the default model. It disables CLI integrations including shell, web search and MCP, checks the effective MCP settings, and accepts only text or a proposed action from the current Skink tool list. Skink handles execution and approvals. A cancelled generation closes the connection. The next turn reconnects. Completed chats live separately in STORE/codex/chats.json.
 
+When the browser offers a page snapshot, form actions and site-level changes, all providers receive those tools through the same catalog. The browser owns the references, approvals and user takeover checks. No general script tool is exposed.
+
 ## Verification
 
 CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local and lifecycle suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
