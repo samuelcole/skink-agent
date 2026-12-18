@@ -72,7 +72,10 @@ void Session::serve(Provider *provider, const string &modelName) {
                     {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                     {"agentCapabilities",
                      {{"loadSession", true},
-                      {"sessionCapabilities", {{"list", json::object()}}},
+                      {"sessionCapabilities",
+                       {{"list", json::object()},
+                        {"delete", json::object()},
+                        {"close", json::object()}}},
                       {"mcpCapabilities", {{"http", true}}}}}});
       } else if (m == "session/list") {
         lock_guard lock(approval);
@@ -83,6 +86,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (worker.joinable())
           worker.join();
         openChat(*provider, p, m == "session/load", id);
+      } else if (m == "session/delete") {
+        require(provider && !busy);
+        auto key = p.at("sessionId").get<string>();
+        store.erase(key);
+        live.erase(key);
+        result(id);
       } else if (m == "session/close") {
         require(!busy);
         require(live.erase(p.at("sessionId").get<string>()) == 1);
@@ -205,7 +214,12 @@ void Session::serve(Provider *provider, const string &modelName) {
           result(id, {{"extensions", json::array()}});
         else if (m == "tools/list")
           result(id, {{"tools", json::array()}});
-        else if (m == "session/info") {
+        else if (m == "session/rename") {
+          require(provider);
+          lock_guard lock(approval);
+          store.rename(p.at("sessionId"), p.at("title"));
+          result(id);
+        } else if (m == "session/info") {
           lock_guard lock(approval);
           result(id, {{"session", store.info(p.at("sessionId"), defaults)}});
         } else if (m == "session/extensions/add") {
