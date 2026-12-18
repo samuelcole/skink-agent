@@ -483,7 +483,7 @@ void serve() {
         continue;
       if (m == "initialize") {
         result(id, {{"protocolVersion", 1},
-                    {"agentInfo", {{"name", "native"}, {"version", "0.1"}}},
+                    {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                     {"agentCapabilities",
                      {{"loadSession", true},
                       {"sessionCapabilities", {{"list", json::object()}}},

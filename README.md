@@ -17,7 +17,7 @@ Use `--setup` in place of MODEL to serve empty provider defaults for onboarding.
 
 Use `--codex` to send prompts, tool definitions and tool results to OpenAI via an installed Codex CLI signed in with ChatGPT. Use a trusted PATH and HOME. The agent opens a persistent app-server and requests ephemeral threads with the default model. It disables CLI integrations including shell, web search and MCP, checks the effective MCP settings, and accepts only text or a proposed action from the current Skink tool list. Skink handles execution and approvals. A cancelled generation closes the connection. The next turn reconnects. Completed chats live separately in STORE/codex/chats.json.
 
-To exercise real remote inference with synthetic prompts, run `python3 tests/compat.py ./build/skink-agent --codex`. This uses your ChatGPT account.
+Run `python3 tests/isolation.py ./build/skink-agent` for offline CLI checks. To exercise real remote inference with synthetic prompts, run `python3 tests/compat.py ./build/skink-agent --codex`. This uses your ChatGPT account.
 
 ## Transport
 

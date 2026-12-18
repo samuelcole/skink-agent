@@ -67,9 +67,9 @@ with tempfile.TemporaryDirectory() as store:
             [binary, "acp", model, store], stdin=-1, stdout=-1, text=True
         ) as proc:
             try:
-                assert (
-                    rpc(1, "initialize", protocolVersion=1)[0]["protocolVersion"] == 1
-                )
+                init = rpc(1, "initialize", protocolVersion=1)[0]
+                assert init["protocolVersion"] == 1
+                assert init["agentInfo"]["version"] == "0.2.0"
                 if restart:
                     sessions = rpc(2, "session/list", cwd=store)[0]["sessions"]
                     assert [s["sessionId"] for s in sessions] == [sid]

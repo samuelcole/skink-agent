@@ -179,7 +179,9 @@ void Codex::connectServer() {
   auto account = call("account/read", {{"refreshToken", false}});
   check(account.at("account").at("type") == "chatgpt");
   auto config = call("config/read", Json::object()).at("config");
-  for (auto &server : config["mcp_servers"])
+  const auto &servers = config.at("mcp_servers");
+  check(servers.is_object());
+  for (const auto &server : servers)
     check(!server.value("enabled", true));
   auto models = call("model/list", Json::object()).at("data");
   string selected;
