@@ -1,5 +1,5 @@
 #pragma once
-#include "provider.h"
+#include "providers/provider.h"
 
 // Shared wire format for adapters that accept Chat Completions messages.
 struct ChatPayload {

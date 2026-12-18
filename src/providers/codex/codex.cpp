@@ -1,6 +1,6 @@
 #include "codex.h"
-#include "chat_payload.h"
-#include "platform.h"
+#include "platform/platform.h"
+#include "providers/chat_payload.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>

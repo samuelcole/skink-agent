@@ -6,18 +6,28 @@ A standalone ACP text agent with local GGUF, Codex and compatible Chat Completio
 
 Use CMake 3.24+, Ninja, a C++20 compiler and libcurl with TLS support. The first configure downloads checksum-pinned sources for [agent.cpp PR 30](https://github.com/mozilla-ai/agent.cpp/pull/30), its llama.cpp revision and libuv. Python 3.12 is used for the tests.
 
-- **macOS** — Install the Xcode command line tools and Ninja. Metal is available by default. Add `-DGGML_METAL=OFF` for the CPU configuration used in CI.
+- **macOS** — Install the Xcode command line tools and Ninja. Use the `metal` preset for Apple silicon acceleration or `cpu` to match CI.
 - **Linux** — On Ubuntu 24.04 install `build-essential cmake ninja-build libcurl4-openssl-dev`. The Linux launcher uses glibc 2.34 or newer.
 - **Windows** — In an x64 Visual Studio developer shell, install Ninja and run `vcpkg install curl:x64-windows`. Set `CMAKE_TOOLCHAIN_FILE` to the absolute path of `scripts/buildsystems/vcpkg.cmake` under that vcpkg installation before configuring. Keep the runtime DLLs next to `skink-agent.exe`.
 
+From the repository root, activate a Python 3.12 environment. Set `MODEL` to the absolute path of a tool-capable GGUF and `STORE` to a private chat directory. On Windows also install `pywin32==311`. These commands use a POSIX shell.
+
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF
-cmake --build build --target skink-agent -j 6
-python3 tests/compat.py ./build/skink-agent "$MODEL"
-./build/skink-agent acp "$MODEL" "$STORE"
+python -m pip install psutil==7.0.0
+cmake --preset cpu -DSKINK_TEST_MODEL="$MODEL"
+cmake --build --preset cpu --parallel 4
+ctest --preset cpu
+cmake --install build/cpu --component Agent --prefix stage
+./stage/bin/skink-agent acp "$MODEL" "$STORE"
 ```
 
-Use an absolute path to a tool-capable GGUF for MODEL and a dedicated private directory for STORE. Tested with Nemotron 3.5 Bolt E4B Q4_K_XL. Local inference calls llama.cpp's streaming chat route directly on an in-process queue. There is no model subprocess, network listener or filesystem socket. Closing stdin shuts down the agent and its queue. A fatal model error also ends the agent. One process owns the store and runs one generation at a time. Completed text turns live in plaintext in chats.json. Use a directory controlled by the current user. New chat files use owner-only permissions and the agent holds an exclusive store lock until exit. Page tool traffic, bindings, permissions and unfinished turns are excluded. Responses can quote page text.
+Use `metal` in place of `cpu` throughout for accelerated builds. Reuse the same build directory for incremental builds. The Agent component stages the executable and Windows runtime DLLs under `bin/`. To build just the agent without Python, configure with `-DBUILD_TESTING=OFF` and run `cmake --build build/cpu --target skink-agent`.
+
+Tested with Nemotron 3.5 Bolt E4B Q4_K_XL. Local inference calls llama.cpp's streaming chat route directly on an in-process queue. There is no model subprocess, network listener or filesystem socket. Closing stdin shuts down the agent and its queue. A fatal model error also ends the agent. One process owns the store and runs one generation at a time. Completed text turns live in plaintext in chats.json. Use a directory controlled by the current user. New chat files use owner-only permissions and the agent holds an exclusive store lock until exit. Page tool traffic, bindings, permissions and unfinished turns are excluded. Responses can quote page text.
+
+## Source layout
+
+The executable starts one session backed by the internal `skink-core` library. Under `src/`, `acp/` handles requests and replies, `agent/` manages live chats and turns, `tools/` handles page access and permissions, and `storage/` persists completed transcripts. The local, gateway and Codex adapters live in `providers/`. OS-specific file operations live in `platform/`. Dependency pins and installation rules live in `cmake/`.
 
 ## Provider selection
 
@@ -27,19 +37,11 @@ Use `--codex` to send prompts, tool definitions and tool results to OpenAI via a
 
 ## Verification
 
-Build the separate native Codex fixture for offline tests. Keep it out of your regular PATH. With the model and executable paths adjusted for your system, run
-
-```sh
-cmake --build build --target codex-fixture
-python3 tests/isolation.py ./build/skink-agent
-python3 tests/gateway.py ./build/skink-agent
-python3 -m pip install psutil==7.0.0
-python3 tests/lifecycle.py ./build/skink-agent "$MODEL"
-```
+CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local and lifecycle suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
 
 The CI matrix uses a checksum-pinned Qwen 2.5 0.5B Instruct Q4_K_M model on CPU. It checks setup, real local turns, streaming, Stop and recovery, history replay, gateway isolation, exclusive storage, forced exit and restart. The local model needs to follow the test’s short repetition prompt. On Windows install `pywin32==311` for the file permission check, use `python` and include the `.exe` suffix.
 
-The signed-in Codex CLI was exercised on macOS for streaming, cancellation, reconnection and replay. Windows and Linux use the offline CLI fixture. To exercise real remote inference with synthetic prompts, run `python3 tests/compat.py ./build/skink-agent --codex`. This uses your ChatGPT account.
+The signed-in Codex CLI was exercised on macOS for streaming, cancellation, reconnection and replay. Windows and Linux use the offline CLI fixture. To exercise real remote inference with synthetic prompts, run `python3 tests/integration/compat.py ./build/cpu/skink-agent --codex`. This uses your ChatGPT account.
 
 ## Chat Completions gateways
 
@@ -47,11 +49,11 @@ Launch with `--gateway` in place of MODEL. Before waiting for readiness, the tru
 
 The agent sends streamed requests to `api` plus `/chat/completions`. Use HTTPS, or HTTP on loopback for development. Omit the trailing slash. Redirects and failed requests never switch providers. The agent stores chats in `STORE/gateways/<SHA-256 of api>/chats.json`. Models and accounts at the same API share that history.
 
-Run `python3 tests/gateway.py ./build/skink-agent` for two simulated gateways and a page tool on loopback.
+Run `python3 tests/integration/gateway.py ./build/cpu/skink-agent` for two simulated gateways and a page tool on loopback.
 
 ## Adding a provider
 
-Implement `Provider` from `provider.h` and select it in `selectProvider`. Choose a stable provider ID, display name and isolated history directory. Keep the existing local store at its original path. The agent locks the store before calling `start()`. Return the active model ID only once the provider is ready. If startup fails, throw without falling back to another destination.
+Implement `Provider` from `src/providers/provider.h` and select it in `selectProvider`. Choose a stable provider ID, display name and isolated history directory. Keep the existing local store at its original path. The agent locks the store before calling `start()`. Return the active model ID only once the provider is ready. If startup fails, throw without falling back to another destination.
 
 `generate()` receives one chat step with the session ID, typed messages, tool definitions and a streaming callback. These references are borrowed for that call. Return an assistant message with text or proposed tool calls. The agent loop handles approvals and execution. Keep credentials and protocol state inside the adapter, observe the shared stop flag during I/O, and release resources on destruction. Adapters can reuse `ChatPayload` for Chat Completions messages or supply their own encoding.
 

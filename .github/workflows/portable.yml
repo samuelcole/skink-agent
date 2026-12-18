@@ -38,29 +38,15 @@ jobs:
           export VCPKG_ROOT="$(cygpath -m "$(dirname "$(command -v vcpkg)")")"
           python -m pip install pywin32==311
           vcpkg install curl:x64-windows
-          echo "EXE=.exe" >> "$GITHUB_ENV"
           echo "CMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" >> "$GITHUB_ENV"
-      - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF -DGGML_METAL=OFF
-      - name: Compile platform sources
-        run: ninja -C build -j 4 $(ninja -C build -t targets all | awk '/^CMakeFiles\/skink-agent.dir\/[a-z]+[.]cpp.o(bj)?:/ {sub(/:$/, "", $1); print $1}')
-      - name: Build
-        run: cmake --build build --target skink-agent codex-fixture --parallel 4
-      - name: Simulated Codex
-        timeout-minutes: 3
-        run: python tests/isolation.py "build/skink-agent${EXE}"
-      - name: Gateway
-        timeout-minutes: 3
-        run: python tests/gateway.py "build/skink-agent${EXE}"
-      - name: Local CPU
-        timeout-minutes: 8
-        run: |
-          curl -fsSL --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o build/model.gguf
-          python -c "import hashlib; assert hashlib.file_digest(open('build/model.gguf','rb'), 'sha256').hexdigest() == '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'"
-          python tests/compat.py "build/skink-agent${EXE}" "build/model.gguf"
-
-      - name: Lifecycle
-        timeout-minutes: 3
+      - name: Prepare offline tests
         run: |
           python -m pip install psutil==7.0.0
-          python tests/lifecycle.py "build/skink-agent${EXE}" "build/model.gguf"
+          curl -fsSL --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o model.gguf
+          python -c "import hashlib; assert hashlib.file_digest(open('model.gguf','rb'), 'sha256').hexdigest() == '74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'"
+      - name: Configure
+        run: cmake --preset cpu -DSKINK_TEST_MODEL=model.gguf
+      - name: Build
+        run: cmake --build --preset cpu --parallel 4
+      - name: Test
+        run: ctest --preset cpu

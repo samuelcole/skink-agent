@@ -1,5 +1,5 @@
 #pragma once
-#include "http.h"
+#include "net/http.h"
 #include <memory>
 
 // The model and its queue live entirely inside the ACP process.
