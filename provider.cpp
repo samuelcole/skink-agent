@@ -107,7 +107,7 @@ struct Stream {
 common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
-                               const string &socket) {
+                               Inference *local) {
   ChatPayload payload(step);
   Stream stream;
   stream.on_chunk = step.chunk;
@@ -120,8 +120,11 @@ common_chat_msg chatCompletion(const Generation &step,
                   {"max_tokens", 1024}};
   if (!payload.tools.empty())
     request["tools"] = std::move(payload.tools);
-  postJson(url, key.empty() ? "" : "Bearer " + key, request, &stopped, socket,
-           [&](string line) { stream.line(std::move(line)); });
+  auto line = [&](string part) { stream.line(std::move(part)); };
+  if (local)
+    local->complete(request.dump(), stopped, line);
+  else
+    postJson(url, "Bearer " + key, request, &stopped, line);
   require(stream.done);
   if (stream.reason == "length")
     throw Truncated{};
@@ -130,7 +133,7 @@ common_chat_msg chatCompletion(const Generation &step,
   // A local model can stop immediately after a tool response. Never
   // retry an action just to generate a final message.
   if (stream.msg.content.empty() && stream.msg.tool_calls.empty()) {
-    require(!socket.empty() && !step.messages.empty() &&
+    require(local && !step.messages.empty() &&
             step.messages.back().role == "tool");
     stream.msg.content = "See the tool result above.";
     if (step.chunk)
@@ -149,21 +152,17 @@ common_chat_msg chatCompletion(const Generation &step,
 
 class Local final : public Provider {
   Inference worker;
-  const string binary, file;
+  const string file;
 
 public:
-  Local(const string &binary, const string &file, const string &root,
-        const atomic_bool &stop)
-      : Provider("native", "Local GGUF", root, stop), binary(binary),
-        file(file) {}
+  Local(const string &file, const string &root, const atomic_bool &stop)
+      : Provider("native", "Local GGUF", root, stop), file(file) {}
   string start() override {
-    worker.start(binary.c_str(), file.c_str());
+    worker.start(file);
     return "local";
   }
   common_chat_msg generate(const Generation &step) override {
-    require(!worker.socket.empty());
-    return chatCompletion(step, stopped, "http://localhost/v1/chat/completions",
-                          "local", "", worker.socket);
+    return chatCompletion(step, stopped, "", "local", "", &worker);
   }
 };
 
@@ -179,7 +178,7 @@ public:
   string start() override { return model; }
   common_chat_msg generate(const Generation &step) override {
     return chatCompletion(step, stopped, api + "/chat/completions", model, key,
-                          "");
+                          nullptr);
   }
 };
 
@@ -206,8 +205,7 @@ unique_ptr<Provider> gateway(const string &root, const atomic_bool &stop) {
 }
 } // namespace
 
-unique_ptr<Provider> selectProvider(const string &binary, const string &source,
-                                    const string &root,
+unique_ptr<Provider> selectProvider(const string &source, const string &root,
                                     const atomic_bool &stop) {
   if (source == "--setup")
     return nullptr;
@@ -219,5 +217,5 @@ unique_ptr<Provider> selectProvider(const string &binary, const string &source,
     return make_unique<Codex>(stop, root);
   if (source.starts_with("--"))
     throw invalid_argument("Unknown provider");
-  return make_unique<Local>(binary, source, root, stop);
+  return make_unique<Local>(source, root, stop);
 }

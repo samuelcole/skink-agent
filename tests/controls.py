@@ -5,7 +5,8 @@ import sys
 import tempfile
 import signal
 
-signal.alarm(90)
+if hasattr(signal, "alarm"):
+    signal.alarm(90)
 binary, model = sys.argv[1:]
 assert not model.startswith("--")
 
@@ -27,7 +28,7 @@ def request(method, params, reject=False):
 first = dict(id="88888888-1234-1234-1234-123456789abc", words="closer", action="zoom_in")
 with tempfile.TemporaryDirectory() as root:
     for restart in (False, True):
-        with subprocess.Popen([binary, "acp", model, root], stdin=-1, stdout=-1, text=True) as proc:
+        with subprocess.Popen([binary, "acp", model, root], stdin=-1, stdout=-1, encoding="utf-8") as proc:
             try:
                 request("initialize", {"protocolVersion": 1})
                 base = dict(cwd=root, mcpServers=[])
