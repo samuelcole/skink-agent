@@ -19,6 +19,12 @@ Use `--codex` to send prompts, tool definitions and tool results to OpenAI via a
 
 Run `python3 tests/isolation.py ./build/skink-agent` for offline CLI checks. To exercise real remote inference with synthetic prompts, run `python3 tests/compat.py ./build/skink-agent --codex`. This uses your ChatGPT account.
 
+## Adding a provider
+
+Implement `Provider` from `provider.h` and select it in `selectProvider`. Choose a stable provider ID, display name and isolated history directory. Keep the existing local store at its original path. The agent locks the store before calling `start()`. Return the active model ID only once the provider is ready. If startup fails, throw without falling back to another destination.
+
+`generate()` receives one chat step with the session ID, typed messages, tool definitions and a streaming callback. These references are borrowed for that call. Return an assistant message with text or proposed tool calls. The agent loop handles approvals and execution. Keep credentials and protocol state inside the adapter, observe the shared stop flag during I/O, and release resources on destruction. Adapters can reuse `ChatPayload` for Chat Completions messages or supply their own encoding.
+
 ## Transport
 
 One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel and session/close. session/update carries replay, streamed text and tool progress. Only the browser's per-chat loopback pages MCP is accepted. The initial tool set covers open, read, point and Tale search. Search requires session/request_permission on each call. No general MCP client.

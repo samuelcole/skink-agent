@@ -62,6 +62,13 @@ with tempfile.TemporaryDirectory() as root:
 
 with tempfile.TemporaryDirectory() as store:
     sid = None
+    other = (
+        Path(store, "chats.json")
+        if model == "--codex"
+        else Path(store, "codex", "chats.json")
+    )
+    other.parent.mkdir(exist_ok=True)
+    other.write_text('{"unrelated":"untouched"}')
     for restart in (False, True):
         with subprocess.Popen(
             [binary, "acp", model, store], stdin=-1, stdout=-1, text=True
@@ -70,9 +77,27 @@ with tempfile.TemporaryDirectory() as store:
                 init = rpc(1, "initialize", protocolVersion=1)[0]
                 assert init["protocolVersion"] == 1
                 assert init["agentInfo"]["version"] == "0.2.0"
+                defaults = rpc(10, "_goose/unstable/defaults/read")[0]
+                entries = rpc(11, "_goose/unstable/providers/list")[0]["entries"]
+                (provider,) = entries
+                remote = model == "--codex"
+                expected = "codex" if remote else "native"
+                assert provider["providerId"] == expected
+                assert provider["providerName"] == ("Codex" if remote else "Local GGUF")
+                assert (
+                    provider["defaultModel"]
+                    and provider["available"]
+                    and provider["configured"]
+                )
+                assert defaults == {
+                    "providerId": expected,
+                    "modelId": provider["defaultModel"],
+                }
                 if restart:
                     sessions = rpc(2, "session/list", cwd=store)[0]["sessions"]
                     assert [s["sessionId"] for s in sessions] == [sid]
+                    metadata = sessions[0]["_meta"]
+                    assert all(metadata[k] == v for k, v in defaults.items())
                     _, replay = rpc(
                         3, "session/load", cwd=store, sessionId=sid, mcpServers=[]
                     )
@@ -81,6 +106,7 @@ with tempfile.TemporaryDirectory() as store:
                     sid = rpc(2, "session/new", cwd=store, mcpServers=[])[0][
                         "sessionId"
                     ]
+                    assert sid == expected + "-1"
                     result, chunks = rpc(
                         3,
                         "session/prompt",
@@ -109,6 +135,7 @@ with tempfile.TemporaryDirectory() as store:
             finally:
                 proc.stdin.close()
                 assert proc.wait(10) == 0
+    assert other.read_text() == '{"unrelated":"untouched"}'
 print("PASS ACP initialize, stream, cancel, follow-up, process exit, list and replay")
 
 with tempfile.TemporaryDirectory() as store:

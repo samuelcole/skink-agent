@@ -1,7 +1,9 @@
 #include "codex.h"
+#include "chat_payload.h"
 #include <algorithm>
 #include <csignal>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <poll.h>
 #include <regex>
@@ -54,14 +56,14 @@ vector<string> command() {
 }
 } // namespace
 
-Codex::Codex(const atomic_bool &stop, string cwd)
-    : stopped(stop), directory(std::move(cwd)) {
-  try {
-    connectServer();
-  } catch (...) {
-    closeServer();
-    throw;
-  }
+Codex::Codex(const atomic_bool &stop, const string &root)
+    : Provider("codex", "Codex", root + "/codex", stop),
+      directory(store + "/workspace") {}
+
+string Codex::start() {
+  filesystem::create_directories(directory);
+  connectServer();
+  return model;
 }
 
 Codex::~Codex() { closeServer(); }
@@ -192,9 +194,10 @@ void Codex::connectServer() {
   model = selected;
 }
 
-common_chat_msg Codex::generate(const string &sid, const Json &messages,
-                                const Json &tools,
-                                const agent_cpp::ResponseCallback &chunk) try {
+common_chat_msg Codex::generate(const Generation &step) try {
+  const auto &sid = step.session;
+  const auto &chunk = step.chunk;
+  auto [messages, tools] = ChatPayload(step);
   if (pid < 0)
     connectServer();
   bool reuse = session == sid && !expected.empty() &&

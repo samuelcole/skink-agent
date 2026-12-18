@@ -26,7 +26,7 @@ set(LLAMA_BUILD_EXAMPLES OFF)
 # once, sharing it between the agent loop and its private inference worker.
 set(llama_dir ${llamasrc_SOURCE_DIR})
 add_subdirectory(${llama_dir} llama EXCLUDE_FROM_ALL)
-add_executable(skink-agent main.cpp codex.cpp inference.cpp ${engine_SOURCE_DIR}/src/agent.cpp ${engine_SOURCE_DIR}/src/model.cpp)
+add_executable(skink-agent main.cpp provider.cpp http.cpp codex.cpp inference.cpp ${engine_SOURCE_DIR}/src/agent.cpp ${engine_SOURCE_DIR}/src/model.cpp)
 target_compile_features(skink-agent PRIVATE cxx_std_20)
 target_include_directories(skink-agent PRIVATE ${engine_SOURCE_DIR}/src ${llama_dir}/vendor)
 target_link_libraries(skink-agent PRIVATE llama-server-impl llama-common llama "-lcurl")

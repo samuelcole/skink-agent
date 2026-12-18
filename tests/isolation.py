@@ -59,3 +59,16 @@ check({"mcp_servers": {"demo": {"enabled": True}}})
 check({"mcp_servers": {}}, account="apiKey")
 check({"mcp_servers": {}}, ready=True)
 check({"mcp_servers": {"demo": {"enabled": False}}}, ready=True)
+
+# Unknown provider flags must fail before opening a store or launching a worker.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root, "store")
+    result = subprocess.run(
+        [sys.argv[1], "gecko", "--unknown", store],
+        input="",
+        text=True,
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    assert result.returncode and not result.stdout and not store.exists()
