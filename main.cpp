@@ -210,7 +210,7 @@ void commitTurn(const string &question, const string &answer) {
 }
 void openStore(const char *dir) {
   require(dir && *dir);
-  auto directory = filesystem::u8path(dir);
+  auto directory = nativePath(dir);
   lockStore(directory);
   storePath = directory / "chats.json";
   if (filesystem::exists(storePath)) {

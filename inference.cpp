@@ -1,5 +1,6 @@
 #include "inference.h"
 #include "arg.h"
+#include "platform.h"
 #include "server-context.h"
 #include <filesystem>
 #include <sstream>
@@ -29,7 +30,7 @@ Inference::~Inference() {
 }
 
 void Inference::start(const std::string &model) {
-  if (!std::filesystem::is_regular_file(std::filesystem::u8path(model)))
+  if (!std::filesystem::is_regular_file(nativePath(model)))
     throw std::runtime_error("Select a local GGUF model");
   std::vector<std::string> args = {"skink-agent", "--no-ui",
                                    "--offline",   "-m",

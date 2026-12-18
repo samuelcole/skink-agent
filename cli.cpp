@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "platform.h"
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
@@ -31,7 +32,7 @@ string executable(const string &name) {
   // Never resolve the executable relative to the chat workspace.
   for (size_t start = 0; start < path.size();) {
     auto end = path.find(separator, start);
-    auto candidate = filesystem::u8path(path.substr(start, end - start)) / file;
+    auto candidate = nativePath(path.substr(start, end - start)) / file;
     start = end == string::npos ? path.size() : end + 1;
     error_code ec;
     if (candidate.is_absolute() && filesystem::is_regular_file(candidate, ec)) {

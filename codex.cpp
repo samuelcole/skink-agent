@@ -1,5 +1,6 @@
 #include "codex.h"
 #include "chat_payload.h"
+#include "platform.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -37,7 +38,7 @@ vector<string> command() {
   string home(size, '\0');
   check(uv_os_homedir(home.data(), &size) == 0);
   home.resize(size);
-  ifstream config(filesystem::u8path(home) / ".codex/config.toml");
+  ifstream config(nativePath(home) / ".codex/config.toml");
   static const regex section(
       R"re(^\s*\[\s*mcp_servers\s*\.\s*["']?([a-zA-Z0-9_-]+)["']?\s*\])re");
   for (string line; getline(config, line);) {
@@ -55,7 +56,7 @@ Codex::Codex(const atomic_bool &stop, const string &root)
       directory(store + "/workspace") {}
 
 string Codex::start() {
-  filesystem::create_directories(filesystem::u8path(directory));
+  filesystem::create_directories(nativePath(directory));
   connectServer();
   return model;
 }

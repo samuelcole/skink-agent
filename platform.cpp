@@ -15,6 +15,10 @@
 #include <unistd.h>
 #endif
 
+std::filesystem::path nativePath(std::string_view utf8) {
+  return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
 void initializePlatform() {
 #ifdef __linux__
   // Linux libuv inherits unrelated launcher descriptors, including sparse ones.
