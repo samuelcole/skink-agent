@@ -94,7 +94,10 @@ json tools() {
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
-        name == "pages__webpane_point" || name == searchName) {
+        name == "pages__webpane_point" || name == "pages__webpane_close" ||
+        name == "pages__web_search" || name == "pages__webpane_tool_save" ||
+        name == "pages__webpane_tool_list" || name == "pages__webpane_tool_run" ||
+        name.starts_with("pages__linked__") || name == searchName) {
       t["name"] = name;
       list.push_back(t);
     }
@@ -227,13 +230,13 @@ void openStore(const char *dir) {
   }
 }
 
-void run(Provider &provider, json id, string question, string visible) {
+void run(Provider &provider, json id, string question, string visible, string recall) {
   auto &history = live.at(sid).history;
   auto next = history;
   try {
     common_chat_msg user;
     user.role = "user";
-    user.content = question;
+    user.content = recall + question;
     next.push_back(user);
     catalog = tools();
     int left = 12;
@@ -269,6 +272,9 @@ void run(Provider &provider, json id, string question, string visible) {
     require(!stopped);
     if (!visible.empty())
       commitTurn(visible, next.back().content);
+    // Recalled context is for this turn only. Do not replay it after opt-out.
+    if (!recall.empty())
+      next.at(history.size()).content = question;
     history.swap(next);
     busy = false;
     result(id, {{"stopReason", "end_turn"}});
@@ -303,6 +309,7 @@ void stop() {
 }
 void serve(Provider *provider, const string &modelName) {
   thread worker;
+  bool sampling = false;
 
   json config = json::object();
   json defaults =
@@ -335,6 +342,13 @@ void serve(Provider *provider, const string &modelName) {
       }
       if (id.is_null())
         continue;
+      if (sampling && (m == "session/new" || m == "session/load" ||
+                       m == "session/prompt" || m == "session/close")) {
+        if (busy)
+          stop();
+        worker.join();
+        sampling = false;
+      }
       if (m == "initialize") {
         result(id, {{"protocolVersion", 1},
                     {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
@@ -406,11 +420,20 @@ void serve(Provider *provider, const string &modelName) {
         require(!busy);
         string key = p.at("sessionId");
         require(provider && live.contains(key));
-        string prompt, visible;
+        string prompt, visible, recall;
         for (auto &part : p.at("prompt")) {
-          // Ambient resource blocks are outside the text conversation.
-          if (part.at("type") == "resource")
+          if (part.at("type") == "resource") {
+            auto resource = part.at("resource");
+            if (provider->id == "native" &&
+                resource.value("uri", "").starts_with("skink-memory://recall/") &&
+                resource.value("mimeType", "") == "text/plain" &&
+                part.value("annotations", json::object()).value("audience", json::array()) ==
+                    json::array({"assistant"})) {
+              recall += resource.at("text").get<string>() + "\n\n";
+              require(recall.size() <= 65536);
+            }
             continue;
+          }
           require(part.at("type") == "text");
           const auto &text = part.at("text").get_ref<const string &>();
           prompt += text;
@@ -435,10 +458,44 @@ void serve(Provider *provider, const string &modelName) {
         sid = key;
         stopped = false;
         busy = true;
-        worker = thread(run, ref(*provider), id, prompt, visible);
+        worker = thread(run, ref(*provider), id, prompt, visible, recall);
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
-        if (m == "defaults/read")
+        if (m == "providers/complete") {
+          // The memory service never sends data to a hosted provider.
+          require(provider && provider->id == "native" && !busy);
+          if (worker.joinable())
+            worker.join();
+          sampling = false;
+          vector<common_chat_msg> messages;
+          auto add = [&](string role, string content) {
+            common_chat_msg item;
+            item.role = role;
+            item.content = content;
+            messages.push_back(std::move(item));
+          };
+          if (p.contains("system"))
+            add("system", p.at("system"));
+          require(p.at("messages").is_array() && !p.at("messages").empty());
+          for (auto &part : p.at("messages")) {
+            string role = part.at("role");
+            require(role == "user" || role == "assistant");
+            add(role, part.at("text"));
+          }
+          stopped = false;
+          busy = true;
+          worker = thread([provider, id, messages = std::move(messages)] {
+            try {
+              auto reply = provider->generate({"memory", messages, {}, {}});
+              busy = false;
+              result(id, {{"text", reply.content}});
+            } catch (...) {
+              busy = false;
+              errorReply(id, -32603);
+            }
+          });
+          sampling = true;
+        } else if (m == "defaults/read")
           result(id, defaults);
         else if (m == "config/read")
           result(id, {{"value", config[p.at("key").get<string>()]}});
@@ -453,6 +510,15 @@ void serve(Provider *provider, const string &modelName) {
           result(id,
                  {{"entries", json::array({{{"providerId", provider->id},
                                             {"providerName", provider->name},
+                                            {"description", provider->name},
+                                            {"featured", false},
+                                            {"visibleInSetup", false},
+                                            {"deprecated", false},
+                                            {"setupSteps", json::array()},
+                                            {"supportsRefresh", false},
+                                            {"refreshing", false},
+                                            {"models", json::array()},
+                                            {"stale", false},
                                             {"defaultModel", modelName},
                                             {"configured", true},
                                             {"available", true},
