@@ -652,8 +652,8 @@ int main(int argc, char **argv) {
     if (string(argv[1]) == "gecko")
       cout << "skink-agent 0.1.0" << endl;
     serve();
-  } catch (const std::exception &err) {
-    cerr << "Skink agent startup failed: " << err.what() << endl;
+  } catch (const std::exception &) {
+    cerr << "Skink agent startup failed" << endl;
     return 1;
   }
   curl_global_cleanup();

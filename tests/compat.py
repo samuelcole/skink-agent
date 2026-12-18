@@ -82,3 +82,12 @@ with tempfile.TemporaryDirectory() as store:
                 proc.stdin.close()
                 assert proc.wait(10) == 0
 print("PASS ACP initialize, stream, cancel, follow-up, process exit, list and replay")
+
+with tempfile.TemporaryDirectory() as store:
+    from pathlib import Path
+
+    Path(store, "chats.json").write_text('{"text":"private-marker')
+    failed = subprocess.run(
+        [binary, "acp", model, store], capture_output=True, timeout=10
+    )
+    assert failed.returncode and b"private-marker" not in failed.stderr
