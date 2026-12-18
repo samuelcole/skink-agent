@@ -39,3 +39,10 @@ if(WIN32)
   target_link_libraries(skink-agent PRIVATE advapi32)
   target_compile_definitions(skink-agent PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
+
+# A native executable also exercises Windows argv and stdio without a shell.
+add_executable(codex-fixture EXCLUDE_FROM_ALL tests/codex.cpp)
+target_compile_features(codex-fixture PRIVATE cxx_std_20)
+target_include_directories(codex-fixture PRIVATE ${llama_dir}/vendor)
+set_target_properties(codex-fixture PROPERTIES OUTPUT_NAME codex
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fixture")

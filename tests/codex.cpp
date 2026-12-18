@@ -1,0 +1,63 @@
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
+using namespace std;
+using json = nlohmann::json;
+
+int main(int argc, char **argv) {
+  if (argc < 3 || string(argv[1]) != "app-server" ||
+      string(argv[2]) != "--stdio")
+    return 2;
+#ifdef _WIN32
+  ofstream("pid") << _getpid();
+#else
+  ofstream("pid") << getpid();
+#endif
+  for (string line; getline(cin, line);) {
+    auto req = json::parse(line);
+    if (!req.contains("id"))
+      continue;
+    string method = req.at("method");
+    ofstream("calls", ios::app) << method << endl;
+    json result = json::object();
+    if (method == "account/read")
+      result["account"]["type"] = string(getenv("ACCOUNT"));
+    else if (method == "config/read")
+      result["config"] = json::parse(getenv("CONFIG"));
+    else if (method == "model/list")
+      result["data"] = json::array({{{"model", "test"}, {"isDefault", true}}});
+    else if (method == "thread/start")
+      result["thread"]["id"] = "thread";
+    else if (method == "turn/start")
+      result["turn"]["id"] = "turn";
+    cout << json{{"id", req.at("id")}, {"result", result}} << endl;
+    if (method != "turn/start")
+      continue;
+    auto input = req.at("params").at("input").at(0).at("text").get<string>();
+    auto delta = [](string text) {
+      cout << json{{"method", "item/agentMessage/delta"},
+                   {"params",
+                    {{"threadId", "thread"},
+                     {"turnId", "turn"},
+                     {"delta", text}}}}
+           << endl;
+    };
+    delta(R"({"action":"","arguments":"","text":"mari)");
+    // Deliberately leave a turn pending until the client cancels it.
+    if (input.find("Count from") != string::npos)
+      continue;
+    delta(R"(gold"})");
+    cout << json{{"method", "turn/completed"},
+                 {"params",
+                  {{"threadId", "thread"},
+                   {"turn", {{"id", "turn"}, {"status", "completed"}}}}}}
+         << endl;
+  }
+}

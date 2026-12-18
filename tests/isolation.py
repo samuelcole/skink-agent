@@ -7,38 +7,28 @@ import sys
 import tempfile
 from pathlib import Path
 
-fake = """#!/usr/bin/env python3
-import json, os, sys
-for line in sys.stdin:
-    req = json.loads(line)
-    if "id" not in req:
-        continue
-    with open("calls", "a") as log:
-        print(req["method"], file=log)
-    result = {
-        "initialize": {},
-        "account/read": {"account": {"type": os.environ["ACCOUNT"]}},
-        "config/read": {"config": json.loads(os.environ["CONFIG"])},
-        "model/list": {"data": [{"model": "test", "isDefault": True}]},
-    }[req["method"]]
-    print(json.dumps({"id": req["id"], "result": result}), flush=True)
-"""
+binary = Path(sys.argv[1]).resolve()
+fixture = binary.parent / "fixture"
+assert (fixture / ("codex.exe" if os.name == "nt" else "codex")).is_file()
+
+
+def environment(root, config, account="chatgpt"):
+    return {
+        **{k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP") if k in os.environ},
+        "PATH": str(fixture),
+        "HOME": str(root),
+        "USERPROFILE": str(root),
+        "ACCOUNT": account,
+        "CONFIG": json.dumps(config),
+    }
 
 
 def check(config, ready=False, account="chatgpt"):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        cli = root / "codex"
-        cli.write_text(fake)
-        cli.chmod(0o700)
         result = subprocess.run(
-            [sys.argv[1], "gecko", "--codex", root / "store"],
-            env={
-                "PATH": directory + ":" + os.environ["PATH"],
-                "HOME": directory,
-                "ACCOUNT": account,
-                "CONFIG": json.dumps(config),
-            },
+            [binary, "gecko", "--codex", root / "store"],
+            env=environment(root, config, account),
             input="",
             text=True,
             capture_output=True,
@@ -72,3 +62,11 @@ with tempfile.TemporaryDirectory() as root:
         check=False,
     )
     assert result.returncode and not result.stdout and not store.exists()
+
+with tempfile.TemporaryDirectory() as home:
+    subprocess.run(
+        [sys.executable, Path(__file__).with_name("compat.py"), binary, "--codex"],
+        env=environment(home, {"mcp_servers": {}}),
+        check=True,
+        timeout=45,
+    )
