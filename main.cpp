@@ -428,7 +428,11 @@ void serve(Provider *provider, const string &modelName) {
               common_chat_msg message;
               message.role = role;
               message.content = turn.at(role).get<string>();
-              restored.push_back(message);
+              // Do not teach the model to imitate a receipt instead of
+              // calling a tool. The chat still replays every completed turn.
+              if (!turn.contains("controlId") &&
+                  turn.at("assistant") != "See the tool result above.")
+                restored.push_back(message);
             }
           }
         } else {
@@ -444,10 +448,14 @@ void serve(Provider *provider, const string &modelName) {
         }
         live[key] = {std::move(fresh), std::move(restored)};
         sid = key;
-        for (auto &msg : live.at(key).history)
-          update(msg.role == "user" ? "user_message_chunk"
-                                    : "agent_message_chunk",
-                 {{"content", {{"type", "text"}, {"text", msg.content}}}});
+        if (load) {
+          for (auto &turn : sessions.at(key).at("turns")) {
+            update("user_message_chunk",
+                   {{"content", {{"type", "text"}, {"text", turn.at("user")}}}});
+            update("agent_message_chunk",
+                   {{"content", {{"type", "text"}, {"text", turn.at("assistant")}}}});
+          }
+        }
         json response = {
             {"_meta",
              {{"workingDir", cwd}, {"extensionResults", json::array()}}}};
@@ -494,18 +502,9 @@ void serve(Provider *provider, const string &modelName) {
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!visible.empty() && visible == prompt && visible.size() <= 512);
           auto answer = receipt(p.at("_meta").at("skinkControl"));
-          auto next = chat.history;
-          common_chat_msg user, assistant;
-          user.role = "user";
-          user.content = visible;
-          assistant.role = "assistant";
-          assistant.content = answer;
-          next.push_back(user);
-          next.push_back(assistant);
           importControls(key, json::array({{{"id", p.at("_meta").at("skinkControlId")},
                                            {"words", visible},
                                            {"action", p.at("_meta").at("skinkControl")}}}));
-          chat.history.swap(next);
           update("agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", answer}}}});
           result(id, {{"stopReason", "end_turn"}});
