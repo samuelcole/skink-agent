@@ -79,7 +79,13 @@ void Session::serve(Provider *provider, const string &modelName) {
                         {"close", json::object()}}},
                       {"mcpCapabilities", {{"http", true}}}}}});
       } else if (m == "_skink/memory") {
-        require(browserClient && localTools && !busy);
+        require(browserClient && localTools);
+        // Revocation must not queue behind inference or a long retain.
+        if (p.at("action") == "disable" && busy)
+          stop();
+        else
+          require(!busy);
+        sampling = false;
         if (worker.joinable())
           worker.join();
         stopped = false;
@@ -173,7 +179,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
 
         bool typed =
-            localTools && visible == prompt && !visible.empty() &&
+            localTools && !visible.empty() &&
             (!browserClient ||
              p.value("_meta", json::object()).value("skinkTyped", false));
         busy = true;

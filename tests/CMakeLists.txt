@@ -43,3 +43,12 @@ add_executable(tool-context-test unit/tool_context.cpp)
 target_link_libraries(tool-context-test PRIVATE skink-core)
 add_dependencies(agent-tests tool-context-test)
 add_test(NAME tool-context COMMAND tool-context-test)
+
+if(UNIX)
+  add_executable(memory-agent ../src/main.cpp fixtures/memory.cpp)
+  target_link_libraries(memory-agent PRIVATE skink-core CURL::libcurl)
+  add_dependencies(agent-tests memory-agent)
+  add_test(NAME memory-approval COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_approval.py" "$<TARGET_FILE:memory-agent>")
+  set_tests_properties(memory-approval PROPERTIES TIMEOUT 30)
+endif()

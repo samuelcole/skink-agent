@@ -39,6 +39,7 @@ private:
     std::vector<common_chat_msg> history;
     bool denied = false;
     bool recalled = false;
+    std::vector<std::string> restoreGuard;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
@@ -54,6 +55,7 @@ private:
   void run(Provider &provider, json id, std::string question,
            std::string visible, std::string recall, bool typed);
   void stop();
+  void registerRecall(const std::vector<std::string> &contents);
   json mcp(std::string method, json params);
   json tools();
   bool approve(json tool);

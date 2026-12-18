@@ -12,6 +12,11 @@ using json = nlohmann::json;
 namespace fs = std::filesystem;
 
 namespace {
+size_t characters(const string &text) {
+  // nlohmann has already validated the UTF-8 in the protocol message.
+  return count_if(text.begin(), text.end(),
+                  [](unsigned char c) { return (c & 0xc0) != 0x80; });
+}
 string timestamp() {
   auto now = time(nullptr);
   tm utc{};
@@ -82,7 +87,7 @@ void Session::openMemory(const Provider &provider) {
 }
 
 string Session::recallTurn(Provider &provider, const string &text) {
-  if (text.size() > 1000)
+  if (characters(text) > 1000)
     return {};
   auto result =
       service(provider).call("recall", {{"query", text}, {"top_k", 10}});
@@ -105,12 +110,28 @@ string Session::recallTurn(Provider &provider, const string &text) {
         (site ? !p.at("site").is_string() : !p.at("site").is_null()) ||
         (source == "user_turn" && chat == sid) ||
         item.value("score", 1.0) < 0.25 || content.empty() ||
-        content.size() > 1000 || total + content.size() > 4000)
+        characters(content) > 1000 || total + characters(content) > 4000)
       continue;
-    records.emplace_back(at,
-                         json{{"content", content}, {"provenance", p}}.dump());
+    json provenance = {{"source", source},
+                       {"at", at},
+                       {"chat_id", chat},
+                       {"site", p.at("site")},
+                       {"fragment", nullptr}};
+    if (source == "conversation") {
+      const auto &ref = p.at("conversation");
+      const auto &lines = ref.at("lines");
+      if (!ref.at("id").is_string() || ref.at("id") == "" ||
+          !ref.at("title").is_string() || !lines.is_array() ||
+          lines.size() != 2 || !lines[0].is_number_unsigned() ||
+          !lines[1].is_number_unsigned() || lines[0] > lines[1])
+        continue;
+      provenance["conversation"] = {
+          {"id", ref.at("id")}, {"title", ref.at("title")}, {"lines", lines}};
+    }
+    records.emplace_back(
+        at, json{{"content", content}, {"provenance", provenance}}.dump());
     contents.push_back(content);
-    total += content.size();
+    total += characters(content);
   }
   if (records.empty())
     return {};
@@ -120,13 +141,27 @@ string Session::recallTurn(Provider &provider, const string &text) {
   for (const auto &record : records)
     context += record.second + "\n";
   if (browserClient)
-    send({{"method", "_skink/recalled"},
-          {"params", {{"sessionId", sid}, {"contents", contents}}}});
+    registerRecall(contents);
   return context + "\n";
 }
 
+// Page calls use a different channel. Wait until chrome has installed its
+// disclosure guard before exposing this context to inference.
+void Session::registerRecall(const vector<string> &contents) {
+  unique_lock lock(approval);
+  pending = "guard-" + to_string(++serial);
+  decision.reset();
+  send({{"id", pending},
+        {"method", "_skink/recalled"},
+        {"params", {{"sessionId", sid}, {"contents", contents}}}});
+  changed.wait_for(lock, chrono::seconds(5),
+                   [this] { return stopped || decision.has_value(); });
+  pending.clear();
+  require(!stopped && decision.value_or(false));
+}
+
 void Session::retainTurn(Provider &provider, const string &text) {
-  if (text.size() > 4000)
+  if (characters(text) > 4000)
     return;
   json provenance = {{"source", "user_turn"},
                      {"chat_id", sid},

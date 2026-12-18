@@ -19,6 +19,10 @@ for line in sys.stdin:
     else:
         p = req["params"]
         if p["name"] == "retain":
+            if p["arguments"]["content"].startswith("待"):
+                import time
+                records.with_name("pending").write_text(p["arguments"]["content"])
+                time.sleep(60)
             facts.append(dict(content=p["arguments"]["content"], provenance=p["_meta"]["skink/provenance"]))
             records.write_text(json.dumps(facts))
         if p["name"] == "delete":

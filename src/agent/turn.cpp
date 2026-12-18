@@ -28,6 +28,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
   try {
     common_chat_msg user;
     user.role = "user";
+    auto &guard = live.at(sid).restoreGuard;
+    if (!guard.empty()) {
+      registerRecall(guard);
+      guard.clear();
+    }
     catalog = tools();
     // A previous no-page refusal can otherwise outweigh the current tool
     // catalog. Keep this capability reminder out of saved chat and recall.
