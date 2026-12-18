@@ -13,6 +13,7 @@ subprocess.run(
     check=True,
 )
 binary = prefix / "bin" / ("skink-agent.exe" if os.name == "nt" else "skink-agent")
+assert not (binary.parent / "unrelated.dll").exists()
 for path in prefix.rglob("*"):
     assert path in (binary, binary.parent) or (
         os.name == "nt"

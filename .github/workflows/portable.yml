@@ -48,5 +48,8 @@ jobs:
         run: cmake --preset cpu -DSKINK_TEST_MODEL=model.gguf
       - name: Build
         run: cmake --build --preset cpu --parallel 4
+      - name: Check that unrelated DLLs stay out of the install
+        if: runner.os == 'Windows'
+        run: touch build/cpu/unrelated.dll
       - name: Test
         run: ctest --preset cpu
