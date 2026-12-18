@@ -1,5 +1,7 @@
 #include "agent.h"
+#include "http.h"
 #include "inference.h"
+#include "provider.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -28,10 +30,7 @@ mutex output, approval;
 condition_variable changed;
 string pending;
 optional<bool> decision;
-string modelSocket;
-const string modelName = "local";
 int serial = 0;
-int tokenLimit = 1024;
 json catalog;
 struct LiveChat {
   pair<string, string> endpoint;
@@ -65,170 +64,25 @@ void update(string type, json data) {
   send({{"method", "session/update"},
         {"params", {{"sessionId", sid}, {"update", data}}}});
 }
-struct Truncated {};
-struct Stream {
-  ResponseCallback on_chunk;
-  string reason;
-  bool done = false;
-  common_chat_msg msg;
-  void line(string s) {
-    if (!s.starts_with("data: "))
-      return;
-    s.erase(0, 6);
-    if (s == "[DONE]") {
-      done = true;
-      return;
-    }
-    auto choices = json::parse(s).at("choices");
-    if (choices.empty())
-      return;
-    auto finish = choices.at(0)["finish_reason"];
-    if (finish.is_string())
-      reason = finish.get<string>();
-    auto d = choices.at(0).at("delta");
-    if (d["content"].is_string()) {
-      auto text = d["content"].get<string>();
-      if (!text.empty()) {
-        msg.content += text;
-        if (on_chunk)
-          on_chunk(text);
-      }
-    }
-    for (auto &c : d["tool_calls"]) {
-      size_t i = c.at("index");
-      require(i <= msg.tool_calls.size() && i < 12);
-      if (i == msg.tool_calls.size())
-        msg.tool_calls.emplace_back();
-      auto &call = msg.tool_calls[i];
-      if (c["id"].is_string())
-        call.id = c["id"];
-      auto f = c.at("function");
-      if (f["name"].is_string())
-        call.name += f["name"].get<string>();
-      if (f["arguments"].is_string())
-        call.arguments += f["arguments"].get<string>();
-    }
-  }
-};
-struct Body {
-  Stream *stream;
-  string data;
-  static size_t write(char *bytes, size_t size, size_t count,
-                      void *ctx) noexcept {
-    auto &b = *static_cast<Body *>(ctx);
-    try {
-      b.data.append(bytes, size * count);
-      require(b.data.size() < 8 * 1024 * 1024);
-      if (b.stream) {
-        size_t end;
-        while ((end = b.data.find('\n')) != string::npos) {
-          require(!stopped);
-          b.stream->line(b.data.substr(0, end));
-          b.data.erase(0, end + 1);
-        }
-      }
-      return size * count;
-    } catch (...) {
-      return 0;
-    }
-  }
-};
-int progress(void *, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-  return stopped ? 1 : 0;
-}
-
-string post(const string &url, const string &auth, json payload,
-            Stream *stream = nullptr, bool cancel = false) {
-  require(cancel || !stopped);
-  unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(),
-                                                   curl_easy_cleanup);
-  auto h = c.get();
-  require(h);
-  string body = payload.dump();
-  Body b{stream, {}};
-  auto list = curl_slist_append(nullptr, "Content-Type: application/json");
-  unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
-      curl_slist_append(list, ("Authorization: " + auth).c_str()),
-      curl_slist_free_all);
-  require(bool(headers));
-  if (stream)
-    require(curl_easy_setopt(h, CURLOPT_UNIX_SOCKET_PATH,
-                             modelSocket.c_str()) == CURLE_OK);
-  curl_easy_setopt(h, CURLOPT_URL, url.c_str());
-  curl_easy_setopt(h, CURLOPT_PROXY, "");
-  curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(h, CURLOPT_TIMEOUT, cancel ? 3L : 120L);
-  curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers.get());
-  curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.c_str());
-  curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, Body::write);
-  curl_easy_setopt(h, CURLOPT_WRITEDATA, &b);
-  if (!cancel) {
-    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progress);
-  }
-  auto code = curl_easy_perform(h);
-  long status = 0;
-  curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
-  require(code == CURLE_OK && status >= 200 && status < 300);
-  return b.data;
-}
-common_chat_msg complete(const vector<common_chat_msg> &messages,
-                         const vector<common_chat_tool> &tools,
-                         const ResponseCallback &on_chunk) {
-  json input = json::array(), defs = json::array();
-  for (auto &m : messages) {
-    json item = {{"role", m.role}, {"content", m.content}};
-    if (!m.tool_call_id.empty())
-      item["tool_call_id"] = m.tool_call_id;
-    for (auto &t : m.tool_calls)
-      item["tool_calls"].push_back(
-          {{"id", t.id},
-           {"type", "function"},
-           {"function", {{"name", t.name}, {"arguments", t.arguments}}}});
-    input.push_back(item);
-  }
-  for (auto &t : tools)
-    defs.push_back({{"type", "function"},
-                    {"function",
-                     {{"name", t.name},
-                      {"parameters", json::parse(t.parameters)},
-                      {"description", t.description}}}});
-  Stream stream;
-  stream.on_chunk = on_chunk;
-  stream.msg.role = "assistant";
-  json request = {{"model", modelName}, {"messages", input},
-                  {"tools", defs},      {"temperature", 0},
-                  {"stream", true},     {"max_tokens", tokenLimit}};
-  post("http://localhost/v1/chat/completions", "", std::move(request), &stream);
-  require(stream.done);
-  if (stream.reason == "length")
-    throw Truncated{};
-  require(stream.reason ==
-          (stream.msg.tool_calls.empty() ? "stop" : "tool_calls"));
-  require((!stream.msg.content.empty() || !stream.msg.tool_calls.empty()));
-  return stream.msg;
-}
-} // namespace
-
-namespace {
 json mcp(string method, json params) {
   const auto &[pageUrl, pageAuth] = live.at(sid).endpoint;
   string key = "page-" + to_string(++serial);
   try {
-    auto reply = json::parse(post(pageUrl, pageAuth,
-                                  {{"jsonrpc", "2.0"},
-                                   {"id", key},
-                                   {"method", method},
-                                   {"params", params}}));
+    auto reply = json::parse(postJson(pageUrl, pageAuth,
+                                      {{"jsonrpc", "2.0"},
+                                       {"id", key},
+                                       {"method", method},
+                                       {"params", params}},
+                                      &stopped));
     require(reply.at("id") == key);
     return reply.at("result");
   } catch (...) {
     if (method == "tools/call")
-      post(pageUrl, pageAuth,
-           {{"jsonrpc", "2.0"},
-            {"method", "notifications/cancelled"},
-            {"params", {{"requestId", key}}}},
-           nullptr, true);
+      postJson(pageUrl, pageAuth,
+               {{"jsonrpc", "2.0"},
+                {"method", "notifications/cancelled"},
+                {"params", {{"requestId", key}}}},
+               nullptr);
     throw;
   }
 }
@@ -330,7 +184,7 @@ string now() {
   strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
   return stamp;
 }
-json info(const string &key) {
+json info(const string &key, const json &defaults) {
   const auto &entry = sessions.at(key);
   auto count = entry.at("turns").size() * 2;
   return {{"sessionId", key},
@@ -338,8 +192,8 @@ json info(const string &key) {
           {"title", entry.at("title")},
           {"updatedAt", entry.at("updatedAt")},
           {"_meta",
-           {{"providerId", "native"},
-            {"modelId", modelName},
+           {{"providerId", defaults.at("providerId")},
+            {"modelId", defaults.at("modelId")},
             {"sessionType", "user"},
             {"messageCount", count},
             {"createdAt", entry.at("createdAt")}}}};
@@ -373,7 +227,7 @@ void openStore(const char *dir) {
   }
 }
 
-void run(json id, string question, string visible) {
+void run(Provider &provider, json id, string question, string visible) {
   auto &history = live.at(sid).history;
   auto next = history;
   try {
@@ -390,7 +244,11 @@ void run(json id, string question, string visible) {
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(left));
       auto agent = Agent::with_generator(
-          complete, std::move(pages), std::move(callbacks),
+          [&](const auto &messages, const auto &tools,
+              const ResponseCallback &chunk) {
+            return provider.generate({sid, messages, tools, chunk});
+          },
+          std::move(pages), std::move(callbacks),
           "You are Skink. For browsing open the requested page, read it, use "
           "available site tools when asked, and point at an exact supporting "
           "quote. After a site search, open the matching result URL and read "
@@ -443,11 +301,13 @@ void stop() {
   stopped = true;
   changed.notify_all();
 }
-void serve() {
+void serve(Provider *provider, const string &modelName) {
   thread worker;
 
   json config = json::object();
-  json defaults = {{"providerId", "native"}, {"modelId", modelName}};
+  json defaults =
+      !provider ? json::object()
+                : json{{"providerId", provider->id}, {"modelId", modelName}};
   string line;
   while (getline(cin, line)) {
     json id;
@@ -477,7 +337,7 @@ void serve() {
         continue;
       if (m == "initialize") {
         result(id, {{"protocolVersion", 1},
-                    {"agentInfo", {{"name", "native"}, {"version", "0.1"}}},
+                    {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                     {"agentCapabilities",
                      {{"loadSession", true},
                       {"sessionCapabilities", {{"list", json::object()}}},
@@ -488,9 +348,10 @@ void serve() {
         for (const auto &[key, entry] : sessions.items())
           if (!entry.at("turns").empty() &&
               (!p.contains("cwd") || p.at("cwd") == entry.at("cwd")))
-            list.push_back(info(key));
+            list.push_back(info(key, defaults));
         result(id, {{"sessions", list}});
       } else if (m == "session/new" || m == "session/load") {
+        require(provider);
         require(!busy);
         if (worker.joinable())
           worker.join();
@@ -516,7 +377,7 @@ void serve() {
           }
         } else {
           auto number = to_string(sessions.size() + 1);
-          key = "native-" + number;
+          key = provider->id + "-" + number;
           require(!sessions.contains(key));
           auto stamp = now();
           sessions[key] = {{"cwd", cwd},
@@ -544,7 +405,7 @@ void serve() {
       } else if (m == "session/prompt") {
         require(!busy);
         string key = p.at("sessionId");
-        require(live.contains(key));
+        require(provider && live.contains(key));
         string prompt, visible;
         for (auto &part : p.at("prompt")) {
           // Ambient resource blocks are outside the text conversation.
@@ -574,7 +435,7 @@ void serve() {
         sid = key;
         stopped = false;
         busy = true;
-        worker = thread(run, id, prompt, visible);
+        worker = thread(run, ref(*provider), id, prompt, visible);
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "defaults/read")
@@ -586,10 +447,12 @@ void serve() {
           result(id);
         } else if (m == "config/read-all")
           result(id, {{"config", config}});
+        else if (m == "providers/list" && !provider)
+          result(id, {{"entries", json::array()}});
         else if (m == "providers/list")
           result(id,
-                 {{"entries", json::array({{{"providerId", "native"},
-                                            {"providerName", "Native"},
+                 {{"entries", json::array({{{"providerId", provider->id},
+                                            {"providerName", provider->name},
                                             {"defaultModel", modelName},
                                             {"configured", true},
                                             {"available", true},
@@ -604,7 +467,7 @@ void serve() {
           result(id, {{"tools", json::array()}});
         else if (m == "session/info") {
           lock_guard lock(approval);
-          result(id, {{"session", info(p.at("sessionId"))}});
+          result(id, {{"session", info(p.at("sessionId"), defaults)}});
         } else if (m == "session/extensions/add") {
           require(!busy);
           auto &bound = live.at(p.at("sessionId")).endpoint;
@@ -633,25 +496,28 @@ void serve() {
 int main(int argc, char **argv) {
   umask(0077);
   if (argc == 2 && string(argv[1]) == "--version") {
-    cout << "skink-agent 0.1.0" << endl;
+    cout << "skink-agent 0.2.0" << endl;
     return 0;
   }
   if (argc == 4 && string(argv[1]) == "--model-worker")
     return run_model(argv);
   if (argc != 4 || (string(argv[1]) != "acp" && string(argv[1]) != "gecko")) {
-    cerr << "Usage: skink-agent acp MODEL.gguf STORE" << endl;
+    cerr << "Usage: skink-agent acp MODEL.gguf|--codex|--setup STORE" << endl;
     return 2;
   }
   if (curl_global_init(CURL_GLOBAL_DEFAULT))
     return 1;
   try {
-    openStore(argv[3]);
-    Inference worker;
-    worker.start(argv[0], argv[2]);
-    modelSocket = worker.socket;
+    auto provider = selectProvider(argv[0], argv[2], argv[3], stopped);
+    string model;
+    if (provider) {
+      openStore(provider->store.c_str());
+      model = provider->start();
+      require(!model.empty());
+    }
     if (string(argv[1]) == "gecko")
-      cout << "skink-agent 0.1.0" << endl;
-    serve();
+      cout << "skink-agent 0.2.0" << endl;
+    serve(provider.get(), model);
   } catch (const std::exception &) {
     cerr << "Skink agent startup failed" << endl;
     return 1;

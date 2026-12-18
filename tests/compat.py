@@ -1,10 +1,11 @@
-"""Exercise the real binary and an installed GGUF without a browser or relay."""
+"""Exercise the real binary and an installed GGUF or signed-in Codex CLI without a browser or relay."""
 
 import json
 import signal
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 binary, model = sys.argv[1:]
 signal.alarm(180)
@@ -33,19 +34,70 @@ def rpc(index, method, cancel=False, **params):
     raise RuntimeError("agent disconnected")
 
 
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root, "unopened")
+    requests = [
+        {"jsonrpc": "2.0", "id": i, "method": method, "params": {}}
+        for i, method in enumerate(
+            [
+                "_goose/unstable/defaults/read",
+                "_goose/unstable/providers/list",
+                "session/new",
+            ]
+        )
+    ]
+    run = subprocess.run(
+        [binary, "acp", "--setup", store],
+        input="".join(json.dumps(req) + "\n" for req in requests),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    defaults, providers, chat = map(json.loads, run.stdout.splitlines())
+    assert defaults["result"] == {}
+    assert providers["result"] == {"entries": []}
+    assert "error" in chat and not store.exists()
+
+
 with tempfile.TemporaryDirectory() as store:
     sid = None
+    other = (
+        Path(store, "chats.json")
+        if model == "--codex"
+        else Path(store, "codex", "chats.json")
+    )
+    other.parent.mkdir(exist_ok=True)
+    other.write_text('{"unrelated":"untouched"}')
     for restart in (False, True):
         with subprocess.Popen(
             [binary, "acp", model, store], stdin=-1, stdout=-1, text=True
         ) as proc:
             try:
+                init = rpc(1, "initialize", protocolVersion=1)[0]
+                assert init["protocolVersion"] == 1
+                assert init["agentInfo"]["version"] == "0.2.0"
+                defaults = rpc(10, "_goose/unstable/defaults/read")[0]
+                entries = rpc(11, "_goose/unstable/providers/list")[0]["entries"]
+                (provider,) = entries
+                remote = model == "--codex"
+                expected = "codex" if remote else "native"
+                assert provider["providerId"] == expected
+                assert provider["providerName"] == ("Codex" if remote else "Local GGUF")
                 assert (
-                    rpc(1, "initialize", protocolVersion=1)[0]["protocolVersion"] == 1
+                    provider["defaultModel"]
+                    and provider["available"]
+                    and provider["configured"]
                 )
+                assert defaults == {
+                    "providerId": expected,
+                    "modelId": provider["defaultModel"],
+                }
                 if restart:
                     sessions = rpc(2, "session/list", cwd=store)[0]["sessions"]
                     assert [s["sessionId"] for s in sessions] == [sid]
+                    metadata = sessions[0]["_meta"]
+                    assert all(metadata[k] == v for k, v in defaults.items())
                     _, replay = rpc(
                         3, "session/load", cwd=store, sessionId=sid, mcpServers=[]
                     )
@@ -54,6 +106,7 @@ with tempfile.TemporaryDirectory() as store:
                     sid = rpc(2, "session/new", cwd=store, mcpServers=[])[0][
                         "sessionId"
                     ]
+                    assert sid == expected + "-1"
                     result, chunks = rpc(
                         3,
                         "session/prompt",
@@ -82,12 +135,13 @@ with tempfile.TemporaryDirectory() as store:
             finally:
                 proc.stdin.close()
                 assert proc.wait(10) == 0
+    assert other.read_text() == '{"unrelated":"untouched"}'
 print("PASS ACP initialize, stream, cancel, follow-up, process exit, list and replay")
 
 with tempfile.TemporaryDirectory() as store:
-    from pathlib import Path
-
-    Path(store, "chats.json").write_text('{"text":"private-marker')
+    directory = Path(store, "codex") if model == "--codex" else Path(store)
+    directory.mkdir(exist_ok=True)
+    (directory / "chats.json").write_text('{"text":"private-marker')
     failed = subprocess.run(
         [binary, "acp", model, store], capture_output=True, timeout=10, check=False
     )

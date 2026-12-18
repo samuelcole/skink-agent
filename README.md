@@ -1,6 +1,6 @@
 # Skink agent
 
-A local text agent for Apple silicon. Build with Xcode command line tools, CMake 3.24+ and Ninja. The first configure downloads checksum-pinned sources for [agent.cpp PR 30](https://github.com/mozilla-ai/agent.cpp/pull/30) and its llama.cpp revision. No browser or Goose checkout is needed.
+A text agent with local GGUF and opt-in Codex inference for Apple silicon. Build with Xcode command line tools, CMake 3.24+ and Ninja. The first configure downloads checksum-pinned sources for [agent.cpp PR 30](https://github.com/mozilla-ai/agent.cpp/pull/30) and its llama.cpp revision. No browser or Goose checkout is needed.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF
@@ -11,8 +11,22 @@ python3 tests/compat.py ./build/skink-agent "$MODEL"
 
 Use an absolute path to a tool-capable GGUF for MODEL and a dedicated private directory for STORE. Tested with Nemotron 3.5 Bolt E4B Q4_K_XL. The executable runs llama.cpp as a child on a private Unix socket. Close stdin to shut down both processes. One process owns the store and runs one generation at a time. Completed text turns live in plaintext in chats.json. Page tool traffic, bindings, permissions and unfinished turns are excluded. Responses can quote page text.
 
+## Provider selection
+
+Use `--setup` in place of MODEL to serve empty provider defaults for onboarding. This mode opens no store and cannot start chats.
+
+Use `--codex` to send prompts, tool definitions and tool results to OpenAI via an installed Codex CLI signed in with ChatGPT. Use a trusted PATH and HOME. The agent opens a persistent app-server and requests ephemeral threads with the default model. It disables CLI integrations including shell, web search and MCP, checks the effective MCP settings, and accepts only text or a proposed action from the current Skink tool list. Skink handles execution and approvals. A cancelled generation closes the connection. The next turn reconnects. Completed chats live separately in STORE/codex/chats.json.
+
+Run `python3 tests/isolation.py ./build/skink-agent` for offline CLI checks. To exercise real remote inference with synthetic prompts, run `python3 tests/compat.py ./build/skink-agent --codex`. This uses your ChatGPT account.
+
+## Adding a provider
+
+Implement `Provider` from `provider.h` and select it in `selectProvider`. Choose a stable provider ID, display name and isolated history directory. Keep the existing local store at its original path. The agent locks the store before calling `start()`. Return the active model ID only once the provider is ready. If startup fails, throw without falling back to another destination.
+
+`generate()` receives one chat step with the session ID, typed messages, tool definitions and a streaming callback. These references are borrowed for that call. Return an assistant message with text or proposed tool calls. The agent loop handles approvals and execution. Keep credentials and protocol state inside the adapter, observe the shared stop flag during I/O, and release resources on destruction. Adapters can reuse `ChatPayload` for Chat Completions messages or supply their own encoding.
+
 ## Transport
 
-One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.1.0`) after model load. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel and session/close. session/update carries replay, streamed text and tool progress. Only the browser's per-chat loopback pages MCP is accepted. The initial tool set covers open, read, point and Tale search. Search requires session/request_permission on each call. No general MCP client or hosted inference.
+One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel and session/close. session/update carries replay, streamed text and tool progress. Only the browser's per-chat loopback pages MCP is accepted. The initial tool set covers open, read, point and Tale search. Search requires session/request_permission on each call. No general MCP client.
 
-The pinned renderer also calls methods under `_goose/unstable/`. defaults/read and providers/list identify the local model. config/read, config/read-all and config/upsert use process-local settings. session/info reads chat metadata and session/extensions/add binds pages. session/live-voice/availability reports unavailable. config/extensions/list, session/extensions/list and tools/list return empty lists. providers/canonical-model-info, session/system-prompt/set and config/extensions/add acknowledge compatibility requests without changing the agent. Other methods return a method error.
+The pinned renderer also calls methods under `_goose/unstable/`. defaults/read and providers/list identify the active provider and model. config/read, config/read-all and config/upsert use process-local settings. session/info reads chat metadata and session/extensions/add binds pages. session/live-voice/availability reports unavailable. config/extensions/list, session/extensions/list and tools/list return empty lists. providers/canonical-model-info, session/system-prompt/set and config/extensions/add acknowledge compatibility requests without changing the agent. Other methods return a method error.
