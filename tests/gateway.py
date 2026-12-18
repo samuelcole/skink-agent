@@ -1,0 +1,274 @@
+"""Real ACP subprocess and isolated Chat Completions and MCP endpoints."""
+
+import json
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+KEY = "test-only-bearer"
+PAGE = "test-only-page-token"
+TOOL = "tale_fyi_page__search_tales"
+signal.alarm(60)
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        auth = self.headers.get("Authorization")
+        if self.path == "/mcp":
+            assert auth == "Bearer " + PAGE
+            if request["method"] == "tools/list":
+                result = {
+                    "tools": [
+                        {
+                            "name": TOOL,
+                            "description": "Search",
+                            "inputSchema": {"type": "object"},
+                        }
+                    ]
+                }
+            else:
+                self.server.calls += 1
+                result = {"content": [{"type": "text", "text": "freesia"}]}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                ).encode()
+            )
+            return
+        self.server.paths.append(self.path)
+        assert PAGE not in str(request) and KEY not in str(request)
+        assert request["model"] == "test-model" and request["stream"]
+        prompt = request["messages"][-1]
+        text = prompt["content"]
+        if auth != "Bearer " + KEY or text in (
+            "unauthorized",
+            "unavailable",
+            "redirect",
+        ):
+            self.send_response({"redirect": 307, "unavailable": 503}.get(text, 401))
+            self.send_header("Location", "/unexpected")
+            self.end_headers()
+            self.wfile.write(
+                (
+                    "data: "
+                    + json.dumps({"choices": [{"delta": {"content": KEY}}]})
+                    + "\n\n"
+                ).encode()
+            )
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def event(delta, finish=None):
+            data = {"choices": [{"delta": delta, "finish_reason": finish}]}
+            self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
+
+        if text == "echo":
+            event({"content": KEY[:6]})
+            event({"content": KEY[6:]}, "stop")
+        elif text == "oversize":
+            try:
+                for _ in range(129):
+                    self.wfile.write(b":" + b"x" * 65536 + b"\n")
+                event({"content": "unexpected"}, "stop")
+            except OSError:
+                return
+        elif text == "search":
+            assert request["tools"][0]["function"]["name"] == "pages__" + TOOL
+            event(
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call1",
+                            "index": 0,
+                            "function": {"name": "pages__" + TOOL, "arguments": "{"},
+                        }
+                    ]
+                }
+            )
+            event(
+                {"tool_calls": [{"index": 0, "function": {"arguments": "}"}}]},
+                "tool_calls",
+            )
+        else:
+            if prompt["role"] == "tool":
+                assert prompt["tool_call_id"] == "call1"
+                text = "approved" if "freesia" in text else "denied"
+            event({"content": "hello "})
+            if text == "wait":
+                self.server.release.wait(8)
+                return
+            event({"content": text}, "stop")
+        self.wfile.write(b"data: [DONE]\r\n\r\n")
+
+
+def write(p, msg):
+    print(json.dumps(msg), file=p.stdin, flush=True)
+
+
+def rpc(p, method, params, allow=False, cancel=False):
+    write(p, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    chunks = []
+    for line in p.stdout:
+        assert KEY not in line and PAGE not in line
+        msg = json.loads(line)
+        if msg.get("id") == 1:
+            return msg, "".join(chunks)
+        if msg.get("method") == "session/request_permission":
+            write(
+                p,
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {
+                        "outcome": {
+                            "outcome": "selected",
+                            "optionId": "allow" if allow else "deny",
+                        }
+                    },
+                },
+            )
+        elif msg.get("method") == "session/update":
+            update = msg["params"]["update"]
+            if update["sessionUpdate"] == "agent_message_chunk":
+                chunks.append(update["content"]["text"])
+                if cancel:
+                    write(
+                        p,
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session/cancel",
+                            "params": {"sessionId": params["sessionId"]},
+                        },
+                    )
+    raise AssertionError("disconnected")
+
+
+@contextmanager
+def agent(api, store, key=KEY):
+    with subprocess.Popen(
+        [sys.argv[1], "gecko", "--gateway", store],
+        stdin=-1,
+        stdout=-1,
+        stderr=-1,
+        text=True,
+    ) as p:
+        try:
+            write(p, {"api": api, "model": "test-model", "key": key})
+            assert p.stdout.readline() == "skink-agent 0.2.0\n"
+            yield p
+        finally:
+            p.stdin.close()
+            p.wait(timeout=6)
+            assert KEY not in p.stderr.read()
+
+
+def exercise(server, store):
+    base = f"http://127.0.0.1:{server.server_port}"
+    mcp = {
+        "name": "pages",
+        "url": base + "/mcp",
+        "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}],
+    }
+    sessions = []
+    for path in ["/api/v1", "/v1"]:
+        with agent(base + path, store) as p:
+            assert rpc(p, "session/list", {})[0]["result"]["sessions"] == []
+            sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [mcp]})[0][
+                "result"
+            ]["sessionId"]
+            sessions.append(sid)
+
+            def prompt(text, sid=sid, p=p, **kw):
+                return rpc(
+                    p,
+                    "session/prompt",
+                    {"sessionId": sid, "prompt": [{"type": "text", "text": text}]},
+                    **kw,
+                )
+
+            server.release.clear()
+            assert prompt("wait", cancel=True)[0]["result"]["stopReason"] == "cancelled"
+            server.release.set()
+            for failure in [
+                "unauthorized",
+                "unavailable",
+                "redirect",
+                "echo",
+                "oversize",
+            ]:
+                response, chunks = prompt(failure)
+                assert "error" in response and not chunks
+            assert prompt("world")[1] == "hello world"
+            before = server.calls
+            assert prompt("search")[1] == "hello denied"
+            assert server.calls == before
+            assert prompt("search", allow=True)[1] == "hello approved"
+            assert server.calls == before + 1
+        assert set(server.paths) == {path + "/chat/completions"}
+        server.paths.clear()
+    assert sessions[0] != sessions[1]
+    with agent(base + "/api/v1", store) as p:
+        assert [
+            s["sessionId"] for s in rpc(p, "session/list", {})[0]["result"]["sessions"]
+        ] == sessions[:1]
+    files = list(Path(store).rglob("chats.json"))
+    assert len(files) == 2
+    for file in files:
+        assert all(
+            s not in file.read_text()
+            for s in (
+                KEY,
+                PAGE,
+                "unauthorized",
+                "unavailable",
+                "redirect",
+                "echo",
+                "oversize",
+            )
+        )
+    for api in [
+        "http://example.org/v1",
+        "https://user@host/v1",
+        "https://host/v1?test",
+        "file:///tmp",
+        "http://127.0.0.1.example.org/v1",
+    ]:
+        r = subprocess.run(
+            [sys.argv[1], "gecko", "--gateway", store],
+            input=json.dumps({"api": api, "key": KEY, "model": "m"}) + "\n",
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        assert r.returncode and not r.stdout and KEY not in r.stderr
+
+
+with (
+    tempfile.TemporaryDirectory() as store,
+    ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server,
+):
+    server.paths = []
+    server.calls = 0
+    server.release = threading.Event()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        exercise(server, store)
+        print(
+            "PASS streaming, cancellation, recovery, tool approvals, isolation and invalid destinations"
+        )
+    finally:
+        server.shutdown()
