@@ -1,10 +1,12 @@
 #pragma once
+#include "memory/service.h"
 #include "providers/provider.h"
 #include "storage/store.h"
 #include <condition_variable>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 
 class Session {
   using json = nlohmann::json;
@@ -15,13 +17,20 @@ public:
 private:
   std::string sid;
   std::atomic_bool stopped{false}, busy{false};
-  std::mutex output, approval;
+  std::mutex output, approval, memoryAccess;
   std::condition_variable changed;
   std::string pending;
   std::optional<bool> decision;
   int serial = 0;
   json catalog;
   bool localTools = false;
+  bool browserClient = false, memoryEnabled = false;
+  std::unique_ptr<MemoryService> memory;
+  MemoryService &service(Provider &provider);
+  void openMemory(const Provider &provider);
+  json memoryControl(Provider &provider, const json &params);
+  std::string recallTurn(Provider &provider, const std::string &text);
+  void retainTurn(Provider &provider, const std::string &text);
   std::string effectFailure;
   static bool siteTool(const std::string &name);
   ChatStore store;
@@ -29,6 +38,8 @@ private:
     std::pair<std::string, std::string> endpoint;
     std::vector<common_chat_msg> history;
     bool denied = false;
+    bool recalled = false;
+    std::vector<std::string> restoreGuard;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
@@ -42,8 +53,10 @@ private:
   void serve(Provider *provider, const std::string &modelName);
   void openChat(Provider &provider, const json &p, bool load, json id);
   void run(Provider &provider, json id, std::string question,
-           std::string visible, std::string recall);
+           std::string visible, std::string recall, bool typed);
   void stop();
+  void registerRecall(const std::vector<std::string> &contents,
+                      const json &receipts = json::array());
   json mcp(std::string method, json params);
   json tools();
   bool approve(json tool);

@@ -22,5 +22,5 @@ public:
   void rename(const std::string &key, const std::string &title);
   void erase(const std::string &key);
   void commit(const std::string &sid, const std::string &question,
-              const std::string &answer);
+              const std::string &answer, bool recalled = false);
 };

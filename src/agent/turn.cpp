@@ -22,12 +22,17 @@ struct Limit : Callback {
 };
 } // namespace
 void Session::run(Provider &provider, json id, string question, string visible,
-                  string recall) {
+                  string recall, bool typed) {
   auto &history = live.at(sid).history;
   auto next = history;
   try {
     common_chat_msg user;
     user.role = "user";
+    auto &guard = live.at(sid).restoreGuard;
+    if (!guard.empty()) {
+      registerRecall(guard);
+      guard.clear();
+    }
     catalog = tools();
     // A previous no-page refusal can otherwise outweigh the current tool
     // catalog. Keep this capability reminder out of saved chat and recall.
@@ -59,6 +64,17 @@ void Session::run(Provider &provider, json id, string question, string visible,
                       " with the matching section ID as anchor. Only go_to "
                       "moves this page. "
                       "Do not click a chapter or use open_reader.]\n";
+    if (typed && memoryEnabled) {
+      lock_guard access(memoryAccess);
+      try {
+        recall = recallTurn(provider, visible);
+      } catch (...) {
+        memory.reset();
+        recall.clear();
+      }
+    }
+    if (!recall.empty())
+      live.at(sid).recalled = true;
     user.content += recall + question;
     next.push_back(user);
     int left = 12;
@@ -144,13 +160,23 @@ void Session::run(Provider &provider, json id, string question, string visible,
       next.erase(next.begin());
       break;
     }
-    lock_guard lock(approval);
+    unique_lock lock(approval);
     require(!stopped);
     if (!visible.empty())
-      store.commit(sid, visible, next.back().content);
+      store.commit(sid, visible, next.back().content, live.at(sid).recalled);
     // Recalled context is for this turn only. Do not replay it after opt-out.
     next.at(history.size()).content = question;
     history.swap(next);
+    if (typed && memoryEnabled) {
+      lock.unlock();
+      lock_guard access(memoryAccess);
+      try {
+        retainTurn(provider, visible);
+      } catch (...) {
+        memory.reset();
+      }
+      lock.lock();
+    }
     busy = false;
     result(id, {{"stopReason", "end_turn"}});
   } catch (Truncated &) {

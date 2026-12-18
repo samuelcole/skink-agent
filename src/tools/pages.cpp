@@ -103,7 +103,9 @@ string Session::execute(const string &name, const json &args) {
   try {
     if (!effectFailure.empty()) {
       text = effectFailure;
-    } else if (live.at(sid).denied || (siteTool(name) && !approve(call))) {
+    } else if (live.at(sid).denied ||
+               ((siteTool(name) || (!browserClient && live.at(sid).recalled)) &&
+                !approve(call))) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
     } else {

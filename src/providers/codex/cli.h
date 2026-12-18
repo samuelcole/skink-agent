@@ -10,7 +10,8 @@ class Cli {
   std::unique_ptr<State> state;
 
 public:
-  Cli(std::vector<std::string> args, const std::string &cwd);
+  Cli(std::vector<std::string> args, const std::string &cwd,
+      std::vector<std::string> environment = {});
   ~Cli();
   void send(std::string message, const std::atomic_bool &stop);
   void poll(std::string &buffer);

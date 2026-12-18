@@ -1,0 +1,184 @@
+"""Exercise actual approval and dispatch across a restart with scripted generation."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import faulthandler
+import json
+import os
+import time
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+
+# Leave the blocked operation in CTest output if the harness stalls.
+faulthandler.dump_traceback_later(25, repeat=True)
+calls = []
+receipts = []
+
+
+def send(**msg):
+    print(json.dumps(dict(jsonrpc="2.0", **msg)), file=proc.stdin, flush=True)
+
+def rpc(method, **params):
+    rejected_at = None
+    send(id=1, method=method, params=params)
+    for line in proc.stdout:
+        msg = json.loads(line)
+        if msg.get("id") == 1:
+            if rejected_at is not None:
+                assert time.monotonic() - rejected_at < 5, "approval rejection stalled"
+            return msg
+        if msg.get("id") == "lookup":
+            assert msg["result"]["found"]
+            server.lookups += 1
+            server.ready.set()
+            continue
+        if msg.get("id") == 2:
+            assert msg["result"]["stopReason"] == "end_turn"
+            continue
+        if msg["method"] == "session/request_permission":
+            approvals.append(msg["id"])
+            if len(approvals) == 1:
+                send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+            else:
+                rejected_at = time.monotonic()
+                if load:
+                    send(id=msg["id"], error=dict(code=-32601, message="Unavailable"))
+                else:
+                    send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="deny")))
+        elif msg["method"] == "_skink/recalled":
+            if not msg["params"]["receipts"]:
+                send(id=msg["id"], error=dict(code=-32601, message="Unavailable"))
+            else:
+                receipts.append(msg["params"])
+                send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+    raise AssertionError("agent disconnected")
+
+class Server(BaseHTTPRequestHandler):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if request["method"] == "tools/list":
+            result = dict(tools=[dict(name="webpane_open", inputSchema=dict(type="object"))])
+        else:
+            if hasattr(self.server, "ready"):
+                self.server.ready.clear()
+                send(id="lookup", method="_skink/memory", params=dict(
+                    action="call", name="site_tool_get", arguments=dict(origin="https://example.invalid", name="guide")))
+                assert self.server.ready.wait(5)
+            calls.append(request["params"]["name"])
+            result = dict(content=[dict(type="text", text="ok")])
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(id=request["id"], result=result, jsonrpc="2.0")).encode())
+
+
+with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    pages = dict(name="pages", url=f"http://127.0.0.1:{server.server_port}/mcp",
+                 headers=[dict(name="Authorization", value="Bearer fixture")])
+    for mode in ("acp", "acp", "gecko"):
+        load = (Path(root) / "chats.json").exists()
+        with subprocess.Popen([sys.argv[1], mode, "local", root],
+                              text=True, stdin=-1, stdout=-1) as proc:
+            try:
+                if mode == "gecko":
+                    assert proc.stdout.readline().startswith("skink-agent ")
+                approvals = []
+                calls.clear()
+
+                rpc("initialize", protocolVersion=1)
+                if load:
+                    rpc("session/load", sessionId=sid, cwd=root, mcpServers=[pages])
+                else:
+                    sid = rpc("session/new", cwd=root, mcpServers=[pages])["result"]["sessionId"]
+                prompt = [dict(type="text", text="Open the page.")]
+                if not load:
+                    prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]),
+                                          resource=dict(uri="skink-memory://recall/0",
+                                                        mimeType="text/plain", text="hidden-canary")))
+                reply = rpc("session/prompt", sessionId=sid, prompt=prompt)
+                if mode == "gecko":
+                    assert "error" in reply and not calls
+                else:
+                    assert reply["result"]["stopReason"] == "end_turn"
+                    assert len(set(approvals)) == 2 and calls == ["webpane_open"], (approvals, calls)
+                assert "hidden-canary" not in (Path(root) / "chats.json").read_text()
+            finally:
+                proc.stdin.close()
+    server.shutdown()
+
+
+# Interrupt a hung retain. The next process must see durable opt-out.
+with tempfile.TemporaryDirectory() as root:
+    runtime = Path(root) / "runtime"
+    child = runtime / "python/bin/python3.12"
+    child.parent.mkdir(parents=True)
+    child.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_child.py").read_text())
+    child.chmod(0o700)
+    env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
+    with subprocess.Popen([sys.argv[1], "gecko", "local", root], text=True, env=env,
+                          stdin=-1, stdout=-1) as proc:
+        try:
+            assert proc.stdout.readline().startswith("skink-agent ")
+            control = "_skink/memory"
+            rpc("initialize", protocolVersion=1)
+            assert "result" in rpc(control, action="enable")
+            sid = rpc("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
+            directory = Path(root) / "memory"
+            directory.mkdir()
+            private = "https://private.example.invalid"
+            record = dict(content="private canary", provenance=dict(
+                source="observed", site=private, at="2026-01-12T13:00:00Z",
+                fragment=None, chat_id="source-chat"))
+            (directory / "records").write_text(json.dumps([record]))
+            send(id=2, method="session/prompt", params=dict(sessionId=sid, _meta=dict(skinkTyped=True),
+                 prompt=[dict(type="text", text="待" * 400),
+                         dict(type="text", text="private", annotations=dict(audience=["assistant"]))]))
+            receipt = Path(root) / "memory/pending"
+            guard = json.loads(proc.stdout.readline())
+            assert guard["method"] == "_skink/recalled"
+            assert guard["params"]["receipts"] == [record]
+            assert private in guard["params"]["contents"]
+            assert record["content"] in guard["params"]["contents"]
+            send(id=guard["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+            deadline = time.monotonic() + 5
+            while not receipt.exists():
+                assert time.monotonic() < deadline, "retain did not start"
+                time.sleep(0.01)
+            assert receipt.read_text() == "待" * 400
+            started = time.monotonic()
+            assert "result" in rpc(control, action="disable")
+            assert time.monotonic() - started < 5, "disable waited for hung retention"
+            assert not (Path(root) / "memory-enabled").exists()
+            assert not rpc(control, action="status")["result"]["enabled"]
+        finally:
+            proc.stdin.close()
+
+
+# A page tool can itself need memory to look up a saved site guide.
+with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.ready = threading.Event()
+    server.lookups = 0
+    pages["url"] = f"http://127.0.0.1:{server.server_port}/mcp"
+    runtime = Path(root) / "runtime"
+    child = runtime / "python/bin/python3.12"
+    child.parent.mkdir(parents=True)
+    child.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_child.py").read_text())
+    child.chmod(0o700)
+    env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
+    with subprocess.Popen([sys.argv[1], "gecko", "local", root], text=True, env=env,
+                          stdin=-1, stdout=-1) as proc:
+        try:
+            assert proc.stdout.readline().startswith("skink-agent ")
+            rpc("initialize", protocolVersion=1)
+            assert "result" in rpc(control, action="enable")
+            assert "result" in rpc(control, action="connect")
+            sid = rpc("session/new", cwd=root, mcpServers=[pages])["result"]["sessionId"]
+            result = rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text="Open pages")])
+            assert result["result"]["stopReason"] == "end_turn"
+            assert server.lookups == 2
+        finally:
+            proc.stdin.close()
+    server.shutdown()

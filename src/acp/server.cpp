@@ -78,6 +78,40 @@ void Session::serve(Provider *provider, const string &modelName) {
                         {"delete", json::object()},
                         {"close", json::object()}}},
                       {"mcpCapabilities", {{"http", true}}}}}});
+      } else if (m == "_skink/memory") {
+        require(browserClient && localTools);
+        // A page tool can need the site's saved guide while generation is
+        // waiting for that very tool. These operations never sample the model.
+        auto tool = p.value("name", "");
+        if (busy && p.at("action") == "call" &&
+            (tool.starts_with("map_") || tool.starts_with("site_tool_"))) {
+          unique_lock access(memoryAccess, try_to_lock);
+          require(access.owns_lock() && memory);
+          result(id, memoryControl(*provider, p));
+          continue;
+        }
+        // Revocation must not queue behind inference or a long retain.
+        if (p.at("action") == "disable" && busy)
+          stop();
+        else
+          require(!busy);
+        sampling = false;
+        if (worker.joinable())
+          worker.join();
+        stopped = false;
+        busy = true;
+        worker = thread([this, provider, id, p] {
+          lock_guard access(memoryAccess);
+          try {
+            auto response = memoryControl(*provider, p);
+            busy = false;
+            result(id, response);
+          } catch (...) {
+            memory.reset();
+            busy = false;
+            errorReply(id, -32603);
+          }
+        });
       } else if (m == "session/list") {
         lock_guard lock(approval);
         result(id, {{"sessions", store.list(p, defaults)}});
@@ -155,9 +189,13 @@ void Session::serve(Provider *provider, const string &modelName) {
           continue;
         }
 
+        bool typed =
+            localTools && !visible.empty() &&
+            (!browserClient ||
+             p.value("_meta", json::object()).value("skinkTyped", false));
         busy = true;
         worker = thread(&Session::run, this, ref(*provider), id, prompt,
-                        visible, recall);
+                        visible, recall, typed);
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
@@ -264,10 +302,12 @@ void Session::serve(Provider *provider, const string &modelName) {
 }
 
 void Session::start(const string &source, const string &root, bool gecko) {
+  browserClient = gecko;
   auto provider = selectProvider(source, root, stopped);
   string model;
   if (provider) {
     store.open(provider->store.c_str());
+    openMemory(*provider);
     model = provider->start();
     require(!model.empty());
   }
