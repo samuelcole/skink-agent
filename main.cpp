@@ -2,6 +2,7 @@
 #include "http.h"
 #include "platform.h"
 #include "provider.h"
+#include "tool_context.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -126,7 +127,8 @@ bool approve(json tool) {
 }
 struct Page : Tool {
   json def;
-  explicit Page(json t) : def(t) {}
+  string &effectFailure;
+  Page(json t, string &failure) : def(t), effectFailure(failure) {}
   string get_name() const override { return def.at("name"); }
   common_chat_tool get_definition() const override {
     return {get_name(), def.value("description", ""),
@@ -166,8 +168,17 @@ struct Page : Tool {
          {"content",
           json::array({{{"type", "content"},
                         {"content", {{"type", "text"}, {"text", text}}}}})}});
+    // A refused or unverified action is terminal. The local model may
+    // otherwise announce success or repeat the action after cancellation.
+    if (localTools && failed &&
+        (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
+         name.ends_with("_page__go_to"))) {
+      effectFailure = text == "Stopped" ? "Stopped."
+                                        : "I couldn't verify that action. "
+                                          "Check the page before trying again.";
+    }
     catalog = tools();
-    return text;
+    return localTools ? toolContext(name, text) : text;
   }
 };
 struct Refresh {};
@@ -282,16 +293,37 @@ void run(Provider &provider, json id, string question, string visible, string re
         return t.at("name") == "pages__browser_control";
       });
     };
+    auto pageTool = [](const string &operation) {
+      for (const auto &tool : catalog) {
+        auto name = tool.at("name").get<string>();
+        if (siteTool(name) && name.ends_with("_page__" + operation))
+          return name;
+      }
+      return string{};
+    };
     if (hasControls())
-      user.content = "[Open named items with pages__browser_choose. Page zoom "
-                     "and scrolling are available via pages__browser_control.]\n";
+      user.content =
+          "[Open named items with pages__browser_choose. Page zoom "
+          "and scrolling are available via pages__browser_control.]\n";
+    if (localTools && !pageTool("play").empty())
+      user.content += "[For audiobook playback use " + pageTool("play") +
+                      " directly, without a click or browser_control.]\n";
+    if (localTools && !pageTool("go_to").empty() &&
+        !pageTool("outline_tale").empty())
+      user.content += "[Chapter navigation: first call " +
+                      pageTool("outline_tale") +
+                      " for the current book, then call " + pageTool("go_to") +
+                      " with the matching section ID as anchor. Only go_to "
+                      "moves this page. "
+                      "Do not click a chapter or use open_reader.]\n";
     user.content += recall + question;
     next.push_back(user);
     int left = 12;
+    string effectFailure;
     while (true) {
       vector<unique_ptr<Tool>> pages;
       for (auto &t : catalog)
-        pages.push_back(make_unique<Page>(t));
+        pages.push_back(make_unique<Page>(t, effectFailure));
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(left));
       const string browser = hasControls()
@@ -299,13 +331,21 @@ void run(Provider &provider, json id, string question, string visible, string re
             "An explicit zoom request means browser zoom. Immediately call "
             "pages__browser_control with the matching action from its schema. "
             "Do not ask for clarification or give keyboard instructions for zoom. "
-            "When asked to open an item by name, call pages__browser_choose(target=title) "
+            "For named links or buttons, call pages__browser_choose(target=title) "
             "with the requested title even if the page was not read. "
             "Use pages__browser_control only for direct control requests. "
           : "If a page control is unavailable, ask which page to open before controlling it. ";
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &tools,
               const ResponseCallback &chunk) {
+            if (!effectFailure.empty()) {
+              common_chat_msg reply;
+              reply.role = "assistant";
+              reply.content = effectFailure;
+              if (chunk)
+                chunk(reply.content);
+              return reply;
+            }
             return provider.generate({sid, messages, tools, chunk});
           },
           std::move(pages), std::move(callbacks),
