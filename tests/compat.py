@@ -1,6 +1,7 @@
 """Exercise the real binary and an installed GGUF or signed-in Codex CLI without a browser or relay."""
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -136,6 +137,27 @@ with tempfile.TemporaryDirectory() as store:
             finally:
                 proc.stdin.close()
                 assert proc.wait(10) == 0
+    history = Path(store, "codex" if model == "--codex" else "", "chats.json")
+    if os.name == "nt":
+        powershell = Path(
+            os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/powershell.exe"
+        )
+        subprocess.run(
+            [
+                powershell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                """$acl = Get-Acl -LiteralPath $env:CHAT_FILE
+             $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+             if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne 'S-1-3-4') {exit 1}""",
+            ],
+            env=dict(os.environ, CHAT_FILE=str(history)),
+            check=True,
+            timeout=15,
+        )
+    else:
+        assert history.stat().st_mode & 0o077 == 0
     assert other.read_text() == '{"unrelated":"untouched"}'
 print("PASS ACP initialize, stream, cancel, follow-up, process exit, list and replay")
 

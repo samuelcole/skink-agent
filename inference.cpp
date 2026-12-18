@@ -58,6 +58,16 @@ void Inference::start(const std::string &model) {
     throw std::runtime_error("Local model failed to load");
   state->routes->update_meta(state->context);
   state->worker = std::thread([ctx = &state->context] { ctx->start_loop(); });
+
+  // start_loop sets running=true on entry. Wait for an actual queue round trip
+  // so immediate stdin EOF cannot terminate the queue before it starts.
+  auto reader = state->context.get_response_reader();
+  server_task probe(SERVER_TASK_TYPE_SLOT_GET);
+  probe.id = reader.get_new_id();
+  reader.post_task(std::move(probe));
+  auto result = reader.next([] { return false; });
+  if (!result || result->is_error())
+    throw std::runtime_error("Local inference queue failed to start");
 }
 
 void Inference::complete(const std::string &body, const std::atomic_bool &stop,

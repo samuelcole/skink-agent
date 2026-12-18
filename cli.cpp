@@ -4,6 +4,9 @@
 #include <stdexcept>
 #include <thread>
 #include <uv.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 using namespace std;
 using namespace std::chrono_literals;
@@ -29,14 +32,17 @@ string executable(const string &name) {
   for (size_t start = 0; start < path.size();) {
     auto end = path.find(separator, start);
     auto candidate = filesystem::u8path(path.substr(start, end - start)) / file;
+    start = end == string::npos ? path.size() : end + 1;
     error_code ec;
     if (candidate.is_absolute() && filesystem::is_regular_file(candidate, ec)) {
+#ifndef _WIN32
+      if (access(candidate.c_str(), X_OK) != 0) {
+        continue;
+      }
+#endif
       auto utf8 = candidate.u8string();
       return string(utf8.begin(), utf8.end());
     }
-    if (end == string::npos)
-      break;
-    start = end + 1;
   }
   throw runtime_error("Codex not found");
 }

@@ -2,10 +2,8 @@
 #include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
-#ifdef _WIN32
-#include <process.h>
-#else
-#include <unistd.h>
+#ifndef _WIN32
+#include <fcntl.h>
 #endif
 
 using namespace std;
@@ -15,10 +13,9 @@ int main(int argc, char **argv) {
   if (argc < 3 || string(argv[1]) != "app-server" ||
       string(argv[2]) != "--stdio")
     return 2;
-#ifdef _WIN32
-  ofstream("pid") << _getpid();
-#else
-  ofstream("pid") << getpid();
+#ifndef _WIN32
+  if (auto fd = getenv("SENTINEL_FD"); fd && fcntl(atoi(fd), F_GETFD) != -1)
+    return 3;
 #endif
   for (string line; getline(cin, line);) {
     auto req = json::parse(line);

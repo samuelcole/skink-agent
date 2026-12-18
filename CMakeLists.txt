@@ -12,7 +12,7 @@ FetchContent_Declare(llamasrc
 FetchContent_Declare(libuv
   URL https://codeload.github.com/libuv/libuv/tar.gz/refs/tags/v1.51.0
   URL_HASH SHA256=27e55cf7083913bfb6826ca78cde9de7647cded648d35f24163f2d31bb9f51cd)
-set(LIBUV_BUILD_SHARED OFF)
+set(LIBUV_BUILD_SHARED OFF CACHE BOOL "Build shared libuv")
 FetchContent_MakeAvailable(engine llamasrc libuv)
 find_package(CURL REQUIRED)
 set(BUILD_SHARED_LIBS OFF)
@@ -27,8 +27,7 @@ set(LLAMA_OPENSSL OFF)
 set(LLAMA_CURL OFF)
 set(LLAMA_BUILD_TESTS OFF)
 set(LLAMA_BUILD_EXAMPLES OFF)
-# agent.cpp normally disables the server. Build the same pinned llama.cpp
-# once, sharing it between the agent loop and its private inference worker.
+# Share one llama.cpp build between agent.cpp and the in-process chat route.
 set(llama_dir ${llamasrc_SOURCE_DIR})
 add_subdirectory(${llama_dir} llama EXCLUDE_FROM_ALL)
 add_executable(skink-agent main.cpp platform.cpp provider.cpp http.cpp cli.cpp codex.cpp inference.cpp ${engine_SOURCE_DIR}/src/agent.cpp ${engine_SOURCE_DIR}/src/model.cpp)

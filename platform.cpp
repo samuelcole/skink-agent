@@ -1,5 +1,6 @@
 #include "platform.h"
 #include <stdexcept>
+#include <uv.h>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -15,6 +16,11 @@
 #endif
 
 void initializePlatform() {
+#ifdef __linux__
+  // Linux libuv inherits unrelated launcher descriptors, including sparse ones.
+  closefrom(3);
+#endif
+  uv_disable_stdio_inheritance();
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);

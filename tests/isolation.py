@@ -70,3 +70,36 @@ with tempfile.TemporaryDirectory() as home:
         check=True,
         timeout=45,
     )
+
+if os.name == "posix":
+    import fcntl
+
+    with (
+        tempfile.TemporaryDirectory() as directory,
+        tempfile.TemporaryFile() as private,
+    ):
+        root = Path(directory)
+        env = environment(root, {"mcp_servers": {}})
+        fd = fcntl.fcntl(private, fcntl.F_DUPFD, 64)
+        try:
+            env["SENTINEL_FD"] = str(fd)
+            subprocess.run(
+                [binary, "gecko", "--codex", root / "store"],
+                pass_fds=(fd,),
+                input=b"",
+                env=env,
+                check=True,
+                timeout=10,
+            )
+        finally:
+            os.close(fd)
+        (root / "codex").write_text("not executable")
+        env["PATH"] = os.pathsep.join([str(root), str(fixture)])
+        del env["SENTINEL_FD"]
+        subprocess.run(
+            [binary, "gecko", "--codex", root / "store"],
+            input=b"",
+            env=env,
+            check=True,
+            timeout=10,
+        )

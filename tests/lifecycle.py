@@ -26,6 +26,9 @@ def exercise(root, source):
         CONFIG='{"mcp_servers":{}}',
     )
     remote = source == "--codex"
+    subprocess.run(
+        args, env=env, input=b"", capture_output=True, check=True, timeout=30
+    )
     for forced in (True, False):
         with subprocess.Popen(
             args, stdin=-1, stdout=-1, env=env, text=True, encoding="utf-8"
