@@ -1,0 +1,84 @@
+"""Exercise the real binary and an installed GGUF without a browser or relay."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import signal
+
+binary, model = sys.argv[1:]
+signal.alarm(180)
+
+
+def write(method, params, index=None):
+    message = dict(jsonrpc="2.0", method=method, params=params)
+    if index is not None:
+        message["id"] = index
+    print(json.dumps(message), file=proc.stdin, flush=True)
+
+
+def rpc(index, method, cancel=False, **params):
+    write(method, params, index)
+    chunks = []
+    for line in proc.stdout:
+        message = json.loads(line)
+        assert message["jsonrpc"] == "2.0"
+        if message.get("method") == "session/update":
+            update = message["params"]["update"]
+            chunks.append(update["content"]["text"])
+            if cancel and len(chunks) == 1:
+                write("session/cancel", dict(sessionId=params["sessionId"]))
+        if message.get("id") == index:
+            return message["result"], chunks
+    raise RuntimeError("agent disconnected")
+
+
+with tempfile.TemporaryDirectory() as store:
+    for restart in (False, True):
+        with subprocess.Popen(
+            [binary, "acp", model, store], stdin=-1, stdout=-1, text=True
+        ) as proc:
+            try:
+                assert (
+                    rpc(1, "initialize", protocolVersion=1)[0]["protocolVersion"] == 1
+                )
+                if restart:
+                    sessions = rpc(2, "session/list", cwd=store)[0]["sessions"]
+                    assert [s["sessionId"] for s in sessions] == [sid]
+                    _, replay = rpc(
+                        3, "session/load", cwd=store, sessionId=sid, mcpServers=[]
+                    )
+                    assert len(replay) == 2 and "marigold" in replay[-1].lower()
+                else:
+                    sid = rpc(2, "session/new", cwd=store, mcpServers=[])[0][
+                        "sessionId"
+                    ]
+                    result, chunks = rpc(
+                        3,
+                        "session/prompt",
+                        cancel=True,
+                        sessionId=sid,
+                        prompt=[
+                            dict(type="text", text="Count from 1 to 500 in words.")
+                        ],
+                    )
+                    assert chunks and result["stopReason"] == "cancelled"
+                    result, chunks = rpc(
+                        4,
+                        "session/prompt",
+                        sessionId=sid,
+                        prompt=[
+                            dict(
+                                type="text",
+                                text="Repeat the word marigold and nothing else.",
+                            )
+                        ],
+                    )
+                    assert (
+                        result["stopReason"] == "end_turn"
+                        and "marigold" in "".join(chunks).lower()
+                    )
+            finally:
+                proc.stdin.close()
+                assert proc.wait(10) == 0
+print("PASS ACP initialize, stream, cancel, follow-up, process exit, list and replay")
