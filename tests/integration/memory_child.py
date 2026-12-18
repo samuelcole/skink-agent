@@ -1,0 +1,28 @@
+"""Persistent stdio fixture for the local-only memory test."""
+import json
+import os
+from pathlib import Path
+import sys
+
+assert "CANARY" not in os.environ and os.environ["HF_HUB_OFFLINE"] == "1"
+records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
+facts = json.loads(records.read_text()) if records.exists() else []
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    if req["method"] == "initialize":
+        assert "sampling" in req["params"]["capabilities"]
+        result = {}
+    elif req["method"] == "tools/list":
+        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
+    else:
+        p = req["params"]
+        if p["name"] == "retain":
+            facts.append(dict(content=p["arguments"]["content"], provenance=p["_meta"]["skink/provenance"]))
+            records.write_text(json.dumps(facts))
+        if p["name"] == "delete":
+            facts = [f for f in facts if p["arguments"]["query"] not in f["content"]]
+            records.write_text(json.dumps(facts))
+        result = {"structuredContent": {"memories": facts}}
+    print(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)), flush=True)

@@ -11,6 +11,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id) {
 
   string key;
   vector<common_chat_msg> restored;
+  bool recalled = false;
   if (load) {
     key = p.at("sessionId");
     if (p.contains("_meta") && p.at("_meta").contains("skinkOffline")) {
@@ -22,6 +23,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id) {
       // Replay receipts in the UI without teaching the model to imitate them.
       if (turn.contains("controlId"))
         continue;
+      recalled |= turn.value("recalled", false);
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -33,7 +35,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id) {
   } else {
     key = store.create(provider.id, cwd);
   }
-  live[key] = {std::move(fresh), std::move(restored)};
+  live[key] = {std::move(fresh), std::move(restored), false, recalled};
   sid = key;
   if (load) {
     for (auto &turn : store.turns(key, cwd)) {

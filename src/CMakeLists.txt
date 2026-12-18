@@ -2,6 +2,8 @@ add_library(skink-core STATIC
   acp/server.cpp
   agent/session.cpp
   agent/turn.cpp
+  memory/service.cpp
+  memory/turns.cpp
   tools/pages.cpp
   storage/store.cpp
   platform/platform.cpp

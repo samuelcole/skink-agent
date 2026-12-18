@@ -78,6 +78,23 @@ void Session::serve(Provider *provider, const string &modelName) {
                         {"delete", json::object()},
                         {"close", json::object()}}},
                       {"mcpCapabilities", {{"http", true}}}}}});
+      } else if (m == "_skink/memory") {
+        require(browserClient && localTools && !busy);
+        if (worker.joinable())
+          worker.join();
+        stopped = false;
+        busy = true;
+        worker = thread([this, provider, id, p] {
+          try {
+            auto response = memoryControl(*provider, p);
+            busy = false;
+            result(id, response);
+          } catch (...) {
+            memory.reset();
+            busy = false;
+            errorReply(id, -32603);
+          }
+        });
       } else if (m == "session/list") {
         lock_guard lock(approval);
         result(id, {{"sessions", store.list(p, defaults)}});
@@ -155,9 +172,13 @@ void Session::serve(Provider *provider, const string &modelName) {
           continue;
         }
 
+        bool typed =
+            localTools && visible == prompt && !visible.empty() &&
+            (!browserClient ||
+             p.value("_meta", json::object()).value("skinkTyped", false));
         busy = true;
         worker = thread(&Session::run, this, ref(*provider), id, prompt,
-                        visible, recall);
+                        visible, recall, typed);
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
@@ -264,10 +285,12 @@ void Session::serve(Provider *provider, const string &modelName) {
 }
 
 void Session::start(const string &source, const string &root, bool gecko) {
+  browserClient = gecko;
   auto provider = selectProvider(source, root, stopped);
   string model;
   if (provider) {
     store.open(provider->store.c_str());
+    openMemory(*provider);
     model = provider->start();
     require(!model.empty());
   }

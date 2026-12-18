@@ -22,7 +22,7 @@ struct Limit : Callback {
 };
 } // namespace
 void Session::run(Provider &provider, json id, string question, string visible,
-                  string recall) {
+                  string recall, bool typed) {
   auto &history = live.at(sid).history;
   auto next = history;
   try {
@@ -59,6 +59,16 @@ void Session::run(Provider &provider, json id, string question, string visible,
                       " with the matching section ID as anchor. Only go_to "
                       "moves this page. "
                       "Do not click a chapter or use open_reader.]\n";
+    if (typed && memoryEnabled) {
+      try {
+        recall = recallTurn(provider, visible);
+      } catch (...) {
+        memory.reset();
+        recall.clear();
+      }
+    }
+    if (!recall.empty())
+      live.at(sid).recalled = true;
     user.content += recall + question;
     next.push_back(user);
     int left = 12;
@@ -144,13 +154,22 @@ void Session::run(Provider &provider, json id, string question, string visible,
       next.erase(next.begin());
       break;
     }
-    lock_guard lock(approval);
+    unique_lock lock(approval);
     require(!stopped);
     if (!visible.empty())
-      store.commit(sid, visible, next.back().content);
+      store.commit(sid, visible, next.back().content, live.at(sid).recalled);
     // Recalled context is for this turn only. Do not replay it after opt-out.
     next.at(history.size()).content = question;
     history.swap(next);
+    if (typed && memoryEnabled) {
+      lock.unlock();
+      try {
+        retainTurn(provider, visible);
+      } catch (...) {
+        memory.reset();
+      }
+      lock.lock();
+    }
     busy = false;
     result(id, {{"stopReason", "end_turn"}});
   } catch (Truncated &) {

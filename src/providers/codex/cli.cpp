@@ -82,9 +82,20 @@ struct Cli::State {
   }
 };
 
-Cli::Cli(vector<string> args, const string &cwd) : state(make_unique<State>()) {
+Cli::Cli(vector<string> args, const string &cwd, vector<string> environment)
+    : state(make_unique<State>()) {
   auto &s = *state;
-  args.front() = executable(args.front());
+  vector<char *> env;
+  if (environment.empty()) {
+    args.front() = executable(args.front());
+  } else {
+    // Private services have a launcher-selected executable and no inherited
+    // secrets.
+    check(nativePath(args.front()).is_absolute());
+    for (auto &entry : environment)
+      env.push_back(entry.data());
+    env.push_back(nullptr);
+  }
   vector<char *> argv;
   for (auto &word : args)
     argv.push_back(word.data());
@@ -97,6 +108,7 @@ Cli::Cli(vector<string> args, const string &cwd) : state(make_unique<State>()) {
   io[1].flags = static_cast<uv_stdio_flags>(UV_CREATE_PIPE | UV_WRITABLE_PIPE);
   io[1].data.stream = reinterpret_cast<uv_stream_t *>(&s.output);
   uv_process_options_t options{};
+  options.env = env.empty() ? nullptr : env.data();
   options.file = argv.front();
   options.args = argv.data();
   options.cwd = cwd.c_str();
