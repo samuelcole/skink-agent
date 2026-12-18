@@ -252,6 +252,50 @@ def exercise(server, store):
                 "oversize",
             )
         )
+    rename = "_goose/unstable/session/rename"
+    first, foreign = sessions
+    with agent(base + "/api/v1", store) as p:
+        init = rpc(p, "initialize", {"protocolVersion": 1})[0]["result"]
+        assert "delete" in init["agentCapabilities"]["sessionCapabilities"]
+        assert "error" in rpc(p, rename, {"sessionId": foreign, "title": "wrong"})[0]
+        assert "error" in rpc(p, "session/delete", {"sessionId": foreign})[0]
+        assert "error" in rpc(p, rename, {"sessionId": first, "title": "  "})[0]
+        assert "result" in rpc(p, rename, {"sessionId": first, "title": "Orchid"})[0]
+        second = rpc(p, "session/new", {"cwd": store, "mcpServers": []})[0]["result"]["sessionId"]
+        assert prompt("erase-me", sid=second, p=p)[1] == "hello erase-me"
+        path = next(file for file in files if second in json.loads(file.read_text()))
+        original = path.read_bytes()
+        blocked = path.with_suffix(".json.tmp")
+        blocked.mkdir()
+        (blocked / "keep").touch()
+        assert "error" in rpc(p, "session/delete", {"sessionId": second})[0]
+        assert "error" in rpc(p, rename, {"sessionId": first, "title": "Lost"})[0]
+        assert path.read_bytes() == original
+        rows = rpc(p, "session/list", {})[0]["result"]["sessions"]
+        assert {r["sessionId"] for r in rows} == {first, second}
+        assert next(r for r in rows if r["sessionId"] == first)["title"] == "Orchid"
+        (blocked / "keep").unlink()
+        blocked.rmdir()
+    # An older writer could save a chat without advancing the sequence.
+    path.with_name("chat-sequence").write_text("1")
+    with agent(base + "/api/v1", store) as p:
+        assert "result" in rpc(p, "session/load", {"sessionId": second, "cwd": store})[0]
+        assert "result" in rpc(p, "session/delete", {"sessionId": second})[0]
+        assert "error" in rpc(p, "session/delete", {"sessionId": second})[0]
+        assert "error" in prompt("deleted", sid=second, p=p)[0]
+        assert "erase-me" not in path.read_text()
+    with agent(base + "/api/v1", store) as p:
+        row, = rpc(p, "session/list", {})[0]["result"]["sessions"]
+        assert row["sessionId"] == first and row["title"] == "Orchid"
+        assert "error" in rpc(p, "session/load", {"sessionId": second, "cwd": store})[0]
+        assert "result" in rpc(p, "session/delete", {"sessionId": first})[0]
+        assert json.loads(path.read_text()) == {}
+    with agent(base + "/api/v1", store) as p:
+        third = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        assert third not in (first, second)
+    with agent(base + "/v1", store) as p:
+        row, = rpc(p, "session/list", {})[0]["result"]["sessions"]
+        assert row["sessionId"] == foreign and row["title"] != "wrong"
     for api in [
         "http://example.org/v1",
         "https://user@host/v1",
