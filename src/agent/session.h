@@ -55,7 +55,8 @@ private:
   void run(Provider &provider, json id, std::string question,
            std::string visible, std::string recall, bool typed);
   void stop();
-  void registerRecall(const std::vector<std::string> &contents);
+  void registerRecall(const std::vector<std::string> &contents,
+                      const json &receipts = json::array());
   json mcp(std::string method, json params);
   json tools();
   bool approve(json tool);

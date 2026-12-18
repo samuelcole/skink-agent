@@ -10,6 +10,7 @@ import tempfile
 import threading
 
 calls = []
+receipts = []
 
 
 def send(**msg):
@@ -33,7 +34,11 @@ def rpc(method, **params):
             else:
                 send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="deny")))
         elif msg["method"] == "_skink/recalled":
-            send(id=msg["id"], error=dict(code=-32601, message="Unavailable"))
+            if not msg["params"]["receipts"]:
+                send(id=msg["id"], error=dict(code=-32601, message="Unavailable"))
+            else:
+                receipts.append(msg["params"])
+                send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
     raise AssertionError("agent disconnected")
 
 class Server(BaseHTTPRequestHandler):
@@ -102,15 +107,28 @@ with tempfile.TemporaryDirectory() as root:
             rpc("initialize", protocolVersion=1)
             assert "result" in rpc(control, action="enable")
             sid = rpc("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
+            directory = Path(root) / "memory"
+            directory.mkdir()
+            private = "https://private.example.invalid"
+            record = dict(content="private canary", provenance=dict(
+                source="observed", site=private, at="2026-01-12T13:00:00Z",
+                fragment=None, chat_id="source-chat"))
+            (directory / "records").write_text(json.dumps([record]))
             send(id=2, method="session/prompt", params=dict(sessionId=sid, _meta=dict(skinkTyped=True),
-                 prompt=[dict(type="text", text="待" * 1400),
+                 prompt=[dict(type="text", text="待" * 400),
                          dict(type="text", text="private", annotations=dict(audience=["assistant"]))]))
             receipt = Path(root) / "memory/pending"
+            guard = json.loads(proc.stdout.readline())
+            assert guard["method"] == "_skink/recalled"
+            assert guard["params"]["receipts"] == [record]
+            assert private in guard["params"]["contents"]
+            assert record["content"] in guard["params"]["contents"]
+            send(id=guard["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             deadline = time.monotonic() + 5
             while not receipt.exists():
                 assert time.monotonic() < deadline, "retain did not start"
                 time.sleep(0.01)
-            assert receipt.read_text() == "待" * 1400
+            assert receipt.read_text() == "待" * 400
             assert "result" in rpc(control, action="disable")
             assert not (Path(root) / "memory-enabled").exists()
             assert not rpc(control, action="status")["result"]["enabled"]
