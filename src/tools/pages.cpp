@@ -36,6 +36,8 @@ json Session::tools() {
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
+        name == "pages__webpane_snapshot" || name == "pages__webpane_act" ||
+        name == "pages__set_site_level" ||
         name == "pages__webpane_point" || name == "pages__webpane_close" ||
         name == "pages__web_search" || name == "pages__webpane_tool_save" ||
         name == "pages__webpane_tool_list" ||

@@ -30,10 +30,17 @@ class Fixture(BaseHTTPRequestHandler):
                 result = {
                     "tools": [
                         {
-                            "name": TOOL,
-                            "description": "Search",
+                            "name": name,
+                            "description": name,
                             "inputSchema": {"type": "object"},
                         }
+                        for name in (
+                            TOOL,
+                            "webpane_snapshot",
+                            "webpane_act",
+                            "set_site_level",
+                            "webpane_execute",
+                        )
                     ]
                 }
             else:
@@ -87,7 +94,12 @@ class Fixture(BaseHTTPRequestHandler):
             except OSError:
                 return
         elif text == "search":
-            assert request["tools"][0]["function"]["name"] == "pages__" + TOOL
+            assert {t["function"]["name"] for t in request["tools"]} == {
+                "pages__" + TOOL,
+                "pages__webpane_snapshot",
+                "pages__webpane_act",
+                "pages__set_site_level",
+            }
             event(
                 {
                     "tool_calls": [
