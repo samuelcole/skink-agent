@@ -1,5 +1,6 @@
 """Exercise actual approval and dispatch across a restart with scripted generation."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import faulthandler
 import json
 import os
 import time
@@ -9,6 +10,8 @@ import sys
 import tempfile
 import threading
 
+# Leave the blocked operation in CTest output if the harness stalls.
+faulthandler.dump_traceback_later(25, repeat=True)
 calls = []
 receipts = []
 
@@ -139,7 +142,9 @@ with tempfile.TemporaryDirectory() as root:
                 assert time.monotonic() < deadline, "retain did not start"
                 time.sleep(0.01)
             assert receipt.read_text() == "待" * 400
+            started = time.monotonic()
             assert "result" in rpc(control, action="disable")
+            assert time.monotonic() - started < 5, "disable waited for hung retention"
             assert not (Path(root) / "memory-enabled").exists()
             assert not rpc(control, action="status")["result"]["enabled"]
         finally:

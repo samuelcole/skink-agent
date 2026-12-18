@@ -50,5 +50,6 @@ if(UNIX)
   add_dependencies(agent-tests memory-agent)
   add_test(NAME memory-approval COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_approval.py" "$<TARGET_FILE:memory-agent>")
-  set_tests_properties(memory-approval PROPERTIES TIMEOUT 30)
+  # Five process starts and two loopback servers share this integration budget.
+  set_tests_properties(memory-approval PROPERTIES TIMEOUT 120)
 endif()
