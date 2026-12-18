@@ -246,6 +246,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                                               messages.back()};
                 reply = provider.generate({sid, retry, tools, {}});
                 require(!stopped);
+                if (!matchesControl(reply.tool_calls, quickControl))
+                  reply.tool_calls.clear();
               }
               reply.content.clear();
               if (reply.tool_calls.empty()) {

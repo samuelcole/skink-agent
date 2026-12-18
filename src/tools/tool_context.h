@@ -2,6 +2,16 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
+// A retry without conversation history must not broaden the request.
+template <class Calls>
+bool matchesControl(const Calls &calls, const std::string &action) {
+  if (calls.size() != 1 || calls.front().name != "pages__browser_control")
+    return false;
+  const auto args =
+      nlohmann::json::parse(calls.front().arguments, nullptr, false);
+  return args == nlohmann::json{{"action", action}};
+}
+
 // The transcript keeps the full tool result. Give the local model an index
 // instead of repeating each chapter's URL, paragraph range and metadata.
 inline std::string toolContext(const std::string &name,

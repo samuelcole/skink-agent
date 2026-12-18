@@ -3,6 +3,17 @@
 
 int main() {
   using json = nlohmann::json;
+  struct Call {
+    std::string name, arguments;
+  };
+  const Call zoom{"pages__browser_control", R"({"action":"zoom_in"})"};
+  require(matchesControl(std::vector<Call>{zoom}, "zoom_in"));
+  require(!matchesControl(std::vector<Call>{zoom}, "zoom_out"));
+  require(!matchesControl(std::vector<Call>{zoom, zoom}, "zoom_in"));
+  require(!matchesControl(
+      std::vector<Call>{{"pages__webpane_open", zoom.arguments}}, "zoom_in"));
+  require(
+      !matchesControl(std::vector<Call>{{zoom.name, "invalid"}}, "zoom_in"));
   const auto name = "pages__reader_page__outline_tale";
   json sections = json::array({{{"id", "book-1"}}, {{"id", "part-1-1"}}});
   for (int i = 1; i <= 300; ++i)
