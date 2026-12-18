@@ -291,8 +291,8 @@ void run(Provider &provider, json id, string question, string visible, string re
       });
     };
     if (hasControls())
-      user.content = "[Current page supports zoom, scrolling, history and media "
-                     "via pages__browser_control.]\n";
+      user.content = "[Open named items with pages__browser_choose. Page zoom "
+                     "and scrolling are available via pages__browser_control.]\n";
     user.content += recall + question;
     next.push_back(user);
     int left = 12;
