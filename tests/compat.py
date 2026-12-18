@@ -1,17 +1,17 @@
 """Exercise the real binary and an installed GGUF without a browser or relay."""
 
 import json
+import signal
 import subprocess
 import sys
 import tempfile
-import signal
 
 binary, model = sys.argv[1:]
 signal.alarm(180)
 
 
 def write(method, params, index=None):
-    message = dict(jsonrpc="2.0", method=method, params=params)
+    message = {"jsonrpc": "2.0", "method": method, "params": params}
     if index is not None:
         message["id"] = index
     print(json.dumps(message), file=proc.stdin, flush=True)
@@ -27,13 +27,14 @@ def rpc(index, method, cancel=False, **params):
             update = message["params"]["update"]
             chunks.append(update["content"]["text"])
             if cancel and len(chunks) == 1:
-                write("session/cancel", dict(sessionId=params["sessionId"]))
+                write("session/cancel", {"sessionId": params["sessionId"]})
         if message.get("id") == index:
             return message["result"], chunks
     raise RuntimeError("agent disconnected")
 
 
 with tempfile.TemporaryDirectory() as store:
+    sid = None
     for restart in (False, True):
         with subprocess.Popen(
             [binary, "acp", model, store], stdin=-1, stdout=-1, text=True
@@ -59,7 +60,7 @@ with tempfile.TemporaryDirectory() as store:
                         cancel=True,
                         sessionId=sid,
                         prompt=[
-                            dict(type="text", text="Count from 1 to 500 in words.")
+                            {"type": "text", "text": "Count from 1 to 500 in words."}
                         ],
                     )
                     assert chunks and result["stopReason"] == "cancelled"
@@ -68,10 +69,10 @@ with tempfile.TemporaryDirectory() as store:
                         "session/prompt",
                         sessionId=sid,
                         prompt=[
-                            dict(
-                                type="text",
-                                text="Repeat the word marigold and nothing else.",
-                            )
+                            {
+                                "type": "text",
+                                "text": "Repeat the word marigold and nothing else.",
+                            }
                         ],
                     )
                     assert (
@@ -88,6 +89,6 @@ with tempfile.TemporaryDirectory() as store:
 
     Path(store, "chats.json").write_text('{"text":"private-marker')
     failed = subprocess.run(
-        [binary, "acp", model, store], capture_output=True, timeout=10
+        [binary, "acp", model, store], capture_output=True, timeout=10, check=False
     )
     assert failed.returncode and b"private-marker" not in failed.stderr
