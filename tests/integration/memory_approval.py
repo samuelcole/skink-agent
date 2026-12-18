@@ -20,10 +20,13 @@ def send(**msg):
     print(json.dumps(dict(jsonrpc="2.0", **msg)), file=proc.stdin, flush=True)
 
 def rpc(method, **params):
+    rejected_at = None
     send(id=1, method=method, params=params)
     for line in proc.stdout:
         msg = json.loads(line)
         if msg.get("id") == 1:
+            if rejected_at is not None:
+                assert time.monotonic() - rejected_at < 5, "approval rejection stalled"
             return msg
         if msg.get("id") == "lookup":
             assert msg["result"]["found"]
@@ -37,10 +40,12 @@ def rpc(method, **params):
             approvals.append(msg["id"])
             if len(approvals) == 1:
                 send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
-            elif load:
-                send(id=msg["id"], error=dict(code=-32601, message="Unavailable"))
             else:
-                send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="deny")))
+                rejected_at = time.monotonic()
+                if load:
+                    send(id=msg["id"], error=dict(code=-32601, message="Unavailable"))
+                else:
+                    send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="deny")))
         elif msg["method"] == "_skink/recalled":
             if not msg["params"]["receipts"]:
                 send(id=msg["id"], error=dict(code=-32601, message="Unavailable"))
