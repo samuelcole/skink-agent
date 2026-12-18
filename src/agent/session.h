@@ -17,7 +17,7 @@ public:
 private:
   std::string sid;
   std::atomic_bool stopped{false}, busy{false};
-  std::mutex output, approval;
+  std::mutex output, approval, memoryAccess;
   std::condition_variable changed;
   std::string pending;
   std::optional<bool> decision;

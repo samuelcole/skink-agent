@@ -28,5 +28,5 @@ for line in sys.stdin:
         if p["name"] == "delete":
             facts = [f for f in facts if p["arguments"]["query"] not in f["content"]]
             records.write_text(json.dumps(facts))
-        result = {"structuredContent": {"memories": facts}}
+        result = {"structuredContent": {"memories": facts, "found": p["name"] == "site_tool_get"}}
     print(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)), flush=True)

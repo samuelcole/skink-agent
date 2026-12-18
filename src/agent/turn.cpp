@@ -65,6 +65,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                       "moves this page. "
                       "Do not click a chapter or use open_reader.]\n";
     if (typed && memoryEnabled) {
+      lock_guard access(memoryAccess);
       try {
         recall = recallTurn(provider, visible);
       } catch (...) {
@@ -168,6 +169,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     history.swap(next);
     if (typed && memoryEnabled) {
       lock.unlock();
+      lock_guard access(memoryAccess);
       try {
         retainTurn(provider, visible);
       } catch (...) {

@@ -22,6 +22,11 @@ def rpc(method, **params):
         msg = json.loads(line)
         if msg.get("id") == 1:
             return msg
+        if msg.get("id") == "lookup":
+            assert msg["result"]["found"]
+            server.lookups += 1
+            server.ready.set()
+            continue
         if msg.get("id") == 2:
             assert msg["result"]["stopReason"] == "end_turn"
             continue
@@ -47,6 +52,11 @@ class Server(BaseHTTPRequestHandler):
         if request["method"] == "tools/list":
             result = dict(tools=[dict(name="webpane_open", inputSchema=dict(type="object"))])
         else:
+            if hasattr(self.server, "ready"):
+                self.server.ready.clear()
+                send(id="lookup", method="_skink/memory", params=dict(
+                    action="call", name="site_tool_get", arguments=dict(origin="https://example.invalid", name="guide")))
+                assert self.server.ready.wait(5)
             calls.append(request["params"]["name"])
             result = dict(content=[dict(type="text", text="ok")])
         self.send_response(200)
@@ -134,3 +144,31 @@ with tempfile.TemporaryDirectory() as root:
             assert not rpc(control, action="status")["result"]["enabled"]
         finally:
             proc.stdin.close()
+
+
+# A page tool can itself need memory to look up a saved site guide.
+with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.ready = threading.Event()
+    server.lookups = 0
+    pages["url"] = f"http://127.0.0.1:{server.server_port}/mcp"
+    runtime = Path(root) / "runtime"
+    child = runtime / "python/bin/python3.12"
+    child.parent.mkdir(parents=True)
+    child.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_child.py").read_text())
+    child.chmod(0o700)
+    env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
+    with subprocess.Popen([sys.argv[1], "gecko", "local", root], text=True, env=env,
+                          stdin=-1, stdout=-1) as proc:
+        try:
+            assert proc.stdout.readline().startswith("skink-agent ")
+            rpc("initialize", protocolVersion=1)
+            assert "result" in rpc(control, action="enable")
+            assert "result" in rpc(control, action="connect")
+            sid = rpc("session/new", cwd=root, mcpServers=[pages])["result"]["sessionId"]
+            result = rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text="Open pages")])
+            assert result["result"]["stopReason"] == "end_turn"
+            assert server.lookups == 2
+        finally:
+            proc.stdin.close()
+    server.shutdown()

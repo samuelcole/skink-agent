@@ -84,6 +84,8 @@ json MemoryService::sample(const json &params) {
 
 json MemoryService::request(string method, json params,
                             chrono::milliseconds timeout) {
+  const string tool = params.value("name", "");
+  bool sampling = tool == "retain" || tool == "delete";
   auto deadline = chrono::steady_clock::now() + timeout;
   int id = ++serial;
   send({{"id", id}, {"method", method}, {"params", params}});
@@ -105,7 +107,7 @@ json MemoryService::request(string method, json params,
     }
     json response = {{"id", message.at("id")}};
     try {
-      require(message.at("method") == "sampling/createMessage");
+      require(sampling && message.at("method") == "sampling/createMessage");
       response["result"] = sample(message.at("params"));
     } catch (...) {
       response["error"] = {{"code", -32603},
@@ -116,11 +118,14 @@ json MemoryService::request(string method, json params,
 }
 
 json MemoryService::call(const string &tool, json args, json meta) {
-  auto result = request("tools/call",
-                        {{"name", tool},
-                         {"arguments", std::move(args)},
-                         {"_meta", std::move(meta)}},
-                        tool == "recall" ? 2500ms : 300000ms);
+  auto result =
+      request("tools/call",
+              {{"name", tool},
+               {"arguments", std::move(args)},
+               {"_meta", std::move(meta)}},
+              tool == "recall"
+                  ? 2500ms
+                  : (tool == "retain" || tool == "delete" ? 300000ms : 5000ms));
   require(!result.value("isError", false));
   return result.at("structuredContent");
 }

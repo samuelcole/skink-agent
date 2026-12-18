@@ -80,6 +80,16 @@ void Session::serve(Provider *provider, const string &modelName) {
                       {"mcpCapabilities", {{"http", true}}}}}});
       } else if (m == "_skink/memory") {
         require(browserClient && localTools);
+        // A page tool can need the site's saved guide while generation is
+        // waiting for that very tool. These operations never sample the model.
+        auto tool = p.value("name", "");
+        if (busy && p.at("action") == "call" &&
+            (tool.starts_with("map_") || tool.starts_with("site_tool_"))) {
+          unique_lock access(memoryAccess, try_to_lock);
+          require(access.owns_lock() && memory);
+          result(id, memoryControl(*provider, p));
+          continue;
+        }
         // Revocation must not queue behind inference or a long retain.
         if (p.at("action") == "disable" && busy)
           stop();
@@ -91,6 +101,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         stopped = false;
         busy = true;
         worker = thread([this, provider, id, p] {
+          lock_guard access(memoryAccess);
           try {
             auto response = memoryControl(*provider, p);
             busy = false;
