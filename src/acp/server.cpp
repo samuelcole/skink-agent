@@ -1,6 +1,7 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 using namespace std;
@@ -52,6 +53,31 @@ void Session::serve(Provider *provider, const string &modelName) {
       }
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
+      if (m == "skink/preview" && id.is_null()) {
+        if (localTools && !busy) {
+          if (worker.joinable())
+            worker.join();
+          sampling = false;
+          discardPreview();
+          anticipate(*provider, p);
+        }
+        continue;
+      }
+      if (!busy && preview &&
+          (m.starts_with("session/") || m == "_skink/prompt" ||
+           m == "_skink/memory" ||
+           m == "skink/discard" || m == "_goose/unstable/providers/complete")) {
+        if (m == "skink/discard" && id.is_null()) {
+          if (p.value("token", "") == preview->token)
+            discardPreview();
+          continue;
+        }
+        if (m != "session/prompt" ||
+            p.value("sessionId", "") != preview->session ||
+            !p.contains("_meta") || p.at("_meta").contains("skinkControl") ||
+            p.at("_meta").value("skinkPreview", "") != preview->token)
+          discardPreview();
+      }
       if (m == "session/cancel") {
         if (busy && p["sessionId"] == sid)
           stop();
@@ -113,6 +139,10 @@ void Session::serve(Provider *provider, const string &modelName) {
             errorReply(id, -32603);
           }
         });
+      } else if (m == "skink/permissions" && !provider) {
+        // Settings run in a dedicated --setup process. Neither model output
+        // nor a page tool can submit a grant.
+        result(id, p.empty() ? permissions.read() : permissions.replace(p));
       } else if (m == "session/list") {
         lock_guard lock(approval);
         result(id, {{"sessions", store.list(p, defaults)}});
@@ -217,6 +247,10 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
         }
         localTurn = target->id == "native";
+        quickControl.clear();
+        if (!routed && localTurn && visible == prompt && !visible.empty() &&
+            p.contains("_meta"))
+          quickControl = p.at("_meta").value("skinkQuick", "");
         busy = true;
         worker = thread([this, target, keep = std::move(remote), id, prompt,
                          visible, recall, typed] {
@@ -325,11 +359,15 @@ void Session::serve(Provider *provider, const string &modelName) {
   stop();
   if (worker.joinable())
     worker.join();
+  discardPreview();
 }
 
 void Session::start(const string &source, const string &root, bool gecko) {
   browserClient = gecko;
   storeRoot = root;
+  permissions.open(root);
+  const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
+  browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);
   string model;
   if (provider) {

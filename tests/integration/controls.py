@@ -45,6 +45,13 @@ with tempfile.TemporaryDirectory() as root:
                     for _ in range(2):
                         _, replay = request("session/load", load)
                         assert replay == ["closer", "Shortcut · zoom in", "further", "Shortcut · zoom out"], replay
+                    # With no pages server, even a plausible model reply
+                    # must never become a receipt for another control.
+                    result, chunks = request("session/prompt", dict(
+                        sessionId=sid, prompt=[dict(type="text", text="Zoom in.")],
+                        _meta=dict(skinkQuick="zoom_in")))
+                    assert result["stopReason"] == "end_turn"
+                    assert chunks == ["I couldn't apply that browser control."], chunks
                     action["action"] = "delete"
                     request("session/load", load, True)
             finally:
