@@ -20,6 +20,7 @@ function(agent_test name script)
 endfunction()
 
 agent_test(codex isolation)
+agent_test(codex-reuse codex_reuse)
 agent_test(gateway gateway)
 if(SKINK_TEST_MODEL)
   if(NOT EXISTS "${SKINK_TEST_MODEL}")

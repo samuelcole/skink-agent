@@ -38,6 +38,7 @@ int main(int argc, char **argv) {
     if (method != "turn/start")
       continue;
     auto input = req.at("params").at("input").at(0).at("text").get<string>();
+    ofstream("inputs", ios::app) << json::parse(input).dump() << endl;
     auto delta = [](string text) {
       cout << json{{"method", "item/agentMessage/delta"},
                    {"params",
