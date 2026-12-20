@@ -1,0 +1,256 @@
+"""Local models refuse to load into too little free memory, back off while the
+machine is busy, and free themselves when idle."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import psutil
+
+binary, model = sys.argv[1:]
+binary = Path(binary).resolve()
+model = Path(model).resolve()
+if hasattr(signal, "alarm"):
+    signal.alarm(280)
+
+GiB = 1024**3
+
+
+def memory_state_file(root, available, pressured=False):
+    path = root / "memory-state"
+    path.write_text(f"{available} {1 if pressured else 0}\n")
+    return path
+
+
+def rpc_write(proc, method, params, index=None):
+    message = {"jsonrpc": "2.0", "method": method, "params": params}
+    if index is not None:
+        message["id"] = index
+    print(json.dumps(message), file=proc.stdin, flush=True)
+
+
+def rpc(proc, index, method, **params):
+    rpc_write(proc, method, params, index)
+    for line in proc.stdout:
+        message = json.loads(line)
+        if message.get("id") == index:
+            return message
+    raise RuntimeError("agent disconnected")
+
+
+# 1. gecko startup refuses a model that doesn't fit in free memory, printing
+# the memory line instead of the ready line and exiting 3.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 1 * GiB)
+    env = dict(os.environ, SKINK_TEST_MEMORY_STATE=str(state))
+    run = subprocess.run(
+        [binary, "gecko", model, root / "store"],
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=30,
+    )
+    assert run.returncode == 3, run
+    out = run.stdout.decode()
+    assert out.startswith("skink-agent memory "), out
+    _, _, required_s, available_s = out.strip().split(" ")
+    required, available = int(required_s), int(available_s)
+    assert available == 1 * GiB, available
+    assert required > available, (required, available)
+    assert not (root / "store").exists()
+print("PASS gecko refuses to load a model that doesn't fit in free memory")
+
+# 2. acp startup reports the same refusal on stderr instead.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 1 * GiB)
+    env = dict(os.environ, SKINK_TEST_MEMORY_STATE=str(state))
+    run = subprocess.run(
+        [binary, "acp", model, root / "store"],
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=30,
+    )
+    assert run.returncode == 3, run
+    assert not run.stdout, run.stdout
+    assert b"GB" in run.stderr, run.stderr
+print("PASS acp reports the same refusal on stderr")
+
+# 3. Plenty of free memory: loads and reports the ready line as normal.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 64 * GiB)
+    env = dict(os.environ, SKINK_TEST_MEMORY_STATE=str(state))
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS a model that fits loads normally")
+
+# 4. A request routed to the local model that doesn't fit in free memory fails
+# with a JSON-RPC error carrying structured memory data, not a generic one.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    models = root / "models"
+    models.mkdir()
+    shutil.copy(model, models / "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf")
+    state = memory_state_file(root, 1 * GiB)
+    fixture = binary.parent / "fixture"
+    env = dict(
+        os.environ,
+        HOME=str(root),
+        USERPROFILE=str(root),
+        PATH=str(fixture),
+        ACCOUNT="chatgpt",
+        CONFIG='{"mcp_servers":{}}',
+        SKINK_TEST_MEMORY_STATE=str(state),
+    )
+    with subprocess.Popen(
+        [binary, "gecko", "--codex", root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            new = rpc(proc, 1, "session/new", cwd=str(root / "store"), mcpServers=[])
+            sid = new["result"]["sessionId"]
+            rpc_write(
+                proc,
+                "_skink/prompt",
+                {
+                    "sessionId": sid,
+                    "route": "local",
+                    "prompt": [{"type": "text", "text": "hello"}],
+                },
+                2,
+            )
+            reply = None
+            for line in proc.stdout:
+                message = json.loads(line)
+                if message.get("id") == 2:
+                    reply = message
+                    break
+            assert reply is not None and "error" in reply, reply
+            data = reply["error"]["data"]
+            assert data["reason"] == "memory", data
+            assert data["available"] == 1 * GiB, data
+            assert data["required"] > data["available"], data
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS a local route that doesn't fit fails with structured memory data")
+
+# 5. Idle for longer than the (test-shortened) timeout frees the model's
+# memory, and the next turn transparently reloads it.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 64 * GiB)
+    env = dict(
+        os.environ,
+        SKINK_TEST_MEMORY_STATE=str(state),
+        SKINK_TEST_IDLE_SECONDS="2",
+    )
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            agent = psutil.Process(proc.pid)
+            sid = rpc(proc, 1, "session/new", cwd=str(root / "store"), mcpServers=[])[
+                "result"
+            ]["sessionId"]
+            result = rpc(
+                proc,
+                2,
+                "session/prompt",
+                sessionId=sid,
+                prompt=[
+                    {"type": "text", "text": "Repeat the word marigold and nothing else."}
+                ],
+            )
+            assert result["result"]["stopReason"] == "end_turn", result
+            loaded_rss = agent.memory_info().rss
+            time.sleep(4)  # past SKINK_TEST_IDLE_SECONDS and a few poll cycles
+            unloaded_rss = agent.memory_info().rss
+            assert unloaded_rss < loaded_rss - 50 * 1024 * 1024, (
+                loaded_rss,
+                unloaded_rss,
+            )
+            result = rpc(
+                proc,
+                3,
+                "session/prompt",
+                sessionId=sid,
+                prompt=[
+                    {"type": "text", "text": "Repeat the word marigold and nothing else."}
+                ],
+            )
+            assert result["result"]["stopReason"] == "end_turn", result
+            reloaded_rss = agent.memory_info().rss
+            assert reloaded_rss > unloaded_rss + 50 * 1024 * 1024, (
+                unloaded_rss,
+                reloaded_rss,
+            )
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS an idle local model unloads and reloads transparently")
+
+# 6. A memory-session generation waits out memory pressure instead of loading
+# into swap, and proceeds once the pressure clears.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 64 * GiB, pressured=True)
+    env = dict(os.environ, SKINK_TEST_MEMORY_STATE=str(state))
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+
+            def clear_pressure():
+                time.sleep(3)
+                memory_state_file(root, 64 * GiB, pressured=False)
+
+            threading.Thread(target=clear_pressure, daemon=True).start()
+            start = time.monotonic()
+            result = rpc(
+                proc,
+                1,
+                "_goose/unstable/providers/complete",
+                messages=[{"role": "user", "text": "Say hi."}],
+            )
+            elapsed = time.monotonic() - start
+            assert "result" in result, result
+            assert elapsed >= 3, elapsed
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS a memory-session generation waits out pressure and then proceeds")
