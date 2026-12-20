@@ -335,6 +335,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         else if (m == "config/extensions/list" ||
                  m == "session/extensions/list")
           result(id, {{"extensions", json::array()}});
+        else if (browserClient && (m == "tools/list" || m == "tools/call" ||
+                                   m == "resources/read"))
+          frame(id, m, p);
         else if (m == "tools/list")
           result(id, {{"tools", json::array()}});
         else if (m == "session/rename") {
@@ -369,6 +372,7 @@ void Session::serve(Provider *provider, const string &modelName) {
     }
   }
   stop();
+  stopFrames();
   if (worker.joinable())
     worker.join();
   discardPreview();

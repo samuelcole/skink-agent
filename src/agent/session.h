@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <thread>
 
 class Session {
   using json = nlohmann::json;
@@ -88,5 +89,19 @@ private:
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(json definition);
   std::string execute(const std::string &name, const json &args);
+  struct FrameRoute {
+    std::string extension, resourceUri;
+  };
+  static std::optional<FrameRoute> frameRoute(const json &tool);
+  struct FrameCall {
+    std::thread worker;
+    std::shared_ptr<std::atomic_bool> done;
+  };
+  std::vector<FrameCall> frames;
+  std::atomic_bool framesStopped{false};
+  void frame(json id, const std::string &method, const json &params);
+  static json frameReply(const std::string &method, const json &params,
+                         const json &result);
+  void stopFrames();
   static std::pair<std::string, std::string> endpoint(const json &server);
 };

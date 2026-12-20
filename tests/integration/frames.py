@@ -32,10 +32,13 @@ TOOLS = [
     linked("plain"),
     linked("external", {"extension": SITE, "resourceUri": "https://evil.example/app"}),
     linked("foreign", {"extension": "weather", "resourceUri": URI}),
-    {"name": "webpane_open", "description": "open", "inputSchema": {"type": "object"}},
+    linked("broken", {"extension": SITE, "resourceUri": URI}),
+    {"name": "webpane_open", "description": "open", "inputSchema": {"type": "object"},
+     "_meta": {"skink/frame": {"extension": SITE, "resourceUri": URI}}},
 ]
-SCRIPT = {"read": "reader", "plain": "plain", "external": "external",
-          "foreign": "foreign", "spoof": "next_page"}
+SCRIPT = {"read": "linked__reader", "plain": "linked__plain", "external": "linked__external",
+          "foreign": "linked__foreign", "spoof": "linked__next_page",
+          "broken": "linked__broken", "open": "webpane_open"}
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -55,12 +58,23 @@ class Fixture(BaseHTTPRequestHandler):
             assert self.headers.get("Authorization") == "Bearer " + PAGE
             self.server.pages.append(request)
             method, params = request["method"], request.get("params", {})
+            if "id" not in request:
+                self.send_response(202)
+                self.end_headers()
+                return
             if method == "tools/list":
                 return self.reply(request, {"tools": TOOLS})
             if method == "tools/call" and params["name"] == "linked__slow":
-                self.server.slow.set()
+                with self.server.lock:
+                    self.server.slow += 1
                 self.server.release.wait(30)
-                return self.reply(request, {"content": [{"type": "text", "text": "late"}]})
+                try:
+                    return self.reply(request, {"content": [{"type": "text", "text": "late"}]})
+                except OSError:
+                    return  # The agent cancelled and closed the request.
+            if method == "tools/call" and params["name"] == "linked__broken":
+                return self.reply(request, {"content": [{"type": "text", "text": "no"}],
+                                            "structuredContent": {"page": 0}, "isError": True})
             if method == "tools/call":
                 result = {
                     "content": [
@@ -77,6 +91,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.reply(request, result)
             if method == "resources/read":
                 return self.reply(request, {"contents": [
+                    {"uri": "ui://other/view", "text": "other"},
                     {"uri": params["uri"], "mimeType": "text/html;profile=mcp-app", "text": HTML,
                      "_meta": {"ui": {"prefersBorder": False}}}]})
             return self.reply(request, error={"code": -32601, "message": "nope"})
@@ -91,7 +106,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
         if last["role"] == "user" and last["content"] in SCRIPT:
-            name = "pages__linked__" + SCRIPT[last["content"]]
+            name = "pages__" + SCRIPT[last["content"]]
             event({"tool_calls": [{"id": "call1", "index": 0,
                                    "function": {"name": name, "arguments": "{}"}}]}, "tool_calls")
         else:
@@ -166,7 +181,7 @@ def main(server, store):
             "toolName": "reader", "toolNameIsActual": True}}}, update
         assert update["rawOutput"] == {"page": 2}, update
         assert update["content"] == [{"type": "content", "content": {"type": "text", "text": "page 2"}}], update
-        for text in ("plain", "external", "foreign", "spoof"):
+        for text in ("plain", "external", "foreign", "spoof", "broken", "open"):
             update = frame_update(agent, sid, text)
             assert "_meta" not in update and "rawOutput" not in update, (text, update)
         model_calls = [m for m in server.pages if m["method"] == "tools/call"]
@@ -175,7 +190,7 @@ def main(server, store):
         # The renderer's app RPCs see the linked site's tools under its key.
         listed = agent.rpc("_goose/unstable/tools/list", {"sessionId": sid})["result"]["tools"]
         assert [t["name"] for t in listed] == [
-            SITE + "__reader", SITE + "__next_page", SITE + "__external"], listed
+            SITE + "__reader", SITE + "__next_page", SITE + "__external", SITE + "__broken"], listed
         assert all(t["inputSchema"] == {"type": "object"} and t["parameters"] == [] for t in listed)
 
         server.pages.clear()
@@ -191,7 +206,7 @@ def main(server, store):
 
         read = {"sessionId": sid, "extensionName": SITE, "uri": URI}
         contents = agent.rpc("_goose/unstable/resources/read", read)["result"]["result"]["contents"]
-        assert contents[0]["text"] == HTML and contents[0]["uri"] == URI, contents
+        assert len(contents) == 1 and contents[0]["text"] == HTML and contents[0]["uri"] == URI, contents
         assert server.pages[-1]["params"] == {"uri": URI, "_meta": {"skink/frame": SITE}}
 
         # Nothing outside the linked site's own tools and ui:// resources.
@@ -212,15 +227,29 @@ def main(server, store):
 
         # A slow frame call must not hold the chat, and shutdown must not
         # wait for it.
-        slow = agent.send("_goose/unstable/tools/call", dict(call, name=SITE + "__slow"))
-        assert server.slow.wait(10)
+        slow = [agent.send("_goose/unstable/tools/call", dict(call, name=SITE + "__slow"))
+                for _ in range(8)]
+        deadline = time.monotonic() + 10
+        while server.slow < 8 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert server.slow == 8
+        # A frame that floods the agent is refused, not queued.
+        assert "error" in agent.rpc("_goose/unstable/tools/call", dict(call, name=SITE + "__slow"))
+        assert server.slow == 8
         assert "result" in agent.rpc("session/list", {}, timeout=5)
         assert frame_update(agent, sid, "plain")["status"] == "completed"
         started = time.monotonic()
         agent.p.stdin.close()
         assert agent.p.wait(timeout=8) == 0
         assert time.monotonic() - started < 8
-        assert slow not in agent.replies or "error" in agent.replies[slow]
+        assert all(s not in agent.replies or "error" in agent.replies[s] for s in slow)
+        # The browser hears that each frame call ended, so a pending
+        # approval for it can be withdrawn.
+        slow_ids = {m["id"] for m in server.pages
+                    if m["method"] == "tools/call" and m["params"]["name"] == "linked__slow"}
+        cancelled = {m["params"]["requestId"] for m in server.pages
+                     if m["method"] == "notifications/cancelled"}
+        assert len(slow_ids) == 8 and slow_ids <= cancelled, (slow_ids, cancelled)
     finally:
         server.release.set()
         if agent.p.poll() is None:
@@ -233,7 +262,8 @@ with (
     ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server,
 ):
     server.pages = []
-    server.slow = threading.Event()
+    server.slow = 0
+    server.lock = threading.Lock()
     server.release = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
