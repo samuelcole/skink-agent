@@ -340,6 +340,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
     plan.reset();
     busy = false;
     result(id, {{"stopReason", stopped ? "cancelled" : "max_tokens"}});
+  } catch (const MemoryRefusal &refusal) {
+    plan.reset();
+    busy = false;
+    errorReply(id, -32603, memoryErrorData(refusal));
   } catch (...) {
     bool cancelled = stopped;
     plan.reset();

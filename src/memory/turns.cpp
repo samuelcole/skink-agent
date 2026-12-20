@@ -89,8 +89,9 @@ void Session::openMemory(const Provider &provider) {
 string Session::recallTurn(Provider &provider, const string &text) {
   if (characters(text) > 1000)
     return {};
-  auto result =
-      service(provider).call("recall", {{"query", text}, {"top_k", 10}});
+  auto &svc = service(provider);
+  MemoryService::InTurn inTurn(svc);
+  auto result = svc.call("recall", {{"query", text}, {"top_k", 10}});
   vector<pair<string, json>> records;
   vector<string> contents;
   size_t total = 0;
@@ -181,6 +182,7 @@ void Session::retainTurn(Provider &provider, const string &text) {
                      {"at", timestamp()},
                      {"site", nullptr},
                      {"fragment", nullptr}};
-  service(provider).call("retain", {{"content", text}},
-                         {{"skink/provenance", provenance}});
+  auto &svc = service(provider);
+  MemoryService::InTurn inTurn(svc);
+  svc.call("retain", {{"content", text}}, {{"skink/provenance", provenance}});
 }

@@ -25,9 +25,21 @@ int main(int argc, char **argv) {
   }
   if (curl_global_init(CURL_GLOBAL_DEFAULT))
     return 1;
+  const bool gecko = string(argv[1]) == "gecko";
   try {
     Session session;
-    session.start(argv[2], argv[3], string(argv[1]) == "gecko");
+    session.start(argv[2], argv[3], gecko);
+  } catch (const MemoryRefusal &refusal) {
+    if (gecko) {
+      cout << "skink-agent memory " << refusal.required << " "
+           << refusal.available << endl;
+    } else {
+      cerr << "Not enough free memory to load this model: needs about "
+           << (refusal.required / (1024.0 * 1024 * 1024)) << " GB, "
+           << (refusal.available / (1024.0 * 1024 * 1024))
+           << " GB free" << endl;
+    }
+    return 3;
   } catch (const std::exception &) {
     cerr << "Skink agent startup failed" << endl;
     return 1;

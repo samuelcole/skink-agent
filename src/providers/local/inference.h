@@ -1,11 +1,27 @@
 #pragma once
 #include "net/http.h"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
+#include <thread>
 
-// The model and its queue live entirely inside the ACP process.
+// The model and its queue live entirely inside the ACP process. Idle for too
+// long with no generation, it frees the model and reloads (re-checking free
+// memory) on the next one.
 class Inference {
   struct State;
   std::unique_ptr<State> state;
+  std::string modelPath;
+  std::mutex guard;
+  std::chrono::steady_clock::time_point lastUse;
+  std::thread idler;
+  std::mutex idleMutex;
+  std::condition_variable idleWake;
+  std::atomic_bool idleStop{false};
+  void loadLocked();
+  void idleLoop();
 
 public:
   Inference();

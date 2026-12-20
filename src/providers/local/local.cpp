@@ -1,7 +1,31 @@
 #include "inference.h"
+#include "platform/platform.h"
 #include "providers/completion.h"
 #include "providers/provider.h"
+#include <chrono>
+#include <stdexcept>
+#include <thread>
 using namespace std;
+namespace {
+// The memory-service session samples the model in the background. While the
+// machine is under memory pressure, hold off rather than compete with
+// whatever the user is doing. Interactive chat turns never wait here.
+void waitWhilePressured(const atomic_bool &stopped) {
+  using namespace std::chrono;
+  const auto deadline = steady_clock::now() + minutes(10);
+  while (memoryState().pressured) {
+    if (stopped.load())
+      throw runtime_error("Stopped while waiting for memory pressure to clear");
+    if (steady_clock::now() >= deadline)
+      throw runtime_error(
+          "Timed out waiting for memory pressure to clear");
+    for (int step = 0;
+        step < 20 && !stopped.load() && steady_clock::now() < deadline;
+        ++step)
+      this_thread::sleep_for(milliseconds(100));
+  }
+}
+} // namespace
 class Local final : public Provider {
   Inference worker;
   const string file;
@@ -14,6 +38,8 @@ public:
     return "local";
   }
   common_chat_msg generate(const Generation &step) override {
+    if (step.session == "memory")
+      waitWhilePressured(stopped);
     return chatCompletion(step, stopped, "", "local", "", &worker);
   }
 };

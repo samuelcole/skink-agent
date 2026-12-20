@@ -22,6 +22,12 @@ add_library(skink-core STATIC
 target_compile_features(skink-core PUBLIC cxx_std_20)
 target_include_directories(skink-core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${engine_SOURCE_DIR}/src ${llama_dir}/vendor)
+# llama-ext.h lives in llama's private src/, whose unicode.h would shadow common's.
+# Reach it through a one-line wrapper instead of adding that directory.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/skink-llama-ext/llama-ext.h"
+  "#include \"${llama_dir}/src/llama-ext.h\"\n")
+target_include_directories(skink-core PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/skink-llama-ext")
 target_link_libraries(skink-core PUBLIC llama-common PRIVATE
   llama-server-impl llama vendor::hash CURL::libcurl uv_a)
 if(WIN32)
