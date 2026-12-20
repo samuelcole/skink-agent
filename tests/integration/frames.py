@@ -33,12 +33,13 @@ TOOLS = [
     linked("external", {"extension": SITE, "resourceUri": "https://evil.example/app"}),
     linked("foreign", {"extension": "weather", "resourceUri": URI}),
     linked("broken", {"extension": SITE, "resourceUri": URI}),
+    linked("listy", {"extension": SITE, "resourceUri": URI}),
     {"name": "webpane_open", "description": "open", "inputSchema": {"type": "object"},
      "_meta": {"skink/frame": {"extension": SITE, "resourceUri": URI}}},
 ]
 SCRIPT = {"read": "linked__reader", "plain": "linked__plain", "external": "linked__external",
           "foreign": "linked__foreign", "spoof": "linked__next_page",
-          "broken": "linked__broken", "open": "webpane_open"}
+          "broken": "linked__broken", "open": "webpane_open", "listy": "linked__listy"}
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -75,6 +76,9 @@ class Fixture(BaseHTTPRequestHandler):
             if method == "tools/call" and params["name"] == "linked__broken":
                 return self.reply(request, {"content": [{"type": "text", "text": "no"}],
                                             "structuredContent": {"page": 0}, "isError": True})
+            if method == "tools/call" and params["name"] == "linked__listy":
+                return self.reply(request, {"content": [{"type": "text", "text": "list"}],
+                                            "structuredContent": [1, 2]})
             if method == "tools/call":
                 result = {
                     "content": [
@@ -182,6 +186,9 @@ def main(server, store):
             "toolName": "reader", "toolNameIsActual": True}}}, update
         assert update["rawOutput"] == {"page": 2}, update
         assert update["content"] == [{"type": "content", "content": {"type": "text", "text": "page 2"}}], update
+        # Structured output reaches the frame only in the shape MCP defines.
+        update = frame_update(agent, sid, "listy")
+        assert update["_meta"]["goose"]["mcpApp"]["toolName"] == "listy" and "rawOutput" not in update, update
         for text in ("plain", "external", "foreign", "spoof", "broken", "open"):
             update = frame_update(agent, sid, text)
             assert "_meta" not in update and "rawOutput" not in update, (text, update)
@@ -191,7 +198,7 @@ def main(server, store):
         # The renderer's app RPCs see the linked site's tools under its key.
         listed = agent.rpc("_goose/unstable/tools/list", {"sessionId": sid})["result"]["tools"]
         assert [t["name"] for t in listed] == [
-            SITE + "__reader", SITE + "__next_page", SITE + "__external", SITE + "__broken"], listed
+            SITE + "__reader", SITE + "__next_page", SITE + "__external", SITE + "__broken", SITE + "__listy"], listed
         assert all(t["inputSchema"] == {"type": "object"} and t["parameters"] == [] for t in listed)
 
         server.pages.clear()
@@ -214,6 +221,8 @@ def main(server, store):
         server.pages.clear()
         for method, params in [
             ("_goose/unstable/tools/call", dict(call, name="weather__next_page")),
+            # Another site's key of the same length is still another site.
+            ("_goose/unstable/tools/call", dict(call, name=SITE.replace("9999", "8888") + "__next_page")),
             ("_goose/unstable/tools/call", dict(call, name=SITE + "__")),
             ("_goose/unstable/tools/call", dict(call, name=SITE + "__a/b")),
             ("_goose/unstable/tools/call", dict(call, extensionName="weather", name="weather__x")),
