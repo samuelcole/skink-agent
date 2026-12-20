@@ -198,7 +198,10 @@ def main(server, store):
         assert all("_meta" not in m["params"] for m in model_calls), model_calls
 
         # The renderer's app RPCs see the linked site's tools under its key.
+        # The browser knows the list is a frame's, so the model's stays put.
+        server.pages.clear()
         listed = agent.rpc("_goose/unstable/tools/list", {"sessionId": sid})["result"]["tools"]
+        assert [m["params"] for m in server.pages] == [{"_meta": {"skink/frame": True}}], server.pages
         assert [t["name"] for t in listed] == [
             SITE + "__reader", SITE + "__next_page", SITE + "__external", SITE + "__broken", SITE + "__listy"], listed
         assert all(t["inputSchema"] == {"type": "object"} and t["parameters"] == [] for t in listed)

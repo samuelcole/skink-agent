@@ -47,10 +47,14 @@ void Session::frame(json id, const string &method, const json &p) {
   const auto endpoint = live.at(p.at("sessionId").get<string>()).endpoint;
   json params = json::object();
   string extension;
+  // A frame's tools/list names no extension; `true` still tells the
+  // browser it's a frame's, not the model's.
   if (method != "tools/list") {
     extension = p.at("extensionName");
     require(extensionName(extension));
     params["_meta"] = {{"skink/frame", extension}};
+  } else {
+    params["_meta"] = {{"skink/frame", true}};
   }
   if (method == "tools/call") {
     string name = p.at("name");
