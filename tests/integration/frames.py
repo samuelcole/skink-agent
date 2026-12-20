@@ -285,9 +285,14 @@ def main(server, store):
         assert agent.p.wait(timeout=8) == 0
 
 
+class Server(ThreadingHTTPServer):
+    # Eight frame calls connect at once; Windows refuses past the backlog.
+    request_queue_size = 64
+
+
 with (
     tempfile.TemporaryDirectory() as store,
-    ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server,
+    Server(("127.0.0.1", 0), Fixture) as server,
 ):
     server.pages = []
     server.slow = 0
