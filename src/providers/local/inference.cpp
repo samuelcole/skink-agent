@@ -1,6 +1,6 @@
 #include "inference.h"
 #include "arg.h"
-#include "fit.h"
+#include "llama-ext.h"
 #include "platform/platform.h"
 #include "server-context.h"
 #include <cstdlib>
@@ -23,25 +23,49 @@ std::chrono::seconds idleTimeout() {
   return std::chrono::minutes(10);
 }
 
-// Load + context with no_alloc, summed per the fit header's own per-buft
-// accounting: each buffer type is attributed to exactly one entry (a device
-// or the trailing host entry), never both, so summing every entry's
-// model+context+compute bytes double-counts nothing. On Apple's unified
-// memory the Metal "device" entry and the host entry draw from the same
-// physical pool, but since we never add their separate .free/.total fields
-// here (only our own memoryState() reading for "available"), that unified
-// pool is also never counted twice.
+// common/fit.h's common_get_device_memory_data only keeps a non-host buffer
+// type if ggml_backend_buft_get_device(buft) is one of the model's own
+// devices. A CPU-only build's "extra" buffer types (repack/AMX/KleidiAI;
+// ggml-cpu/repack.cpp leaves is_host unset) report the CPU device, which
+// isn't among a model's devices on a CPU-only machine, so their weights
+// silently drop out of that count. Do the no-alloc load ourselves instead,
+// and sum every buffer type llama_get_memory_breakdown reports, regardless
+// of device. This build only ever runs against one pool of memory at a
+// time (Apple's unified memory, or plain system memory on CPU), so every
+// buffer type we see here draws from the same pool and none of this needs
+// attributing to a device at all.
 std::uint64_t estimateRequiredBytes(common_params &params) {
   auto mparams = common_model_params_to_llama(params);
-  auto cparams = common_context_params_to_llama(params);
-  std::vector<ggml_backend_dev_t> devs;
-  uint32_t hpNgl = 0, hpNCtxTrain = 0, hpNExpert = 0;
-  auto breakdown = common_get_device_memory_data(
-      params.model.path.c_str(), &mparams, &cparams, devs, hpNgl,
-      hpNCtxTrain, hpNExpert, GGML_LOG_LEVEL_ERROR);
+  const auto cparams = common_context_params_to_llama(params);
+  mparams.no_alloc = true;
+  mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+
+  struct ModelGuard {
+    llama_model *model = nullptr;
+    ~ModelGuard() {
+      if (model)
+        llama_model_free(model);
+    }
+  } modelGuard;
+  modelGuard.model =
+      llama_model_load_from_file(params.model.path.c_str(), mparams);
+  if (!modelGuard.model)
+    throw std::runtime_error("Local model failed to load");
+
+  struct ContextGuard {
+    llama_context *ctx = nullptr;
+    ~ContextGuard() {
+      if (ctx)
+        llama_free(ctx);
+    }
+  } contextGuard;
+  contextGuard.ctx = llama_init_from_model(modelGuard.model, cparams);
+  if (!contextGuard.ctx)
+    throw std::runtime_error("Local model failed to load");
+
   std::uint64_t required = 0;
-  for (auto &entry : breakdown)
-    required += entry.model + entry.context + entry.compute;
+  for (const auto &[buft, mb] : llama_get_memory_breakdown(contextGuard.ctx))
+    required += mb.model + mb.context + mb.compute;
   return required;
 }
 } // namespace
@@ -62,7 +86,13 @@ struct Inference::State {
 
 Inference::Inference() = default;
 Inference::~Inference() {
-  idleStop = true;
+  {
+    // Set under the same lock idleLoop's wait_for uses, or the notify can
+    // land between idleLoop's predicate check and its wait, a lost wakeup
+    // that only self-corrects after wait_for's own 500 ms timeout.
+    std::lock_guard<std::mutex> lock(idleMutex);
+    idleStop = true;
+  }
   idleWake.notify_all();
   if (idler.joinable())
     idler.join();

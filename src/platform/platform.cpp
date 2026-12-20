@@ -114,6 +114,9 @@ MemoryState memoryState() {
   }
 #if defined(__APPLE__)
   MemoryState state{0, false};
+  // mach_host_self() returns a send right the caller owns; this runs on
+  // every poll (every couple of seconds while waiting out memory pressure),
+  // so it must be deallocated, not just let the kernel reclaim it at exit.
   mach_port_t host = mach_host_self();
   vm_size_t page_size = 0;
   host_page_size(host, &page_size);
@@ -130,6 +133,7 @@ MemoryState memoryState() {
   size_t len = sizeof(level);
   if (sysctlbyname("kern.memorystatus_level", &level, &len, nullptr, 0) == 0)
     state.pressured = level < 25;
+  mach_port_deallocate(mach_task_self(), host);
   return state;
 #elif defined(__linux__)
   MemoryState state{0, false};

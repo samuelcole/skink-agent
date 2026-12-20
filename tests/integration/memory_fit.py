@@ -106,6 +106,48 @@ with tempfile.TemporaryDirectory() as root:
             assert proc.wait(30) == 0
 print("PASS a model that fits loads normally")
 
+# 3b. The 1 GiB headroom is a real boundary, not just a fits-or-doesn't sign
+# check: learn the model's `required` estimate from a refusal, then confirm
+# just under the headroom still refuses and just over it loads.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 1 * GiB)
+    env = dict(os.environ, SKINK_TEST_MEMORY_STATE=str(state))
+    probe = subprocess.run(
+        [binary, "gecko", model, root / "store"],
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=30,
+    )
+    assert probe.returncode == 3, probe
+    required = int(probe.stdout.decode().split()[2])
+
+    memory_state_file(root, required + 512 * 1024 * 1024)
+    run = subprocess.run(
+        [binary, "gecko", model, root / "store"],
+        input=b"",
+        capture_output=True,
+        env=env,
+        timeout=30,
+    )
+    assert run.returncode == 3, run
+
+    memory_state_file(root, required + int(1.5 * GiB))
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS the 1 GiB headroom is a real boundary: +512 MiB still refuses, +1.5 GiB loads")
+
 # 4. A request routed to the local model that doesn't fit in free memory fails
 # with a JSON-RPC error carrying structured memory data, not a generic one.
 with tempfile.TemporaryDirectory() as root:
