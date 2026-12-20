@@ -4,6 +4,7 @@ add_library(skink-core STATIC
   agent/turn.cpp
   memory/service.cpp
   memory/turns.cpp
+  tools/frames.cpp
   tools/pages.cpp
   storage/store.cpp
   storage/permissions.cpp

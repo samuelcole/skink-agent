@@ -101,6 +101,7 @@ string Session::execute(const string &name, const json &args) {
   update("tool_call", call);
   string text;
   bool failed = true;
+  json done = {{"toolCallId", key}};
   try {
     const auto denied = [&] {
       const bool disclosure = !browserClient && live.at(sid).recalled;
@@ -127,19 +128,35 @@ string Session::execute(const string &name, const json &args) {
       auto r =
           mcp("tools/call", {{"name", name.substr(7)}, {"arguments", args}});
       failed = r.value("isError", false);
+      // The model reads text. Other blocks belong to the page or its frame.
       for (auto &part : r.at("content"))
-        text += part.at("text").get<string>();
+        if (part.is_object() && part.contains("type") && part.at("type") == "text")
+          text += part.at("text").get<string>();
+      // Only the browser's tool list can route a frame, never a result.
+      const auto it = find_if(catalog.begin(), catalog.end(),
+                              [&](auto &t) { return t.at("name") == name; });
+      const auto route = it == catalog.end() ? nullopt : frameRoute(*it);
+      if (!failed && name.starts_with("pages__linked__") && route &&
+          !route->resourceUri.empty()) {
+        done["_meta"] = {{"goose",
+                          {{"mcpApp",
+                            {{"resourceUri", route->resourceUri},
+                             {"extensionName", route->extension},
+                             {"toolName", name.substr(15)},
+                             {"toolNameIsActual", true}}}}}};
+        if (r.contains("structuredContent") &&
+            r.at("structuredContent").is_object())
+          done["rawOutput"] = r.at("structuredContent");
+      }
     }
   } catch (...) {
     update("tool_call_update", {{"toolCallId", key}, {"status", "failed"}});
     throw;
   }
-  update("tool_call_update",
-         {{"toolCallId", key},
-          {"status", failed ? "failed" : "completed"},
-          {"content",
-           json::array({{{"type", "content"},
-                         {"content", {{"type", "text"}, {"text", text}}}}})}});
+  done["status"] = failed ? "failed" : "completed";
+  done["content"] = json::array(
+      {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
+  update("tool_call_update", done);
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
   if (browserApprovals && failed && siteTool(name)) {
