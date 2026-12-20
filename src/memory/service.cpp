@@ -79,7 +79,11 @@ json MemoryService::sample(const json &params) {
     append(role, item.at("content").at("text"));
   }
   require(!messages.empty());
-  auto reply = model.generate({"memory", messages, {}, {}});
+  // A sample triggered from inside an already-running chat turn never waits
+  // out memory pressure (the model is already resident); only sampling for
+  // work that arrived on its own does, via Local::generate's "memory" check.
+  auto reply =
+      model.generate({inTurn ? "memory-turn" : "memory", messages, {}, {}});
   return {{"role", "assistant"},
           {"model", "native"},
           {"stopReason", "endTurn"},

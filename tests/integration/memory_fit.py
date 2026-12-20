@@ -18,7 +18,7 @@ binary, model = sys.argv[1:]
 binary = Path(binary).resolve()
 model = Path(model).resolve()
 if hasattr(signal, "alarm"):
-    signal.alarm(280)
+    signal.alarm(290)
 
 GiB = 1024**3
 
@@ -256,3 +256,155 @@ with tempfile.TemporaryDirectory() as root:
             proc.stdin.close()
             assert proc.wait(30) == 0
 print("PASS a memory-session generation waits out pressure and then proceeds")
+
+# 7. A sample triggered by retainTurn from inside an already-running chat turn
+# (the model is already resident) must never wait out memory pressure, unlike
+# work that arrives on its own (scenario 6). A real memory-service child is
+# faked the same way tests/integration/memory.py does: the content of a
+# small fixture script is copied, with a shebang prepended, to the path the
+# agent expects for SKINK_MEMORY_RUNTIME's python. On "retain" it sends its
+# own sampling/createMessage request first, as the real service sometimes
+# does, so the agent's reply really does flow through MemoryService::sample.
+SAMPLING_MEMORY_CHILD = '''
+import json
+import sys
+
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    method = req["method"]
+    if method == "initialize":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [{"name": n} for n in ("retain", "recall", "delete", "consolidate")]}
+    else:
+        name = req["params"]["name"]
+        if name == "retain":
+            sample_id = "sample-1"
+            print(json.dumps({
+                "jsonrpc": "2.0",
+                "id": sample_id,
+                "method": "sampling/createMessage",
+                "params": {"messages": [
+                    {"role": "user", "content": {"type": "text", "text": "Summarize."}}
+                ]},
+            }), flush=True)
+            for sample_line in sys.stdin:
+                if json.loads(sample_line).get("id") == sample_id:
+                    break
+        result = {"structuredContent": {"memories": [], "found": name == "site_tool_get"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
+'''
+
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    runtime = root / "runtime"
+    child = runtime / "python/bin/python3.12"
+    child.parent.mkdir(parents=True)
+    child.write_text(f"#!{sys.executable}\n" + SAMPLING_MEMORY_CHILD)
+    child.chmod(0o700)
+    state = memory_state_file(root, 64 * GiB, pressured=True)
+    env = dict(
+        os.environ,
+        SKINK_MEMORY_RUNTIME=str(runtime),
+        SKINK_TEST_MEMORY_STATE=str(state),
+    )
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
+            assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
+            sid = rpc(proc, 3, "session/new", cwd=str(root / "store"), mcpServers=[])[
+                "result"
+            ]["sessionId"]
+            start = time.monotonic()
+            result = rpc(
+                proc,
+                4,
+                "session/prompt",
+                sessionId=sid,
+                prompt=[
+                    {"type": "text", "text": "Repeat the word marigold and nothing else."}
+                ],
+                _meta={"skinkTyped": True},
+            )
+            elapsed = time.monotonic() - start
+            assert result["result"]["stopReason"] == "end_turn", result
+            # Pressure makes a *standalone* sample (scenario 6) wait in ~2 s
+            # steps; an in-turn one must return well inside that first step.
+            assert elapsed < 2, elapsed
+            status = rpc(proc, 5, "_skink/memory", action="status")
+            assert status["result"]["enabled"], status
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS an in-turn memory sample never waits out pressure, and memory stays on")
+
+# 8. A session/prompt that reloads an idle-unloaded model into too little
+# free memory fails with the same structured memory error as the lazy local
+# route (scenario 4), not a generic one and not a hang: this is the
+# MemoryRefusal thrown deep inside Inference::complete, propagating out
+# through agent_cpp::Agent::run_loop and Session::run's own catch.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 64 * GiB)
+    env = dict(
+        os.environ,
+        SKINK_TEST_MEMORY_STATE=str(state),
+        SKINK_TEST_IDLE_SECONDS="2",
+    )
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            sid = rpc(proc, 1, "session/new", cwd=str(root / "store"), mcpServers=[])[
+                "result"
+            ]["sessionId"]
+            result = rpc(
+                proc,
+                2,
+                "session/prompt",
+                sessionId=sid,
+                prompt=[
+                    {"type": "text", "text": "Repeat the word marigold and nothing else."}
+                ],
+            )
+            assert result["result"]["stopReason"] == "end_turn", result
+            time.sleep(4)  # past SKINK_TEST_IDLE_SECONDS: the model unloads
+            memory_state_file(root, 1 * GiB)  # too little free to reload into
+            rpc_write(
+                proc,
+                "session/prompt",
+                {
+                    "sessionId": sid,
+                    "prompt": [{"type": "text", "text": "hello again"}],
+                },
+                3,
+            )
+            reply = None
+            for line in proc.stdout:
+                message = json.loads(line)
+                if message.get("id") == 3:
+                    reply = message
+                    break
+            assert reply is not None and "error" in reply, reply
+            data = reply["error"]["data"]
+            assert data["reason"] == "memory", data
+            assert data["available"] == 1 * GiB, data
+            assert data["required"] > data["available"], data
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS reloading an idle-unloaded model into too little memory fails structured, not a hang")
