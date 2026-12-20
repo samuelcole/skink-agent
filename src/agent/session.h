@@ -1,5 +1,6 @@
 #pragma once
 #include "memory/service.h"
+#include "platform/platform.h"
 #include "providers/provider.h"
 #include "storage/permissions.h"
 #include "storage/store.h"
@@ -71,7 +72,8 @@ private:
 
   void send(json msg);
   void result(json id, json body = json::object());
-  void errorReply(json id, int code);
+  void errorReply(json id, int code, json data = nullptr);
+  static json memoryErrorData(const MemoryRefusal &refusal);
   void update(std::string type, json data);
   void serve(Provider *provider, const std::string &modelName);
   void openChat(Provider &provider, const json &p, bool load, json id);

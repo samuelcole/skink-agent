@@ -39,7 +39,9 @@ When the browser offers a page snapshot, form actions and site-level changes, al
 
 ## Verification
 
-CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local and lifecycle suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
+CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local, lifecycle and memory-fit suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
+
+`tests/integration/memory_fit.py` exercises the local memory limits above (startup refusal in both modes, a lazy local-route refusal, idle unload and reload, and a memory-session generation backing off under pressure) using the `SKINK_TEST_MEMORY_STATE` and `SKINK_TEST_IDLE_SECONDS` test-only overrides described there, never the real OS reading.
 
 The CI matrix uses a checksum-pinned Qwen 2.5 0.5B Instruct Q4_K_M model on CPU. It checks setup, real local turns, streaming, Stop and recovery, history replay, gateway isolation, exclusive storage, forced exit and restart. The local model needs to follow the test’s short repetition prompt. On Windows install `pywin32==311` for the file permission check, use `python` and include the `.exe` suffix.
 
@@ -63,7 +65,7 @@ Implement `Provider` from `src/providers/provider.h` and select it in `selectPro
 
 ## Transport
 
-One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel, session/delete and session/close. session/update carries replay, streamed text and tool progress. Only the browser's per-chat loopback pages MCP is accepted. The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
+One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready, or `skink-agent memory <required> <available>` (decimal bytes) in place of it, with exit code 3, when the local model's estimated footprint does not fit in free memory. Standalone `acp` reports the same refusal as a stderr sentence with the GB figures, also exit code 3. Other startup failures are unchanged. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel, session/delete and session/close. session/update carries replay, streamed text and tool progress. Only the browser's per-chat loopback pages MCP is accepted. The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
 
 Only the local provider accepts assistant-only text resources under `skink-memory://recall/` for the current turn. It also supports `_goose/unstable/providers/complete` for memory requests without chat history or tools.
 
@@ -92,6 +94,10 @@ Keep `STORE/permissions/grants.json` with Skink when moving machines. Providers 
 Settings clients use a short-lived `skink-agent acp --setup STORE` process. Send one JSON-RPC `skink/permissions` request with empty params to read the version, revision, access list, acting preferences and tool grants. To save a user decision, send the latest revision and the changed sections in a new process. Stale revisions fail. Never expose the settings channel as a model tool.
 
 An ACP client's trusted pages host can attach `_meta.skink` with `origin` (canonical HTTP(S) origin), `tool` (original tool name), and `documentBound: true` to a listed page tool. The host must derive these from the live document and reject calls after navigation or tool replacement. Never forward these values from page input. The agent requires durable site access. Read-only tools can then run. Routine actions also require an explicit site default or a grant matching the exact description, schema and annotations. Other calls still ask. Gecko uses the same store and applies the live document, sensitivity, takeover and session checks in its own approval UI.
+
+### Local memory limits and backoff
+
+Before loading a local GGUF (at startup, for a `route: "local"` lazy load, and whenever a turn finds the model idle-unloaded), the agent estimates the model's footprint and refuses rather than loading into swap when free memory would fall under the estimate plus 1 GiB of headroom. A refusal while the agent is already serving requests (the lazy local route, or a reload after idle unload) fails that request with a JSON-RPC error whose `data` is `{"reason":"memory","required":N,"available":N}` (decimal bytes); see Transport for the startup case. The local provider frees its loaded model after 10 minutes with no generation and transparently reloads (re-checking free memory) on the next one; a generation in progress is never interrupted for this. The memory service's own background sampling (the `memory` session, including `_goose/unstable/providers/complete`) waits in the background, polling every couple of seconds, while the OS reports memory pressure, giving up with an error after 10 minutes; interactive chat turns never wait for this. `SKINK_TEST_MEMORY_STATE` (a file path, holding `<available-bytes> <0|1 pressured>`, re-read on every check) and `SKINK_TEST_IDLE_SECONDS` override the real OS reading and the 10-minute idle timeout; both are test-only.
 
 ### Experimental local voice planning
 

@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "platform/platform.h"
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -15,11 +16,16 @@ void Session::send(json msg) {
 void Session::result(json id, json body) {
   send({{"id", id}, {"result", body}});
 }
-void Session::errorReply(json id, int code) {
-  send(
-      {{"id", id},
-       {"error",
-        {{"code", code}, {"message", "Unsupported or failed agent request"}}}});
+void Session::errorReply(json id, int code, json data) {
+  json error = {{"code", code}, {"message", "Unsupported or failed agent request"}};
+  if (!data.is_null())
+    error["data"] = std::move(data);
+  send({{"id", id}, {"error", std::move(error)}});
+}
+json Session::memoryErrorData(const MemoryRefusal &refusal) {
+  return {{"reason", "memory"},
+          {"required", refusal.required},
+          {"available", refusal.available}};
 }
 void Session::update(string type, json data) {
   data["sessionUpdate"] = type;
@@ -286,6 +292,9 @@ void Session::serve(Provider *provider, const string &modelName) {
               auto reply = provider->generate({"memory", messages, {}, {}});
               busy = false;
               result(id, {{"text", reply.content}});
+            } catch (const MemoryRefusal &refusal) {
+              busy = false;
+              errorReply(id, -32603, memoryErrorData(refusal));
             } catch (...) {
               busy = false;
               errorReply(id, -32603);
@@ -351,6 +360,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           errorReply(id, -32601);
       } else
         errorReply(id, -32601);
+    } catch (const MemoryRefusal &refusal) {
+      if (!id.is_null())
+        errorReply(id, -32603, memoryErrorData(refusal));
     } catch (...) {
       if (!id.is_null())
         errorReply(id, -32602);

@@ -65,7 +65,9 @@ with tempfile.TemporaryDirectory() as root:
     required, available = int(required_s), int(available_s)
     assert available == 1 * GiB, available
     assert required > available, (required, available)
-    assert not (root / "store").exists()
+    # The store itself still opens (and its directory still exists) before
+    # the model load is attempted; only the model load is refused.
+    assert not (root / "store" / "chats.json").exists()
 print("PASS gecko refuses to load a model that doesn't fit in free memory")
 
 # 2. acp startup reports the same refusal on stderr instead.

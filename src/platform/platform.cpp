@@ -1,4 +1,7 @@
 #include "platform/platform.h"
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <uv.h>
 #ifdef _WIN32
@@ -13,6 +16,13 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_host.h>
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <string>
 #endif
 
 std::filesystem::path nativePath(std::string_view utf8) {
@@ -91,4 +101,65 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
     throw std::runtime_error("Cannot save chat");
 #endif
   std::filesystem::rename(tmp, path);
+}
+
+MemoryState memoryState() {
+  if (const char *path = std::getenv("SKINK_TEST_MEMORY_STATE")) {
+    std::ifstream in(path);
+    std::uint64_t available = 0;
+    int pressured = 0;
+    if (in >> available >> pressured)
+      return {available, pressured != 0};
+    return {0, false};
+  }
+#if defined(__APPLE__)
+  MemoryState state{0, false};
+  mach_port_t host = mach_host_self();
+  vm_size_t page_size = 0;
+  host_page_size(host, &page_size);
+  vm_statistics64_data_t vmstat;
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  if (host_statistics64(host, HOST_VM_INFO64,
+                         reinterpret_cast<host_info64_t>(&vmstat),
+                         &count) == KERN_SUCCESS) {
+    std::uint64_t freePages = std::uint64_t(vmstat.free_count) +
+                              vmstat.inactive_count + vmstat.purgeable_count;
+    state.available = freePages * std::uint64_t(page_size);
+  }
+  int level = 100;
+  size_t len = sizeof(level);
+  if (sysctlbyname("kern.memorystatus_level", &level, &len, nullptr, 0) == 0)
+    state.pressured = level < 25;
+  return state;
+#elif defined(__linux__)
+  MemoryState state{0, false};
+  std::ifstream meminfo("/proc/meminfo");
+  std::uint64_t memAvailable = 0, memTotal = 0;
+  std::string line;
+  while (std::getline(meminfo, line)) {
+    std::istringstream row(line);
+    std::string key, unit;
+    std::uint64_t value;
+    if (!(row >> key >> value >> unit))
+      continue;
+    if (key == "MemAvailable:")
+      memAvailable = value * 1024;
+    else if (key == "MemTotal:")
+      memTotal = value * 1024;
+  }
+  state.available = memAvailable;
+  state.pressured = memTotal > 0 && memAvailable < memTotal / 4;
+  return state;
+#elif defined(_WIN32)
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  MemoryState state{0, false};
+  if (GlobalMemoryStatusEx(&status)) {
+    state.available = status.ullAvailPhys;
+    state.pressured = status.dwMemoryLoad > 75;
+  }
+  return state;
+#else
+  return {0, false};
+#endif
 }
