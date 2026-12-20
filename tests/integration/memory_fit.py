@@ -339,56 +339,61 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
 '''
 
-with tempfile.TemporaryDirectory() as root:
-    root = Path(root)
-    runtime = root / "runtime"
-    child = runtime / "python/bin/python3.12"
-    child.parent.mkdir(parents=True)
-    child.write_text(f"#!{sys.executable}\n" + SAMPLING_MEMORY_CHILD)
-    child.chmod(0o700)
-    state = memory_state_file(root, 64 * GiB, pressured=True)
-    env = dict(
-        os.environ,
-        SKINK_MEMORY_RUNTIME=str(runtime),
-        SKINK_TEST_MEMORY_STATE=str(state),
-    )
-    with subprocess.Popen(
-        [binary, "gecko", model, root / "store"],
-        stdin=-1,
-        stdout=-1,
-        env=env,
-        text=True,
-    ) as proc:
-        try:
-            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
-            assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
-            assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
-            sid = rpc(proc, 3, "session/new", cwd=str(root / "store"), mcpServers=[])[
-                "result"
-            ]["sessionId"]
-            start = time.monotonic()
-            result = rpc(
-                proc,
-                4,
-                "session/prompt",
-                sessionId=sid,
-                prompt=[
-                    {"type": "text", "text": "Repeat the word marigold and nothing else."}
-                ],
-                _meta={"skinkTyped": True},
-            )
-            elapsed = time.monotonic() - start
-            assert result["result"]["stopReason"] == "end_turn", result
-            # Pressure stays on here, so a sample that waited would block for
-            # the full 10-minute pressure timeout. The bound leaves room for a
-            # slow CPU runner's generation (2.6-4.6 s on CI).
-            assert elapsed < 60, elapsed
-            status = rpc(proc, 5, "_skink/memory", action="status")
-            assert status["result"]["enabled"], status
-        finally:
-            proc.stdin.close()
-            assert proc.wait(30) == 0
-print("PASS an in-turn memory sample never waits out pressure, and memory stays on")
+# The fake memory runtime is a #! script, and memory runs only on Unix (see
+# the `memory` test in tests/CMakeLists.txt).
+if os.name == "nt":
+    print("SKIP an in-turn memory sample never waits out pressure (Unix only)")
+else:
+    with tempfile.TemporaryDirectory() as root:
+        root = Path(root)
+        runtime = root / "runtime"
+        child = runtime / "python/bin/python3.12"
+        child.parent.mkdir(parents=True)
+        child.write_text(f"#!{sys.executable}\n" + SAMPLING_MEMORY_CHILD)
+        child.chmod(0o700)
+        state = memory_state_file(root, 64 * GiB, pressured=True)
+        env = dict(
+            os.environ,
+            SKINK_MEMORY_RUNTIME=str(runtime),
+            SKINK_TEST_MEMORY_STATE=str(state),
+        )
+        with subprocess.Popen(
+            [binary, "gecko", model, root / "store"],
+            stdin=-1,
+            stdout=-1,
+            env=env,
+            text=True,
+        ) as proc:
+            try:
+                assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+                assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
+                assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
+                sid = rpc(proc, 3, "session/new", cwd=str(root / "store"), mcpServers=[])[
+                    "result"
+                ]["sessionId"]
+                start = time.monotonic()
+                result = rpc(
+                    proc,
+                    4,
+                    "session/prompt",
+                    sessionId=sid,
+                    prompt=[
+                        {"type": "text", "text": "Repeat the word marigold and nothing else."}
+                    ],
+                    _meta={"skinkTyped": True},
+                )
+                elapsed = time.monotonic() - start
+                assert result["result"]["stopReason"] == "end_turn", result
+                # Pressure stays on here, so a sample that waited would block for
+                # the full 10-minute pressure timeout. The bound leaves room for a
+                # slow CPU runner's generation (2.6-4.6 s on CI).
+                assert elapsed < 60, elapsed
+                status = rpc(proc, 5, "_skink/memory", action="status")
+                assert status["result"]["enabled"], status
+            finally:
+                proc.stdin.close()
+                assert proc.wait(30) == 0
+    print("PASS an in-turn memory sample never waits out pressure, and memory stays on")
 
 # 8. A session/prompt that reloads an idle-unloaded model into too little
 # free memory fails with the same structured memory error as the lazy local
