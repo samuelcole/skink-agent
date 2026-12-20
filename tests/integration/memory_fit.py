@@ -379,9 +379,10 @@ with tempfile.TemporaryDirectory() as root:
             )
             elapsed = time.monotonic() - start
             assert result["result"]["stopReason"] == "end_turn", result
-            # Pressure makes a *standalone* sample (scenario 6) wait in ~2 s
-            # steps; an in-turn one must return well inside that first step.
-            assert elapsed < 2, elapsed
+            # Pressure stays on here, so a sample that waited would block for
+            # the full 10-minute pressure timeout. The bound leaves room for a
+            # slow CPU runner's generation (2.6-4.6 s on CI).
+            assert elapsed < 60, elapsed
             status = rpc(proc, 5, "_skink/memory", action="status")
             assert status["result"]["enabled"], status
         finally:
