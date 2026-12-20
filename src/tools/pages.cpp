@@ -130,7 +130,7 @@ string Session::execute(const string &name, const json &args) {
       failed = r.value("isError", false);
       // The model reads text. Other blocks belong to the page or its frame.
       for (auto &part : r.at("content"))
-        if (part.value("type", string()) == "text")
+        if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(catalog.begin(), catalog.end(),

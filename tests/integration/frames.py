@@ -77,7 +77,7 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.reply(request, {"content": [{"type": "text", "text": "no"}],
                                             "structuredContent": {"page": 0}, "isError": True})
             if method == "tools/call" and params["name"] == "linked__listy":
-                return self.reply(request, {"content": [{"type": "text", "text": "list"}],
+                return self.reply(request, {"content": [{"type": 7}, {"type": "text", "text": "list"}],
                                             "structuredContent": [1, 2]})
             if method == "tools/call":
                 result = {
@@ -189,6 +189,8 @@ def main(server, store):
         # Structured output reaches the frame only in the shape MCP defines.
         update = frame_update(agent, sid, "listy")
         assert update["_meta"]["goose"]["mcpApp"]["toolName"] == "listy" and "rawOutput" not in update, update
+        # A block of an odd type doesn't stop the model reading the text.
+        assert update["content"] == [{"type": "content", "content": {"type": "text", "text": "list"}}], update
         for text in ("plain", "external", "foreign", "spoof", "broken", "open"):
             update = frame_update(agent, sid, text)
             assert "_meta" not in update and "rawOutput" not in update, (text, update)

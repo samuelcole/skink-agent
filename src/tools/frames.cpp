@@ -80,6 +80,8 @@ void Session::frame(json id, const string &method, const json &p) {
     return true;
   });
   require(frames.size() < 8);
+  // A thread that can't be stored would end the process.
+  frames.reserve(frames.size() + 1);
   auto done = make_shared<atomic_bool>(false);
   frames.push_back({thread([this, id, method, params, endpoint, done] {
                       static atomic_int serial{0};
@@ -105,7 +107,10 @@ void Session::frame(json id, const string &method, const json &p) {
                                      nullptr);
                           } catch (...) {
                           }
-                        errorReply(id, -32603);
+                        try {
+                          errorReply(id, -32603);
+                        } catch (...) {
+                        }
                       }
                       *done = true;
                     }),
