@@ -115,11 +115,12 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 class Agent:
-    def __init__(self, base, store):
-        self.p = subprocess.Popen([sys.argv[1], "gecko", "--gateway", store],
+    def __init__(self, base, store, mode="gecko"):
+        self.p = subprocess.Popen([sys.argv[1], mode, "--gateway", store],
                                   stdin=-1, stdout=-1, stderr=-1, text=True)
         self.write({"api": base + "/v1", "model": "test-model", "key": KEY})
-        assert self.p.stdout.readline() == "skink-agent 0.2.0\n"
+        if mode == "gecko":
+            assert self.p.stdout.readline() == "skink-agent 0.2.0\n"
         self.replies = {}
         self.updates = []
         self.lock = threading.Condition()
@@ -255,6 +256,19 @@ def main(server, store):
         if agent.p.poll() is None:
             agent.p.kill()
         assert KEY not in agent.p.stderr.read()
+
+    # Without the browser there is no relay to check a frame against.
+    server.pages.clear()
+    agent = Agent(base, store, mode="acp")
+    try:
+        sid = agent.rpc("session/new", {"cwd": store, "mcpServers": [pages]})["result"]["sessionId"]
+        assert agent.rpc("_goose/unstable/tools/list", {"sessionId": sid})["result"] == {"tools": []}
+        assert "error" in agent.rpc("_goose/unstable/tools/call", dict(call, sessionId=sid))
+        assert "error" in agent.rpc("_goose/unstable/resources/read", dict(read, sessionId=sid))
+        assert not [m for m in server.pages if m["method"] != "tools/list"], server.pages
+    finally:
+        agent.p.stdin.close()
+        assert agent.p.wait(timeout=8) == 0
 
 
 with (
