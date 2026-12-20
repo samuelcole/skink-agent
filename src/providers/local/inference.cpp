@@ -23,17 +23,8 @@ std::chrono::seconds idleTimeout() {
   return std::chrono::minutes(10);
 }
 
-// common/fit.h's common_get_device_memory_data only keeps a non-host buffer
-// type if ggml_backend_buft_get_device(buft) is one of the model's own
-// devices. A CPU-only build's "extra" buffer types (repack/AMX/KleidiAI;
-// ggml-cpu/repack.cpp leaves is_host unset) report the CPU device, which
-// isn't among a model's devices on a CPU-only machine, so their weights
-// silently drop out of that count. Do the no-alloc load ourselves instead,
-// and sum every buffer type llama_get_memory_breakdown reports, regardless
-// of device. This build only ever runs against one pool of memory at a
-// time (Apple's unified memory, or plain system memory on CPU), so every
-// buffer type we see here draws from the same pool and none of this needs
-// attributing to a device at all.
+// Sum every buffer type: fit.h's helper drops CPU extra buffers on CPU-only
+// machines. Our builds use one pool (unified or system memory), so none double-count.
 std::uint64_t estimateRequiredBytes(common_params &params) {
   auto mparams = common_model_params_to_llama(params);
   const auto cparams = common_context_params_to_llama(params);
@@ -87,9 +78,7 @@ struct Inference::State {
 Inference::Inference() = default;
 Inference::~Inference() {
   {
-    // Set under the same lock idleLoop's wait_for uses, or the notify can
-    // land between idleLoop's predicate check and its wait, a lost wakeup
-    // that only self-corrects after wait_for's own 500 ms timeout.
+    // Under the lock, or the notify can be lost before idleLoop waits.
     std::lock_guard<std::mutex> lock(idleMutex);
     idleStop = true;
   }

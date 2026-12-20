@@ -114,9 +114,7 @@ MemoryState memoryState() {
   }
 #if defined(__APPLE__)
   MemoryState state{0, false};
-  // mach_host_self() returns a send right the caller owns; this runs on
-  // every poll (every couple of seconds while waiting out memory pressure),
-  // so it must be deallocated, not just let the kernel reclaim it at exit.
+  // mach_host_self() returns a send right; this runs on every pressure poll.
   mach_port_t host = mach_host_self();
   vm_size_t page_size = 0;
   host_page_size(host, &page_size);

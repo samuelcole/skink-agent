@@ -22,12 +22,8 @@ add_library(skink-core STATIC
 target_compile_features(skink-core PUBLIC cxx_std_20)
 target_include_directories(skink-core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${engine_SOURCE_DIR}/src ${llama_dir}/vendor)
-# llama-ext.h is a staging header for llama's own device-memory query API.
-# llama's "src" is otherwise private to the llama target itself, and adding
-# the whole directory to our own search path would shadow common/unicode.h
-# with llama's unrelated, same-named src/unicode.h (store.cpp's <unicode.h>
-# is a different file). Generate a one-line wrapper in its own directory
-# instead, with an absolute #include that bypasses the search path.
+# llama-ext.h lives in llama's private src/, whose unicode.h would shadow common's.
+# Reach it through a one-line wrapper instead of adding that directory.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/skink-llama-ext/llama-ext.h"
   "#include \"${llama_dir}/src/llama-ext.h\"\n")
 target_include_directories(skink-core PRIVATE
