@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -32,13 +33,17 @@ namespace {
 // that call can return before the drive's own cache has actually
 // written it out, so a power loss right after can still lose it.
 // F_FULLFSYNC asks the drive to flush that cache too. Fall back to a
-// plain fsync if F_FULLFSYNC itself isn't available (a filesystem that
-// doesn't support it), rather than treat that as this call's own
-// failure.
+// plain fsync only when F_FULLFSYNC itself isn't available at all on
+// this filesystem (ENOTSUP, or EINVAL from some that report it that way
+// instead) - never for any other failure, which is this call's own and
+// must be reported as one, not quietly answered with the weaker
+// guarantee instead.
 bool fullSync(int fd) {
 #ifdef __APPLE__
   if (fcntl(fd, F_FULLFSYNC) == 0)
     return true;
+  if (errno != ENOTSUP && errno != EINVAL)
+    return false;
 #endif
   return fsync(fd) == 0;
 }

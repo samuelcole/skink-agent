@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -25,6 +26,27 @@ T eventField(const nlohmann::json &event, const char *key, T fallback) {
   } catch (...) {
   }
   return fallback;
+}
+
+// Reads one field a reader actually needs to act on correctly, giving
+// back nullopt for a field that's missing or present with the wrong
+// JSON type, rather than a fallback value a caller might mistake for
+// real data. Unlike eventField, there's no safe default for these: a
+// tool_status with no string "status", a turn_end with no string
+// "stopReason", a permission_open/close with no string "requestId" or
+// "toolCallId" - none of these have a value that means "treat this
+// like it didn't say anything in particular". A caller gets an empty
+// optional and skips the whole event, the same as if the line hadn't
+// parsed at all. eventField's fallback stays reserved for fields whose
+// wrong value is merely cosmetic (a tool's title or kind).
+template <typename T>
+std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
+  try {
+    if (event.contains(key))
+      return event.at(key).get<T>();
+  } catch (...) {
+  }
+  return std::nullopt;
 }
 
 // The agent's own durable record of a task as it happens: what a person

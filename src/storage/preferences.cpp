@@ -60,24 +60,29 @@ json freshDefaults() {
 json Preferences::load() const {
   if (!filesystem::exists(file))
     return freshDefaults();
-  // Too large to be a document this store ever wrote is a shape problem,
-  // not an I/O one: still safe to default past.
-  if (filesystem::file_size(file) > 128 * 1024) {
-    cerr << "skink-agent: preferences file is invalid (too large), "
-            "treating it as revision 0: "
-         << file.string() << endl;
-    return freshDefaults();
-  }
   ifstream in(file, ios::binary);
   if (!in)
     throw runtime_error("Cannot open preferences file: " + file.string());
+  // A1: istreambuf_iterator stops handing back bytes the same way at a
+  // genuine EOF and at a read error partway through - both just stop.
+  // tellg() on this same open file, before reading, says how many bytes
+  // a clean read should produce; fewer than that is a real I/O failure,
+  // never "the file happened to be short", and must throw rather than
+  // be read as though that partial content were the whole document.
+  in.seekg(0, ios::end);
+  auto expected = in.tellg();
+  in.seekg(0, ios::beg);
+  if (expected < 0)
+    throw runtime_error("Cannot read preferences file: " + file.string());
   string bytes((istreambuf_iterator<char>(in)), istreambuf_iterator<char>());
-  if (in.bad())
+  if (in.bad() || static_cast<streamoff>(bytes.size()) != expected)
     throw runtime_error("Cannot read preferences file: " + file.string());
   json doc;
   try {
     doc = json::parse(bytes);
   } catch (...) {
+    // Doesn't even parse: there's no readable "version" to protect
+    // either, so still safe to default past, whatever its size.
     cerr << "skink-agent: preferences file is invalid, treating it as "
             "revision 0: "
          << file.string() << endl;
@@ -88,6 +93,16 @@ json Preferences::load() const {
     throw runtime_error("preferences file version is newer than this build "
                         "understands: " +
                         file.string());
+  // R1: checked only once this is already known not to be a newer
+  // version this build must never overwrite - never before that, which
+  // used to let a document over 128 KB (one a newer build legitimately
+  // grew past that size) be defaulted past unread, version and all.
+  if (bytes.size() > 128 * 1024) {
+    cerr << "skink-agent: preferences file is invalid (too large), "
+            "treating it as revision 0: "
+         << file.string() << endl;
+    return freshDefaults();
+  }
   try {
     require(doc.at("version") == 1 && doc.at("revision").is_number_unsigned() &&
             doc.at("identifier").is_string() && doc.at("values").is_object() &&
@@ -105,6 +120,20 @@ json Preferences::load() const {
 // identifier (see below), a real side effect on disk even though it
 // never touches this object's own in-memory state.
 json Preferences::read() {
+  // No lock is needed just to read a file that's already there: nothing
+  // here mutates it, so load() alone answers, and any failure it throws
+  // (A8: a real I/O error, not a shape problem) propagates exactly as
+  // thrown. The lock below is only for the mint-and-persist-once race
+  // when the file doesn't exist yet - two reads landing before any
+  // replace() - so it's taken only for that, never as a path a real
+  // file's read error could be caught and retried past into defaults.
+  if (filesystem::exists(file)) {
+    auto doc = load();
+    return {{"revision", doc.at("revision")},
+            {"identifier", doc.at("identifier")},
+            {"updated_at", doc.at("updated_at")},
+            {"values", doc.at("values")}};
+  }
   json result;
   // Mints and persists the identifier on the very first read, not only on
   // the first replace(): "minted once, kept for every later revision"
@@ -123,7 +152,10 @@ json Preferences::read() {
   } catch (...) {
     // A read-only store (no writable directory for the lock file, a
     // read-only filesystem) still answers a read: the defaults, just
-    // never persisted. Only a replace actually needs to write.
+    // never persisted. Only a replace actually needs to write. The file
+    // still doesn't exist (checked above), so this retried load() can
+    // only ever mint fresh defaults, never surface a real file's read
+    // error a second time: there is no real file here to fail reading.
     auto doc = load();
     result = {{"revision", doc.at("revision")},
               {"identifier", doc.at("identifier")},

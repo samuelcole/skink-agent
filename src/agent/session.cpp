@@ -30,7 +30,15 @@ string Session::taskStatusForStopReason(const string &stopReason) {
     return "cancelled";
   if (stopReason == "failed" || stopReason == "memory")
     return "failed";
-  return "idle"; // end_turn, max_tokens: the agent is free again either way.
+  if (stopReason == "end_turn" || stopReason == "max_tokens")
+    return "idle"; // the agent is free again either way.
+  // Anything else - a stopReason idleTaskStatus never found at all
+  // (missing or the wrong JSON type), or a string that isn't one of the
+  // reasons this build ever writes - is never silently "idle": a value
+  // this function doesn't recognize is itself a sign something's wrong,
+  // the same as closeInterruptedTurn finding a turn no process is still
+  // running and closing it "failed".
+  return "failed";
 }
 
 void Session::sendTask(const string &key, const string &status,
@@ -61,35 +69,63 @@ void Session::replayTaskLocked(const string &key) {
   // Each event here already parsed as a well-formed object with a
   // string "type" (see parseLine), but a field beyond that can still be
   // the wrong JSON type or missing - a hand-edited or partly-written
-  // line. eventField gives back its fallback for that instead of
-  // throwing, the one way every reader of a parsed event uses, so one
-  // odd field can never fail the whole replay.
+  // line. A field this replay actually needs to act on correctly (an
+  // id, a status, a stopReason, an echo) is read with requiredField and
+  // the whole event is skipped when it isn't there or isn't the right
+  // type, rather than ever being guessed at with a fallback: a status
+  // of "" isn't "no status", it's a value that would hide a real
+  // earlier one, and "" isn't a toolCallId either. eventField's
+  // fallback stays only for the cosmetic fields below (title, kind).
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
-    string toolCallId = eventField<string>(e, "toolCallId", "");
-    string requestId = eventField<string>(e, "requestId", "");
-    if (type == "tool_status")
-      latestStatus[toolCallId] = eventField<string>(e, "status", "");
-    else if (type == "permission_open")
-      toolRequest[toolCallId] = requestId;
-    else if (type == "permission_close")
-      requestOutcome[requestId] = eventField<string>(e, "outcome", "");
+    if (type == "tool_status") {
+      auto toolCallId = requiredField<string>(e, "toolCallId");
+      auto status = requiredField<string>(e, "status");
+      if (!toolCallId || toolCallId->empty() || !status)
+        continue; // R2/A4: never overwrites an earlier good status.
+      latestStatus[*toolCallId] = *status;
+    } else if (type == "permission_open") {
+      auto toolCallId = requiredField<string>(e, "toolCallId");
+      auto requestId = requiredField<string>(e, "requestId");
+      if (!toolCallId || toolCallId->empty() || !requestId || requestId->empty())
+        continue; // A4
+      toolRequest[*toolCallId] = *requestId;
+    } else if (type == "permission_close") {
+      auto requestId = requiredField<string>(e, "requestId");
+      auto outcome = requiredField<string>(e, "outcome");
+      if (!requestId || requestId->empty() || !outcome)
+        continue; // A4
+      requestOutcome[*requestId] = *outcome;
+    }
   }
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
     if (type == "turn_start") {
       // Never echoed: an assistant-only turn (no visible question) or a
       // shortcut/offline receipt (echo explicitly false) sends no live
-      // user_message_chunk either; replay must match that exactly.
-      string question = eventField<string>(e, "question", "");
-      if (!question.empty() && eventField<bool>(e, "echo", true))
+      // user_message_chunk either; replay must match that exactly. A3:
+      // echo present but not a bool falls back to the suppressing value
+      // (false) - a corrupt receipt must never show its question -
+      // while a genuinely absent echo keeps meaning "ordinary turn,
+      // show it" (eventField's default here is intentional, not a
+      // fallback for a required field).
+      auto question = requiredField<string>(e, "question");
+      bool echo = true; // absent: an ordinary turn, show it as usual.
+      if (e.contains("echo"))
+        echo = requiredField<bool>(e, "echo").value_or(false);
+      if (question && !question->empty() && echo)
         update("user_message_chunk",
-              {{"content", {{"type", "text"}, {"text", question}}}});
-    } else if (type == "text")
-      update("agent_message_chunk",
-            {{"content", {{"type", "text"}, {"text", eventField<string>(e, "text", "")}}}});
-    else if (type == "tool_call") {
-      string id = eventField<string>(e, "toolCallId", "");
+              {{"content", {{"type", "text"}, {"text", *question}}}});
+    } else if (type == "text") {
+      auto text = requiredField<string>(e, "text");
+      if (text)
+        update("agent_message_chunk",
+              {{"content", {{"type", "text"}, {"text", *text}}}});
+    } else if (type == "tool_call") {
+      auto toolCallIdField = requiredField<string>(e, "toolCallId");
+      if (!toolCallIdField || toolCallIdField->empty())
+        continue; // A4
+      string id = *toolCallIdField;
       string status = latestStatus.contains(id) ? latestStatus.at(id) : "pending";
       // No rawInput: the log never held it (live-only; see TaskLog), so
       // replay must not invent an empty one in its place either.
@@ -172,8 +208,14 @@ pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
     return {"failed", "failed"};
   for (auto it = events.rbegin(); it != events.rend(); ++it)
     if (eventField<string>(*it, "type", "") == "turn_end") {
-      string stopReason = eventField<string>(*it, "stopReason", "");
-      return {taskStatusForStopReason(stopReason), stopReason};
+      // R3: a turn_end with no string stopReason at all never counts as
+      // a closed outcome of "idle" - that's not "no information", it's
+      // a turn this build can't make sense of, reported the same way
+      // closeInterruptedTurn would write one: failed.
+      auto stopReason = requiredField<string>(*it, "stopReason");
+      if (!stopReason)
+        return {"failed", "failed"};
+      return {taskStatusForStopReason(*stopReason), *stopReason};
     }
   return {"idle", nullopt};
 }
@@ -185,17 +227,32 @@ void Session::closeInterruptedTurn(TaskLog &task) {
     return; // never started a turn, or already closed
   map<string, string> openRequests; // requestId -> toolCallId, still open
   map<string, string> toolStatus;   // toolCallId -> latest known status
+  // Same rule as replayTaskLocked: an event missing an id or a status
+  // it needs, or carrying one of the wrong type, is skipped whole - ""
+  // is never used as a map key here, so the loops below can never call
+  // permissionClose("") or toolStatus(""), and a status-less tool_status
+  // can never overwrite an earlier good one (R2/A4).
   for (size_t i = turnStartIdx + 1; i < events.size(); ++i) {
     auto &e = events[i];
     const string type = eventField<string>(e, "type", "");
-    if (type == "permission_open")
-      openRequests[eventField<string>(e, "requestId", "")] =
-          eventField<string>(e, "toolCallId", "");
-    else if (type == "permission_close")
-      openRequests.erase(eventField<string>(e, "requestId", ""));
-    else if (type == "tool_status")
-      toolStatus[eventField<string>(e, "toolCallId", "")] =
-          eventField<string>(e, "status", "");
+    if (type == "permission_open") {
+      auto requestId = requiredField<string>(e, "requestId");
+      auto toolCallId = requiredField<string>(e, "toolCallId");
+      if (!requestId || requestId->empty() || !toolCallId || toolCallId->empty())
+        continue;
+      openRequests[*requestId] = *toolCallId;
+    } else if (type == "permission_close") {
+      auto requestId = requiredField<string>(e, "requestId");
+      if (!requestId || requestId->empty())
+        continue;
+      openRequests.erase(*requestId);
+    } else if (type == "tool_status") {
+      auto toolCallId = requiredField<string>(e, "toolCallId");
+      auto status = requiredField<string>(e, "status");
+      if (!toolCallId || toolCallId->empty() || !status)
+        continue;
+      toolStatus[*toolCallId] = *status;
+    }
   }
   for (auto &entry : openRequests)
     task.permissionClose(entry.first, "expired");

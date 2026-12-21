@@ -132,10 +132,12 @@ private:
     // True only while a request both has been sent and hasn't already
     // been decided one way or another, including by its own deadline:
     // the one check every outside observer of a pending permission
-    // (peekTask, session/list's "waiting") must share. approve() itself
-    // never re-sends anything and has no gate of its own to share this
-    // with; it is the one place that decides resolved in the first
-    // place.
+    // (peekTask, session/list's "waiting") must share. resolved itself
+    // is set by whichever of three outcomes decides it first,
+    // synchronously, the instant it does: an answer (server.cpp's
+    // request_permission reply handler), a cancel (stop()), or - only
+    // when neither of those got there first - approve()'s own timeout,
+    // set right after its wait_for gives up.
     bool stillPending() const {
       return sent && !resolved && std::chrono::steady_clock::now() < deadline;
     }

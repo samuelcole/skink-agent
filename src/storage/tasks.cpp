@@ -3,10 +3,12 @@
 #include "platform/platform.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <regex>
 using namespace std;
@@ -205,7 +207,17 @@ void TaskLog::open(const string &root, const string &session) {
     // line): eventField never throws for that, giving back its fallback
     // instead, so one odd field can never make the rest of the log
     // unreadable.
-    maxSeq = max(maxSeq, eventField<int>(obj, "seq", maxSeq));
+    // N3: a "seq" that isn't a JSON integer, or one that is but doesn't
+    // fit in an int, is ignored outright, the same as if it weren't
+    // there at all - never passed through get<int>(), which would
+    // silently truncate a float or an out-of-range integer into
+    // something that looks like a real sequence number but isn't one
+    // this log ever wrote.
+    if (obj.contains("seq") && obj.at("seq").is_number_integer()) {
+      auto seq = obj.at("seq").get<int64_t>();
+      if (seq >= numeric_limits<int>::min() && seq <= numeric_limits<int>::max())
+        maxSeq = max(maxSeq, static_cast<int>(seq));
+    }
     // Same single pass also builds the closed-receipt set hasReceipt
     // uses, instead of a second, separate scan later.
     const string type = eventField<string>(obj, "type", "");

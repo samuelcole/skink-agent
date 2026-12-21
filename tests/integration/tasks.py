@@ -1772,7 +1772,10 @@ with tempfile.TemporaryDirectory() as root:
 
 # A second reader of log events: an open turn (a turn_start with no
 # matching turn_end) whose tool_status is missing toolCallId used to make
-# closeInterruptedTurn throw trying to close it out on the next load.
+# closeInterruptedTurn throw trying to close it out on the next load. R2:
+# a later tool_status missing "status" entirely must be skipped whole,
+# never overwriting the real "completed" status already logged for the
+# same tool.
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "bad-field-open-turn"
     agent = Agent(store)
@@ -1787,23 +1790,40 @@ with tempfile.TemporaryDirectory() as root:
     log_path = store / "tasks" / f"{sid}.jsonl"
     with open(log_path, "a") as f:
         f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "hi"}) + "\n")
-        f.write(json.dumps({"type": "tool_status", "seq": 51, "status": "pending"}) + "\n")
+        f.write(json.dumps({"type": "tool_call", "seq": 51, "toolCallId": "t1",
+                            "title": "x", "kind": "other"}) + "\n")
+        f.write(json.dumps({"type": "tool_status", "seq": 52, "toolCallId": "t1",
+                            "status": "completed"}) + "\n")
+        f.write(json.dumps({"type": "tool_status", "seq": 53, "toolCallId": "t1"}) + "\n")
 
     agent = Agent(store)
     try:
         agent.request(1, "initialize", protocolVersion=1)
         assert agent.recv()["id"] == 1
         agent.request(2, "session/load", sessionId=sid, cwd=str(store))
+        tool_status = update_status = None
         while True:
             msg = agent.recv()
             if msg.get("id") == 2:
                 assert "result" in msg, msg
                 break
+            if msg.get("method") == "session/update":
+                u = msg["params"]["update"]
+                if u["sessionUpdate"] == "tool_call":
+                    tool_status = u["status"]
+                elif u["sessionUpdate"] == "tool_call_update":
+                    update_status = u["status"]
+        # R2: the completed tool stays completed - the status-less
+        # tool_status above is skipped whole, never overwriting it.
+        assert tool_status == "completed", tool_status
+        assert update_status == "completed", update_status
     finally:
         agent.close()
 
 # A third: a closed turn whose turn_end has no stopReason at all used to
 # make idleTaskStatus throw computing the next load's own terminal status.
+# R3: that turn_end must never count as a closed outcome of "idle" either
+# - it reports failed, the same as closeInterruptedTurn would write.
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "bad-field-turn-end"
     agent = Agent(store)
@@ -1825,6 +1845,92 @@ with tempfile.TemporaryDirectory() as root:
         agent.request(1, "initialize", protocolVersion=1)
         assert agent.recv()["id"] == 1
         agent.request(2, "session/load", sessionId=sid, cwd=str(store))
+        final_status = final_stop_reason = None
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2:
+                assert "result" in msg, msg
+                break
+            if msg.get("method") == "_skink/task":
+                final_status = msg["params"]["task"]["status"]
+                final_stop_reason = msg["params"]["task"].get("stopReason")
+        assert final_status == "failed", final_status
+        assert final_stop_reason == "failed", final_stop_reason
+    finally:
+        agent.close()
+
+# A fourth: a turn_start's echo present but not a bool. A3: that must
+# fall back to the suppressing value (false) - a corrupt receipt must
+# never show its question on replay, even though a genuinely absent
+# echo still means an ordinary turn, shown as usual.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad-echo"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store))
+        sid = agent.recv()["result"]["sessionId"]
+    finally:
+        agent.close()
+
+    log_path = store / "tasks" / f"{sid}.jsonl"
+    with open(log_path, "a") as f:
+        f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "secret",
+                            "echo": "nope"}) + "\n")
+        f.write(json.dumps({"type": "text", "seq": 51, "text": "OK"}) + "\n")
+        f.write(json.dumps({"type": "turn_end", "seq": 52, "stopReason": "end_turn"}) + "\n")
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store))
+        saw_question = False
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2:
+                assert "result" in msg, msg
+                break
+            if msg.get("method") == "session/update":
+                u = msg["params"]["update"]
+                if u["sessionUpdate"] == "user_message_chunk":
+                    saw_question = True
+        assert not saw_question
+    finally:
+        agent.close()
+
+# A fifth: an open turn whose permission_open has an empty requestId and
+# whose tool_status has an empty toolCallId. A4: both are skipped whole,
+# so closeInterruptedTurn, closing this turn out on the next load, never
+# writes permissionClose("") or toolStatus("") itself - "" is never used
+# as a map key for either.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad-ids-open-turn"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store))
+        sid = agent.recv()["result"]["sessionId"]
+    finally:
+        agent.close()
+
+    log_path = store / "tasks" / f"{sid}.jsonl"
+    with open(log_path, "a") as f:
+        f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "hi"}) + "\n")
+        f.write(json.dumps({"type": "permission_open", "seq": 51, "requestId": "",
+                            "toolCallId": "t1"}) + "\n")
+        f.write(json.dumps({"type": "tool_status", "seq": 52, "toolCallId": "",
+                            "status": "pending"}) + "\n")
+    with open(log_path) as f:
+        before_lines = f.readlines()
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store))
         while True:
             msg = agent.recv()
             if msg.get("id") == 2:
@@ -1832,9 +1938,70 @@ with tempfile.TemporaryDirectory() as root:
                 break
     finally:
         agent.close()
+
+    with open(log_path) as f:
+        after_lines = f.readlines()
+    for line in after_lines[len(before_lines):]:
+        event = json.loads(line)
+        if event.get("type") == "permission_close":
+            assert event.get("requestId") != "", event
+        if event.get("type") == "tool_status":
+            assert event.get("toolCallId") != "", event
+
+# A sixth: a closed turn's seq is a float, and the next one's is a JSON
+# integer too big for a C++ int. N3: both are ignored outright, like a
+# missing seq, never folded into this log's own next sequence number -
+# never truncated or wrapped into something that could collide with a
+# real one.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad-seq"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store))
+        sid = agent.recv()["result"]["sessionId"]
+    finally:
+        agent.close()
+
+    log_path = store / "tasks" / f"{sid}.jsonl"
+    with open(log_path, "a") as f:
+        f.write(json.dumps({"type": "turn_start", "seq": 1.5, "question": "hi"}) + "\n")
+        f.write(json.dumps({"type": "turn_end", "seq": 99999999999,
+                            "stopReason": "end_turn"}) + "\n")
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store))
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2:
+                assert "result" in msg, msg
+                break
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "hi again"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+        agent.recv()  # agent_message_chunk "OK"
+        agent.recv()  # _skink/task idle
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+    finally:
+        agent.close()
+
+    with open(log_path) as f:
+        lines = [json.loads(line) for line in f if line.strip()]
+    new_seqs = [e["seq"] for e in lines[3:] if "seq" in e]
+    assert new_seqs, "expected at least one event written after the bad-seq lines"
+    for s in new_seqs:
+        assert isinstance(s, int) and 0 <= s < 1_000_000, new_seqs
+
 print("PASS (u) S4: a bare null or number line, a well-typed event with a wrong-typed "
-     "or missing field, an open turn's tool_status missing toolCallId, and a closed "
-     "turn's turn_end missing stopReason, are all skipped or defaulted, never thrown on")
+     "or missing field, an open turn's tool_status missing toolCallId, a closed "
+     "turn's turn_end missing stopReason, a wrong-typed echo, and empty ids in an open "
+     "turn, are all skipped whole rather than defaulted or thrown on")
 
 
 # ---------------------------------------------------------------------------
@@ -2125,6 +2292,30 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
     assert json.loads(prefs_path.read_text()) == future, \
         "a newer-version document must never be overwritten"
+
+    # R1: a newer-version document that also happens to be over the usual
+    # 128 KB size limit must still error, never be silently defaulted
+    # away by the size check alone - version is checked first, so size
+    # can never hide a version this build must not touch.
+    huge = {"version": 2, "revision": 0, "identifier": "future-id-huge",
+            "updated_at": "2030-01-01T00:00:00Z",
+            "values": {"a.field.from.the.future": "x" * (200 * 1024)}}
+    prefs_path.write_text(json.dumps(huge))
+    assert prefs_path.stat().st_size > 128 * 1024
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "skink/preferences", **{})
+        assert "error" in agent.recv()
+
+        agent.request(3, "skink/preferences", revision=0, values={"ui.theme": "dark"})
+        assert "error" in agent.recv()
+    finally:
+        agent.close()
+    assert json.loads(prefs_path.read_text()) == huge, \
+        "a newer-version document over the size limit must never be overwritten either"
 print("PASS (y): a corrupt preferences.json reads as defaults and a replace at "
-     "revision 0 writes a clean document over it, but an unreadable or "
-     "newer-version file errors instead of being silently overwritten")
+     "revision 0 writes a clean document over it, but an unreadable, newer-version, "
+     "or oversize newer-version file errors instead of being silently overwritten")
