@@ -501,6 +501,12 @@ else:
                     assert data and data["reason"] == "memory", reply
                     assert data["available"] == 1 * GiB, data
                     assert data["required"] > data["available"], data
+                # Under pressure too, at once: waiting would hold up the chat.
+                memory_state_file(root, 64 * GiB, pressured=True)
+                began = time.monotonic()
+                reply = rpc(proc, 6, "_skink/memory", **save)
+                assert reply.get("error", {}).get("data", {}).get("reason") == "memory", reply
+                assert time.monotonic() - began < 10, "a save under pressure waited"
                 assert not calls.exists(), calls.read_text()
                 memory_state_file(root, 64 * GiB)
                 assert "result" in rpc(proc, 5, "_skink/memory", **save)

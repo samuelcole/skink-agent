@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -14,6 +15,7 @@ class Inference {
   struct State;
   std::unique_ptr<State> state;
   std::string modelPath;
+  std::uint64_t required = 0; // Estimated at each load.
   std::mutex guard;
   std::chrono::steady_clock::time_point lastUse;
   std::thread idler;

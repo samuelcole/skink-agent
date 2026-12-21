@@ -126,7 +126,7 @@ void Inference::loadLocked() {
   llama_backend_init();
   llama_numa_init(params.numa);
 
-  const std::uint64_t required = estimateRequiredBytes(params);
+  required = estimateRequiredBytes(params);
   const MemoryState mem = memoryState();
   if (mem.available < required)
     throw MemoryRefusal(required, mem.available);
@@ -172,8 +172,12 @@ void Inference::start(const std::string &model) {
   idler = std::thread([this] { idleLoop(); });
 }
 
+// For background work the client can send again later. Under memory pressure,
+// refuse at once: waiting here would keep the user's next message out.
 void Inference::prepare() {
   std::lock_guard<std::mutex> lock(guard);
+  if (const MemoryState mem = memoryState(); mem.pressured)
+    throw MemoryRefusal(required, mem.available);
   if (!state)
     loadLocked();
   lastUse = std::chrono::steady_clock::now();
