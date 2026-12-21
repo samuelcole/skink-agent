@@ -143,7 +143,7 @@ string Session::approve(json tool) {
         !decision.has_value())
       pendingPermission->resolved = true;
   }
-  // Test-only (G2): widens the window between the wait above returning
+  // Test-only: widens the window between the wait above returning
   // and pending/resolved being fully torn down below, so a test can land
   // a peek deterministically inside it, including the timeout path.
   testGate("SKINK_TEST_GATE_APPROVE");

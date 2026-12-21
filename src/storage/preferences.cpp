@@ -63,7 +63,7 @@ json Preferences::load() const {
   ifstream in(file, ios::binary);
   if (!in)
     throw runtime_error("Cannot open preferences file: " + file.string());
-  // A1: istreambuf_iterator stops handing back bytes the same way at a
+  // istreambuf_iterator stops handing back bytes the same way at a
   // genuine EOF and at a read error partway through - both just stop.
   // tellg() on this same open file, before reading, says how many bytes
   // a clean read should produce; fewer than that is a real I/O failure,
@@ -117,7 +117,7 @@ json Preferences::load() const {
 json Preferences::read() {
   // No lock is needed just to read a file that's already there: nothing
   // here mutates it, so load() alone answers, and any failure it throws
-  // (A8: a real I/O error, not a shape problem) propagates exactly as
+  // (a real I/O error, not a shape problem) propagates exactly as
   // thrown. The lock below is only for the mint-and-persist-once race
   // when the file doesn't exist yet - two reads landing before any
   // replace() - so it's taken only for that, never as a path a real

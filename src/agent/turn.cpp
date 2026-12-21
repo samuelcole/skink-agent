@@ -201,7 +201,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       // though the terminal _skink/task itself hasn't gone out yet.
       turnRunning = false;
     }
-    // Test-only (G3): taskStream is released here, same as it would be for
+    // Test-only: taskStream is released here, same as it would be for
     // any real peek landing in this exact gap - turnRunning already
     // false, the terminal _skink/task not sent yet - so a test can land a
     // peek deterministically inside it and see idleTaskStatus's answer,
@@ -383,7 +383,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
           // receives it live, never both or neither.
           lock_guard<mutex> stream(taskStream);
           chat.task.text(text);
-          // Test-only (G1): widens this exact window on demand so a test
+          // Test-only: widens this exact window on demand so a test
           // can land a peek deterministically between the log write above
           // and the live send below, while still holding taskStream - a
           // peek must block for the whole section, never interleave.
@@ -483,7 +483,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     plan.reset();
     lock_guard lock(approval);
     bool cancelled = stopped;
-    // A4: turnEnded already true here means the turn actually succeeded
+    // turnEnded already true here means the turn actually succeeded
     // (closeTurn("end_turn") already ran) and it was only the reply after
     // it - result() itself - that threw, landing here. The real,
     // successful commit already happened; record() must never overwrite

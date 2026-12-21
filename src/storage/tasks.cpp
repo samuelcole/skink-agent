@@ -207,7 +207,7 @@ void TaskLog::open(const string &root, const string &session) {
     // line): eventField never throws for that, giving back its fallback
     // instead, so one odd field can never make the rest of the log
     // unreadable.
-    // N3: a "seq" that isn't a JSON integer, or one that is but doesn't
+    // a "seq" that isn't a JSON integer, or one that is but doesn't
     // fit in an int, is ignored outright, the same as if it weren't
     // there at all - never passed through get<int>(), which would
     // silently truncate a float or an out-of-range integer into

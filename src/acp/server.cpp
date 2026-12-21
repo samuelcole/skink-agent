@@ -200,7 +200,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id, {{"sessions", sessions}});
       } else if (m == "session/new" || m == "session/load") {
         // Decided once, here, and passed in: openChat never re-derives
-        // whether this is a peek from busy and sid itself. A5: this
+        // whether this is a peek from busy and sid itself. This
         // allows a read-only peek even while busy is true for reasons
         // other than a running turn (memory-control work on this same
         // session) - peekTask itself (via turnRunning) already reports
@@ -285,7 +285,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             visible += text;
         }
         if (unsupported) {
-          // A7: live-only, by design - never logged to the task log and
+          // live-only, by design - never logged to the task log and
           // never committed to chats.json. Nothing happened worth
           // recording: no turn ever started, and a reload has nothing
           // truthful to replay here (see README).

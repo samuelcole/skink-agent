@@ -82,7 +82,7 @@ void Session::replayTaskLocked(const string &key) {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto status = requiredField<string>(e, "status");
       if (!toolCallId || toolCallId->empty() || !status)
-        continue; // R2/A4: never overwrites an earlier good status.
+        continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
     } else if (type == "permission_open") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
@@ -103,7 +103,7 @@ void Session::replayTaskLocked(const string &key) {
     if (type == "turn_start") {
       // Never echoed: an assistant-only turn (no visible question) or a
       // shortcut/offline receipt (echo explicitly false) sends no live
-      // user_message_chunk either; replay must match that exactly. A3:
+      // user_message_chunk either; replay must match that exactly.
       // echo present but not a bool falls back to the suppressing value
       // (false) - a corrupt receipt must never show its question -
       // while a genuinely absent echo keeps meaning "ordinary turn,
@@ -208,7 +208,7 @@ pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
     return {"failed", "failed"};
   for (auto it = events.rbegin(); it != events.rend(); ++it)
     if (eventField<string>(*it, "type", "") == "turn_end") {
-      // R3: a turn_end with no string stopReason at all never counts as
+      // a turn_end with no string stopReason at all never counts as
       // a closed outcome of "idle" - that's not "no information", it's
       // a turn this build can't make sense of, reported the same way
       // closeInterruptedTurn would write one: failed.
@@ -270,7 +270,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   if (peek) {
     require(load && live.contains(sid) && live.at(sid).cwd == cwd &&
             p.value("sessionId", "") == sid);
-    // A5: nothing here imports offline receipts. A client that means to
+    // nothing here imports offline receipts. A client that means to
     // both catch up on a busy session and hand over queued receipts must
     // do the latter once the turn is free; silently dropping them here
     // would lose them without telling anyone.
@@ -286,7 +286,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
 
   string key = load ? p.at("sessionId").get<string>()
                     : store.mintKey(provider.id);
-  // A1: open (or create) the task log into a local instance first, before
+  // open (or create) the task log into a local instance first, before
   // anything else that depends on this key (importControls, store.turns,
   // and for a fresh session, store.insert itself) runs at all. Either
   // call can throw (a missing or unreadable log; one that already exists

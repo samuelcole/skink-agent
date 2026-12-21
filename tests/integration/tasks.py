@@ -30,7 +30,7 @@ PAGE_TOKEN = "test-only-page-token"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 EVIDENCE = Path(
-    os.environ.get("SKINK_EVIDENCE", str(Path.home() / ".skink-dev/evidence/SKK-429"))
+    os.environ.get("SKINK_EVIDENCE", str(Path(tempfile.gettempdir()) / "skink-tasks-transcripts"))
 )
 EVIDENCE.mkdir(parents=True, exist_ok=True)
 
