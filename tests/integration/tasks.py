@@ -106,6 +106,7 @@ class Agent:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             env=full_env,
         )
         self.transcript = transcript
@@ -154,7 +155,7 @@ class Agent:
 
 
 def save_transcript(name, transcript):
-    (EVIDENCE / name).write_text("\n".join(transcript) + "\n")
+    (EVIDENCE / name).write_text("\n".join(transcript) + "\n", encoding="utf-8", newline="")
 
 
 def normalize(updates, task):
@@ -607,7 +608,7 @@ with tempfile.TemporaryDirectory() as root:
     found_tool_call = False
     for log in tasks_dir.glob("*.jsonl"):
         found_any = True
-        text = log.read_text()
+        text = log.read_text(encoding="utf-8")
         assert MARKER not in text, (log, text)
         # No tool argument of any kind is in the log: not the literal
         # value ("x", the search fixture's own argument), and not even a
@@ -717,6 +718,7 @@ with tempfile.TemporaryDirectory() as root:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
     )
     try:
         print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -787,7 +789,7 @@ with tempfile.TemporaryDirectory() as root:
     assert sid and tool_call_id
 
     log = store / "tasks" / f"{sid}.jsonl"
-    before_lines = log.read_text().splitlines()
+    before_lines = log.read_text(encoding="utf-8").splitlines()
     assert not any(json.loads(line).get("type") == "turn_end" for line in before_lines[1:])
 
     def load_and_check():
@@ -835,11 +837,11 @@ with tempfile.TemporaryDirectory() as root:
             server.shutdown()
 
     load_and_check()
-    after_first_load = log.read_text().splitlines()
+    after_first_load = log.read_text(encoding="utf-8").splitlines()
     assert len(after_first_load) == len(before_lines) + 3  # permission_close, tool_status, turn_end
 
     load_and_check()
-    after_second_load = log.read_text().splitlines()
+    after_second_load = log.read_text(encoding="utf-8").splitlines()
     assert after_second_load == after_first_load, "a second load must write nothing further"
     # Nothing was ever live to finish this turn (the process died mid-wait),
     # so there is no live sequence to compare a replay against here, unlike
@@ -1216,7 +1218,7 @@ with tempfile.TemporaryDirectory() as root:
 
     log = store / "tasks" / f"{sid}.jsonl"
     receipts = [
-        json.loads(line) for line in log.read_text().splitlines()[1:]
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()[1:]
         if json.loads(line).get("type") == "turn_start"
         and json.loads(line).get("controlId") == control_id
     ]
@@ -1738,7 +1740,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
 
     log_path = store / "tasks" / f"{sid}.jsonl"
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8", newline="") as f:
         f.write("null\n")
         f.write("123\n")
         # A well-formed event (an object with a string "type") can still
@@ -1804,7 +1806,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
 
     log_path = store / "tasks" / f"{sid}.jsonl"
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "hi"}) + "\n")
         f.write(json.dumps({"type": "tool_call", "seq": 51, "toolCallId": "t1",
                             "title": "x", "kind": "other"}) + "\n")
@@ -1852,7 +1854,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
 
     log_path = store / "tasks" / f"{sid}.jsonl"
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "hi"}) + "\n")
         f.write(json.dumps({"type": "turn_end", "seq": 51}) + "\n")
 
@@ -1891,7 +1893,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
 
     log_path = store / "tasks" / f"{sid}.jsonl"
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "secret",
                             "echo": "nope"}) + "\n")
         f.write(json.dumps({"type": "text", "seq": 51, "text": "OK"}) + "\n")
@@ -1933,13 +1935,13 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
 
     log_path = store / "tasks" / f"{sid}.jsonl"
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "hi"}) + "\n")
         f.write(json.dumps({"type": "permission_open", "seq": 51, "requestId": "",
                             "toolCallId": "t1"}) + "\n")
         f.write(json.dumps({"type": "tool_status", "seq": 52, "toolCallId": "",
                             "status": "pending"}) + "\n")
-    with open(log_path) as f:
+    with open(log_path, encoding="utf-8") as f:
         before_lines = f.readlines()
 
     agent = Agent(store)
@@ -1955,7 +1957,7 @@ with tempfile.TemporaryDirectory() as root:
     finally:
         agent.close()
 
-    with open(log_path) as f:
+    with open(log_path, encoding="utf-8") as f:
         after_lines = f.readlines()
     for line in after_lines[len(before_lines):]:
         event = json.loads(line)
@@ -1981,7 +1983,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
 
     log_path = store / "tasks" / f"{sid}.jsonl"
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "turn_start", "seq": 1.5, "question": "hi"}) + "\n")
         f.write(json.dumps({"type": "turn_end", "seq": 99999999999,
                             "stopReason": "end_turn"}) + "\n")
@@ -2007,7 +2009,7 @@ with tempfile.TemporaryDirectory() as root:
     finally:
         agent.close()
 
-    with open(log_path) as f:
+    with open(log_path, encoding="utf-8") as f:
         lines = [json.loads(line) for line in f if line.strip()]
     new_seqs = [e["seq"] for e in lines[3:] if "seq" in e]
     assert new_seqs, "expected at least one event written after the bad-seq lines"
@@ -2044,7 +2046,7 @@ with tempfile.TemporaryDirectory() as root:
     # turn_end) ever landed: by hand, not through the agent, which never
     # writes a turn_start on its own.
     log_path = store / "tasks" / f"{sid}.jsonl"
-    with open(log_path, "a") as f:
+    with open(log_path, "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "closer",
                            "echo": False, "controlId": control_id}) + "\n")
 
@@ -2063,7 +2065,7 @@ with tempfile.TemporaryDirectory() as root:
     finally:
         agent.close()
 
-    lines = [json.loads(line) for line in log_path.read_text().splitlines()[1:]]
+    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()[1:]]
     turn_ends = [e for e in lines if e.get("type") == "turn_end"]
     assert turn_ends and turn_ends[-1]["stopReason"] == "failed", turn_ends
 
@@ -2094,7 +2096,7 @@ with tempfile.TemporaryDirectory() as root:
     finally:
         agent.close()
 
-    lines = [json.loads(line) for line in log_path.read_text().splitlines()[1:]]
+    lines = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()[1:]]
     receipts = [e for e in lines
                if e.get("type") == "turn_start" and e.get("controlId") == control_id
                and e.get("echo") is False]
@@ -2249,7 +2251,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
 
     assert prefs_path.is_file(), prefs_path
-    prefs_path.write_text("{not even json")
+    prefs_path.write_text("{not even json", encoding="utf-8", newline="")
 
     agent = Agent(store)
     try:
@@ -2266,7 +2268,7 @@ with tempfile.TemporaryDirectory() as root:
     finally:
         agent.close()
 
-    doc = json.loads(prefs_path.read_text())
+    doc = json.loads(prefs_path.read_text(encoding="utf-8"))
     assert doc["revision"] == 1 and doc["values"] == {"ui.theme": "dark"}, doc
 
     # An I/O failure reading an otherwise-present file (unreadable, not
@@ -2301,7 +2303,7 @@ with tempfile.TemporaryDirectory() as root:
     future = {"version": 2, "revision": 0, "identifier": "future-id",
               "updated_at": "2030-01-01T00:00:00Z",
               "values": {"a.field.from.the.future": True}}
-    prefs_path.write_text(json.dumps(future))
+    prefs_path.write_text(json.dumps(future), encoding="utf-8", newline="")
 
     agent = Agent(store)
     try:
@@ -2314,7 +2316,7 @@ with tempfile.TemporaryDirectory() as root:
         assert "error" in agent.recv()
     finally:
         agent.close()
-    assert json.loads(prefs_path.read_text()) == future, \
+    assert json.loads(prefs_path.read_text(encoding="utf-8")) == future, \
         "a newer-version document must never be overwritten"
 
     # R1: a newer-version document that also happens to be over the usual
@@ -2324,7 +2326,7 @@ with tempfile.TemporaryDirectory() as root:
     huge = {"version": 2, "revision": 0, "identifier": "future-id-huge",
             "updated_at": "2030-01-01T00:00:00Z",
             "values": {"a.field.from.the.future": "x" * (200 * 1024)}}
-    prefs_path.write_text(json.dumps(huge))
+    prefs_path.write_text(json.dumps(huge), encoding="utf-8", newline="")
     assert prefs_path.stat().st_size > 128 * 1024
 
     agent = Agent(store)
@@ -2338,7 +2340,7 @@ with tempfile.TemporaryDirectory() as root:
         assert "error" in agent.recv()
     finally:
         agent.close()
-    assert json.loads(prefs_path.read_text()) == huge, \
+    assert json.loads(prefs_path.read_text(encoding="utf-8")) == huge, \
         "a newer-version document over the size limit must never be overwritten either"
 
     # An oversize document of this same version is real data too (a build
@@ -2347,7 +2349,7 @@ with tempfile.TemporaryDirectory() as root:
     big = {"version": 1, "revision": 5, "identifier": "same-version-big",
            "updated_at": "2030-01-01T00:00:00Z",
            "values": {"ui.big": "x" * (140 * 1024)}}
-    prefs_path.write_text(json.dumps(big))
+    prefs_path.write_text(json.dumps(big), encoding="utf-8", newline="")
     assert prefs_path.stat().st_size > 128 * 1024
 
     agent = Agent(store)
@@ -2361,7 +2363,7 @@ with tempfile.TemporaryDirectory() as root:
         assert "error" in agent.recv()
     finally:
         agent.close()
-    assert json.loads(prefs_path.read_text()) == big, \
+    assert json.loads(prefs_path.read_text(encoding="utf-8")) == big, \
         "an oversize same-version document must never be overwritten"
 print("PASS (y): a corrupt preferences.json reads as defaults and a replace at "
      "revision 0 writes a clean document over it, but an unreadable, newer-version, "
