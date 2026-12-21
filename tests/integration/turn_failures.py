@@ -36,6 +36,14 @@ class Fixture(BaseHTTPRequestHandler):
                     {"jsonrpc": "2.0", "id": request["id"], "result": result}
                 ).encode())
                 return
+            if request["params"].get("arguments", {}).get("url") == "https://ok.example/":
+                result = {"content": [{"type": "text", "text": "opened"}]}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(
+                    {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                ).encode())
+                return
             # A malformed tools/call reply makes Session::mcp()'s json::parse
             # throw, the same way a broken transport would.
             self.send_response(200)
@@ -43,12 +51,19 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(b"not json")
             return
         requests.append(request)
-        prompt = request["messages"][-1]["content"]
+        last = request["messages"][-1]
+        prompt = last["content"]
 
         def event(delta, finish=None):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
+        if last.get("role") == "tool" and prompt == "opened":
+            # The provider itself fails on the very next completion, right
+            # after a tool call that had already succeeded.
+            self.send_response(401)
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -61,8 +76,11 @@ class Fixture(BaseHTTPRequestHandler):
             event({"tool_calls": [{"id": "call1", "index": 0,
                                     "function": {"name": "pages__webpane_open",
                                                  "arguments": "{}"}}]}, "tool_calls")
-        elif prompt == "unsupported":
-            raise AssertionError("a rejected prompt must never start a turn")
+        elif prompt == "succeed-then-fail":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__webpane_open",
+                                                 "arguments": '{"url":"https://ok.example/"}'}}]},
+                  "tool_calls")
         else:
             event({"content": "ok"}, "stop")
         self.wfile.write(b"data: [DONE]\r\n\r\n")
@@ -82,7 +100,9 @@ def rpc(p, method, params):
         if msg.get("method") == "session/update":
             update = msg["params"]["update"]
             if update["sessionUpdate"] == "agent_message_chunk":
-                chunks.append(update["content"]["text"])
+                # Keep the sessionId alongside the text: a chunk must land
+                # in the session it belongs to, not just land somewhere.
+                chunks.append((msg["params"]["sessionId"], update["content"]["text"]))
     raise AssertionError("agent disconnected")
 
 
@@ -109,7 +129,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 {"sessionId": cutoff, "prompt": [{"type": "text", "text": "cutoff"}]},
             )
             assert result["result"]["stopReason"] == "max_tokens"
-            assert chunks == ["chunk"]  # only the model's own partial reply
+            assert chunks == [(cutoff, "chunk")]  # only the model's own partial reply
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert any(s["sessionId"] == cutoff for s in sessions)
             del requests[:]
@@ -150,6 +170,32 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 "webpane_open" in m for m in history
             )
 
+            # lastToolName must only ever name a tool that itself failed.
+            # Here the tool call succeeds, and only the *next* completion
+            # (after that success) fails: the saved note must be the
+            # generic one, naming no tool at all.
+            succeeded = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0][
+                "result"
+            ]["sessionId"]
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": succeeded,
+                 "prompt": [{"type": "text", "text": "succeed-then-fail"}]},
+            )
+            assert "result" not in result
+            assert result["error"]["data"]["reason"] == "turn_failed"
+            del requests[:]
+            rpc(
+                p, "session/prompt",
+                {"sessionId": succeeded, "prompt": [{"type": "text", "text": "ok"}]},
+            )
+            history = [m["content"] for m in requests[-1]["messages"]]
+            assert "succeed-then-fail" in history
+            # Exactly the generic note: if the successful call had been
+            # blamed, this would instead read "The webpane_open tool
+            # failed...".
+            assert "Something went wrong, so this turn didn't finish." in history
+
             # record() can itself throw (e.g. a disk or permission error
             # saving the note). That must not escape the catch handler and
             # take the worker thread, and the whole process, down with it:
@@ -181,21 +227,40 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
 
             # A prompt with a content part that is neither text nor a
             # recognized resource gets a clear, visible reply and never
-            # starts a turn: the fixture would raise if a completion request
-            # ever reached it, and the session stays out of the list (no
-            # turn was ever committed).
+            # starts a turn: no completion request ever reaches the
+            # fixture, and the session stays out of the list (no turn was
+            # ever committed).
+            note = "I can't use part of that message, so I skipped this turn."
             unsupported = rpc(
                 p, "session/new", {"cwd": store, "mcpServers": [pages]}
             )[0]["result"]["sessionId"]
+            before = len(requests)
             result, chunks = rpc(
                 p, "session/prompt",
                 {"sessionId": unsupported,
                  "prompt": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}]},
             )
             assert result["result"]["stopReason"] == "end_turn"
-            assert chunks
+            assert chunks == [(unsupported, note)]
+            assert len(requests) == before
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert not any(s["sessionId"] == unsupported for s in sessions)
+
+            # A malformed part (not even an object) must be rejected the
+            # same visible way, never thrown as a bare protocol error.
+            malformed = rpc(
+                p, "session/new", {"cwd": store, "mcpServers": [pages]}
+            )[0]["result"]["sessionId"]
+            before = len(requests)
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": malformed, "prompt": ["not-an-object"]},
+            )
+            assert result["result"]["stopReason"] == "end_turn"
+            assert chunks == [(malformed, note)]
+            assert len(requests) == before
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert not any(s["sessionId"] == malformed for s in sessions)
         finally:
             p.stdin.close()
             p.wait(timeout=6)

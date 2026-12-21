@@ -2,6 +2,7 @@
 #include "agent/session.h"
 #include "tools/tool_context.h"
 #include <algorithm>
+#include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
@@ -149,19 +150,20 @@ void Session::discardPreview() {
 }
 
 // Approval must already be held: this mutates chat.history and the store,
-// both otherwise only touched under that lock.
+// both otherwise only touched under that lock. Commit first: if the store
+// throws, chat.history must not disagree with what was actually saved.
 void Session::record(const string &visible, const string &note) {
   if (visible.empty())
     return;
+  auto &chat = live.at(sid);
+  store.commit(sid, visible, note, chat.recalled);
   common_chat_msg user, assistant;
   user.role = "user";
   user.content = visible;
   assistant.role = "assistant";
   assistant.content = note;
-  auto &chat = live.at(sid);
   chat.history.push_back(std::move(user));
   chat.history.push_back(std::move(assistant));
-  store.commit(sid, visible, note, false);
 }
 void Session::run(Provider &provider, json id, string question, string visible,
                   string recall, bool typed) {
@@ -370,13 +372,27 @@ void Session::run(Provider &provider, json id, string question, string visible,
     busy = false;
     result(id, {{"stopReason", cancelled ? "cancelled" : "max_tokens"}});
   } catch (const MemoryRefusal &refusal) {
+    // Excluded from the general rule in name only: the question still
+    // vanished otherwise. Record it too, best-effort, before busy clears;
+    // the reply itself (a specific, structured, actionable error) is
+    // unchanged.
     plan.reset();
+    lock_guard lock(approval);
+    try {
+      record(visible, "There wasn't enough memory to run the model for "
+                      "this turn.");
+    } catch (...) {
+    }
     busy = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (...) {
+    // Reset the plan before taking the lock: destroying an unconsumed
+    // preview future blocks until its generation finishes, and while it
+    // does, stop() (which also takes this lock) could never set stopped,
+    // deadlocking a cancel against this very turn.
+    plan.reset();
     lock_guard lock(approval);
     bool cancelled = stopped;
-    plan.reset();
     if (cancelled) {
       // A deliberate cancel can also surface here (e.g. a transport abort
       // from the stopped flag) rather than through Truncated. Record before
@@ -388,9 +404,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
       busy = false;
       result(id, {{"stopReason", "cancelled"}});
     } else {
+      // lastToolName only ever names a tool that itself failed (set in
+      // execute()'s own catch, never on a success), but it still comes
+      // from the page server. Never put an unvalidated name in the note.
+      static const regex safeName("[A-Za-z0-9_-]{1,64}");
       string tool = lastToolName;
       if (tool.starts_with("pages__"))
         tool.erase(0, 7);
+      if (!regex_match(tool, safeName))
+        tool.clear();
       string note = tool.empty()
           ? "Something went wrong, so this turn didn't finish."
           : "The " + tool + " tool failed, so this turn didn't finish.";

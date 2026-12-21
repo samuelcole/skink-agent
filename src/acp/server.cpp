@@ -176,10 +176,21 @@ void Session::serve(Provider *provider, const string &modelName) {
         string prompt, visible, recall;
         bool unsupported = false;
         for (auto &part : p.at("prompt")) {
-          auto type = part.value("type", "");
+          // Not even a well-formed content part (not an object, or its
+          // "type" isn't a string). Reject visibly instead of throwing
+          // into the top-level catch-all, and never start a turn for it.
+          if (!part.is_object() || !part.contains("type") ||
+              !part.at("type").is_string()) {
+            unsupported = true;
+            break;
+          }
+          const string type = part.at("type");
           if (type == "resource") {
-            auto resource = part.at("resource");
-            if (!routed && provider->id == "native" &&
+            // A "resource" field that isn't an object doesn't match the
+            // recognized recall-URI shape either; skip it like any other
+            // resource, never throw.
+            auto resource = part.value("resource", json::object());
+            if (resource.is_object() && !routed && provider->id == "native" &&
                 resource.value("uri", "").starts_with(
                     "skink-memory://recall/") &&
                 resource.value("mimeType", "") == "text/plain" &&
@@ -191,10 +202,11 @@ void Session::serve(Provider *provider, const string &modelName) {
             }
             continue;
           }
-          if (type != "text") {
-            // Neither a recognized resource nor text. Reject visibly instead
-            // of throwing into the top-level catch-all, and never start a
-            // turn for it.
+          if (type != "text" || !part.contains("text") ||
+              !part.at("text").is_string()) {
+            // Neither a recognized resource nor well-formed text. Reject
+            // visibly instead of throwing into the top-level catch-all,
+            // and never start a turn for it.
             unsupported = true;
             break;
           }
