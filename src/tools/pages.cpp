@@ -87,6 +87,13 @@ string Session::approve(json tool) {
     pendingPermission = PendingPermission{pending, toolCallId, title, message};
   }
   auto &chat = live.at(sid);
+  // Only true once permissionOpen below has actually run: the tail of
+  // this function must then close it out and report "running" again,
+  // but never when nothing was ever opened (a cancel that raced in
+  // before any of this) - there is no open permission_close to match,
+  // and never having been "waiting" means nothing needs undoing back to
+  // "running" either.
+  bool opened = false;
   // Logging the request, announcing "waiting" and sending the request
   // itself all happen under one taskStream critical section (never held
   // across the wait below, which releases approval and so must never be
@@ -102,6 +109,7 @@ string Session::approve(json tool) {
     if (!stopped) {
       if (chat.task.isOpen()) {
         chat.task.permissionOpen(pending, toolCallId);
+        opened = true;
         sendTask(sid, "waiting", nullopt,
                 json{{"requestId", pending}, {"toolCallId", toolCallId}, {"title", title}});
       }
@@ -156,7 +164,7 @@ string Session::approve(json tool) {
       pendingPermission->resolved = true;
     pendingPermission.reset();
   }
-  if (chat.task.isOpen()) {
+  if (opened && chat.task.isOpen()) {
     lock_guard<mutex> stream(taskStream);
     chat.task.permissionClose(requestId, outcome);
     sendTask(sid, "running");

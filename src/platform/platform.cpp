@@ -26,6 +26,25 @@
 #include <string>
 #endif
 
+#ifndef _WIN32
+namespace {
+// Plain fsync only asks the OS to hand the data to the drive; on macOS
+// that call can return before the drive's own cache has actually
+// written it out, so a power loss right after can still lose it.
+// F_FULLFSYNC asks the drive to flush that cache too. Fall back to a
+// plain fsync if F_FULLFSYNC itself isn't available (a filesystem that
+// doesn't support it), rather than treat that as this call's own
+// failure.
+bool fullSync(int fd) {
+#ifdef __APPLE__
+  if (fcntl(fd, F_FULLFSYNC) == 0)
+    return true;
+#endif
+  return fsync(fd) == 0;
+}
+} // namespace
+#endif
+
 std::filesystem::path nativePath(std::string_view utf8) {
   return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
@@ -102,14 +121,28 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
       break;
     pos += n;
   }
-  // See the Windows branch above: fsync before the rename below, not
+  // See the Windows branch above: flushed before the rename below, not
   // after, so a power loss can never leave the renamed-to path holding
-  // less than what this call reported as saved.
-  bool ok = pos == data.size() && fsync(fd) == 0;
+  // less than what this call reported as saved. fullSync, not a plain
+  // fsync: on macOS, fsync alone can return before the drive's own
+  // cache has actually written the data out.
+  bool ok = pos == data.size() && fullSync(fd);
   if (close(fd) != 0 || !ok)
     throw std::runtime_error("Cannot save chat");
 #endif
   std::filesystem::rename(tmp, path);
+#ifndef _WIN32
+  // The rename itself - the directory entry now pointing at this data,
+  // not the data itself - is only durable once the directory holding it
+  // is flushed too: best-effort, since there's nothing left to correct
+  // if this one fails (the file's own content is already flushed above,
+  // so a crash right here can lose at most the rename, not corrupt
+  // anything).
+  if (int dir = open(path.parent_path().c_str(), O_RDONLY); dir >= 0) {
+    fullSync(dir);
+    close(dir);
+  }
+#endif
 }
 
 // A stale temporary file can remain after a forced exit; see saveStore.
@@ -139,7 +172,16 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
     at.OffsetHigh = static_cast<DWORD>((size.QuadPart - 1) >> 32);
     char last = '\0';
     DWORD read = 0;
-    if (ReadFile(file, &last, 1, &read, &at) && read == 1 && last != '\n') {
+    // A failed read of that last byte must not be treated the same as
+    // one that succeeded and found a newline already there: either way
+    // this used to silently skip the heal below, risking exactly the
+    // merge it exists to prevent, just never having noticed the read
+    // itself had failed.
+    if (!ReadFile(file, &last, 1, &read, &at) || read != 1) {
+      CloseHandle(file);
+      throw std::runtime_error("Cannot append task log");
+    }
+    if (last != '\n') {
       DWORD wroteNewline = 0;
       // A failed heal here must not be treated as success: it would
       // leave this append's own lines merged onto the torn fragment
@@ -172,7 +214,20 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   struct stat info{};
   if (fstat(fd, &info) == 0 && info.st_size > 0) {
     char last = '\0';
-    if (pread(fd, &last, 1, info.st_size - 1) == 1 && last != '\n') {
+    ssize_t got;
+    do {
+      got = pread(fd, &last, 1, info.st_size - 1);
+    } while (got < 0 && errno == EINTR);
+    // A failed read of that last byte must not be treated the same as
+    // one that succeeded and found a newline already there: either way
+    // this used to silently skip the heal below, risking exactly the
+    // merge it exists to prevent, just never having noticed the read
+    // itself had failed.
+    if (got != 1) {
+      close(fd);
+      throw std::runtime_error("Cannot append task log");
+    }
+    if (last != '\n') {
       ssize_t n;
       do {
         n = write(fd, "\n", 1);

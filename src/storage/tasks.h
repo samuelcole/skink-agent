@@ -7,6 +7,26 @@
 #include <string>
 #include <vector>
 
+// Reads one field of an already-parsed log event, giving back "fallback"
+// for a field that's missing, or present with the wrong JSON type,
+// instead of throwing. A line that parsed as a well-formed event at all
+// (an object with a string "type"; see tasks.cpp's parseLine) can still
+// carry a field a hand-edited or partly-written line got wrong - a
+// number where a string was expected, say - and every reader of an
+// event past that point (TaskLog::open's own receipt scan,
+// Session::replayTaskLocked, Session::idleTaskStatus,
+// Session::closeInterruptedTurn) uses this one way to read a field, so
+// none of them can be made to throw by it.
+template <typename T>
+T eventField(const nlohmann::json &event, const char *key, T fallback) {
+  try {
+    if (event.contains(key))
+      return event.at(key).get<T>();
+  } catch (...) {
+  }
+  return fallback;
+}
+
 // The agent's own durable record of a task as it happens: what a person
 // watching would see, mid-turn and across a restart, never page text,
 // headers, recall resources or model-only nudges, and never fed to the

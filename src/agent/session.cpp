@@ -61,43 +61,41 @@ void Session::replayTaskLocked(const string &key) {
   // Each event here already parsed as a well-formed object with a
   // string "type" (see parseLine), but a field beyond that can still be
   // the wrong JSON type or missing - a hand-edited or partly-written
-  // line. Skip just that one event on any such access, the same way a
-  // line that fails to parse at all is skipped, rather than let it fail
-  // the whole replay.
+  // line. eventField gives back its fallback for that instead of
+  // throwing, the one way every reader of a parsed event uses, so one
+  // odd field can never fail the whole replay.
   for (auto &e : events) {
-    try {
-      const string type = e.at("type");
-      if (type == "tool_status")
-        latestStatus[e.at("toolCallId")] = e.at("status");
-      else if (type == "permission_open")
-        toolRequest[e.at("toolCallId")] = e.at("requestId");
-      else if (type == "permission_close")
-        requestOutcome[e.at("requestId")] = e.at("outcome");
-    } catch (...) {
-    }
+    const string type = eventField<string>(e, "type", "");
+    string toolCallId = eventField<string>(e, "toolCallId", "");
+    string requestId = eventField<string>(e, "requestId", "");
+    if (type == "tool_status")
+      latestStatus[toolCallId] = eventField<string>(e, "status", "");
+    else if (type == "permission_open")
+      toolRequest[toolCallId] = requestId;
+    else if (type == "permission_close")
+      requestOutcome[requestId] = eventField<string>(e, "outcome", "");
   }
   for (auto &e : events) {
-    try {
-    const string type = e.at("type");
+    const string type = eventField<string>(e, "type", "");
     if (type == "turn_start") {
       // Never echoed: an assistant-only turn (no visible question) or a
       // shortcut/offline receipt (echo explicitly false) sends no live
       // user_message_chunk either; replay must match that exactly.
-      string question = e.value("question", "");
-      if (!question.empty() && e.value("echo", true))
+      string question = eventField<string>(e, "question", "");
+      if (!question.empty() && eventField<bool>(e, "echo", true))
         update("user_message_chunk",
               {{"content", {{"type", "text"}, {"text", question}}}});
     } else if (type == "text")
       update("agent_message_chunk",
-            {{"content", {{"type", "text"}, {"text", e.value("text", "")}}}});
+            {{"content", {{"type", "text"}, {"text", eventField<string>(e, "text", "")}}}});
     else if (type == "tool_call") {
-      string id = e.at("toolCallId");
+      string id = eventField<string>(e, "toolCallId", "");
       string status = latestStatus.contains(id) ? latestStatus.at(id) : "pending";
       // No rawInput: the log never held it (live-only; see TaskLog), so
       // replay must not invent an empty one in its place either.
       update("tool_call", {{"toolCallId", id},
-                          {"title", e.value("title", "")},
-                          {"kind", e.value("kind", "other")},
+                          {"title", eventField<string>(e, "title", "")},
+                          {"kind", eventField<string>(e, "kind", "other")},
                           {"status", status}});
       if (status == "completed" || status == "failed") {
         json upd = {{"toolCallId", id}, {"status", status}};
@@ -112,8 +110,6 @@ void Session::replayTaskLocked(const string &key) {
     // tool_status, permission_open, permission_close and turn_end have no
     // ACP update of their own: they're already folded into the tool_call
     // and tool_call_update above, and the status the caller sends next.
-    } catch (...) {
-    }
   }
 }
 
@@ -175,16 +171,15 @@ pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
     // it to (see closeInterruptedTurn), reported without writing it.
     return {"failed", "failed"};
   for (auto it = events.rbegin(); it != events.rend(); ++it)
-    if (it->at("type") == "turn_end") {
-      string stopReason = it->at("stopReason").get<string>();
+    if (eventField<string>(*it, "type", "") == "turn_end") {
+      string stopReason = eventField<string>(*it, "stopReason", "");
       return {taskStatusForStopReason(stopReason), stopReason};
     }
   return {"idle", nullopt};
 }
 
-void Session::closeInterruptedTurn(const string &key) {
-  auto &chat = live.at(key);
-  auto events = chat.task.readEvents();
+void Session::closeInterruptedTurn(TaskLog &task) {
+  auto events = task.readEvents();
   int turnStartIdx = lastOpenTurnStart(events);
   if (turnStartIdx < 0)
     return; // never started a turn, or already closed
@@ -192,21 +187,23 @@ void Session::closeInterruptedTurn(const string &key) {
   map<string, string> toolStatus;   // toolCallId -> latest known status
   for (size_t i = turnStartIdx + 1; i < events.size(); ++i) {
     auto &e = events[i];
-    const string type = e.at("type");
+    const string type = eventField<string>(e, "type", "");
     if (type == "permission_open")
-      openRequests[e.at("requestId")] = e.at("toolCallId");
+      openRequests[eventField<string>(e, "requestId", "")] =
+          eventField<string>(e, "toolCallId", "");
     else if (type == "permission_close")
-      openRequests.erase(e.at("requestId").get<string>());
+      openRequests.erase(eventField<string>(e, "requestId", ""));
     else if (type == "tool_status")
-      toolStatus[e.at("toolCallId")] = e.at("status");
+      toolStatus[eventField<string>(e, "toolCallId", "")] =
+          eventField<string>(e, "status", "");
   }
   for (auto &entry : openRequests)
-    chat.task.permissionClose(entry.first, "expired");
+    task.permissionClose(entry.first, "expired");
   for (auto &entry : toolStatus)
     if (entry.second != "completed" && entry.second != "failed")
-      chat.task.toolStatus(entry.first, "failed");
-  chat.task.flushText();
-  chat.task.turnEnd("failed");
+      task.toolStatus(entry.first, "failed");
+  task.flushText();
+  task.turnEnd("failed");
 }
 
 void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
@@ -243,9 +240,16 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   // here leaves at most an unused sequence number, never a session with
   // no task log ever able to back it.
   TaskLog task;
-  if (load)
+  if (load) {
     task.open(storeRoot, key);
-  else
+    // Closes out any turn a previous process left open, before live[key]
+    // or sid is ever touched: this can throw (a real disk error writing
+    // the close-out itself), and a throw here must leave nothing
+    // half-bound, the same as a throw from open() just above already
+    // does. Runs on the log directly, not through live[key], for exactly
+    // that reason.
+    closeInterruptedTurn(task);
+  } else
     task.create(storeRoot, key, provider.id, modelName);
   if (!load) {
     try {
@@ -287,10 +291,10 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   sid = key;
   if (load) {
     // No process is running this chat right now (the only live, busy case
-    // returned above already): close out any turn a previous process left
-    // open before replaying, so _skink/task never reports "waiting" or
-    // "running" for a task nothing is actually running.
-    closeInterruptedTurn(key);
+    // returned above already): any turn a previous process left open was
+    // already closed out above, before this chat was ever bound, so
+    // _skink/task never reports "waiting" or "running" for a task
+    // nothing is actually running.
     // A device-offline receipt just imported into chats.json is a real
     // thing that happened too: back it into the task log the same shape a
     // live one gets, so a later replay shows it. Dedupe by asking the

@@ -41,19 +41,54 @@ json freshDefaults() {
 // A fresh store has an identifier (minted once, kept for every later
 // revision) but no values yet. Never persisted until the first replace().
 //
-// A file that exists but won't parse, is too large, or doesn't have the
-// shape this store writes (truncated by a crash mid-write, hand-edited,
-// or from some other version) is treated the same as a missing file:
-// revision 0, with a freshly minted identifier, rather than a store that
-// refuses every later read and write forever. A later replace() at
-// revision 0 then writes a clean document over it, the same as it would
-// over a store that never existed.
+// A file that exists but won't parse, or doesn't have the shape this
+// store writes (truncated by a crash mid-write, or hand-edited) is
+// treated the same as a missing file: revision 0, with a freshly minted
+// identifier, rather than a store that refuses every later read and
+// write forever. A later replace() at revision 0 then writes a clean
+// document over it, the same as it would over a store that never
+// existed. That is only ever a verdict on bytes this call actually
+// read, though: an I/O failure reading an otherwise-present file
+// (permission denied, too many open files, a mid-read error) means the
+// real document was never seen at all, and must never be confused with
+// one that was and turned out invalid - it throws here, uncaught,
+// rather than risk a later replace() silently overwriting real data
+// this call only failed to read. Likewise, a document whose "version"
+// is higher than this build understands is a real error, never
+// "invalid": overwriting it at revision 0 could lose fields a newer
+// build wrote that this one has no way to know to keep.
 json Preferences::load() const {
   if (!filesystem::exists(file))
     return freshDefaults();
+  // Too large to be a document this store ever wrote is a shape problem,
+  // not an I/O one: still safe to default past.
+  if (filesystem::file_size(file) > 128 * 1024) {
+    cerr << "skink-agent: preferences file is invalid (too large), "
+            "treating it as revision 0: "
+         << file.string() << endl;
+    return freshDefaults();
+  }
+  ifstream in(file, ios::binary);
+  if (!in)
+    throw runtime_error("Cannot open preferences file: " + file.string());
+  string bytes((istreambuf_iterator<char>(in)), istreambuf_iterator<char>());
+  if (in.bad())
+    throw runtime_error("Cannot read preferences file: " + file.string());
+  json doc;
   try {
-    require(filesystem::file_size(file) <= 128 * 1024);
-    auto doc = json::parse(ifstream(file));
+    doc = json::parse(bytes);
+  } catch (...) {
+    cerr << "skink-agent: preferences file is invalid, treating it as "
+            "revision 0: "
+         << file.string() << endl;
+    return freshDefaults();
+  }
+  if (doc.is_object() && doc.contains("version") &&
+      doc.at("version").is_number() && doc.at("version").get<double>() > 1)
+    throw runtime_error("preferences file version is newer than this build "
+                        "understands: " +
+                        file.string());
+  try {
     require(doc.at("version") == 1 && doc.at("revision").is_number_unsigned() &&
             doc.at("identifier").is_string() && doc.at("values").is_object() &&
             doc.at("updated_at").is_string());

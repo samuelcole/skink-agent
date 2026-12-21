@@ -202,35 +202,30 @@ void TaskLog::open(const string &root, const string &session) {
     // A line can parse as a well-formed event (an object with a string
     // "type") and still carry a field of the wrong JSON type, or be
     // missing one this code expects (a hand-edited or partly-written
-    // line). Any such field access below is skipped like a bad line,
-    // the same as a line that failed to parse at all: one odd event must
-    // never make the rest of the log unreadable.
-    try {
-      if (obj.contains("seq") && obj.at("seq").is_number_integer())
-        maxSeq = max(maxSeq, obj.at("seq").get<int>());
-      // Same single pass also builds the closed-receipt set hasReceipt
-      // uses, instead of a second, separate scan later.
-      const string type = obj.value("type", "");
-      if (type == "turn_start")
-        openReceipt = obj.contains("controlId") && obj.at("controlId").is_string()
-                         ? obj.at("controlId").get<string>()
-                         : string();
-      else if (type == "turn_end") {
-        // Only a genuinely completed receipt (stopReason end_turn) counts
-        // as logged: closeInterruptedTurn's own turn_end("failed") for a
-        // receipt torn by a crash between turn_start and the rest of its
-        // atomic write must never mark that receipt as done - a retry with
-        // the same controlId still needs to write the real answer. Cleared
-        // on every turn_end either way, so a later, unrelated turn_end can
-        // never inherit a stale openReceipt from here.
-        if (!openReceipt.empty() &&
-            obj.value("stopReason", "") == "end_turn")
-          receiptIds.insert(openReceipt);
-        openReceipt.clear();
-      }
-    } catch (...) {
-      cerr << "skink-agent: skipping a malformed task log line in "
-           << path.string() << endl;
+    // line): eventField never throws for that, giving back its fallback
+    // instead, so one odd field can never make the rest of the log
+    // unreadable.
+    maxSeq = max(maxSeq, eventField<int>(obj, "seq", maxSeq));
+    // Same single pass also builds the closed-receipt set hasReceipt
+    // uses, instead of a second, separate scan later.
+    const string type = eventField<string>(obj, "type", "");
+    if (type == "turn_start")
+      openReceipt = eventField<string>(obj, "controlId", "");
+    else if (type == "turn_end") {
+      // Only a genuinely completed receipt (stopReason end_turn) counts
+      // as logged: closeInterruptedTurn's own turn_end("failed") for a
+      // receipt torn by a crash between turn_start and the rest of its
+      // atomic write must never mark that receipt as done - a retry with
+      // the same controlId still needs to write the real answer. Read
+      // before clearing, not the other way around: with a throwing
+      // accessor, a non-string stopReason here used to skip the clear
+      // below along with the receipt check, leaving a stale openReceipt
+      // for whatever turn_end comes next; eventField can't throw, but
+      // the order still shouldn't depend on that.
+      string stopReason = eventField<string>(obj, "stopReason", "");
+      if (!openReceipt.empty() && stopReason == "end_turn")
+        receiptIds.insert(openReceipt);
+      openReceipt.clear();
     }
   }
   require(!first);

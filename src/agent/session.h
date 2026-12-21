@@ -131,8 +131,11 @@ private:
     std::chrono::steady_clock::time_point deadline;
     // True only while a request both has been sent and hasn't already
     // been decided one way or another, including by its own deadline:
-    // the one check every observer (approve()'s own re-send gate, a
-    // peek, session/list's "waiting") must share.
+    // the one check every outside observer of a pending permission
+    // (peekTask, session/list's "waiting") must share. approve() itself
+    // never re-sends anything and has no gate of its own to share this
+    // with; it is the one place that decides resolved in the first
+    // place.
     bool stillPending() const {
       return sent && !resolved && std::chrono::steady_clock::now() < deadline;
     }
@@ -173,7 +176,10 @@ private:
   // then the turn itself to stopReason "failed". A no-op once the turn is
   // already closed, so loading the same session again writes nothing more.
   // Scans only events after the log's last turn_start, never the whole log.
-  void closeInterruptedTurn(const std::string &key);
+  // Takes the TaskLog itself, not a session key: openChat calls this
+  // before binding live[key]/sid at all, so a throw here (a real disk
+  // error closing the turn out) never leaves a half-bound chat behind.
+  void closeInterruptedTurn(TaskLog &task);
 
   void send(json msg);
   void result(json id, json body = json::object());

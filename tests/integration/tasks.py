@@ -1769,8 +1769,72 @@ with tempfile.TemporaryDirectory() as root:
         assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
     finally:
         agent.close()
-print("PASS (u) S4: a bare null or number line, or a well-typed event with a wrong-typed "
-     "or missing field, is skipped like a parse failure")
+
+# A second reader of log events: an open turn (a turn_start with no
+# matching turn_end) whose tool_status is missing toolCallId used to make
+# closeInterruptedTurn throw trying to close it out on the next load.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad-field-open-turn"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store))
+        sid = agent.recv()["result"]["sessionId"]
+    finally:
+        agent.close()
+
+    log_path = store / "tasks" / f"{sid}.jsonl"
+    with open(log_path, "a") as f:
+        f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "hi"}) + "\n")
+        f.write(json.dumps({"type": "tool_status", "seq": 51, "status": "pending"}) + "\n")
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store))
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2:
+                assert "result" in msg, msg
+                break
+    finally:
+        agent.close()
+
+# A third: a closed turn whose turn_end has no stopReason at all used to
+# make idleTaskStatus throw computing the next load's own terminal status.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad-field-turn-end"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store))
+        sid = agent.recv()["result"]["sessionId"]
+    finally:
+        agent.close()
+
+    log_path = store / "tasks" / f"{sid}.jsonl"
+    with open(log_path, "a") as f:
+        f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "hi"}) + "\n")
+        f.write(json.dumps({"type": "turn_end", "seq": 51}) + "\n")
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store))
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2:
+                assert "result" in msg, msg
+                break
+    finally:
+        agent.close()
+print("PASS (u) S4: a bare null or number line, a well-typed event with a wrong-typed "
+     "or missing field, an open turn's tool_status missing toolCallId, and a closed "
+     "turn's turn_end missing stopReason, are all skipped or defaulted, never thrown on")
 
 
 # ---------------------------------------------------------------------------
@@ -2015,5 +2079,52 @@ with tempfile.TemporaryDirectory() as root:
 
     doc = json.loads(prefs_path.read_text())
     assert doc["revision"] == 1 and doc["values"] == {"ui.theme": "dark"}, doc
+
+    # An I/O failure reading an otherwise-present file (unreadable, not
+    # invalid) must never be treated as revision 0 either: that would let
+    # a replace() at revision 0 silently overwrite a real document this
+    # call only failed to read, losing it. It must error instead, and the
+    # real document on disk must come through untouched.
+    before = prefs_path.read_bytes()
+    os.chmod(prefs_path, 0o000)
+    try:
+        agent = Agent(store)
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "skink/preferences", **{})
+            assert "error" in agent.recv()
+
+            agent.request(3, "skink/preferences", revision=1,
+                          values={"ui.theme": "light"})
+            assert "error" in agent.recv()
+        finally:
+            agent.close()
+    finally:
+        os.chmod(prefs_path, 0o600)
+    assert prefs_path.read_bytes() == before, "an unreadable file must never be overwritten"
+
+    # A document from a newer version than this build understands is a
+    # real error too, never "invalid": overwriting it at revision 0 could
+    # lose fields a newer build wrote that this one doesn't know to keep.
+    future = {"version": 2, "revision": 0, "identifier": "future-id",
+              "updated_at": "2030-01-01T00:00:00Z",
+              "values": {"a.field.from.the.future": True}}
+    prefs_path.write_text(json.dumps(future))
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "skink/preferences", **{})
+        assert "error" in agent.recv()
+
+        agent.request(3, "skink/preferences", revision=0, values={"ui.theme": "dark"})
+        assert "error" in agent.recv()
+    finally:
+        agent.close()
+    assert json.loads(prefs_path.read_text()) == future, \
+        "a newer-version document must never be overwritten"
 print("PASS (y): a corrupt preferences.json reads as defaults and a replace at "
-     "revision 0 writes a clean document over it")
+     "revision 0 writes a clean document over it, but an unreadable or "
+     "newer-version file errors instead of being silently overwritten")
