@@ -186,17 +186,27 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
           const string type = part.at("type");
           if (type == "resource") {
-            // A "resource" field that isn't an object doesn't match the
-            // recognized recall-URI shape either; skip it like any other
-            // resource, never throw.
+            // A "resource" field, or any of its sub-fields, that doesn't
+            // match the exact recall-URI shape doesn't just fail the
+            // comparison below: the field can be the wrong JSON type
+            // entirely (a number where "uri" or "mimeType" need a string,
+            // "text" missing or non-string, "annotations" not an object).
+            // None of that may throw; it must just not match, and the
+            // resource is skipped like any other, never thrown on.
             auto resource = part.value("resource", json::object());
+            auto annotations = part.value("annotations", json::object());
+            auto uri = resource.is_object() ? resource.value("uri", json())
+                                             : json();
+            auto audience = annotations.is_object()
+                                ? annotations.value("audience", json())
+                                : json();
             if (resource.is_object() && !routed && provider->id == "native" &&
-                resource.value("uri", "").starts_with(
+                uri.is_string() &&
+                uri.get_ref<const string &>().starts_with(
                     "skink-memory://recall/") &&
-                resource.value("mimeType", "") == "text/plain" &&
-                part.value("annotations", json::object())
-                        .value("audience", json::array()) ==
-                    json::array({"assistant"})) {
+                resource.value("mimeType", json()) == "text/plain" &&
+                audience == json::array({"assistant"}) &&
+                resource.contains("text") && resource.at("text").is_string()) {
               recall += resource.at("text").get<string>() + "\n\n";
               require(recall.size() <= 65536);
             }
@@ -272,9 +282,35 @@ void Session::serve(Provider *provider, const string &modelName) {
             if (!alternateLocal) {
               const string model = storeRoot + "/../models/"
                   "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf";
-              auto candidate = localProvider(model, storeRoot, stopped);
-              candidate->start();
-              alternateLocal = std::move(candidate);
+              // Loading the local model happens here, before run() ever
+              // starts a turn. A failure here (no model file, or not enough
+              // memory) must still leave a trace and a tagged reply, exactly
+              // as a failure inside run() would, rather than escaping as a
+              // bare, unrecorded error from the top-level catch below.
+              try {
+                auto candidate = localProvider(model, storeRoot, stopped);
+                candidate->start();
+                alternateLocal = std::move(candidate);
+              } catch (const MemoryRefusal &refusal) {
+                lock_guard lock(approval);
+                try {
+                  record(visible,
+                         "There wasn't enough memory to run the model for "
+                         "this turn.");
+                } catch (...) {
+                }
+                errorReply(id, -32603, memoryErrorData(refusal));
+                continue;
+              } catch (...) {
+                lock_guard lock(approval);
+                try {
+                  record(visible,
+                         "Something went wrong, so this turn didn't finish.");
+                } catch (...) {
+                }
+                errorReply(id, -32603, {{"reason", "turn_failed"}});
+                continue;
+              }
             }
             target = alternateLocal.get();
           } else {

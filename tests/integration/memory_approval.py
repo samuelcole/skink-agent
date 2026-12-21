@@ -182,3 +182,30 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
         finally:
             proc.stdin.close()
     server.shutdown()
+
+
+# A malformed recall resource (a non-string uri, a recall-shaped resource
+# missing its text, or non-object annotations) must never throw on the
+# native provider: it's skipped like any other non-matching resource, and
+# the turn still completes normally instead of surfacing a bare error.
+with tempfile.TemporaryDirectory() as root:
+    with subprocess.Popen([sys.argv[1], "acp", "local", root],
+                          text=True, stdin=-1, stdout=-1) as proc:
+        try:
+            rpc("initialize", protocolVersion=1)
+            sid = rpc("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
+            for bad_resource in [
+                dict(uri=1, mimeType="text/plain", text="x"),
+                dict(uri="skink-memory://recall/0", mimeType="text/plain"),
+                dict(uri="skink-memory://recall/0", mimeType="text/plain", text=1),
+            ]:
+                prompt = [
+                    dict(type="resource", annotations="not-an-object",
+                         resource=bad_resource),
+                    dict(type="text", text="hi"),
+                ]
+                reply = rpc("session/prompt", sessionId=sid, prompt=prompt)
+                assert "error" not in reply, reply
+                assert reply["result"]["stopReason"] == "end_turn", reply
+        finally:
+            proc.stdin.close()

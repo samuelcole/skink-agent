@@ -28,8 +28,17 @@ class Fixture(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/mcp":
             if request["method"] == "tools/list":
-                result = {"tools": [{"name": "webpane_open", "description": "open",
-                                      "inputSchema": {"type": "object"}}]}
+                result = {"tools": [
+                    {"name": "webpane_open", "description": "open",
+                     "inputSchema": {"type": "object"}},
+                    # A linked tool's name comes from the page server, and
+                    # can be anything: odd characters or over-length must
+                    # never reach a failure note unsanitized.
+                    {"name": "linked__bad name<", "description": "odd",
+                     "inputSchema": {"type": "object"}},
+                    {"name": "linked__" + "a" * 64, "description": "long",
+                     "inputSchema": {"type": "object"}},
+                ]}
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps(
@@ -81,6 +90,14 @@ class Fixture(BaseHTTPRequestHandler):
                                     "function": {"name": "pages__webpane_open",
                                                  "arguments": '{"url":"https://ok.example/"}'}}]},
                   "tool_calls")
+        elif prompt == "break-odd-tool":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__linked__bad name<",
+                                                 "arguments": "{}"}}]}, "tool_calls")
+        elif prompt == "break-long-tool":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__linked__" + "a" * 64,
+                                                 "arguments": "{}"}}]}, "tool_calls")
         else:
             event({"content": "ok"}, "stop")
         self.wfile.write(b"data: [DONE]\r\n\r\n")
@@ -196,6 +213,34 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             # failed...".
             assert "Something went wrong, so this turn didn't finish." in history
 
+            # A failing tool whose name has disallowed characters, or runs
+            # over the length bound, must fall back to the generic note
+            # rather than putting the raw, unvalidated name in it.
+            for failure in ["break-odd-tool", "break-long-tool"]:
+                odd = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                result, chunks = rpc(
+                    p, "session/prompt",
+                    {"sessionId": odd,
+                     "prompt": [{"type": "text", "text": failure}]},
+                )
+                assert "result" not in result
+                assert result["error"]["data"]["reason"] == "turn_failed"
+                del requests[:]
+                rpc(
+                    p, "session/prompt",
+                    {"sessionId": odd, "prompt": [{"type": "text", "text": "ok"}]},
+                )
+                history = [m["content"] for m in requests[-1]["messages"]]
+                assert failure in history
+                assert (
+                    "Something went wrong, so this turn didn't finish." in history
+                )
+                # Never the raw tool name, whatever the sanitizer would
+                # have let through.
+                assert not any("linked__" in m for m in history)
+
             # record() can itself throw (e.g. a disk or permission error
             # saving the note). That must not escape the catch handler and
             # take the worker thread, and the whole process, down with it:
@@ -264,4 +309,46 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
         finally:
             p.stdin.close()
             p.wait(timeout=6)
+
+        # A routed local turn can fail before run() ever starts a turn at
+        # all, while the local model itself is loading (no GGUF file here).
+        # That failure must be recorded and tagged exactly as a failure
+        # inside run() would be, never a bare, unrecorded protocol error.
+        # _skink/prompt requires a browser client, so this needs gecko mode.
+        with subprocess.Popen(
+            [sys.argv[1], "gecko", "--gateway", store], stdin=-1, stdout=-1,
+            text=True,
+        ) as p:
+            try:
+                write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
+                assert p.stdout.readline() == "skink-agent 0.2.0\n"
+                local = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                result, chunks = rpc(
+                    p, "_skink/prompt",
+                    {"sessionId": local, "route": "local",
+                     "prompt": [{"type": "text", "text": "route-local"}]},
+                )
+                assert "result" not in result
+                assert result["error"]["data"]["reason"] == "turn_failed"
+                assert not chunks  # no live note chunk for this path either
+                assert p.poll() is None  # the process is still alive
+                sessions = rpc(p, "session/list", {"cwd": store})[0]["result"][
+                    "sessions"
+                ]
+                assert any(s["sessionId"] == local for s in sessions)
+                del requests[:]
+                rpc(
+                    p, "session/prompt",
+                    {"sessionId": local, "prompt": [{"type": "text", "text": "ok"}]},
+                )
+                history = [m["content"] for m in requests[-1]["messages"]]
+                assert "route-local" in history
+                assert (
+                    "Something went wrong, so this turn didn't finish." in history
+                )
+            finally:
+                p.stdin.close()
+                p.wait(timeout=6)
 print("PASS cut-off, failed and unsupported-content turns are recorded and never go silent")
