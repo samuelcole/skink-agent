@@ -64,14 +64,40 @@ bool Session::approve(json tool) {
   json options = json::array(
       {{{"optionId", "allow"}, {"name", "Allow once"}, {"kind", "allow_once"}},
        {{"optionId", "deny"}, {"name", "Deny"}, {"kind", "reject_once"}}});
-  send({{"method", "session/request_permission"},
-        {"id", pending},
-        {"params",
-         {{"sessionId", sid}, {"toolCall", tool}, {"options", options}}}});
+  string toolCallId = tool.value("toolCallId", ""), title = tool.value("title", "");
+  json message = {{"method", "session/request_permission"},
+                  {"id", pending},
+                  {"params", {{"sessionId", sid},
+                              {"toolCall", tool},
+                              {"options", options}}}};
+  {
+    lock_guard guard(pendingPermissionGuard);
+    pendingPermission = PendingPermission{pending, toolCallId, title, message};
+  }
+  auto &chat = live.at(sid);
+  if (chat.task.isOpen()) {
+    chat.task.permissionOpen(pending, toolCallId);
+    sendTask(sid, "waiting", nullopt,
+            json{{"requestId", pending}, {"toolCallId", toolCallId}, {"title", title}});
+  }
+  send(message);
   changed.wait_for(lock, chrono::seconds(90),
                    [this] { return stopped || decision.has_value(); });
+  string requestId = pending;
+  bool allowed = !stopped && decision.value_or(false);
+  string outcome = stopped                ? "cancelled"
+                   : decision.has_value() ? (allowed ? "allowed" : "denied")
+                                           : "expired";
   pending.clear();
-  return !stopped && decision.value_or(false);
+  {
+    lock_guard guard(pendingPermissionGuard);
+    pendingPermission.reset();
+  }
+  if (chat.task.isOpen()) {
+    chat.task.permissionClose(requestId, outcome);
+    sendTask(sid, "running");
+  }
+  return allowed;
 }
 struct Session::Page : Tool {
   json def;
@@ -99,6 +125,11 @@ string Session::execute(const string &name, const json &args) {
                {"status", "pending"},
                {"rawInput", args}};
   update("tool_call", call);
+  auto &chat = live.at(sid);
+  if (chat.task.isOpen()) {
+    chat.task.toolCall(key, name, "other", args);
+    chat.task.toolStatus(key, "pending");
+  }
   string text;
   bool failed = true;
   json done = {{"toolCallId", key}};
@@ -154,12 +185,16 @@ string Session::execute(const string &name, const json &args) {
     // note. A successful call earlier in the same turn must never be
     // blamed for an unrelated failure that comes after it.
     lastToolName = name;
+    if (chat.task.isOpen())
+      chat.task.toolStatus(key, "failed");
     update("tool_call_update", {{"toolCallId", key}, {"status", "failed"}});
     throw;
   }
   done["status"] = failed ? "failed" : "completed";
   done["content"] = json::array(
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
+  if (chat.task.isOpen())
+    chat.task.toolStatus(key, failed ? "failed" : "completed");
   update("tool_call_update", done);
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.

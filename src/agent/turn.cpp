@@ -172,6 +172,14 @@ void Session::run(Provider &provider, json id, string question, string visible,
   preview.reset();
   lastToolName.clear();
   try {
+    // Record the task's own turn_start first, and also stream it live as a
+    // standard user_message_chunk: a client that didn't send this prompt
+    // (watching the same task from elsewhere) learns what was asked the
+    // same way a replay would show it, before any agent text follows.
+    chat.task.turnStart(visible);
+    update("user_message_chunk",
+          {{"content", {{"type", "text"}, {"text", visible}}}});
+    sendTask(sid, "running");
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
       next = chat.history;
@@ -301,9 +309,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
           },
           std::move(pages), std::move(callbacks), instructions());
       try {
-        agent.run_loop(next, [this](const string &text) {
+        agent.run_loop(next, [this, &chat](const string &text) {
           update("agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", text}}}});
+          chat.task.text(text);
         });
       } catch (Refresh &) {
         // The engine prepends its system message. Rebuild it for the new
@@ -348,6 +357,13 @@ void Session::run(Provider &provider, json id, string question, string visible,
       }
       lock.lock();
     }
+    // Best-effort, like record(): a disk error recording the task's own
+    // end-of-turn must never take the real reply down with it.
+    try {
+      chat.task.turnEnd("end_turn");
+      sendTask(sid, "idle", string("end_turn"));
+    } catch (...) {
+    }
     busy = false;
     json response = {{"stopReason", "end_turn"}};
     if (usedPreview)
@@ -362,15 +378,21 @@ void Session::run(Provider &provider, json id, string question, string visible,
     // (and finish) before busy clears and a later message can delete or
     // otherwise disturb that same chat; and a failure to save the note
     // (e.g. a disk error) must not escape and take the reply with it.
+    string reason = cancelled ? "cancelled" : "max_tokens";
     try {
       record(visible, cancelled ? "[Cancelled before finishing.]"
                                  : "[Cut off before finishing: reached the "
                                    "length limit.]");
     } catch (...) {
     }
+    try {
+      chat.task.turnEnd(reason);
+      sendTask(sid, taskStatusForStopReason(reason), reason);
+    } catch (...) {
+    }
     plan.reset();
     busy = false;
-    result(id, {{"stopReason", cancelled ? "cancelled" : "max_tokens"}});
+    result(id, {{"stopReason", reason}});
   } catch (const MemoryRefusal &refusal) {
     // Excluded from the general rule in name only: the question still
     // vanished otherwise. Record it too, best-effort, before busy clears;
@@ -381,6 +403,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
     try {
       record(visible, "There wasn't enough memory to run the model for "
                       "this turn.");
+    } catch (...) {
+    }
+    try {
+      chat.task.turnEnd("memory");
+      sendTask(sid, "failed", string("memory"));
     } catch (...) {
     }
     busy = false;
@@ -401,6 +428,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
         record(visible, "[Cancelled before finishing.]");
       } catch (...) {
       }
+      try {
+        chat.task.turnEnd("cancelled");
+        sendTask(sid, "cancelled", string("cancelled"));
+      } catch (...) {
+      }
       busy = false;
       result(id, {{"stopReason", "cancelled"}});
     } else {
@@ -418,6 +450,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
           : "The " + tool + " tool failed, so this turn didn't finish.";
       try {
         record(visible, note);
+      } catch (...) {
+      }
+      try {
+        chat.task.turnEnd("failed");
+        sendTask(sid, "failed", string("failed"));
       } catch (...) {
       }
       busy = false;

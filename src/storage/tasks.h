@@ -1,0 +1,66 @@
+#pragma once
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+// The agent's own durable record of a task as it happens: what a person
+// watching would see, mid-turn and across a restart, never page text,
+// headers, recall resources or model-only nudges, and never fed to the
+// model. One append-only JSON Lines file per session,
+// STORE/tasks/<sessionId>.jsonl: a header line, then one JSON object per
+// event, each carrying its own "seq" and "at".
+//
+// text() only buffers; every other call flushes that buffer first (and
+// turnEnd() flushes it too), so streamed text is coalesced into one "text"
+// event per run, never one per chunk. A dedicated mutex (not the session's
+// approval lock) guards the buffer and every append, so a reader on another
+// thread (a mid-turn session/load) can flush and read without ever waiting
+// on a pending permission.
+class TaskLog {
+  using json = nlohmann::json;
+  std::filesystem::path path;
+  std::string textBuffer;
+  int sequence = 0;
+  std::unique_ptr<std::mutex> guard = std::make_unique<std::mutex>();
+  void append(json event);
+
+public:
+  std::string identifier;
+
+  static std::string mintIdentifier(); // RFC 9562 UUIDv7, lowercase
+  static std::filesystem::path logPath(const std::string &root,
+                                       const std::string &session);
+  static void erase(const std::string &root, const std::string &session);
+  // Header (or a null json if the log doesn't exist) and the events after
+  // it, in file order. Static so session/list can report on a session with
+  // no live, open TaskLog instance.
+  static json readHeaderFor(const std::string &root, const std::string &session);
+  static std::vector<json> readEventsFor(const std::string &root,
+                                         const std::string &session);
+
+  bool isOpen() const { return !path.empty(); }
+  // Starts a brand-new log with its header. The file must not already exist.
+  void create(const std::string &root, const std::string &session,
+             const std::string &providerId, const std::string &modelId);
+  // Opens an existing log for further appends, continuing its sequence.
+  void open(const std::string &root, const std::string &session);
+
+  void turnStart(const std::string &question);
+  void text(const std::string &chunk);
+  void flushText();
+  void toolCall(const std::string &toolCallId, const std::string &title,
+               const std::string &kind, const json &rawInput);
+  void toolStatus(const std::string &toolCallId, const std::string &status);
+  void permissionOpen(const std::string &requestId,
+                      const std::string &toolCallId);
+  void permissionClose(const std::string &requestId,
+                       const std::string &outcome);
+  void turnEnd(const std::string &stopReason);
+
+  // Every event after the header, in file order (thread-safe with the
+  // writers above, via the same per-log mutex).
+  std::vector<json> readEvents() const;
+};

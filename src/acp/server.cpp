@@ -149,19 +149,47 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Settings run in a dedicated --setup process. Neither model output
         // nor a page tool can submit a grant.
         result(id, p.empty() ? permissions.read() : permissions.replace(p));
+      } else if (m == "skink/preferences") {
+        // Preferences grant nothing, so (unlike skink/permissions) this
+        // works in the main process too, not just --setup.
+        result(id, p.empty() ? preferences.read() : preferences.replace(p));
       } else if (m == "session/list") {
         lock_guard lock(approval);
-        result(id, {{"sessions", store.list(p, defaults)}});
-      } else if (m == "session/new" || m == "session/load") {
+        auto sessions = store.list(p, defaults);
+        for (auto &entry : sessions) {
+          string key = entry.at("sessionId");
+          string status = "idle", identifier;
+          if (busy && key == sid) {
+            lock_guard guard(pendingPermissionGuard);
+            status = pendingPermission ? "waiting" : "running";
+          }
+          auto header = TaskLog::readHeaderFor(storeRoot, key);
+          if (!header.is_null() && header.contains("identifier")) {
+            identifier = header.at("identifier").get<string>();
+            if (status == "idle")
+              status = idleTaskStatus(key);
+          }
+          entry["_meta"]["status"] = status;
+          entry["_meta"]["taskIdentifier"] = identifier;
+        }
+        result(id, {{"sessions", sessions}});
+      } else if (m == "session/new" ||
+                (m == "session/load" && !(busy && p.value("sessionId", "") == sid))) {
         require(provider);
         require(!busy);
         if (worker.joinable())
           worker.join();
-        openChat(*provider, p, m == "session/load", id);
+        openChat(*provider, p, m == "session/load", id, modelName);
+      } else if (m == "session/load") {
+        // A session/load for the session that is busy in this very process
+        // is a read-only replay, never refused: see openChat().
+        require(provider);
+        openChat(*provider, p, true, id, modelName);
       } else if (m == "session/delete") {
         require(provider && !busy);
         auto key = p.at("sessionId").get<string>();
         store.erase(key);
+        TaskLog::erase(storeRoot, key);
         live.erase(key);
         result(id);
       } else if (m == "session/close") {
@@ -261,6 +289,14 @@ void Session::serve(Provider *provider, const string &modelName) {
               json::array({{{"id", p.at("_meta").at("skinkControlId")},
                             {"words", visible},
                             {"action", p.at("_meta").at("skinkControl")}}}));
+          if (chat.task.isOpen()) {
+            // A real thing that happened, recorded the same shape a run()
+            // turn is, but with no live user_message_chunk: this shortcut
+            // never echoes the question live, only its answer (below).
+            chat.task.turnStart(visible);
+            chat.task.text(answer);
+            chat.task.turnEnd("end_turn");
+          }
           update("agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", answer}}}});
           result(id, {{"stopReason", "end_turn"}});
@@ -448,6 +484,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   browserClient = gecko;
   storeRoot = root;
   permissions.open(root);
+  preferences.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);

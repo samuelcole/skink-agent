@@ -103,6 +103,94 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   std::filesystem::rename(tmp, path);
 }
 
+// A stale temporary file can remain after a forced exit; see saveStore.
+// Unlike saveStore, this appends rather than replacing, so it can't use the
+// same create-new-then-rename trick: the file is opened (and created, with
+// owner-only permissions, if missing) and written to directly.
+void appendStore(const std::filesystem::path &path, const std::string &data) {
+  std::filesystem::create_directories(path.parent_path());
+#ifdef _WIN32
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
+    throw std::runtime_error("Cannot create task log permissions");
+  SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+  HANDLE file =
+      CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, &attrs,
+                 OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  LocalFree(descriptor);
+  if (file == INVALID_HANDLE_VALUE)
+    throw std::runtime_error("Cannot open task log");
+  DWORD written = 0;
+  bool ok = data.size() <= MAXDWORD &&
+            WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
+                      &written, nullptr) &&
+            written == data.size();
+  if (!CloseHandle(file) || !ok)
+    throw std::runtime_error("Cannot append task log");
+#else
+  int fd = open(path.c_str(),
+               O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0)
+    throw std::runtime_error("Cannot open task log");
+  size_t pos = 0;
+  while (pos < data.size()) {
+    auto n = write(fd, data.data() + pos, data.size() - pos);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      break;
+    pos += n;
+  }
+  bool ok = pos == data.size();
+  if (close(fd) != 0 || !ok)
+    throw std::runtime_error("Cannot append task log");
+#endif
+}
+
+void withFileLock(const std::filesystem::path &directory,
+                  const std::function<void()> &critical) {
+  std::filesystem::create_directories(directory);
+  auto path = directory / "lock";
+#ifdef _WIN32
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    throw std::runtime_error("Cannot lock preferences");
+  OVERLAPPED ov{};
+  if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+    CloseHandle(file);
+    throw std::runtime_error("Cannot lock preferences");
+  }
+  try {
+    critical();
+  } catch (...) {
+    UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &ov);
+    CloseHandle(file);
+    throw;
+  }
+  UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &ov);
+  CloseHandle(file);
+#else
+  int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (fd < 0 || flock(fd, LOCK_EX) != 0) {
+    if (fd >= 0)
+      close(fd);
+    throw std::runtime_error("Cannot lock preferences");
+  }
+  try {
+    critical();
+  } catch (...) {
+    flock(fd, LOCK_UN);
+    close(fd);
+    throw;
+  }
+  flock(fd, LOCK_UN);
+  close(fd);
+#endif
+}
+
 MemoryState memoryState() {
   if (const char *path = std::getenv("SKINK_TEST_MEMORY_STATE")) {
     std::ifstream in(path);
