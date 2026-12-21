@@ -74,6 +74,11 @@ json Preferences::load() const {
   in.seekg(0, ios::beg);
   if (expected < 0)
     throw runtime_error("Cannot read preferences file: " + file.string());
+  // Size alone never makes a document disposable: an oversize file may be
+  // real data (a newer build's, or one with a larger value cap), so it is
+  // an error, never defaulted past, and it's refused before being read.
+  if (expected > 128 * 1024)
+    throw runtime_error("preferences file is too large: " + file.string());
   string bytes((istreambuf_iterator<char>(in)), istreambuf_iterator<char>());
   if (in.bad() || static_cast<streamoff>(bytes.size()) != expected)
     throw runtime_error("Cannot read preferences file: " + file.string());
@@ -93,16 +98,6 @@ json Preferences::load() const {
     throw runtime_error("preferences file version is newer than this build "
                         "understands: " +
                         file.string());
-  // R1: checked only once this is already known not to be a newer
-  // version this build must never overwrite - never before that, which
-  // used to let a document over 128 KB (one a newer build legitimately
-  // grew past that size) be defaulted past unread, version and all.
-  if (bytes.size() > 128 * 1024) {
-    cerr << "skink-agent: preferences file is invalid (too large), "
-            "treating it as revision 0: "
-         << file.string() << endl;
-    return freshDefaults();
-  }
   try {
     require(doc.at("version") == 1 && doc.at("revision").is_number_unsigned() &&
             doc.at("identifier").is_string() && doc.at("values").is_object() &&

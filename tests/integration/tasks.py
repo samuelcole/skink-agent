@@ -2316,6 +2316,29 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
     assert json.loads(prefs_path.read_text()) == huge, \
         "a newer-version document over the size limit must never be overwritten either"
+
+    # An oversize document of this same version is real data too (a build
+    # with a larger value cap could have written it): size alone never
+    # makes a document disposable, so it errors rather than defaulting.
+    big = {"version": 1, "revision": 5, "identifier": "same-version-big",
+           "updated_at": "2030-01-01T00:00:00Z",
+           "values": {"ui.big": "x" * (140 * 1024)}}
+    prefs_path.write_text(json.dumps(big))
+    assert prefs_path.stat().st_size > 128 * 1024
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "skink/preferences", **{})
+        assert "error" in agent.recv(), "an oversize document must not read as defaults"
+
+        agent.request(3, "skink/preferences", revision=0, values={"ui.theme": "dark"})
+        assert "error" in agent.recv()
+    finally:
+        agent.close()
+    assert json.loads(prefs_path.read_text()) == big, \
+        "an oversize same-version document must never be overwritten"
 print("PASS (y): a corrupt preferences.json reads as defaults and a replace at "
      "revision 0 writes a clean document over it, but an unreadable, newer-version, "
-     "or oversize newer-version file errors instead of being silently overwritten")
+     "or oversize file errors instead of being silently overwritten")
