@@ -1,6 +1,6 @@
-"""SKK-435: a failed, cut-off or unsupported turn must leave a visible trace
-instead of silently dropping the question, and a genuine failure must reply
-instead of going silent."""
+"""Turns that don't finish: a failed, cut-off or cancelled turn keeps its
+question and a fixed note in history and chats.json, a failure replies with a
+tagged error, and an unsupported prompt part gets a visible note."""
 
 import json
 import os
