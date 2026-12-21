@@ -29,6 +29,15 @@ std::filesystem::path nativePath(std::string_view utf8) {
   return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
 
+std::string environmentVariable(const char *name) {
+  size_t size = 32768;
+  std::string value(size, '\0');
+  if (uv_os_getenv(name, value.data(), &size) != 0)
+    return {};
+  value.resize(size);
+  return value;
+}
+
 void initializePlatform() {
 #ifdef __linux__
   // Linux libuv inherits unrelated launcher descriptors, including sparse ones.
