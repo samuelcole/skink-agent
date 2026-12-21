@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 
 assert "CANARY" not in os.environ and os.environ["HF_HUB_OFFLINE"] == "1"
-assert Path(os.environ["SENTENCE_TRANSFORMERS_HOME"]).resolve() == Path(sys.prefix).resolve().parent / "hf-cache/hub"
+runtime = next(p for p in Path(__file__).resolve().parents if p.name == "python").parent
+assert Path(os.environ["SENTENCE_TRANSFORMERS_HOME"]).resolve() == runtime / "hf-cache/hub"
 records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
 facts = json.loads(records.read_text()) if records.exists() else []
 for line in sys.stdin:
