@@ -121,6 +121,19 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   LocalFree(descriptor);
   if (file == INVALID_HANDLE_VALUE)
     throw std::runtime_error("Cannot open task log");
+  // See the POSIX branch: close off a torn prior line before starting ours.
+  LARGE_INTEGER size{};
+  if (GetFileSizeEx(file, &size) && size.QuadPart > 0) {
+    OVERLAPPED at{};
+    at.Offset = static_cast<DWORD>((size.QuadPart - 1) & 0xFFFFFFFFu);
+    at.OffsetHigh = static_cast<DWORD>((size.QuadPart - 1) >> 32);
+    char last = '\0';
+    DWORD read = 0;
+    if (ReadFile(file, &last, 1, &read, &at) && read == 1 && last != '\n') {
+      DWORD wroteNewline = 0;
+      WriteFile(file, "\n", 1, &wroteNewline, nullptr);
+    }
+  }
   DWORD written = 0;
   bool ok = data.size() <= MAXDWORD &&
             WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
@@ -133,6 +146,19 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
                O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0)
     throw std::runtime_error("Cannot open task log");
+  // A prior append that died mid-write can leave the file not ending in a
+  // newline. Close that line off first, so this new one never merges with
+  // a torn fragment instead of starting its own.
+  struct stat info{};
+  if (fstat(fd, &info) == 0 && info.st_size > 0) {
+    char last = '\0';
+    if (pread(fd, &last, 1, info.st_size - 1) == 1 && last != '\n') {
+      size_t n;
+      do {
+        n = write(fd, "\n", 1);
+      } while (n != 1 && errno == EINTR);
+    }
+  }
   size_t pos = 0;
   while (pos < data.size()) {
     auto n = write(fd, data.data() + pos, data.size() - pos);

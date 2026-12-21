@@ -53,6 +53,15 @@ void Session::serve(Provider *provider, const string &modelName) {
           auto outcome = msg["result"]["outcome"];
           decision = outcome.is_object() && outcome["outcome"] == "selected" &&
                      outcome["optionId"] == "allow";
+          // Mark it resolved the instant the outcome is decided, not only
+          // once approve() wakes up from its wait: a peek racing that
+          // wakeup must never see "sent but not yet resolved" and re-send
+          // an answer that already has one.
+          {
+            lock_guard<mutex> guard(pendingPermissionGuard);
+            if (pendingPermission)
+              pendingPermission->resolved = true;
+          }
           changed.notify_all();
         }
         continue;
@@ -156,35 +165,57 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "session/list") {
         lock_guard lock(approval);
         auto sessions = store.list(p, defaults);
+        // A session whose first turn has started but not yet committed
+        // (chats.json's own turns stay empty until it has) still belongs
+        // here once its task log shows it started one. No committed
+        // transcript means no search query can ever match it.
+        if (!(p.contains("_meta") && p.at("_meta").contains("query")))
+          for (auto &entry : store.emptyEntries(p, defaults)) {
+            string key = entry.at("sessionId");
+            bool started = false;
+            try {
+              for (auto &e : TaskLog::readEventsFor(storeRoot, key))
+                if (e.value("type", "") == "turn_start") {
+                  started = true;
+                  break;
+                }
+            } catch (...) {
+              // One bad log must never fail session/list for other chats.
+            }
+            if (started)
+              sessions.push_back(std::move(entry));
+          }
         for (auto &entry : sessions) {
           string key = entry.at("sessionId");
           string status = "idle", identifier;
-          if (busy && key == sid) {
-            lock_guard guard(pendingPermissionGuard);
-            status = pendingPermission ? "waiting" : "running";
-          }
-          auto header = TaskLog::readHeaderFor(storeRoot, key);
-          if (!header.is_null() && header.contains("identifier")) {
-            identifier = header.at("identifier").get<string>();
-            if (status == "idle")
-              status = idleTaskStatus(key).first;
+          try {
+            if (turnRunning && key == sid) {
+              lock_guard<mutex> guard(pendingPermissionGuard);
+              status = pendingPermission ? "waiting" : "running";
+            }
+            auto header = TaskLog::readHeaderFor(storeRoot, key);
+            if (!header.is_null() && header.contains("identifier")) {
+              identifier = header.at("identifier").get<string>();
+              if (status == "idle")
+                status = idleTaskStatus(key).first;
+            }
+          } catch (...) {
+            // Isolated per session: one bad log never fails the rest.
           }
           entry["_meta"]["status"] = status;
           entry["_meta"]["taskIdentifier"] = identifier;
         }
         result(id, {{"sessions", sessions}});
-      } else if (m == "session/new" ||
-                (m == "session/load" && !(busy && p.value("sessionId", "") == sid))) {
+      } else if (m == "session/new" || m == "session/load") {
+        // Decided once, here, and passed in: openChat never re-derives
+        // whether this is a peek from busy and sid itself.
+        bool peek =
+            m == "session/load" && turnRunning && p.value("sessionId", "") == sid;
         require(provider);
-        require(!busy);
-        if (worker.joinable())
+        require(peek || !busy);
+        if (!peek && worker.joinable())
           worker.join();
-        openChat(*provider, p, m == "session/load", id, modelName);
-      } else if (m == "session/load") {
-        // A session/load for the session that is busy in this very process
-        // is a read-only replay, never refused: see openChat().
-        require(provider);
-        openChat(*provider, p, true, id, modelName);
+        openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
         require(provider && !busy);
         auto key = p.at("sessionId").get<string>();
@@ -283,22 +314,26 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);
+          string controlId = p.at("_meta").at("skinkControlId");
           auto answer = ChatStore::receipt(p.at("_meta").at("skinkControl"));
           store.importControls(
               key,
-              json::array({{{"id", p.at("_meta").at("skinkControlId")},
+              json::array({{{"id", controlId},
                             {"words", visible},
                             {"action", p.at("_meta").at("skinkControl")}}}));
-          if (chat.task.isOpen()) {
+          {
+            lock_guard<mutex> stream(taskStream);
             // A real thing that happened, recorded the same shape a run()
             // turn is, but with no live user_message_chunk: this shortcut
             // never echoes the question live, only its answer (below).
-            chat.task.turnStart(visible);
-            chat.task.text(answer);
-            chat.task.turnEnd("end_turn");
+            // Logged only once per controlId, however many times this
+            // exact shortcut is retried or repeated: hasReceipt asks the
+            // log itself, not chats.json's own (separate) dedupe.
+            if (chat.task.isOpen() && !chat.task.hasReceipt(controlId))
+              chat.task.receiptTurn(controlId, visible, answer);
+            update("agent_message_chunk",
+                   {{"content", {{"type", "text"}, {"text", answer}}}});
           }
-          update("agent_message_chunk",
-                 {{"content", {{"type", "text"}, {"text", answer}}}});
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -360,6 +395,11 @@ void Session::serve(Provider *provider, const string &modelName) {
             p.contains("_meta"))
           quickControl = p.at("_meta").value("skinkQuick", "");
         busy = true;
+        // Set here, synchronously, on this dispatch thread, not inside
+        // run() itself on the worker thread: a session/list or a peek
+        // decision reads it immediately after, with no window where busy
+        // is already true for this turn but turnRunning still isn't.
+        turnRunning = true;
         worker = thread([this, target, keep = std::move(remote), id, prompt,
                          visible, recall, typed] {
           run(*target, id, prompt, visible, recall, typed);

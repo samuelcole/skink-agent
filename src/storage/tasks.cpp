@@ -1,13 +1,36 @@
 #include "tasks.h"
 #include "agent/check.h"
 #include "platform/platform.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <iostream>
 #include <random>
+#include <regex>
 using namespace std;
 using json = nlohmann::json;
+
+namespace {
+constexpr size_t kMaxTitle = 256;
+constexpr size_t kMaxRawInput = 16 * 1024;
+
+// A line that doesn't parse as JSON (a torn write, or garbage) is skipped,
+// not thrown: one bad line must never make the rest of this log, or
+// another session's own log, unreadable. Counted to stderr so it's not
+// silent, never into the log itself.
+bool parseLine(const string &line, const string &path, json &out) {
+  try {
+    out = json::parse(line);
+    return true;
+  } catch (...) {
+    cerr << "skink-agent: skipping a malformed task log line in " << path
+        << endl;
+    return false;
+  }
+}
+} // namespace
 
 static string now() {
   time_t t = time(nullptr);
@@ -58,6 +81,10 @@ string TaskLog::mintIdentifier() {
 }
 
 filesystem::path TaskLog::logPath(const string &root, const string &session) {
+  // sessionId can come straight from a client (session/load). Validate its
+  // shape before it ever reaches a filesystem path: no separators, no "..".
+  static const regex key("[A-Za-z0-9._:-]{1,128}");
+  require(regex_match(session, key) && session.find("..") == string::npos);
   return nativePath(root) / "tasks" / (session + ".jsonl");
 }
 
@@ -71,9 +98,10 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
     return json();
   ifstream in(p);
   string line;
-  if (!getline(in, line) || line.empty())
+  json header;
+  if (!getline(in, line) || line.empty() || !parseLine(line, p.string(), header))
     return json();
-  return json::parse(line);
+  return header;
 }
 
 vector<json> TaskLog::readEventsFor(const string &root,
@@ -92,7 +120,9 @@ vector<json> TaskLog::readEventsFor(const string &root,
       first = false;
       continue;
     }
-    events.push_back(json::parse(line));
+    json event;
+    if (parseLine(line, p.string(), event))
+      events.push_back(std::move(event));
   }
   return events;
 }
@@ -125,13 +155,18 @@ void TaskLog::open(const string &root, const string &session) {
   while (getline(in, line)) {
     if (line.empty())
       continue;
-    auto obj = json::parse(line);
     if (first) {
-      header = obj;
+      // The header itself must be readable: without it there is no
+      // identifier or provenance to open this log as.
+      header = json::parse(line);
       first = false;
       continue;
     }
-    maxSeq = obj.at("seq").get<int>();
+    json obj;
+    if (!parseLine(line, path.string(), obj))
+      continue;
+    if (obj.contains("seq") && obj.at("seq").is_number_integer())
+      maxSeq = max(maxSeq, obj.at("seq").get<int>());
   }
   require(!first);
   identifier = header.at("identifier").get<string>();
@@ -168,11 +203,17 @@ void TaskLog::turnStart(const string &question) {
 void TaskLog::toolCall(const string &toolCallId, const string &title,
                        const string &kind, const json &rawInput) {
   flushText();
+  string loggedTitle =
+      title.size() > kMaxTitle ? title.substr(0, kMaxTitle) : title;
+  auto serialized = rawInput.dump();
+  json loggedInput = serialized.size() > kMaxRawInput
+      ? json{{"_truncated", true}, {"bytes", serialized.size()}}
+      : rawInput;
   append({{"type", "tool_call"},
          {"toolCallId", toolCallId},
-         {"title", title},
+         {"title", loggedTitle},
          {"kind", kind},
-         {"rawInput", rawInput}});
+         {"rawInput", loggedInput}});
 }
 
 void TaskLog::toolStatus(const string &toolCallId, const string &status) {
@@ -201,6 +242,25 @@ void TaskLog::turnEnd(const string &stopReason) {
   append({{"type", "turn_end"}, {"stopReason", stopReason}});
 }
 
+void TaskLog::receiptTurn(const string &controlId, const string &question,
+                          const string &answer) {
+  flushText();
+  append({{"type", "turn_start"},
+         {"question", question},
+         {"echo", false},
+         {"controlId", controlId}});
+  append({{"type", "text"}, {"text", answer}});
+  append({{"type", "turn_end"}, {"stopReason", "end_turn"}});
+}
+
+bool TaskLog::hasReceipt(const string &controlId) const {
+  for (auto &e : readEvents())
+    if (e.value("type", "") == "turn_start" &&
+        e.value("controlId", "") == controlId)
+      return true;
+  return false;
+}
+
 vector<json> TaskLog::readEvents() const {
   lock_guard lock(*guard);
   vector<json> events;
@@ -216,7 +276,9 @@ vector<json> TaskLog::readEvents() const {
       first = false;
       continue;
     }
-    events.push_back(json::parse(line));
+    json event;
+    if (parseLine(line, path.string(), event))
+      events.push_back(std::move(event));
   }
   return events;
 }

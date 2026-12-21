@@ -159,6 +159,14 @@ json ChatStore::list(const json &p, const json &defaults) const {
       list.push_back(info(key, defaults));
   return list;
 }
+json ChatStore::emptyEntries(const json &p, const json &defaults) const {
+  json list = json::array();
+  for (const auto &[key, entry] : sessions.items())
+    if (entry.at("turns").empty() &&
+        (!p.contains("cwd") || p.at("cwd") == entry.at("cwd")))
+      list.push_back(info(key, defaults));
+  return list;
+}
 const json &ChatStore::turns(const string &key, const string &cwd) const {
   const auto &entry = sessions.at(key);
   require(entry.at("cwd") == cwd);

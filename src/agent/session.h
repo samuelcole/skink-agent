@@ -25,7 +25,23 @@ public:
 private:
   std::string sid;
   std::atomic_bool stopped{false}, busy{false};
+  // Set only while run() itself is actually running a turn for sid, never
+  // for busy memory-control or sampling work: session/list and a peek's
+  // own "is this session running" check must not report "running" for
+  // unrelated busy work that happens to share the process.
+  std::atomic_bool turnRunning{false};
   std::mutex output, approval, memoryAccess;
+  // A leaf lock, taken inside approval (never the reverse) and outside
+  // output (which send()/update() takes inside it): the worker holds it
+  // across logging a task event and sending its live counterpart, so the
+  // two never happen with a reader's flush-snapshot-replay interleaved
+  // between them; the reader holds it across that whole flush, snapshot
+  // and replay (including a re-sent permission and the final _skink/task)
+  // so it can never straddle a live write either way. approve() never
+  // holds it while actually waiting for an answer: changed.wait_for
+  // releases approval (and this is only ever taken nested inside
+  // approval) for up to 90 seconds while it waits.
+  std::mutex taskStream;
   std::condition_variable changed;
   std::string pending;
   std::optional<bool> decision;
@@ -82,25 +98,46 @@ private:
   std::map<std::string, LiveChat> live;
 
   // The permission currently awaiting an answer, if any, published outside
-  // the approval mutex (which approve() holds for up to 90 seconds) so a
-  // concurrent mid-turn session/load can read it without ever waiting on a
-  // pending permission.
+  // the approval mutex (which approve() releases for up to 90 seconds
+  // while changed.wait_for actually waits, so a concurrent mid-turn
+  // session/load never has to wait on a pending permission either).
   std::mutex pendingPermissionGuard;
   struct PendingPermission {
     std::string requestId, toolCallId, title;
     json message;
+    // sent only once the request line has actually been written (never
+    // re-sent before that); resolved once an answer, a timeout or stop()
+    // has decided its outcome (never re-sent after that either, even if
+    // the worker hasn't yet woken from its wait to notice).
+    bool sent = false;
+    bool resolved = false;
   };
   std::optional<PendingPermission> pendingPermission;
 
   void sendTask(const std::string &key, const std::string &status,
                const std::optional<std::string> &stopReason = std::nullopt,
                const json &waiting = nullptr);
+  // Replays one session's task log as standard ACP session/updates, under
+  // taskStream (assumed already held by the caller): flush, snapshot and
+  // emit as one atomic step relative to any live write.
+  void replayTaskLocked(const std::string &key);
+  // The ordinary cold-load case: takes taskStream itself, flushes, and
+  // replays.
   void replayTask(const std::string &key);
+  // The mid-turn peek case (session/load of the session busy in this very
+  // process): takes taskStream itself, flushes, replays, and then - still
+  // inside that same critical section - re-sends the exact same pending
+  // permission (only if it's been sent and isn't resolved yet) or reports
+  // "running", and sends the resulting _skink/task. Nothing here may take
+  // the approval mutex.
+  void peekTask(const std::string &key);
   // The task's status, and the stopReason of the turn that produced it, for
   // whatever a cold load finds once nothing is running: the log's own last
-  // turn_end, read straight from disk. No stopReason (nullopt) only when
-  // the task never ran a turn at all, matching a live _skink/task that
-  // never had a turn_end to report one from either.
+  // turn_end, read straight from disk, or "failed" if the last turn never
+  // closed (the same outcome closeInterruptedTurn would write, without
+  // writing it). No stopReason (nullopt) only when the task never ran a
+  // turn at all, matching a live _skink/task that never had a turn_end to
+  // report one from either.
   std::pair<std::string, std::optional<std::string>>
   idleTaskStatus(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
@@ -110,6 +147,7 @@ private:
   // open permission to "expired", any tool call still pending to "failed",
   // then the turn itself to stopReason "failed". A no-op once the turn is
   // already closed, so loading the same session again writes nothing more.
+  // Scans only events after the log's last turn_start, never the whole log.
   void closeInterruptedTurn(const std::string &key);
 
   void send(json msg);
@@ -118,8 +156,12 @@ private:
   static json memoryErrorData(const MemoryRefusal &refusal);
   void update(std::string type, json data);
   void serve(Provider *provider, const std::string &modelName);
-  void openChat(Provider &provider, const json &p, bool load, json id,
-               const std::string &modelName);
+  // peek is decided once by the caller (never re-derived here): a
+  // session/load of the session currently busy running a turn in this
+  // very process, for that same session. Any other combination of load
+  // and busy must already have been refused before this is called.
+  void openChat(Provider &provider, const json &p, bool load, bool peek,
+               json id, const std::string &modelName);
   void run(Provider &provider, json id, std::string question,
            std::string visible, std::string recall, bool typed);
   void stop();

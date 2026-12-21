@@ -4,6 +4,27 @@ using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 
+namespace {
+// The index of the log's last turn_start, if it has no turn_end after it
+// (nothing has closed it yet): -1 once closed, or if the log never
+// started a turn at all. Shared by idleTaskStatus (report only) and
+// closeInterruptedTurn (report and close), so both agree on what "still
+// open" means, and so closeInterruptedTurn's own scan for what to close
+// stays limited to events after this point, never the whole log.
+int lastOpenTurnStart(const vector<nlohmann::json> &events) {
+  int turnStartIdx = -1;
+  for (size_t i = 0; i < events.size(); ++i)
+    if (events[i].at("type") == "turn_start")
+      turnStartIdx = static_cast<int>(i);
+  if (turnStartIdx < 0)
+    return -1;
+  for (size_t i = turnStartIdx + 1; i < events.size(); ++i)
+    if (events[i].at("type") == "turn_end")
+      return -1;
+  return turnStartIdx;
+}
+} // namespace
+
 string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "cancelled")
     return "cancelled";
@@ -31,8 +52,9 @@ void Session::sendTask(const string &key, const string &status,
 // model's own, separate history. A tool's status is folded to whatever is
 // latest known by the end of the log: a still-open tool_call carries that
 // status alone; a resolved one gets a matching tool_call_update, tagged with
-// the permission's outcome when one was asked.
-void Session::replayTask(const string &key) {
+// the permission's outcome when one was asked. Assumes taskStream is
+// already held: see replayTask/peekTask.
+void Session::replayTaskLocked(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
@@ -47,10 +69,15 @@ void Session::replayTask(const string &key) {
   }
   for (auto &e : events) {
     const string type = e.at("type");
-    if (type == "turn_start")
-      update("user_message_chunk",
-            {{"content", {{"type", "text"}, {"text", e.value("question", "")}}}});
-    else if (type == "text")
+    if (type == "turn_start") {
+      // Never echoed: an assistant-only turn (no visible question) or a
+      // shortcut/offline receipt (echo explicitly false) sends no live
+      // user_message_chunk either; replay must match that exactly.
+      string question = e.value("question", "");
+      if (!question.empty() && e.value("echo", true))
+        update("user_message_chunk",
+              {{"content", {{"type", "text"}, {"text", question}}}});
+    } else if (type == "text")
       update("agent_message_chunk",
             {{"content", {{"type", "text"}, {"text", e.value("text", "")}}}});
     else if (type == "tool_call") {
@@ -77,6 +104,41 @@ void Session::replayTask(const string &key) {
   }
 }
 
+void Session::replayTask(const string &key) {
+  lock_guard<mutex> stream(taskStream);
+  live.at(key).task.flushText();
+  replayTaskLocked(key);
+}
+
+// A session/load for the session that is busy *in this very process* is a
+// read-only peek at its current state, never a rebind: the live chat
+// (history, endpoint, denied/recalled flags) belongs to the running
+// worker thread alone. Nothing here may touch it, and nothing here may
+// take the approval mutex, which that worker holds except while actually
+// waiting on a permission. Flush, snapshot, replay, the permission
+// re-send (if any) and the final _skink/task all happen under one
+// taskStream critical section, so a live write from the worker can never
+// land in the middle of this peek, and this peek can never straddle one.
+void Session::peekTask(const string &key) {
+  lock_guard<mutex> stream(taskStream);
+  live.at(key).task.flushText();
+  replayTaskLocked(key);
+  optional<PendingPermission> snapshot;
+  {
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    snapshot = pendingPermission;
+  }
+  if (snapshot && snapshot->sent && !snapshot->resolved) {
+    sendTask(key, "waiting", nullopt,
+            json{{"requestId", snapshot->requestId},
+                 {"toolCallId", snapshot->toolCallId},
+                 {"title", snapshot->title}});
+    send(snapshot->message);
+  } else {
+    sendTask(key, "running");
+  }
+}
+
 // The task's status once nothing is currently running in this process: the
 // outcome of its last completed turn, or idle if it never ran one. Reads
 // the log straight from disk, so it works for any session, not just one
@@ -85,6 +147,10 @@ void Session::replayTask(const string &key) {
 // replay's final _skink/task is equal to what a live client already saw.
 pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
   auto events = TaskLog::readEventsFor(storeRoot, key);
+  if (lastOpenTurnStart(events) >= 0)
+    // A turn no process is running: the same outcome a load would close
+    // it to (see closeInterruptedTurn), reported without writing it.
+    return {"failed", "failed"};
   for (auto it = events.rbegin(); it != events.rend(); ++it)
     if (it->at("type") == "turn_end") {
       string stopReason = it->at("stopReason").get<string>();
@@ -96,18 +162,13 @@ pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
 void Session::closeInterruptedTurn(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
-  int turnStartIdx = -1;
-  for (size_t i = 0; i < events.size(); ++i)
-    if (events[i].at("type") == "turn_start")
-      turnStartIdx = static_cast<int>(i);
+  int turnStartIdx = lastOpenTurnStart(events);
   if (turnStartIdx < 0)
-    return; // this session never started a turn
-  for (size_t i = turnStartIdx + 1; i < events.size(); ++i)
-    if (events[i].at("type") == "turn_end")
-      return; // already closed; nothing was left running
+    return; // never started a turn, or already closed
   map<string, string> openRequests; // requestId -> toolCallId, still open
   map<string, string> toolStatus;   // toolCallId -> latest known status
-  for (auto &e : events) {
+  for (size_t i = turnStartIdx + 1; i < events.size(); ++i) {
+    auto &e = events[i];
     const string type = e.at("type");
     if (type == "permission_open")
       openRequests[e.at("requestId")] = e.at("toolCallId");
@@ -125,34 +186,19 @@ void Session::closeInterruptedTurn(const string &key) {
   chat.task.turnEnd("failed");
 }
 
-void Session::openChat(Provider &provider, const json &p, bool load, json id,
-                       const string &modelName) {
+void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
+                       json id, const string &modelName) {
   string cwd = p.at("cwd");
 
-  // A session/load for the session that is busy *in this very process* is a
-  // read-only peek at its current state, never a rebind: the live chat
-  // (history, endpoint, denied/recalled flags) belongs to the running
-  // worker thread alone. Nothing here may touch it, and nothing here may
-  // take the approval mutex, which that worker can hold for up to 90
-  // seconds waiting on a permission.
-  if (load && busy && p.value("sessionId", "") == sid) {
-    require(live.contains(sid) && live.at(sid).cwd == cwd);
-    live.at(sid).task.flushText();
-    replayTask(sid);
-    optional<PendingPermission> snapshot;
-    {
-      lock_guard guard(pendingPermissionGuard);
-      snapshot = pendingPermission;
-    }
-    if (snapshot) {
-      sendTask(sid, "waiting", nullopt,
-              json{{"requestId", snapshot->requestId},
-                   {"toolCallId", snapshot->toolCallId},
-                   {"title", snapshot->title}});
-      send(snapshot->message);
-    } else {
-      sendTask(sid, "running");
-    }
+  if (peek) {
+    require(load && live.contains(sid) && live.at(sid).cwd == cwd &&
+            p.value("sessionId", "") == sid);
+    // A5: nothing here imports offline receipts. A client that means to
+    // both catch up on a busy session and hand over queued receipts must
+    // do the latter once the turn is free; silently dropping them here
+    // would lose them without telling anyone.
+    require(!(p.contains("_meta") && p.at("_meta").contains("skinkOffline")));
+    peekTask(sid);
     result(id, {{"_meta", {{"workingDir", cwd}, {"extensionResults", json::array()}}}});
     return;
   }
@@ -165,15 +211,11 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id,
   vector<common_chat_msg> restored;
   bool recalled = false;
   vector<string> guard;
-  set<string> priorControlIds;
   const json *offline = nullptr;
   if (load) {
     key = p.at("sessionId");
     if (p.contains("_meta") && p.at("_meta").contains("skinkOffline")) {
       require(localTools);
-      for (auto &turn : store.turns(key, cwd))
-        if (turn.contains("controlId"))
-          priorControlIds.insert(turn.at("controlId").get<string>());
       offline = &p.at("_meta").at("skinkOffline");
       store.importControls(key, *offline);
     }
@@ -195,35 +237,40 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id,
   } else {
     key = store.create(provider.id, cwd);
   }
-  live[key] = {std::move(fresh), std::move(restored), false, recalled,
-              std::move(guard), cwd, provider.id};
-  sid = key;
+  // A1: open (or create) the task log into a local instance first. Either
+  // can throw (a missing or unreadable log; an existing one at the same
+  // path); a failure here must leave neither live[key] nor sid touched,
+  // so a failed load leaves nothing half-bound.
+  TaskLog task;
   if (load)
-    live[key].task.open(storeRoot, key);
+    task.open(storeRoot, key);
   else
-    live[key].task.create(storeRoot, key, provider.id, modelName);
+    task.create(storeRoot, key, provider.id, modelName);
+  live[key] = {std::move(fresh),  std::move(restored), false,
+              recalled,          std::move(guard),     cwd,
+              provider.id,       std::move(task)};
+  sid = key;
   if (load) {
     // No process is running this chat right now (the only live, busy case
     // returned above already): close out any turn a previous process left
     // open before replaying, so _skink/task never reports "waiting" or
     // "running" for a task nothing is actually running.
     closeInterruptedTurn(key);
-    // A device-offline receipt just imported into chats.json (but not
-    // already there before this call) is a real thing that happened too:
-    // back it into the task log the same shape a live one gets, so a later
-    // replay shows it. Skip whatever this exact session/load already
-    // imported before (store.importControls() itself dedupes by UUID the
-    // same way).
+    // A device-offline receipt just imported into chats.json is a real
+    // thing that happened too: back it into the task log the same shape a
+    // live one gets, so a later replay shows it. Dedupe by asking the
+    // task log itself whether this exact id is already there (not by
+    // comparing against chats.json's own turns beforehand): that covers a
+    // retry, a repeat within the same array, and a crash that left
+    // chats.json imported but the task log never written.
     if (offline)
       for (auto &item : *offline) {
         string controlId = item.at("id");
-        if (priorControlIds.contains(controlId))
+        if (live[key].task.hasReceipt(controlId))
           continue;
         string words = item.at("words");
         string answer = ChatStore::receipt(item.at("action"));
-        live[key].task.turnStart(words);
-        live[key].task.text(answer);
-        live[key].task.turnEnd("end_turn");
+        live[key].task.receiptTurn(controlId, words, answer);
       }
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);

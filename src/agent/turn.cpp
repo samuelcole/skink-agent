@@ -171,15 +171,41 @@ void Session::run(Provider &provider, json id, string question, string visible,
   auto plan = std::move(preview);
   preview.reset();
   lastToolName.clear();
+  // Closes the task's own turn at most once, however it ends: result()
+  // throwing after the success path already closed it (and so already
+  // cleared busy) must never fall into a catch below and close it again.
+  bool turnEnded = false;
+  auto closeTurn = [&](const string &stopReason) {
+    if (turnEnded)
+      return;
+    turnEnded = true;
+    try {
+      lock_guard<mutex> stream(taskStream);
+      chat.task.turnEnd(stopReason);
+      sendTask(sid, taskStatusForStopReason(stopReason), stopReason);
+    } catch (...) {
+    }
+  };
   try {
     // Record the task's own turn_start first, and also stream it live as a
     // standard user_message_chunk: a client that didn't send this prompt
     // (watching the same task from elsewhere) learns what was asked the
     // same way a replay would show it, before any agent text follows.
-    chat.task.turnStart(visible);
-    update("user_message_chunk",
-          {{"content", {{"type", "text"}, {"text", visible}}}});
-    sendTask(sid, "running");
+    // Logged even when empty (an assistant-only nudge with no visible
+    // question), but never echoed live, or replayed, when it is.
+    try {
+      lock_guard<mutex> stream(taskStream);
+      chat.task.turnStart(visible);
+      if (!visible.empty())
+        update("user_message_chunk",
+              {{"content", {{"type", "text"}, {"text", visible}}}});
+    } catch (...) {
+    }
+    try {
+      lock_guard<mutex> stream(taskStream);
+      sendTask(sid, "running");
+    } catch (...) {
+    }
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
       next = chat.history;
@@ -310,9 +336,14 @@ void Session::run(Provider &provider, json id, string question, string visible,
           std::move(pages), std::move(callbacks), instructions());
       try {
         agent.run_loop(next, [this, &chat](const string &text) {
+          // Logged before it's sent, both under the same lock: a reader's
+          // flush-snapshot-replay can never land between the two, so it
+          // either already includes this chunk or hasn't yet and still
+          // receives it live, never both or neither.
+          lock_guard<mutex> stream(taskStream);
+          chat.task.text(text);
           update("agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", text}}}});
-          chat.task.text(text);
         });
       } catch (Refresh &) {
         // The engine prepends its system message. Rebuild it for the new
@@ -357,14 +388,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
       }
       lock.lock();
     }
-    // Best-effort, like record(): a disk error recording the task's own
-    // end-of-turn must never take the real reply down with it.
-    try {
-      chat.task.turnEnd("end_turn");
-      sendTask(sid, "idle", string("end_turn"));
-    } catch (...) {
-    }
+    closeTurn("end_turn");
     busy = false;
+    turnRunning = false;
     json response = {{"stopReason", "end_turn"}};
     if (usedPreview)
       response["_meta"] = {{"skinkPreviewUsed", true}};
@@ -385,13 +411,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                                    "length limit.]");
     } catch (...) {
     }
-    try {
-      chat.task.turnEnd(reason);
-      sendTask(sid, taskStatusForStopReason(reason), reason);
-    } catch (...) {
-    }
+    closeTurn(reason);
     plan.reset();
     busy = false;
+    turnRunning = false;
     result(id, {{"stopReason", reason}});
   } catch (const MemoryRefusal &refusal) {
     // Excluded from the general rule in name only: the question still
@@ -405,12 +428,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
                       "this turn.");
     } catch (...) {
     }
-    try {
-      chat.task.turnEnd("memory");
-      sendTask(sid, "failed", string("memory"));
-    } catch (...) {
-    }
+    closeTurn("memory");
     busy = false;
+    turnRunning = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (...) {
     // Reset the plan before taking the lock: destroying an unconsumed
@@ -428,12 +448,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
         record(visible, "[Cancelled before finishing.]");
       } catch (...) {
       }
-      try {
-        chat.task.turnEnd("cancelled");
-        sendTask(sid, "cancelled", string("cancelled"));
-      } catch (...) {
-      }
+      closeTurn("cancelled");
       busy = false;
+      turnRunning = false;
       result(id, {{"stopReason", "cancelled"}});
     } else {
       // lastToolName only ever names a tool that itself failed (set in
@@ -452,12 +469,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
         record(visible, note);
       } catch (...) {
       }
-      try {
-        chat.task.turnEnd("failed");
-        sendTask(sid, "failed", string("failed"));
-      } catch (...) {
-      }
+      closeTurn("failed");
       busy = false;
+      turnRunning = false;
       // Still a protocol error (the client's chat UI finishes it as a
       // failed turn via data.reason == "turn_failed"), but now tagged and
       // recorded rather than a bare, untagged -32603.
@@ -468,5 +482,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
 void Session::stop() {
   lock_guard lock(approval);
   stopped = true;
+  // See the answer handler in server.cpp: mark it resolved the instant a
+  // cancel decides the outcome, not only once approve() wakes up.
+  {
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    if (pendingPermission)
+      pendingPermission->resolved = true;
+  }
   changed.notify_all();
 }

@@ -646,13 +646,20 @@ with tempfile.TemporaryDirectory() as root:
         agent.request(1, "initialize", protocolVersion=1)
         assert agent.recv()["id"] == 1
 
+        # read() and replace() both return {revision, identifier,
+        # updated_at, values}: no "rev" field (an OMP export mints its own
+        # hash in its own canonical form, not this store).
         agent.request(2, "skink/preferences", **{})
-        read = agent.recv()
-        assert read["result"] == {"revision": 0, "values": {}}
+        read = agent.recv()["result"]
+        assert read["revision"] == 0 and read["values"] == {}
+        assert "rev" not in read and "updated_at" in read
+        identifier = read["identifier"]
+        assert identifier
 
         agent.request(3, "skink/preferences", revision=0, values={"ui.theme": "dark"})
-        replaced = agent.recv()
-        assert replaced["result"] == {"revision": 1, "values": {"ui.theme": "dark"}}
+        replaced = agent.recv()["result"]
+        assert replaced["revision"] == 1 and replaced["values"] == {"ui.theme": "dark"}
+        assert replaced["identifier"] == identifier and "rev" not in replaced
 
         # A stale revision fails.
         agent.request(4, "skink/preferences", revision=0, values={"ui.theme": "light"})
@@ -666,8 +673,9 @@ with tempfile.TemporaryDirectory() as root:
         assert "error" in agent.recv()
 
         agent.request(7, "skink/preferences", **{})
-        still = agent.recv()
-        assert still["result"] == {"revision": 1, "values": {"ui.theme": "dark"}}
+        still = agent.recv()["result"]
+        assert still["revision"] == 1 and still["values"] == {"ui.theme": "dark"}
+        assert still["identifier"] == identifier
     finally:
         agent.close()
 
@@ -677,8 +685,9 @@ with tempfile.TemporaryDirectory() as root:
         agent.request(1, "initialize", protocolVersion=1)
         assert agent.recv()["id"] == 1
         agent.request(2, "skink/preferences", **{})
-        restarted = agent.recv()
-        assert restarted["result"] == {"revision": 1, "values": {"ui.theme": "dark"}}
+        restarted = agent.recv()["result"]
+        assert restarted["revision"] == 1 and restarted["values"] == {"ui.theme": "dark"}
+        assert restarted["identifier"] == identifier
     finally:
         agent.close()
 
@@ -698,11 +707,10 @@ with tempfile.TemporaryDirectory() as root:
         print(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "skink/preferences",
                           "params": {"revision": 1, "values": {"ui.theme": "dark", "ui.font": 12}}}),
               file=setup.stdin, flush=True)
-        setup_reply = json.loads(setup.stdout.readline())
-        assert setup_reply["result"] == {
-            "revision": 2,
-            "values": {"ui.theme": "dark", "ui.font": 12},
-        }
+        setup_reply = json.loads(setup.stdout.readline())["result"]
+        assert setup_reply["revision"] == 2
+        assert setup_reply["values"] == {"ui.theme": "dark", "ui.font": 12}
+        assert setup_reply["identifier"] == identifier and "rev" not in setup_reply
     finally:
         setup.stdin.close()
         setup.wait(timeout=10)
@@ -712,11 +720,10 @@ with tempfile.TemporaryDirectory() as root:
         agent.request(1, "initialize", protocolVersion=1)
         assert agent.recv()["id"] == 1
         agent.request(2, "skink/preferences", **{})
-        final = agent.recv()
-        assert final["result"] == {
-            "revision": 2,
-            "values": {"ui.theme": "dark", "ui.font": 12},
-        }
+        final = agent.recv()["result"]
+        assert final["revision"] == 2
+        assert final["values"] == {"ui.theme": "dark", "ui.font": 12}
+        assert final["identifier"] == identifier
     finally:
         agent.close()
 print("PASS (g) preferences: read, replace, stale/bad-key/oversize rejections, restart, --setup")
@@ -914,3 +921,471 @@ with tempfile.TemporaryDirectory() as root:
     save_transcript("u1-transcript-expire.jsonl", transcript)
 print("PASS (i) a permission left unanswered closes with outcome expired, live and on "
      "replay; live equals replay")
+
+
+# ---------------------------------------------------------------------------
+# (j) C1: atomic replay against live output. A mid-turn load lands exactly
+# between two live chunks (a real rendezvous via SKINK_TEST_STREAM_GATE,
+# not a race of chance): the replay at that instant shows precisely what
+# was logged so far, nothing more and nothing less, and the chunk released
+# right after is still delivered live exactly once, never folded into the
+# replay and never dropped.
+# ---------------------------------------------------------------------------
+def release_gate(path):
+    with open(path, "wb") as f:
+        f.write(b"x")
+
+
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "atomic"
+    gate = Path(root) / "gate"
+    os.mkfifo(gate)
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store, env={"SKINK_TEST_STREAM_GATE": str(gate)})
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "stream-please"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+
+        first = agent.recv()["params"]["update"]
+        assert first["content"]["text"] == "Looking "
+        release_gate(gate)  # let "that " through
+
+        second = agent.recv()["params"]["update"]
+        assert second["content"]["text"] == "that "
+        # The worker is now blocked on the gate, strictly between the
+        # second chunk (already logged and sent) and the third (not yet
+        # produced at all): load here, deterministically, right in the
+        # middle of the turn.
+
+        agent.capture = False
+        agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+        replay = []
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 4 and "result" in msg:
+                break
+            replay.append(msg)
+        agent.capture = True
+
+        r_user = replay[0]["params"]["update"]
+        assert r_user["sessionUpdate"] == "user_message_chunk"
+        assert r_user["content"]["text"] == "stream-please"
+        # Exactly the two already-logged chunks, coalesced, never a
+        # partial piece and never the third one that hasn't happened yet.
+        r_agent_texts = [
+            m["params"]["update"]["content"]["text"]
+            for m in replay[1:]
+            if m.get("method") == "session/update"
+            and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        ]
+        assert "".join(r_agent_texts) == "Looking that ", r_agent_texts
+        r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
+        assert r_task["params"]["task"]["status"] == "running"
+        # Nothing waiting yet either: no tool call has even been placed.
+        assert not any(m.get("method") == "session/request_permission" for m in replay)
+
+        release_gate(gate)  # let "up..." and the tool call through
+
+        third = agent.recv()["params"]["update"]
+        assert third["sessionUpdate"] == "agent_message_chunk"
+        assert third["content"]["text"] == "up..."
+        tool_call = agent.recv()["params"]["update"]
+        assert tool_call["sessionUpdate"] == "tool_call"
+        tool_call_id = tool_call["toolCallId"]
+        waiting = agent.recv()
+        assert waiting["params"]["task"]["status"] == "waiting"
+        permission = agent.recv()
+        request_id = permission["id"]
+        agent.answer(request_id, "allow")
+        agent.recv()  # _skink/task running
+        tool_update = agent.recv()["params"]["update"]
+        assert tool_update["toolCallId"] == tool_call_id
+        assert tool_update["status"] == "completed"
+        final_chunk = agent.recv()["params"]["update"]
+        assert final_chunk["content"]["text"] == "Found it."
+        idle = agent.recv()
+        assert idle["params"]["task"]["status"] == "idle"
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+
+        live_updates, live_task = agent.updates, agent.last_task
+    finally:
+        agent.close()
+        server.shutdown()
+
+    # A later, fully independent cold reload (no gate, no race at all)
+    # must show exactly the same final picture as the live run above: the
+    # replay-batch-plus-subsequent-live sequence the peek actually saw is
+    # not a separate, lesser view, it is the same turn.
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2 and "result" in msg:
+                break
+        assert_equivalent("atomic", live_updates, live_task, agent.updates, agent.last_task)
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (j) C1: a mid-turn load lands between two live chunks with no "
+     "duplicate and no gap; replay-then-live equals a cold reload")
+
+
+# ---------------------------------------------------------------------------
+# (k) C2: a resolved permission is never re-sent. Answer it, then peek with
+# no artificial delay at all between the two: the peek must never see
+# session/request_permission again, only the already-resolved picture.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "no-resend"
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+        agent.recv()  # agent_message_chunk
+        agent.recv()  # tool_call
+        agent.recv()  # _skink/task waiting
+        permission = agent.recv()
+        request_id = permission["id"]
+
+        # Pipeline the answer immediately followed by the peek, with
+        # nothing read in between: whichever the worker gets to first,
+        # the peek's own synchronous reply can race ahead of, or land
+        # behind, the turn's own completion on this one stdout stream.
+        # Collect everything until both are seen, in whichever order, and
+        # check the one property that must hold regardless: never a
+        # second session/request_permission for this already-resolved id.
+        agent.answer(request_id, "allow")
+        agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+        seen_tool_done = seen_idle = seen_load_reply = seen_prompt_reply = False
+        while not (seen_load_reply and seen_prompt_reply):
+            msg = agent.recv()
+            if msg.get("method") == "session/request_permission":
+                assert msg["id"] != request_id, "an already-resolved permission was re-sent"
+            if msg.get("method") == "session/update":
+                u = msg["params"]["update"]
+                if u["sessionUpdate"] == "tool_call_update" and u.get("status") == "completed":
+                    seen_tool_done = True
+            if msg.get("method") == "_skink/task" and msg["params"]["task"]["status"] == "idle":
+                seen_idle = True
+            if msg.get("id") == 4 and "result" in msg:
+                seen_load_reply = True
+            if msg.get("id") == 3:
+                assert msg["result"]["stopReason"] == "end_turn"
+                seen_prompt_reply = True
+        assert seen_tool_done and seen_idle
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (k) C2: an answered permission is never re-sent by a racing peek")
+
+
+# ---------------------------------------------------------------------------
+# (l) C3: an assistant-only turn (an annotated prompt part with no "user"
+# in its audience) sends no live user_message_chunk, and replay shows none
+# either; the turn and its own text are still logged and replayed.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "assistant-only"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(
+            3,
+            "session/prompt",
+            sessionId=sid,
+            prompt=[{
+                "type": "text",
+                "text": "a nudge the model sees but the person never typed",
+                "annotations": {"audience": ["assistant"]},
+            }],
+        )
+        running = agent.recv()
+        assert running["method"] == "_skink/task"
+        assert running["params"]["task"]["status"] == "running"
+        chunk = agent.recv()["params"]["update"]
+        assert chunk["sessionUpdate"] == "agent_message_chunk"
+        assert chunk["content"]["text"] == "OK"
+        idle = agent.recv()
+        assert idle["params"]["task"]["status"] == "idle"
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+        live_updates, live_task = agent.updates, agent.last_task
+    finally:
+        agent.close()
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2 and "result" in msg:
+                break
+        assert not any(
+            u["sessionUpdate"] == "user_message_chunk" for u in agent.updates
+        ), agent.updates
+        assert_equivalent("assistant-only", live_updates, live_task, agent.updates, agent.last_task)
+    finally:
+        agent.close()
+print("PASS (l) C3: an assistant-only turn carries no live or replayed question")
+
+
+# ---------------------------------------------------------------------------
+# (m) C4: a shortcut (skinkControl) turn carries no question live, and
+# replay shows none either: the two are equal. Also: a repeated shortcut
+# and a repeated import of the exact same control never duplicate its
+# receipt in the log.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "shortcut"
+    agent = Agent(store)
+    control_id = "88888888-1234-1234-1234-123456789abc"
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[])
+        sid = agent.recv()["result"]["sessionId"]
+        p = dict(sessionId=sid, prompt=[{"type": "text", "text": "closer"}])
+        agent.request(3, "session/prompt",
+                      **dict(p, _meta=dict(skinkControl="zoom_in", skinkControlId=control_id)))
+        chunk = agent.recv()["params"]["update"]
+        assert chunk["sessionUpdate"] == "agent_message_chunk"
+        assert chunk["content"]["text"] == "Shortcut · zoom in"
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+
+        # Retried with the exact same id: not logged a second time.
+        agent.request(4, "session/prompt",
+                      **dict(p, _meta=dict(skinkControl="zoom_in", skinkControlId=control_id)))
+        retry_chunk = agent.recv()["params"]["update"]
+        assert retry_chunk["content"]["text"] == "Shortcut · zoom in"
+        agent.recv()  # the id=4 reply
+
+        live_updates, live_task = agent.updates, agent.last_task
+    finally:
+        agent.close()
+
+    log = store / "tasks" / f"{sid}.jsonl"
+    receipts = [
+        json.loads(line) for line in log.read_text().splitlines()[1:]
+        if json.loads(line).get("type") == "turn_start"
+        and json.loads(line).get("controlId") == control_id
+    ]
+    assert len(receipts) == 1, "a retried shortcut must not duplicate its receipt"
+    # The real words are still kept for the record; only "echo" marks it
+    # as never shown live or replayed as a question.
+    assert receipts[0]["question"] == "closer" and receipts[0]["echo"] is False
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2 and "result" in msg:
+                break
+        assert not any(
+            u["sessionUpdate"] == "user_message_chunk" for u in agent.updates
+        ), agent.updates
+        assert [t for t in agent.updates if t["sessionUpdate"] == "agent_message_chunk"]
+    finally:
+        agent.close()
+print("PASS (m) C4: a shortcut turn carries no question live or replayed, "
+     "and a retry never duplicates its receipt")
+
+
+# ---------------------------------------------------------------------------
+# (n) C5: log robustness. A torn line (no trailing newline merged with
+# garbage) and a wholly malformed line are both skipped, never thrown on;
+# one bad log must never fail session/load or session/list for anyone else.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "robust"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[])
+        good_sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=good_sid,
+                      prompt=[{"type": "text", "text": "hello there"}])
+        agent.recv()
+        agent.recv()
+        agent.recv()
+        agent.recv()
+        assert agent.recv()["id"] == 3
+
+        agent.request(4, "session/new", cwd=str(store), mcpServers=[])
+        bad_sid = agent.recv()["result"]["sessionId"]
+        agent.request(5, "session/prompt", sessionId=bad_sid,
+                      prompt=[{"type": "text", "text": "hello there"}])
+        agent.recv()
+        agent.recv()
+        agent.recv()
+        agent.recv()
+        assert agent.recv()["id"] == 5
+    finally:
+        agent.close()
+
+    bad_log = store / "tasks" / f"{bad_sid}.jsonl"
+    with open(bad_log, "ab") as f:
+        f.write(b'{"type":"text","seq":99')  # torn: no trailing newline
+        f.write(b'not even json\n')  # garbage line, newline-terminated
+        f.write(b'{"type":"turn_start","seq":100,"at":"x","question":"z"}\n')
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+
+        # The good session still loads cleanly.
+        agent.request(2, "session/load", sessionId=good_sid, cwd=str(store), mcpServers=[])
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2:
+                break
+        assert "result" in msg
+
+        # The bad session's own load never throws either: the reader
+        # skips the unparseable lines and still returns what it can.
+        agent.request(3, "session/load", sessionId=bad_sid, cwd=str(store), mcpServers=[])
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 3:
+                break
+        assert "result" in msg
+
+        # session/list is never taken down by the one bad log either.
+        agent.request(4, "session/list", cwd=str(store))
+        listed = agent.recv()["result"]["sessions"]
+        assert {s["sessionId"] for s in listed} == {good_sid, bad_sid}
+    finally:
+        agent.close()
+print("PASS (n) C5: a torn line and a garbage line are skipped, isolated per session")
+
+
+# ---------------------------------------------------------------------------
+# (o) C6: a first turn shows in session/list as soon as it starts, before
+# it ever commits to chats.json; a session with no turn stays unlisted.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "first-turn"
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[])
+        empty_sid = agent.recv()["result"]["sessionId"]
+
+        agent.request(3, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(4, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        agent.recv()  # user_message_chunk
+        waiting_task = agent.recv()
+        assert waiting_task["params"]["task"]["status"] == "running"
+
+        # Still busy, nothing committed to chats.json yet, but the task
+        # log already has a turn_start: list it now, from a second
+        # in-flight request on the same connection... in this harness,
+        # from this same connection, right after the turn_start.
+        agent.request(5, "session/list", cwd=str(store))
+        # The worker keeps running concurrently; read until the list
+        # reply itself arrives, keeping whatever live updates come first.
+        listed = None
+        while listed is None:
+            msg = agent.recv()
+            if msg.get("id") == 5:
+                listed = msg["result"]["sessions"]
+        ids = {s["sessionId"] for s in listed}
+        assert sid in ids, ids
+        assert empty_sid not in ids, ids
+        (entry,) = [s for s in listed if s["sessionId"] == sid]
+        assert entry["_meta"]["status"] in ("running", "waiting")
+
+        # Drain the rest of the turn so the process exits cleanly.
+        while True:
+            msg = agent.recv()
+            if msg.get("method") == "session/request_permission":
+                agent.answer(msg["id"], "deny")
+            if msg.get("id") == 4:
+                break
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (o) C6: a first turn is listed as soon as it starts; an empty session stays unlisted")
+
+
+# ---------------------------------------------------------------------------
+# (p) A5: a mid-turn load carrying _meta.skinkOffline is refused with an
+# error, not silently ignored (there is no busy-session import path, and
+# importing receipts into the wrong turn's replay would be a silent
+# surprise, not a refusal the client could act on).
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "peek-no-offline"
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+        agent.recv()  # agent_message_chunk
+        agent.recv()  # tool_call
+        agent.recv()  # _skink/task waiting
+        permission = agent.recv()
+        request_id = permission["id"]
+
+        agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages],
+                      _meta=dict(skinkOffline=[{"id": "88888888-1234-1234-1234-123456789abc",
+                                                "words": "x", "action": "zoom_in"}]))
+        refused = agent.recv()
+        assert "error" in refused and refused["id"] == 4
+
+        # The turn itself is unaffected: still answerable normally.
+        agent.answer(request_id, "deny")
+        agent.recv()  # _skink/task running
+        agent.recv()  # tool_call_update
+        agent.recv()  # agent_message_chunk "Can't search."
+        agent.recv()  # _skink/task idle
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (p) A5: a mid-turn load carrying _meta.skinkOffline is refused, not ignored")

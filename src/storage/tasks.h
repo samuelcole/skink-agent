@@ -51,6 +51,11 @@ public:
   void turnStart(const std::string &question);
   void text(const std::string &chunk);
   void flushText();
+  // title is capped at 256 characters and rawInput at 16 KB serialized
+  // (replaced with {"_truncated":true,"bytes":n} over that): size limits
+  // on the durable log only. A live tool_call keeps the original, full
+  // values; only what's written here, and so what a later replay shows,
+  // is capped.
   void toolCall(const std::string &toolCallId, const std::string &title,
                const std::string &kind, const json &rawInput);
   void toolStatus(const std::string &toolCallId, const std::string &status);
@@ -59,8 +64,19 @@ public:
   void permissionClose(const std::string &requestId,
                        const std::string &outcome);
   void turnEnd(const std::string &stopReason);
+  // A shortcut or offline-import receipt: a real thing that happened,
+  // logged the same shape run() logs a turn, but never echoed live and
+  // tagged with controlId so a later load can tell whether this exact
+  // receipt is already in the log (hasReceipt), independent of whatever
+  // chats.json separately knows.
+  void receiptTurn(const std::string &controlId, const std::string &question,
+                   const std::string &answer);
+  bool hasReceipt(const std::string &controlId) const;
 
   // Every event after the header, in file order (thread-safe with the
-  // writers above, via the same per-log mutex).
+  // writers above, via the same per-log mutex). A line that fails to
+  // parse is skipped (and counted to stderr), not thrown: one torn or
+  // corrupt line must never make the rest of a log, or another session's
+  // own log, unreadable.
   std::vector<json> readEvents() const;
 };
