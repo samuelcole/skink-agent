@@ -92,6 +92,7 @@ unique_ptr<Tool> Session::page(json definition) {
 }
 string Session::execute(const string &name, const json &args) {
   require(!stopped && args.is_object());
+  lastToolName = name;
   string key = "tool-" + to_string(++serial);
   json call = {{"toolCallId", key},
                {"title", name},

@@ -148,11 +148,27 @@ void Session::discardPreview() {
   stopped = false;
 }
 
+// Approval must already be held: this mutates chat.history and the store,
+// both otherwise only touched under that lock.
+void Session::record(const string &visible, const string &note) {
+  if (visible.empty())
+    return;
+  common_chat_msg user, assistant;
+  user.role = "user";
+  user.content = visible;
+  assistant.role = "assistant";
+  assistant.content = note;
+  auto &chat = live.at(sid);
+  chat.history.push_back(std::move(user));
+  chat.history.push_back(std::move(assistant));
+  store.commit(sid, visible, note, false);
+}
 void Session::run(Provider &provider, json id, string question, string visible,
                   string recall, bool typed) {
   auto &chat = live.at(sid);
   auto plan = std::move(preview);
   preview.reset();
+  lastToolName.clear();
   try {
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
@@ -337,21 +353,42 @@ void Session::run(Provider &provider, json id, string question, string visible,
     result(id, response);
   } catch (Truncated &) {
     lock_guard lock(approval);
+    bool cancelled = stopped;
+    // Quiet record only: the client already has its own handling for
+    // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
+    record(visible, cancelled ? "[Cancelled before finishing.]"
+                               : "[Cut off before finishing: reached the "
+                                 "length limit.]");
     plan.reset();
     busy = false;
-    result(id, {{"stopReason", stopped ? "cancelled" : "max_tokens"}});
+    result(id, {{"stopReason", cancelled ? "cancelled" : "max_tokens"}});
   } catch (const MemoryRefusal &refusal) {
     plan.reset();
     busy = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (...) {
+    lock_guard lock(approval);
     bool cancelled = stopped;
     plan.reset();
     busy = false;
-    if (cancelled)
+    if (cancelled) {
+      // A deliberate cancel can also surface here (e.g. a transport abort
+      // from the stopped flag) rather than through Truncated.
+      record(visible, "[Cancelled before finishing.]");
       result(id, {{"stopReason", "cancelled"}});
-    else
-      errorReply(id, -32603);
+    } else {
+      string tool = lastToolName;
+      if (tool.starts_with("pages__"))
+        tool.erase(0, 7);
+      string note = tool.empty()
+          ? "Something went wrong, so this turn didn't finish."
+          : "The " + tool + " tool failed, so this turn didn't finish.";
+      record(visible, note);
+      // Still a protocol error (the client's chat UI finishes it as a
+      // failed turn via data.reason == "turn_failed"), but now tagged and
+      // recorded rather than a bare, untagged -32603.
+      errorReply(id, -32603, {{"reason", "turn_failed"}});
+    }
   }
 }
 void Session::stop() {

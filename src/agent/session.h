@@ -42,6 +42,8 @@ private:
   Permissions permissions;
   bool browserApprovals = false;
   std::string terminalReply;
+  std::string lastToolName;
+  void record(const std::string &visible, const std::string &note);
   ReaderOutcome reader;
   struct Preview {
     std::string token, session;

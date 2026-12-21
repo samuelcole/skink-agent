@@ -1,0 +1,171 @@
+"""SKK-435: a failed, cut-off or unsupported turn must leave a visible trace
+instead of silently dropping the question, and a genuine failure must reply
+instead of going silent."""
+
+import json
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+KEY = "test-only-bearer"
+PAGE = "test-only-page-token"
+if hasattr(signal, "alarm"):
+    signal.alarm(60)
+
+requests = []
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/mcp":
+            if request["method"] == "tools/list":
+                result = {"tools": [{"name": "webpane_open", "description": "open",
+                                      "inputSchema": {"type": "object"}}]}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(
+                    {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                ).encode())
+                return
+            # A malformed tools/call reply makes Session::mcp()'s json::parse
+            # throw, the same way a broken transport would.
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"not json")
+            return
+        requests.append(request)
+        prompt = request["messages"][-1]["content"]
+
+        def event(delta, finish=None):
+            data = {"choices": [{"delta": delta, "finish_reason": finish}]}
+            self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        if prompt == "cutoff":
+            # Avoid a trailing character that matches the fake bearer key's
+            # first letter: Stream holds back a possible credential prefix.
+            event({"content": "chunk"})
+            event({"content": ""}, "length")
+        elif prompt == "break-tool":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__webpane_open",
+                                                 "arguments": "{}"}}]}, "tool_calls")
+        elif prompt == "unsupported":
+            raise AssertionError("a rejected prompt must never start a turn")
+        else:
+            event({"content": "ok"}, "stop")
+        self.wfile.write(b"data: [DONE]\r\n\r\n")
+
+
+def write(p, msg):
+    print(json.dumps(msg), file=p.stdin, flush=True)
+
+
+def rpc(p, method, params):
+    write(p, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    chunks = []
+    for line in p.stdout:
+        msg = json.loads(line)
+        if msg.get("id") == 1:
+            return msg, chunks
+        if msg.get("method") == "session/update":
+            update = msg["params"]["update"]
+            if update["sessionUpdate"] == "agent_message_chunk":
+                chunks.append(update["content"]["text"])
+    raise AssertionError("agent disconnected")
+
+
+with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
+    ("127.0.0.1", 0), Fixture
+) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    with subprocess.Popen(
+        [sys.argv[1], "acp", "--gateway", store], stdin=-1, stdout=-1, text=True
+    ) as p:
+        try:
+            write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
+
+            # A cut-off (max_tokens) turn is recorded quietly: the reply and
+            # stopReason are unchanged, but no live bubble is streamed for it.
+            cutoff = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0][
+                "result"
+            ]["sessionId"]
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": cutoff, "prompt": [{"type": "text", "text": "cutoff"}]},
+            )
+            assert result["result"]["stopReason"] == "max_tokens"
+            assert chunks == ["chunk"]  # only the model's own partial reply
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert any(s["sessionId"] == cutoff for s in sessions)
+            del requests[:]
+            rpc(
+                p, "session/prompt",
+                {"sessionId": cutoff, "prompt": [{"type": "text", "text": "ok"}]},
+            )
+            history = [m["content"] for m in requests[-1]["messages"]]
+            assert "cutoff" in history and any(
+                "cut off" in m.lower() for m in history
+            )
+
+            # A genuine failure (a tool's transport breaking) is recorded,
+            # but still replies with a tagged protocol error: the client's
+            # chat UI already finishes a reply with data.reason ==
+            # "turn_failed" as a failed turn, and provider auth/credit
+            # failures need to keep surfacing as errors too.
+            failing = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0][
+                "result"
+            ]["sessionId"]
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": failing,
+                 "prompt": [{"type": "text", "text": "break-tool"}]},
+            )
+            assert "result" not in result
+            assert result["error"]["data"]["reason"] == "turn_failed"
+            assert not chunks  # no live note chunk for this path
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert any(s["sessionId"] == failing for s in sessions)
+            del requests[:]
+            rpc(
+                p, "session/prompt",
+                {"sessionId": failing, "prompt": [{"type": "text", "text": "ok"}]},
+            )
+            history = [m["content"] for m in requests[-1]["messages"]]
+            assert "break-tool" in history and any(
+                "webpane_open" in m for m in history
+            )
+
+            # A prompt with a content part that is neither text nor a
+            # recognized resource gets a clear, visible reply and never
+            # starts a turn: the fixture would raise if a completion request
+            # ever reached it, and the session stays out of the list (no
+            # turn was ever committed).
+            unsupported = rpc(
+                p, "session/new", {"cwd": store, "mcpServers": [pages]}
+            )[0]["result"]["sessionId"]
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": unsupported,
+                 "prompt": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}]},
+            )
+            assert result["result"]["stopReason"] == "end_turn"
+            assert chunks
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert not any(s["sessionId"] == unsupported for s in sessions)
+        finally:
+            p.stdin.close()
+            p.wait(timeout=6)
+print("PASS cut-off, failed and unsupported-content turns are recorded and never go silent")

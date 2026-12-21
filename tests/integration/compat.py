@@ -103,7 +103,12 @@ with tempfile.TemporaryDirectory() as store:
                     _, replay = rpc(
                         3, "session/load", cwd=store, sessionId=sid, mcpServers=[]
                     )
-                    assert len(replay) == 2 and "marigold" in replay[-1].lower()
+                    # The cancelled turn is now recorded too: its question and
+                    # a short note replay ahead of the later marigold turn.
+                    assert len(replay) == 4
+                    assert "count from 1 to 500" in replay[0].lower()
+                    assert "cancel" in replay[1].lower()
+                    assert "marigold" in replay[-1].lower()
                 else:
                     sid = rpc(2, "session/new", cwd=store, mcpServers=[])[0][
                         "sessionId"

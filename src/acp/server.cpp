@@ -174,8 +174,10 @@ void Session::serve(Provider *provider, const string &modelName) {
         string key = p.at("sessionId");
         require(provider && live.contains(key));
         string prompt, visible, recall;
+        bool unsupported = false;
         for (auto &part : p.at("prompt")) {
-          if (part.at("type") == "resource") {
+          auto type = part.value("type", "");
+          if (type == "resource") {
             auto resource = part.at("resource");
             if (!routed && provider->id == "native" &&
                 resource.value("uri", "").starts_with(
@@ -189,7 +191,13 @@ void Session::serve(Provider *provider, const string &modelName) {
             }
             continue;
           }
-          require(part.at("type") == "text");
+          if (type != "text") {
+            // Neither a recognized resource nor text. Reject visibly instead
+            // of throwing into the top-level catch-all, and never start a
+            // turn for it.
+            unsupported = true;
+            break;
+          }
           const auto &text = part.at("text").get_ref<const string &>();
           prompt += text;
           // Gecko sends assistant-only pointing nudges through session/prompt.
@@ -198,6 +206,16 @@ void Session::serve(Provider *provider, const string &modelName) {
               std::count(annotations.at("audience").begin(),
                          annotations.at("audience").end(), "user"))
             visible += text;
+        }
+        if (unsupported) {
+          sid = key;
+          update("agent_message_chunk",
+                 {{"content",
+                   {{"type", "text"},
+                    {"text", "I can't use part of that message, so I "
+                             "skipped this turn."}}}});
+          result(id, {{"stopReason", "end_turn"}});
+          continue;
         }
         require(!prompt.empty());
         if (worker.joinable())
