@@ -79,10 +79,14 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   if (file == INVALID_HANDLE_VALUE)
     throw std::runtime_error("Cannot create chat file");
   DWORD written = 0;
+  // Flushed to disk before the rename below: without it, a power loss
+  // right after rename() can still leave the file it pointed at holding
+  // only whatever the OS had actually written through by then - zero
+  // bytes, on a bad day - even though rename() itself succeeded.
   bool ok = data.size() <= MAXDWORD &&
             WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
                       &written, nullptr) &&
-            written == data.size();
+            written == data.size() && FlushFileBuffers(file);
   if (!CloseHandle(file) || !ok)
     throw std::runtime_error("Cannot save chat");
 #else
@@ -98,7 +102,11 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
       break;
     pos += n;
   }
-  if (close(fd) != 0 || pos != data.size())
+  // See the Windows branch above: fsync before the rename below, not
+  // after, so a power loss can never leave the renamed-to path holding
+  // less than what this call reported as saved.
+  bool ok = pos == data.size() && fsync(fd) == 0;
+  if (close(fd) != 0 || !ok)
     throw std::runtime_error("Cannot save chat");
 #endif
   std::filesystem::rename(tmp, path);
@@ -133,7 +141,15 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
     DWORD read = 0;
     if (ReadFile(file, &last, 1, &read, &at) && read == 1 && last != '\n') {
       DWORD wroteNewline = 0;
-      WriteFile(file, "\n", 1, &wroteNewline, nullptr);
+      // A failed heal here must not be treated as success: it would
+      // leave this append's own lines merged onto the torn fragment
+      // instead of starting their own, the very thing this guard exists
+      // to prevent.
+      if (!WriteFile(file, "\n", 1, &wroteNewline, nullptr) ||
+          wroteNewline != 1) {
+        CloseHandle(file);
+        throw std::runtime_error("Cannot append task log");
+      }
     }
   }
   DWORD written = 0;
@@ -161,6 +177,14 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
       do {
         n = write(fd, "\n", 1);
       } while (n != 1 && errno == EINTR);
+      // A failed heal here must not be treated as success: it would
+      // leave this append's own lines merged onto the torn fragment
+      // instead of starting their own, the very thing this guard exists
+      // to prevent.
+      if (n != 1) {
+        close(fd);
+        throw std::runtime_error("Cannot append task log");
+      }
     }
   }
   size_t pos = 0;

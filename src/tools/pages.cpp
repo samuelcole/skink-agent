@@ -94,26 +94,35 @@ string Session::approve(json tool) {
   // see this permission as fully not-yet-open or fully open, never half.
   {
     lock_guard<mutex> stream(taskStream);
-    if (chat.task.isOpen()) {
-      chat.task.permissionOpen(pending, toolCallId);
-      sendTask(sid, "waiting", nullopt,
-              json{{"requestId", pending}, {"toolCallId", toolCallId}, {"title", title}});
-    }
     // A cancel that raced in before this point (still under approval, so
     // nothing else can have changed stopped between here and the wait
-    // below) means the turn is already ending: never actually send a
-    // request for a permission no one can still be asked about.
+    // below) means the turn is already ending: never log this request as
+    // open, announce it as waiting, or actually send it - there is no
+    // one left who could still be asked about it.
     if (!stopped) {
+      if (chat.task.isOpen()) {
+        chat.task.permissionOpen(pending, toolCallId);
+        sendTask(sid, "waiting", nullopt,
+                json{{"requestId", pending}, {"toolCallId", toolCallId}, {"title", title}});
+      }
       send(message);
       // Only now has the request line actually been written: a peek must
       // never re-send it before this point.
       lock_guard<mutex> guard(pendingPermissionGuard);
-      if (pendingPermission)
+      if (pendingPermission) {
         pendingPermission->sent = true;
+        pendingPermission->deadline = chrono::steady_clock::now() + permissionTimeout();
+      }
     }
   }
   changed.wait_for(lock, permissionTimeout(),
                    [this] { return stopped || decision.has_value(); });
+  // Test-only: widens the real gap between wait_for giving up just above
+  // and resolved actually being set just below - pendingPermissionGuard
+  // is free for the whole of it, so a peek (or session/list) landing
+  // here relies entirely on PendingPermission's own deadline, never on
+  // resolved, to know this request's wait is already over.
+  testGate("SKINK_TEST_GATE_APPROVE_TIMEOUT");
   // A timeout (neither an answer nor a stop) is itself a decided outcome
   // ("expired" below): mark resolved right away, before the gate, so a
   // peek racing exactly this instant can never see "sent but not yet

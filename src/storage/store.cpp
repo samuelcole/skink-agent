@@ -185,7 +185,7 @@ const json &ChatStore::turns(const string &key, const string &cwd) const {
   require(entry.at("cwd") == cwd);
   return entry.at("turns");
 }
-string ChatStore::create(const string &providerId, const string &cwd) {
+string ChatStore::mintKey(const string &providerId) {
   require(sequence < numeric_limits<uint64_t>::max());
   auto number = to_string(sequence + 1);
   if (!storePath.empty())
@@ -193,6 +193,15 @@ string ChatStore::create(const string &providerId, const string &cwd) {
   ++sequence;
   string key = providerId + "-" + number;
   require(!sessions.contains(key));
+  return key;
+}
+
+void ChatStore::insert(const string &key, const string &providerId,
+                       const string &cwd) {
+  require(!sessions.contains(key));
+  // Built the same way mintKey() built this key, so this is just that
+  // call's own suffix again, not a second source of truth for it.
+  string number = key.substr(providerId.size() + 1);
   auto stamp = now();
   auto next = sessions;
   next[key] = {{"cwd", cwd},
@@ -209,6 +218,11 @@ string ChatStore::create(const string &providerId, const string &cwd) {
     persist(std::move(next));
   else
     sessions.swap(next);
+}
+
+string ChatStore::create(const string &providerId, const string &cwd) {
+  string key = mintKey(providerId);
+  insert(key, providerId, cwd);
   return key;
 }
 

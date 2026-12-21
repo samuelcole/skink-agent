@@ -181,8 +181,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           try {
             if (turnRunning && key == sid) {
               lock_guard<mutex> guard(pendingPermissionGuard);
-              status = pendingPermission && pendingPermission->sent &&
-                              !pendingPermission->resolved
+              status = pendingPermission && pendingPermission->stillPending()
                           ? "waiting"
                           : "running";
             }

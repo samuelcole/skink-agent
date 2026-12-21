@@ -1558,13 +1558,15 @@ with tempfile.TemporaryDirectory() as root:
         agent.recv()  # user_message_chunk
         agent.recv()  # _skink/task running
         agent.recv()  # agent_message_chunk "OK"
-        # The worker reaches the gate right after sending that very chunk,
-        # with nothing else in between: give it a moment to actually get
-        # there and block (turnRunning already false, closeTurn's own
-        # terminal _skink/task not sent yet) before racing a peek against
-        # it - a load sent before that moment would correctly still see
-        # "running", a different, unremarkable case.
-        time.sleep(0.3)
+        # The worker reaches the gate right after sending that very
+        # chunk, with nothing else in between. testGate() opens the FIFO
+        # for reading, which POSIX blocks until a writer attaches; opening
+        # it for writing here therefore itself blocks until the worker is
+        # actually parked at the gate (turnRunning already false,
+        # closeTurn's own terminal _skink/task not yet sent) - no sleep,
+        # no race, and nothing is written yet, so the worker stays parked
+        # until released below, well after the peek this is for.
+        held = open(gate, "wb")
         agent.capture = False
         agent.request(4, "session/load", sessionId=sid, cwd=str(store))
         replay = []
@@ -1581,7 +1583,8 @@ with tempfile.TemporaryDirectory() as root:
         assert r_task["params"]["task"]["status"] == "idle", r_task
         assert r_task["params"]["task"]["stopReason"] == "end_turn"
 
-        release_gate(gate)
+        held.write(b"x")
+        held.close()
 
         idle = agent.recv()
         assert idle["method"] == "_skink/task"
@@ -1661,6 +1664,7 @@ with tempfile.TemporaryDirectory() as root:
 
             agent.request(3, "session/load", sessionId=sid, cwd=str(store))
             texts = []
+            questions = []
             while True:
                 msg = agent.recv()
                 if msg.get("id") == 3 and "result" in msg:
@@ -1669,11 +1673,20 @@ with tempfile.TemporaryDirectory() as root:
                     u = msg["params"]["update"]
                     if u["sessionUpdate"] == "agent_message_chunk":
                         texts.append(u["content"]["text"])
+                    elif u["sessionUpdate"] == "user_message_chunk":
+                        questions.append(u["content"]["text"])
             # Both turns ("hi" -> "OK" and "hi again" -> "OK") replay fine:
             # the torn fragment between them was healed on the "hi again"
             # append (S1's newline guard), not silently left corrupting
-            # every read after it.
+            # every read after it. Counting "OK" alone doesn't actually
+            # discriminate this: a bug that merges the torn fragment into
+            # the "hi again" turn_start (so that whole line, and so the
+            # question it would have replayed, is skipped) still leaves
+            # the "OK" text that follows it on its own, separate line -
+            # the count stays 2 either way. The question itself is what a
+            # merged, skipped turn_start actually loses.
             assert "".join(texts).count("OK") == 2, texts
+            assert questions == ["hi", "hi again"], questions
         finally:
             agent.close()
         sizes.append(log_path.stat().st_size)
@@ -1712,6 +1725,15 @@ with tempfile.TemporaryDirectory() as root:
     with open(log_path, "a") as f:
         f.write("null\n")
         f.write("123\n")
+        # A well-formed event (an object with a string "type") can still
+        # carry a field of the wrong JSON type, or be missing one this
+        # code expects, from a hand-edited or partly-written line.
+        # open()'s own controlId.get<string>() used to throw on the
+        # first of these (probe: type_error.302); replayTaskLocked's own
+        # toolCallId.at() used to throw on the second (a missing field).
+        # Neither may make the rest of the log unreadable.
+        f.write(json.dumps({"type": "turn_start", "seq": 100, "controlId": 42}) + "\n")
+        f.write(json.dumps({"type": "tool_call", "seq": 101, "title": "broken"}) + "\n")
 
     agent = Agent(store)
     try:
@@ -1721,13 +1743,277 @@ with tempfile.TemporaryDirectory() as root:
         texts = []
         while True:
             msg = agent.recv()
-            if msg.get("id") == 2 and "result" in msg:
+            if msg.get("id") == 2:
+                # A graceful JSON-RPC error (the load threw) must still be
+                # reported as a clear failure here, never a hang waiting
+                # for messages that an agent stuck mid-load will never
+                # send.
+                assert "result" in msg, msg
                 break
             if msg.get("method") == "session/update":
                 u = msg["params"]["update"]
                 if u["sessionUpdate"] == "agent_message_chunk":
                     texts.append(u["content"]["text"])
         assert "".join(texts) == "OK", texts
+
+        # A real turn afterward still works: open()'s own maxSeq/receipt
+        # scan, and this very session, survived the malformed lines
+        # above intact.
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "hi again"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+        agent.recv()  # agent_message_chunk "OK"
+        agent.recv()  # _skink/task idle
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
     finally:
         agent.close()
-print("PASS (u) S4: a bare null or number line is skipped like a parse failure")
+print("PASS (u) S4: a bare null or number line, or a well-typed event with a wrong-typed "
+     "or missing field, is skipped like a parse failure")
+
+
+# ---------------------------------------------------------------------------
+# (v) R1: a receipt is only counted as logged on a turn_end whose stopReason
+# is end_turn. closeInterruptedTurn's own turn_end("failed"), written for a
+# receipt torn by a crash right after its turn_start, must never be read
+# back later as "this receipt is already answered" - a retry with the same
+# controlId still has to write the real answer.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "torn-receipt"
+    control_id = "99999999-1234-1234-1234-123456789abc"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[])
+        sid = agent.recv()["result"]["sessionId"]
+    finally:
+        agent.close()
+
+    # Simulate a process that died right after writing a receipt's
+    # turn_start, before the rest of that one atomic write (its text and
+    # turn_end) ever landed: by hand, not through the agent, which never
+    # writes a turn_start on its own.
+    log_path = store / "tasks" / f"{sid}.jsonl"
+    with open(log_path, "a") as f:
+        f.write(json.dumps({"type": "turn_start", "seq": 50, "question": "closer",
+                           "echo": False, "controlId": control_id}) + "\n")
+
+    # A fresh process loads it: closeInterruptedTurn finds the turn still
+    # open and closes it with its own turn_end("failed") - a real line now
+    # on disk, appended after this same open() scan already ran.
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2 and "result" in msg:
+                break
+    finally:
+        agent.close()
+
+    lines = [json.loads(line) for line in log_path.read_text().splitlines()[1:]]
+    turn_ends = [e for e in lines if e.get("type") == "turn_end"]
+    assert turn_ends and turn_ends[-1]["stopReason"] == "failed", turn_ends
+
+    # Another fresh process: this open() rescans the whole file, now
+    # including that turn_end("failed"). Before the fix, any turn_end
+    # right after a turn_start with a controlId counted as a logged
+    # receipt; the retry below would then see hasReceipt=true and write
+    # nothing. After the fix, only stopReason end_turn counts, so the
+    # retry still goes through: a live answer chunk, and a fresh
+    # turn_start/text/turn_end receipt actually logged for this id.
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 2 and "result" in msg:
+                break
+        p = dict(sessionId=sid, prompt=[{"type": "text", "text": "closer"}])
+        agent.request(3, "session/prompt",
+                      **dict(p, _meta=dict(skinkControl="zoom_in", skinkControlId=control_id)))
+        chunk = agent.recv()["params"]["update"]
+        assert chunk["sessionUpdate"] == "agent_message_chunk", chunk
+        assert chunk["content"]["text"] == "Shortcut · zoom in"
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+    finally:
+        agent.close()
+
+    lines = [json.loads(line) for line in log_path.read_text().splitlines()[1:]]
+    receipts = [e for e in lines
+               if e.get("type") == "turn_start" and e.get("controlId") == control_id
+               and e.get("echo") is False]
+    # The torn one from the first process, plus the real one the retry
+    # above just wrote: the retry was never silently skipped.
+    assert len(receipts) == 2, receipts
+print("PASS (v) R1: a receipt torn by a crash and closed as failed by "
+     "closeInterruptedTurn is never counted as already answered")
+
+
+# ---------------------------------------------------------------------------
+# (w) A1: the real gap - wait_for giving up on a timeout, with
+# pendingPermissionGuard free until resolved is set just after - is where an
+# observer used to be able to see "sent but not yet resolved" and treat an
+# already-expired permission as still pending. A peek gated to land exactly
+# there must still report it as not pending, from the deadline alone.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "gate-approve-timeout"
+    gate = Path(root) / "gate"
+    os.mkfifo(gate)
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store, env={"SKINK_TEST_PERMISSION_SECONDS": "1",
+                              "SKINK_TEST_GATE_APPROVE_TIMEOUT": str(gate)})
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+        agent.recv()  # agent_message_chunk "Looking that up..."
+        agent.recv()  # tool_call
+        agent.recv()  # _skink/task waiting
+        permission = agent.recv()
+        assert permission["method"] == "session/request_permission"
+
+        # The worker's own wait_for gives up after ~1 second (the real
+        # timer, not the gate) and is now parked right in the gap this
+        # gate exists to land a peek in: opening the FIFO for writing
+        # blocks, deterministically, until that happens.
+        held = open(gate, "wb")
+        agent.capture = False
+        agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+        replay = []
+        while True:
+            msg = agent.recv()
+            if msg.get("id") == 4 and "result" in msg:
+                break
+            replay.append(msg)
+        agent.capture = True
+        # A1's whole point, landed in the exact gap this time: this peek
+        # must never see the already-timed-out permission re-sent.
+        assert not any(m.get("method") == "session/request_permission" for m in replay)
+
+        held.write(b"x")
+        held.close()
+
+        agent.recv()  # _skink/task running
+        tool_update = agent.recv()["params"]["update"]
+        assert tool_update["status"] == "failed"
+        agent.recv()  # agent_message_chunk "Can't search."
+        agent.recv()  # _skink/task idle
+        reply = agent.recv()
+        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (w) A1: a peek landed in the real gap between wait_for giving up and "
+     "resolved being set still reports an expired permission as not pending")
+
+
+# ---------------------------------------------------------------------------
+# (x) turnEnd() throwing (a disk error) must never report the turn's live
+# terminal status as idle/cancelled: the log itself has no turn_end for it,
+# so a later read calls it failed regardless of the real stopReason, and the
+# live status sent right after must already agree with that.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "turnend-throws"
+    gate = Path(root) / "gate"
+    os.mkfifo(gate)
+    agent = Agent(store, env={"SKINK_TEST_GATE_TEXT": str(gate)})
+    log_path = None
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store))
+        sid = agent.recv()["result"]["sessionId"]
+        log_path = store / "tasks" / f"{sid}.jsonl"
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "hi"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+
+        # Lands exactly after task.text("OK") buffered it but before the
+        # live chunk is sent (same rendezvous as (q)): the file is made
+        # unwritable while the worker is held there, so closeTurn's own
+        # turnEnd() - which flushes that buffered text first - fails
+        # deterministically, not by chance.
+        held = open(gate, "wb")
+        os.chmod(log_path, 0o400)
+        held.write(b"x")
+        held.close()
+
+        chunk = agent.recv()["params"]["update"]
+        assert chunk["content"]["text"] == "OK"
+
+        task = agent.recv()["params"]["task"]
+        assert task["status"] == "failed", task
+        assert task["stopReason"] == "failed", task
+
+        reply = agent.recv()
+        assert reply["id"] == 3
+    finally:
+        if log_path is not None:
+            try:
+                os.chmod(log_path, 0o600)
+            except OSError:
+                pass
+        agent.close()
+print("PASS (x): a turnEnd() that throws sends failed live, never idle/cancelled, "
+     "for a turn the log itself has no turn_end for")
+
+
+# ---------------------------------------------------------------------------
+# (y) A corrupt preferences.json (truncated, hand-edited, or from some other
+# version) must never make every later read or write fail forever: read()
+# answers with defaults, and a replace() at the revision an invalid file
+# counts as (0) writes a clean document over it.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad-prefs"
+    prefs_path = store / "preferences" / "preferences.json"
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "skink/preferences", **{})
+        assert agent.recv()["result"]["revision"] == 0
+    finally:
+        agent.close()
+
+    assert prefs_path.is_file(), prefs_path
+    prefs_path.write_text("{not even json")
+
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "skink/preferences", **{})
+        read = agent.recv()["result"]
+        assert read["revision"] == 0 and read["values"] == {}, read
+
+        agent.request(3, "skink/preferences", revision=0, values={"ui.theme": "dark"})
+        replaced = agent.recv()["result"]
+        assert replaced["revision"] == 1, replaced
+        assert replaced["values"] == {"ui.theme": "dark"}, replaced
+    finally:
+        agent.close()
+
+    doc = json.loads(prefs_path.read_text())
+    assert doc["revision"] == 1 and doc["values"] == {"ui.theme": "dark"}, doc
+print("PASS (y): a corrupt preferences.json reads as defaults and a replace at "
+     "revision 0 writes a clean document over it")

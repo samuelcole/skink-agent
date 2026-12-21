@@ -179,6 +179,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     if (turnEnded)
       return;
     turnEnded = true;
+    bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);
       try {
@@ -186,6 +187,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
+        // But the log itself has no turn_end now, so a later read's own
+        // idleTaskStatus (see lastOpenTurnStart) will call this turn
+        // failed regardless of stopReason: the live status sent below
+        // must agree with that now, not with the stopReason this turn
+        // actually ended with.
+        logged = false;
       }
       // Cleared here, under taskStream, before this same lock is released
       // below: a peek racing in right after (see peekTask's own
@@ -202,7 +209,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
     testGate("SKINK_TEST_GATE_CLOSETURN");
     try {
       lock_guard<mutex> stream(taskStream);
-      sendTask(sid, taskStatusForStopReason(stopReason), stopReason);
+      if (logged)
+        sendTask(sid, taskStatusForStopReason(stopReason), stopReason);
+      else
+        sendTask(sid, "failed", "failed");
     } catch (...) {
     }
   };

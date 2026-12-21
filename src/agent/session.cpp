@@ -58,16 +58,26 @@ void Session::replayTaskLocked(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
+  // Each event here already parsed as a well-formed object with a
+  // string "type" (see parseLine), but a field beyond that can still be
+  // the wrong JSON type or missing - a hand-edited or partly-written
+  // line. Skip just that one event on any such access, the same way a
+  // line that fails to parse at all is skipped, rather than let it fail
+  // the whole replay.
   for (auto &e : events) {
-    const string type = e.at("type");
-    if (type == "tool_status")
-      latestStatus[e.at("toolCallId")] = e.at("status");
-    else if (type == "permission_open")
-      toolRequest[e.at("toolCallId")] = e.at("requestId");
-    else if (type == "permission_close")
-      requestOutcome[e.at("requestId")] = e.at("outcome");
+    try {
+      const string type = e.at("type");
+      if (type == "tool_status")
+        latestStatus[e.at("toolCallId")] = e.at("status");
+      else if (type == "permission_open")
+        toolRequest[e.at("toolCallId")] = e.at("requestId");
+      else if (type == "permission_close")
+        requestOutcome[e.at("requestId")] = e.at("outcome");
+    } catch (...) {
+    }
   }
   for (auto &e : events) {
+    try {
     const string type = e.at("type");
     if (type == "turn_start") {
       // Never echoed: an assistant-only turn (no visible question) or a
@@ -102,6 +112,8 @@ void Session::replayTaskLocked(const string &key) {
     // tool_status, permission_open, permission_close and turn_end have no
     // ACP update of their own: they're already folded into the tool_call
     // and tool_call_update above, and the status the caller sends next.
+    } catch (...) {
+    }
   }
 }
 
@@ -129,7 +141,7 @@ void Session::peekTask(const string &key) {
     lock_guard<mutex> guard(pendingPermissionGuard);
     snapshot = pendingPermission;
   }
-  if (snapshot && snapshot->sent && !snapshot->resolved) {
+  if (snapshot && snapshot->stillPending()) {
     sendTask(key, "waiting", nullopt,
             json{{"requestId", snapshot->requestId},
                  {"toolCallId", snapshot->toolCallId},
@@ -219,25 +231,29 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   auto fresh = servers.empty() ? pair<string, string>{} : endpoint(servers[0]);
 
   string key = load ? p.at("sessionId").get<string>()
-                    : store.create(provider.id, cwd);
+                    : store.mintKey(provider.id);
   // A1: open (or create) the task log into a local instance first, before
-  // anything else that depends on this key (importControls, store.turns)
-  // runs at all. Either call can throw (a missing or unreadable log; one
-  // that already exists at the same path); a failure here must leave
-  // neither live[key] nor sid touched, so a failed load leaves nothing
-  // half-bound. For a fresh session, store.create() just above already
-  // persisted its chats.json entry; roll that back rather than leave an
-  // entry with no task log ever able to back it.
+  // anything else that depends on this key (importControls, store.turns,
+  // and for a fresh session, store.insert itself) runs at all. Either
+  // call can throw (a missing or unreadable log; one that already exists
+  // at the same path); a failure here must leave neither live[key] nor
+  // sid touched, so a failed load leaves nothing half-bound. For a fresh
+  // session, the log is created before chats.json ever has an entry for
+  // this key (see README): a crash between mintKey() just above and
+  // here leaves at most an unused sequence number, never a session with
+  // no task log ever able to back it.
   TaskLog task;
-  try {
-    if (load)
-      task.open(storeRoot, key);
-    else
-      task.create(storeRoot, key, provider.id, modelName);
-  } catch (...) {
-    if (!load)
-      store.erase(key);
-    throw;
+  if (load)
+    task.open(storeRoot, key);
+  else
+    task.create(storeRoot, key, provider.id, modelName);
+  if (!load) {
+    try {
+      store.insert(key, provider.id, cwd);
+    } catch (...) {
+      TaskLog::erase(storeRoot, key);
+      throw;
+    }
   }
 
   vector<common_chat_msg> restored;

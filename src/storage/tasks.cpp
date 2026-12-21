@@ -199,17 +199,39 @@ void TaskLog::open(const string &root, const string &session) {
     json obj;
     if (!parseLine(line, path.string(), obj, in.eof()))
       continue;
-    if (obj.contains("seq") && obj.at("seq").is_number_integer())
-      maxSeq = max(maxSeq, obj.at("seq").get<int>());
-    // Same single pass also builds the closed-receipt set hasReceipt
-    // uses, instead of a second, separate scan later.
-    const string type = obj.value("type", "");
-    if (type == "turn_start")
-      openReceipt = obj.contains("controlId")
-                       ? obj.at("controlId").get<string>()
-                       : string();
-    else if (type == "turn_end" && !openReceipt.empty())
-      receiptIds.insert(std::move(openReceipt));
+    // A line can parse as a well-formed event (an object with a string
+    // "type") and still carry a field of the wrong JSON type, or be
+    // missing one this code expects (a hand-edited or partly-written
+    // line). Any such field access below is skipped like a bad line,
+    // the same as a line that failed to parse at all: one odd event must
+    // never make the rest of the log unreadable.
+    try {
+      if (obj.contains("seq") && obj.at("seq").is_number_integer())
+        maxSeq = max(maxSeq, obj.at("seq").get<int>());
+      // Same single pass also builds the closed-receipt set hasReceipt
+      // uses, instead of a second, separate scan later.
+      const string type = obj.value("type", "");
+      if (type == "turn_start")
+        openReceipt = obj.contains("controlId") && obj.at("controlId").is_string()
+                         ? obj.at("controlId").get<string>()
+                         : string();
+      else if (type == "turn_end") {
+        // Only a genuinely completed receipt (stopReason end_turn) counts
+        // as logged: closeInterruptedTurn's own turn_end("failed") for a
+        // receipt torn by a crash between turn_start and the rest of its
+        // atomic write must never mark that receipt as done - a retry with
+        // the same controlId still needs to write the real answer. Cleared
+        // on every turn_end either way, so a later, unrelated turn_end can
+        // never inherit a stale openReceipt from here.
+        if (!openReceipt.empty() &&
+            obj.value("stopReason", "") == "end_turn")
+          receiptIds.insert(openReceipt);
+        openReceipt.clear();
+      }
+    } catch (...) {
+      cerr << "skink-agent: skipping a malformed task log line in "
+           << path.string() << endl;
+    }
   }
   require(!first);
   identifier = header.at("identifier").get<string>();

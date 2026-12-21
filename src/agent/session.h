@@ -7,6 +7,7 @@
 #include "storage/store.h"
 #include "storage/tasks.h"
 #include "tools/tool_context.h"
+#include <chrono>
 #include <condition_variable>
 #include <future>
 #include <map>
@@ -118,6 +119,23 @@ private:
     // the worker hasn't yet woken from its wait to notice).
     bool sent = false;
     bool resolved = false;
+    // Set the same instant as sent, to the same wall-clock limit
+    // approve()'s own wait_for gives up at. A peek (or session/list)
+    // checks this directly, instead of relying on resolved alone: the
+    // gap between that wait_for returning on a timeout and approve()
+    // actually setting resolved is real wall-clock time with
+    // pendingPermissionGuard free in between (nothing holds it across the
+    // wait), so sent-and-not-yet-resolved alone can't tell an expired
+    // request from one still genuinely pending. Past this deadline, no
+    // observer may treat the request as pending, whatever resolved says.
+    std::chrono::steady_clock::time_point deadline;
+    // True only while a request both has been sent and hasn't already
+    // been decided one way or another, including by its own deadline:
+    // the one check every observer (approve()'s own re-send gate, a
+    // peek, session/list's "waiting") must share.
+    bool stillPending() const {
+      return sent && !resolved && std::chrono::steady_clock::now() < deadline;
+    }
   };
   std::optional<PendingPermission> pendingPermission;
 

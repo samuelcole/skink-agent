@@ -4,6 +4,7 @@
 #include "tasks.h"
 #include <ctime>
 #include <fstream>
+#include <iostream>
 #include <regex>
 using namespace std;
 using json = nlohmann::json;
@@ -26,23 +27,43 @@ void Preferences::open(const string &root) {
   file = nativePath(root) / "preferences" / "preferences.json";
 }
 
+namespace {
+json freshDefaults() {
+  auto identifier = TaskLog::mintIdentifier();
+  return {{"version", 1},
+          {"revision", 0},
+          {"identifier", identifier},
+          {"updated_at", now()},
+          {"values", json::object()}};
+}
+} // namespace
+
 // A fresh store has an identifier (minted once, kept for every later
 // revision) but no values yet. Never persisted until the first replace().
+//
+// A file that exists but won't parse, is too large, or doesn't have the
+// shape this store writes (truncated by a crash mid-write, hand-edited,
+// or from some other version) is treated the same as a missing file:
+// revision 0, with a freshly minted identifier, rather than a store that
+// refuses every later read and write forever. A later replace() at
+// revision 0 then writes a clean document over it, the same as it would
+// over a store that never existed.
 json Preferences::load() const {
-  if (!filesystem::exists(file)) {
-    auto identifier = TaskLog::mintIdentifier();
-    return {{"version", 1},
-            {"revision", 0},
-            {"identifier", identifier},
-            {"updated_at", now()},
-            {"values", json::object()}};
+  if (!filesystem::exists(file))
+    return freshDefaults();
+  try {
+    require(filesystem::file_size(file) <= 128 * 1024);
+    auto doc = json::parse(ifstream(file));
+    require(doc.at("version") == 1 && doc.at("revision").is_number_unsigned() &&
+            doc.at("identifier").is_string() && doc.at("values").is_object() &&
+            doc.at("updated_at").is_string());
+    return doc;
+  } catch (...) {
+    cerr << "skink-agent: preferences file is invalid, treating it as "
+            "revision 0: "
+         << file.string() << endl;
+    return freshDefaults();
   }
-  require(filesystem::file_size(file) <= 128 * 1024);
-  auto doc = json::parse(ifstream(file));
-  require(doc.at("version") == 1 && doc.at("revision").is_number_unsigned() &&
-          doc.at("identifier").is_string() && doc.at("values").is_object() &&
-          doc.at("updated_at").is_string());
-  return doc;
 }
 
 // Not actually const: a first read can mint and persist the file's
