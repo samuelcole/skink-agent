@@ -3,11 +3,23 @@
 #include "net/http.h"
 #include "tool_context.h"
 #include <algorithm>
+#include <cstdlib>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 const string searchName = "pages__tale_fyi_page__search_tales";
+namespace {
+chrono::seconds permissionTimeout() {
+  if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
+    try {
+      return chrono::seconds(stoll(env));
+    } catch (...) {
+    }
+  }
+  return chrono::seconds(90);
+}
+} // namespace
 json Session::mcp(string method, json params) {
   const auto &[pageUrl, pageAuth] = live.at(sid).endpoint;
   string key = "page-" + to_string(++serial);
@@ -57,7 +69,7 @@ json Session::tools() {
   }
   return list;
 }
-bool Session::approve(json tool) {
+string Session::approve(json tool) {
   unique_lock lock(approval);
   pending = "approval-" + to_string(++serial);
   decision.reset();
@@ -81,7 +93,7 @@ bool Session::approve(json tool) {
             json{{"requestId", pending}, {"toolCallId", toolCallId}, {"title", title}});
   }
   send(message);
-  changed.wait_for(lock, chrono::seconds(90),
+  changed.wait_for(lock, permissionTimeout(),
                    [this] { return stopped || decision.has_value(); });
   string requestId = pending;
   bool allowed = !stopped && decision.value_or(false);
@@ -97,7 +109,7 @@ bool Session::approve(json tool) {
     chat.task.permissionClose(requestId, outcome);
     sendTask(sid, "running");
   }
-  return allowed;
+  return outcome;
 }
 struct Session::Page : Tool {
   json def;
@@ -133,11 +145,19 @@ string Session::execute(const string &name, const json &args) {
   string text;
   bool failed = true;
   json done = {{"toolCallId", key}};
+  // Set only when a permission was actually asked for this call, so the
+  // final tool_call_update (success, failure or the catch below) can carry
+  // the same _meta.skink.permission a later replay computes from the log.
+  string permissionOutcome;
   try {
     const auto denied = [&] {
       const bool disclosure = !browserClient && live.at(sid).recalled;
+      const auto ask = [&] {
+        permissionOutcome = approve(call);
+        return permissionOutcome == "allowed";
+      };
       if (browserApprovals || !siteTool(name))
-        return disclosure && !approve(call);
+        return disclosure && !ask();
       const auto it = find_if(catalog.begin(), catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });
       if (it == catalog.end())
@@ -147,7 +167,7 @@ string Session::execute(const string &name, const json &args) {
         return true;
       if (!disclosure && decision == Permissions::Decision::Allow)
         return false;
-      return !approve(call) ||
+      return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
     };
     if (!terminalReply.empty()) {
@@ -187,12 +207,17 @@ string Session::execute(const string &name, const json &args) {
     lastToolName = name;
     if (chat.task.isOpen())
       chat.task.toolStatus(key, "failed");
-    update("tool_call_update", {{"toolCallId", key}, {"status", "failed"}});
+    json failedUpdate = {{"toolCallId", key}, {"status", "failed"}};
+    if (!permissionOutcome.empty())
+      failedUpdate["_meta"] = {{"skink", {{"permission", permissionOutcome}}}};
+    update("tool_call_update", failedUpdate);
     throw;
   }
   done["status"] = failed ? "failed" : "completed";
   done["content"] = json::array(
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
+  if (!permissionOutcome.empty())
+    done["_meta"]["skink"]["permission"] = permissionOutcome;
   if (chat.task.isOpen())
     chat.task.toolStatus(key, failed ? "failed" : "completed");
   update("tool_call_update", done);

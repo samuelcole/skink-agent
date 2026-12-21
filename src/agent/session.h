@@ -14,6 +14,7 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <utility>
 
 class Session {
   using json = nlohmann::json;
@@ -95,8 +96,21 @@ private:
                const std::optional<std::string> &stopReason = std::nullopt,
                const json &waiting = nullptr);
   void replayTask(const std::string &key);
-  std::string idleTaskStatus(const std::string &key);
+  // The task's status, and the stopReason of the turn that produced it, for
+  // whatever a cold load finds once nothing is running: the log's own last
+  // turn_end, read straight from disk. No stopReason (nullopt) only when
+  // the task never ran a turn at all, matching a live _skink/task that
+  // never had a turn_end to report one from either.
+  std::pair<std::string, std::optional<std::string>>
+  idleTaskStatus(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
+  // A task log loaded fresh (never the live, busy session in this process)
+  // can hold a turn no process is still running: a turn_start with no
+  // matching turn_end. Closes it truthfully, once, before replaying: any
+  // open permission to "expired", any tool call still pending to "failed",
+  // then the turn itself to stopReason "failed". A no-op once the turn is
+  // already closed, so loading the same session again writes nothing more.
+  void closeInterruptedTurn(const std::string &key);
 
   void send(json msg);
   void result(json id, json body = json::object());
@@ -113,7 +127,11 @@ private:
                       const json &receipts = json::array());
   json mcp(std::string method, json params);
   json tools();
-  bool approve(json tool);
+  // Returns the resolved outcome ("allowed", "denied", "expired" or
+  // "cancelled"), not just whether it was allowed, so a caller can attach
+  // the same outcome to the live tool_call_update that replay's own
+  // _meta.skink.permission already carries for the same call.
+  std::string approve(json tool);
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(json definition);
   std::string execute(const std::string &name, const json &args);

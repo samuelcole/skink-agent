@@ -167,7 +167,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           if (!header.is_null() && header.contains("identifier")) {
             identifier = header.at("identifier").get<string>();
             if (status == "idle")
-              status = idleTaskStatus(key);
+              status = idleTaskStatus(key).first;
           }
           entry["_meta"]["status"] = status;
           entry["_meta"]["taskIdentifier"] = identifier;

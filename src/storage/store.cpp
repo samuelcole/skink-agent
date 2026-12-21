@@ -173,11 +173,21 @@ string ChatStore::create(const string &providerId, const string &cwd) {
   string key = providerId + "-" + number;
   require(!sessions.contains(key));
   auto stamp = now();
-  sessions[key] = {{"cwd", cwd},
-                   {"title", "Native chat " + number},
-                   {"createdAt", stamp},
-                   {"updatedAt", stamp},
-                   {"turns", json::array()}};
+  auto next = sessions;
+  next[key] = {{"cwd", cwd},
+              {"title", "Native chat " + number},
+              {"createdAt", stamp},
+              {"updatedAt", stamp},
+              {"turns", json::array()}};
+  // Persisted immediately, not only once a turn commits: a task log can
+  // outlive a turn that never finished (a crash mid-turn), and a later
+  // load must still find the session that log belongs to. (A store with
+  // no path, as in a unit test that never calls open(), stays in memory
+  // only, same as before.)
+  if (!storePath.empty())
+    persist(std::move(next));
+  else
+    sessions.swap(next);
   return key;
 }
 

@@ -91,14 +91,26 @@ class Agent:
     """One running tasks-agent process. Records every line sent and
     received, in true chronological order, for the saved transcripts."""
 
-    def __init__(self, store, transcript=None):
+    def __init__(self, store, transcript=None, env=None):
+        full_env = dict(os.environ)
+        if env:
+            full_env.update(env)
         self.proc = subprocess.Popen(
             [binary, "acp", "local", str(store)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
+            env=full_env,
         )
         self.transcript = transcript
+        # The genuine live view of one task: every session/update "update"
+        # body, in order, and the last _skink/task seen, for comparison
+        # against a later reconnect's replay. A mid-turn session/load's own
+        # replay-so-far shares this same stdout stream, so callers pause
+        # capture (self.capture = False) around that section.
+        self.updates = []
+        self.last_task = None
+        self.capture = True
 
     def send(self, msg):
         line = json.dumps(msg)
@@ -111,7 +123,12 @@ class Agent:
         assert line, "agent disconnected"
         if self.transcript is not None:
             self.transcript.append("<" + line.rstrip("\n"))
-        return json.loads(line)
+        msg = json.loads(line)
+        if self.capture and msg.get("method") == "session/update":
+            self.updates.append(msg["params"]["update"])
+        elif self.capture and msg.get("method") == "_skink/task":
+            self.last_task = msg["params"]["task"]
+        return msg
 
     def request(self, id_, method, **params):
         self.send({"jsonrpc": "2.0", "id": id_, "method": method, "params": params})
@@ -132,6 +149,58 @@ class Agent:
 
 def save_transcript(name, transcript):
     (EVIDENCE / name).write_text("\n".join(transcript) + "\n")
+
+
+def normalize(updates, task):
+    """The picture a client ends up with: text merged across chunk
+    boundaries (coalescing may merge them differently live vs. replayed),
+    each tool call folded to its own final known state (a tool_call
+    announcing "pending" and a later tool_call_update patching it to
+    "completed" is the same final picture as a replayed tool_call that
+    already carries that status directly), and the task's own last known
+    status plus stopReason."""
+    texts = []
+    tools = {}
+    for u in updates:
+        kind = u["sessionUpdate"]
+        if kind in ("user_message_chunk", "agent_message_chunk"):
+            role = "user" if kind == "user_message_chunk" else "agent"
+            text = u["content"]["text"]
+            if texts and texts[-1][0] == role:
+                texts[-1] = (role, texts[-1][1] + text)
+            else:
+                texts.append((role, text))
+        elif kind == "tool_call":
+            tools[u["toolCallId"]] = {
+                "title": u.get("title"),
+                "kind": u.get("kind"),
+                "rawInput": u.get("rawInput"),
+                "status": u.get("status"),
+                "meta": u.get("_meta"),
+            }
+        elif kind == "tool_call_update":
+            entry = tools.setdefault(u["toolCallId"], {})
+            entry["status"] = u.get("status")
+            if "_meta" in u:
+                entry["meta"] = u["_meta"]
+    task_view = (
+        {"status": task.get("status"), "stopReason": task.get("stopReason")}
+        if task is not None
+        else None
+    )
+    return texts, tools, task_view
+
+
+def assert_equivalent(label, live_updates, live_task, replay_updates, replay_task):
+    lt, ltool, ltask = normalize(live_updates, live_task)
+    rt, rtool, rtask = normalize(replay_updates, replay_task)
+    assert lt == rt, (label, "text", lt, rt)
+    assert ltool == rtool, (label, "tools", ltool, rtool)
+    assert ltask == rtask, (label, "task", ltask, rtask)
+    assert ltask is not None and ltask["stopReason"] is not None, (
+        label,
+        "a finished turn's task must carry a stopReason",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +263,10 @@ def run_turn_with_mid_load(store, outcome, transcript):
         assert task["waiting"]["requestId"] == request_id
 
         # Mid-turn session/load: allowed while busy, for the same session,
-        # and a read-only replay of the turn so far.
+        # and a read-only replay of the turn so far. Its own replayed
+        # updates share this stdout stream but are not part of the
+        # original client's live view, so pause capture around them.
+        agent.capture = False
         agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
 
         r_user = agent.recv()["params"]["update"]
@@ -219,6 +291,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
 
         load_reply = agent.recv()
         assert load_reply["id"] == 4 and "result" in load_reply
+        agent.capture = True
 
         # Answer the re-sent request; it resolves the one wait, as usual.
         agent.answer(request_id, outcome)
@@ -232,6 +305,10 @@ def run_turn_with_mid_load(store, outcome, transcript):
         assert tool_update["toolCallId"] == tool_call_id
         expect_status = "completed" if outcome == "allow" else "failed"
         assert tool_update["status"] == expect_status
+        # The live update itself carries the resolved permission's outcome,
+        # the same as a later replay's tool_call_update does.
+        expect_outcome = "allowed" if outcome == "allow" else "denied"
+        assert tool_update["_meta"]["skink"]["permission"] == expect_outcome
 
         final_chunk = agent.recv()["params"]["update"]
         assert final_chunk["sessionUpdate"] == "agent_message_chunk"
@@ -251,7 +328,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
     finally:
         agent.close()
         server.shutdown()
-    return sid, identifier, tool_call_id, request_id
+    return sid, identifier, tool_call_id, request_id, agent.updates, agent.last_task
 
 
 def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome, transcript):
@@ -296,6 +373,9 @@ def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome
         assert idle["method"] == "_skink/task"
         assert idle["params"]["task"]["status"] == "idle"
         assert idle["params"]["task"]["identifier"] == identifier
+        # Replay's own final _skink/task carries the ended turn's stopReason
+        # too, the same as the live turn-end push did.
+        assert idle["params"]["task"]["stopReason"] == "end_turn"
 
         load_reply = agent.recv()
         assert load_reply["id"] == 2 and "result" in load_reply
@@ -309,27 +389,34 @@ def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome
     finally:
         agent.close()
         server.shutdown()
+    return agent.updates, agent.last_task
 
 
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "allow"
     transcript = []
-    sid, identifier, tool_call_id, request_id = run_turn_with_mid_load(
-        store, "allow", transcript
+    sid, identifier, tool_call_id, request_id, live_updates, live_task = (
+        run_turn_with_mid_load(store, "allow", transcript)
     )
-    run_restart_replay(store, sid, identifier, tool_call_id, request_id, "allow", transcript)
+    replay_updates, replay_task = run_restart_replay(
+        store, sid, identifier, tool_call_id, request_id, "allow", transcript
+    )
+    assert_equivalent("allow", live_updates, live_task, replay_updates, replay_task)
     save_transcript("u1-transcript-allow.jsonl", transcript)
-print("PASS (a)+(b) mid-turn load, allow, and replay after a restart")
+print("PASS (a)+(b) mid-turn load, allow, and replay after a restart; live equals replay")
 
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "deny"
     transcript = []
-    sid, identifier, tool_call_id, request_id = run_turn_with_mid_load(
-        store, "deny", transcript
+    sid, identifier, tool_call_id, request_id, live_updates, live_task = (
+        run_turn_with_mid_load(store, "deny", transcript)
     )
-    run_restart_replay(store, sid, identifier, tool_call_id, request_id, "deny", transcript)
+    replay_updates, replay_task = run_restart_replay(
+        store, sid, identifier, tool_call_id, request_id, "deny", transcript
+    )
+    assert_equivalent("deny", live_updates, live_task, replay_updates, replay_task)
     save_transcript("u1-transcript-deny.jsonl", transcript)
-print("PASS (c) the same with deny")
+print("PASS (c) the same with deny; live equals replay")
 
 
 # ---------------------------------------------------------------------------
@@ -337,9 +424,10 @@ print("PASS (c) the same with deny")
 # ---------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "cancel"
+    transcript = []
     server = pages_server()
     pages = pages_entry(server)
-    agent = Agent(store)
+    agent = Agent(store, transcript)
     try:
         agent.request(1, "initialize", protocolVersion=1)
         assert agent.recv()["id"] == 1
@@ -373,6 +461,9 @@ with tempfile.TemporaryDirectory() as root:
         assert tool_update["sessionUpdate"] == "tool_call_update"
         assert tool_update["toolCallId"] == tool_call_id
         assert tool_update["status"] == "failed"
+        # The live update itself carries the resolved permission's outcome,
+        # the same as a later replay's tool_call_update does.
+        assert tool_update["_meta"]["skink"]["permission"] == "cancelled"
 
         cancelled_task = agent.recv()
         assert cancelled_task["method"] == "_skink/task"
@@ -386,6 +477,7 @@ with tempfile.TemporaryDirectory() as root:
         assert server.tool_calls == 0
 
         # A restart replays the cancelled outcome from disk too.
+        live_updates, live_task = agent.updates, agent.last_task
         agent.close()
         server.shutdown()
     except Exception:
@@ -394,7 +486,7 @@ with tempfile.TemporaryDirectory() as root:
         raise
     server = pages_server()
     pages = pages_entry(server)
-    agent = Agent(store)
+    agent = Agent(store, transcript)
     try:
         agent.request(1, "initialize", protocolVersion=1)
         assert agent.recv()["id"] == 1
@@ -410,12 +502,17 @@ with tempfile.TemporaryDirectory() as root:
         idle = agent.recv()
         assert idle["method"] == "_skink/task"
         assert idle["params"]["task"]["status"] == "cancelled"
+        # Replay's own final _skink/task carries the ended turn's
+        # stopReason too, the same as the live turn-end push did.
+        assert idle["params"]["task"]["stopReason"] == "cancelled"
         load_reply = agent.recv()
         assert load_reply["id"] == 2
+        assert_equivalent("cancel", live_updates, live_task, agent.updates, agent.last_task)
     finally:
         agent.close()
         server.shutdown()
-print("PASS (c) cancel while waiting: outcome cancelled, stopReason cancelled")
+    save_transcript("u1-transcript-cancel.jsonl", transcript)
+print("PASS (c) cancel while waiting: outcome cancelled, stopReason cancelled; live equals replay")
 
 
 # ---------------------------------------------------------------------------
@@ -623,3 +720,197 @@ with tempfile.TemporaryDirectory() as root:
     finally:
         agent.close()
 print("PASS (g) preferences: read, replace, stale/bad-key/oversize rejections, restart, --setup")
+
+
+# ---------------------------------------------------------------------------
+# (h) a session/load finds a turn no process is still running (killed while
+# a permission was pending): it closes that turn truthfully, once, before
+# replaying. No session/request_permission is re-sent (nothing live is
+# waiting for one), _skink/task reports "failed", and a second load writes
+# nothing further.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "interrupted"
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store)
+    sid = None
+    tool_call_id = None
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+        agent.recv()  # agent_message_chunk "Looking that up..."
+        tool_call = agent.recv()["params"]["update"]
+        tool_call_id = tool_call["toolCallId"]
+        waiting = agent.recv()
+        assert waiting["params"]["task"]["status"] == "waiting"
+        permission = agent.recv()
+        assert permission["method"] == "session/request_permission"
+    finally:
+        # kill -9: no clean shutdown, no turn_end, no permission_close ever
+        # reaches the log. The process never gets a chance to write either.
+        agent.proc.kill()
+        agent.proc.wait(timeout=10)
+        server.shutdown()
+    assert sid and tool_call_id
+
+    log = store / "tasks" / f"{sid}.jsonl"
+    before_lines = log.read_text().splitlines()
+    assert not any(json.loads(line).get("type") == "turn_end" for line in before_lines[1:])
+
+    def load_and_check():
+        server = pages_server()
+        pages = pages_entry(server)
+        agent = Agent(store)
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+
+            r_user = agent.recv()["params"]["update"]
+            assert r_user["sessionUpdate"] == "user_message_chunk"
+            assert r_user["content"]["text"] == "search-please"
+
+            r_agent = agent.recv()["params"]["update"]
+            assert r_agent["sessionUpdate"] == "agent_message_chunk"
+            assert r_agent["content"]["text"] == "Looking that up..."
+
+            # The tool_call itself already carries the closed-out status:
+            # replay folds to the latest known status, never a separate
+            # pending message first.
+            r_tool = agent.recv()["params"]["update"]
+            assert r_tool["sessionUpdate"] == "tool_call"
+            assert r_tool["toolCallId"] == tool_call_id
+            assert r_tool["status"] == "failed"
+
+            r_update = agent.recv()["params"]["update"]
+            assert r_update["sessionUpdate"] == "tool_call_update"
+            assert r_update["toolCallId"] == tool_call_id
+            assert r_update["status"] == "failed"
+            assert r_update["_meta"]["skink"]["permission"] == "expired"
+
+            failed_task = agent.recv()
+            assert failed_task["method"] == "_skink/task"
+            # A cold load's own final _skink/task carries the ended turn's
+            # stopReason too, the same as a live turn-end push does.
+            assert failed_task["params"]["task"]["status"] == "failed"
+            assert failed_task["params"]["task"]["stopReason"] == "failed"
+
+            load_reply = agent.recv()
+            assert load_reply["id"] == 2 and "result" in load_reply
+        finally:
+            agent.close()
+            server.shutdown()
+
+    load_and_check()
+    after_first_load = log.read_text().splitlines()
+    assert len(after_first_load) == len(before_lines) + 3  # permission_close, tool_status, turn_end
+
+    load_and_check()
+    after_second_load = log.read_text().splitlines()
+    assert after_second_load == after_first_load, "a second load must write nothing further"
+    # Nothing was ever live to finish this turn (the process died mid-wait),
+    # so there is no live sequence to compare a replay against here, unlike
+    # the other scenarios: the two replays above, which load_and_check()
+    # already asserted carry matching tool_call/tool_call_update/_skink/task
+    # content (including the "expired" permission and "failed" stopReason),
+    # are themselves the only two views that can ever exist of this turn.
+print("PASS (h) a turn no process is running closes truthfully, once, before replaying")
+
+
+# ---------------------------------------------------------------------------
+# (i) a permission left unanswered closes with outcome expired, live and on
+# replay, and the turn ends normally (the same as a deny).
+# SKINK_TEST_PERMISSION_SECONDS overrides the real 90s wait for this.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "expire"
+    transcript = []
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store, transcript, env={"SKINK_TEST_PERMISSION_SECONDS": "1"})
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # _skink/task running
+        agent.recv()  # agent_message_chunk "Looking that up..."
+        tool_call = agent.recv()["params"]["update"]
+        tool_call_id = tool_call["toolCallId"]
+        waiting = agent.recv()
+        assert waiting["params"]["task"]["status"] == "waiting"
+        permission = agent.recv()
+        assert permission["method"] == "session/request_permission"
+
+        # Never answered: after SKINK_TEST_PERMISSION_SECONDS, approve()
+        # gives up on its own, the same way a deny unwinds the turn.
+        running_again = agent.recv()
+        assert running_again["method"] == "_skink/task"
+        assert running_again["params"]["task"]["status"] == "running"
+
+        tool_update = agent.recv()["params"]["update"]
+        assert tool_update["sessionUpdate"] == "tool_call_update"
+        assert tool_update["toolCallId"] == tool_call_id
+        assert tool_update["status"] == "failed"
+        # The live update itself carries the resolved permission's outcome,
+        # the same as a later replay's tool_call_update does.
+        assert tool_update["_meta"]["skink"]["permission"] == "expired"
+
+        final_chunk = agent.recv()["params"]["update"]
+        assert final_chunk["sessionUpdate"] == "agent_message_chunk"
+        assert final_chunk["content"]["text"] == "Can't search."
+
+        idle = agent.recv()
+        assert idle["method"] == "_skink/task"
+        assert idle["params"]["task"]["status"] == "idle"
+        assert idle["params"]["task"]["stopReason"] == "end_turn"
+
+        prompt_reply = agent.recv()
+        assert prompt_reply["id"] == 3
+        assert prompt_reply["result"]["stopReason"] == "end_turn"
+        assert server.tool_calls == 0
+        live_updates, live_task = agent.updates, agent.last_task
+    finally:
+        agent.close()
+        server.shutdown()
+
+    # Replay after a restart shows the same expired outcome.
+    server = pages_server()
+    pages = pages_entry(server)
+    agent = Agent(store, transcript)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+        agent.recv()  # user_message_chunk
+        agent.recv()  # agent_message_chunk "Looking that up..."
+        r_tool = agent.recv()["params"]["update"]
+        assert r_tool["status"] == "failed"
+        r_update = agent.recv()["params"]["update"]
+        assert r_update["status"] == "failed"
+        assert r_update["_meta"]["skink"]["permission"] == "expired"
+        agent.recv()  # agent_message_chunk "Can't search."
+        idle = agent.recv()
+        assert idle["params"]["task"]["status"] == "idle"
+        # Replay's own final _skink/task carries the ended turn's
+        # stopReason too, the same as the live turn-end push did.
+        assert idle["params"]["task"]["stopReason"] == "end_turn"
+        load_reply = agent.recv()
+        assert load_reply["id"] == 2
+        assert_equivalent("expire", live_updates, live_task, agent.updates, agent.last_task)
+    finally:
+        agent.close()
+        server.shutdown()
+    save_transcript("u1-transcript-expire.jsonl", transcript)
+print("PASS (i) a permission left unanswered closes with outcome expired, live and on "
+     "replay; live equals replay")

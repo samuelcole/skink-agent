@@ -80,13 +80,49 @@ void Session::replayTask(const string &key) {
 // The task's status once nothing is currently running in this process: the
 // outcome of its last completed turn, or idle if it never ran one. Reads
 // the log straight from disk, so it works for any session, not just one
-// this process currently has open.
-string Session::idleTaskStatus(const string &key) {
+// this process currently has open. Carries the ended turn's own
+// stopReason too, the same way the live turn-end push does, so a later
+// replay's final _skink/task is equal to what a live client already saw.
+pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
   auto events = TaskLog::readEventsFor(storeRoot, key);
   for (auto it = events.rbegin(); it != events.rend(); ++it)
-    if (it->at("type") == "turn_end")
-      return taskStatusForStopReason(it->at("stopReason").get<string>());
-  return "idle";
+    if (it->at("type") == "turn_end") {
+      string stopReason = it->at("stopReason").get<string>();
+      return {taskStatusForStopReason(stopReason), stopReason};
+    }
+  return {"idle", nullopt};
+}
+
+void Session::closeInterruptedTurn(const string &key) {
+  auto &chat = live.at(key);
+  auto events = chat.task.readEvents();
+  int turnStartIdx = -1;
+  for (size_t i = 0; i < events.size(); ++i)
+    if (events[i].at("type") == "turn_start")
+      turnStartIdx = static_cast<int>(i);
+  if (turnStartIdx < 0)
+    return; // this session never started a turn
+  for (size_t i = turnStartIdx + 1; i < events.size(); ++i)
+    if (events[i].at("type") == "turn_end")
+      return; // already closed; nothing was left running
+  map<string, string> openRequests; // requestId -> toolCallId, still open
+  map<string, string> toolStatus;   // toolCallId -> latest known status
+  for (auto &e : events) {
+    const string type = e.at("type");
+    if (type == "permission_open")
+      openRequests[e.at("requestId")] = e.at("toolCallId");
+    else if (type == "permission_close")
+      openRequests.erase(e.at("requestId").get<string>());
+    else if (type == "tool_status")
+      toolStatus[e.at("toolCallId")] = e.at("status");
+  }
+  for (auto &entry : openRequests)
+    chat.task.permissionClose(entry.first, "expired");
+  for (auto &entry : toolStatus)
+    if (entry.second != "completed" && entry.second != "failed")
+      chat.task.toolStatus(entry.first, "failed");
+  chat.task.flushText();
+  chat.task.turnEnd("failed");
 }
 
 void Session::openChat(Provider &provider, const json &p, bool load, json id,
@@ -167,6 +203,11 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id,
   else
     live[key].task.create(storeRoot, key, provider.id, modelName);
   if (load) {
+    // No process is running this chat right now (the only live, busy case
+    // returned above already): close out any turn a previous process left
+    // open before replaying, so _skink/task never reports "waiting" or
+    // "running" for a task nothing is actually running.
+    closeInterruptedTurn(key);
     // A device-offline receipt just imported into chats.json (but not
     // already there before this call) is a real thing that happened too:
     // back it into the task log the same shape a live one gets, so a later
@@ -185,7 +226,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, json id,
         live[key].task.turnEnd("end_turn");
       }
     replayTask(key);
-    sendTask(key, idleTaskStatus(key));
+    auto [status, stopReason] = idleTaskStatus(key);
+    sendTask(key, status, stopReason);
   }
 
   json response = {
