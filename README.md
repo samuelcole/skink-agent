@@ -104,3 +104,7 @@ Before loading a local GGUF (at startup, for a `route: "local"` lazy load, and w
 The local provider accepts a `skink/preview` notification with `sessionId`, `words` and a one-use `token`. It can generate a draft from the last catalog, without running tools, sending output or saving a turn. Send `skink/discard` with that token on cancellation. A confirmed `session/prompt` carrying `_meta.skinkPreview` can reuse the draft only for matching messages and tools. The result then includes `_meta.skinkPreviewUsed`. The optional `_meta.skinkQuick` action can shorten the response after a matching successful browser control. It cannot execute a control by itself.
 
 A saved limit below acting level 3 prevents site actions even if an ACP client would approve them. Removing persistent site access clears page tool approvals for that origin. Recalled memory retains its separate disclosure check.
+
+## License
+
+[Apache License 2.0](LICENSE). Dependencies fetched by the build keep their own licenses.
