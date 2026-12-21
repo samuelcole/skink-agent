@@ -27,6 +27,10 @@ assert Path(model).is_file(), "SKINK_TEST_MODEL must exist"
 
 MARKER = "task-test-tool-result-7f3c1a9e"
 PAGE_TOKEN = "test-only-page-token"
+# The race scenarios pause the agent at an exact point through a FIFO
+# (SKINK_TEST_GATE_*, SKINK_TEST_STREAM_GATE); Windows has no FIFOs, and
+# the agent's gates do nothing there, so those scenarios run on POSIX only.
+HAS_FIFO = hasattr(os, "mkfifo")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 EVIDENCE = Path(
@@ -951,111 +955,114 @@ def release_gate(path):
         f.write(b"x")
 
 
-with tempfile.TemporaryDirectory() as root:
-    store = Path(root) / "atomic"
-    gate = Path(root) / "gate"
-    os.mkfifo(gate)
-    server = pages_server()
-    pages = pages_entry(server)
-    agent = Agent(store, env={"SKINK_TEST_STREAM_GATE": str(gate)})
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
-        sid = agent.recv()["result"]["sessionId"]
-        agent.request(3, "session/prompt", sessionId=sid,
-                      prompt=[{"type": "text", "text": "stream-please"}])
-        agent.recv()  # user_message_chunk
-        agent.recv()  # _skink/task running
+if HAS_FIFO:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "atomic"
+        gate = Path(root) / "gate"
+        os.mkfifo(gate)
+        server = pages_server()
+        pages = pages_entry(server)
+        agent = Agent(store, env={"SKINK_TEST_STREAM_GATE": str(gate)})
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+            sid = agent.recv()["result"]["sessionId"]
+            agent.request(3, "session/prompt", sessionId=sid,
+                          prompt=[{"type": "text", "text": "stream-please"}])
+            agent.recv()  # user_message_chunk
+            agent.recv()  # _skink/task running
 
-        first = agent.recv()["params"]["update"]
-        assert first["content"]["text"] == "Looking "
-        release_gate(gate)  # let "that " through
+            first = agent.recv()["params"]["update"]
+            assert first["content"]["text"] == "Looking "
+            release_gate(gate)  # let "that " through
 
-        second = agent.recv()["params"]["update"]
-        assert second["content"]["text"] == "that "
-        # The worker is now blocked on the gate, strictly between the
-        # second chunk (already logged and sent) and the third (not yet
-        # produced at all): load here, deterministically, right in the
-        # middle of the turn.
+            second = agent.recv()["params"]["update"]
+            assert second["content"]["text"] == "that "
+            # The worker is now blocked on the gate, strictly between the
+            # second chunk (already logged and sent) and the third (not yet
+            # produced at all): load here, deterministically, right in the
+            # middle of the turn.
 
-        agent.capture = False
-        agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
-        replay = []
-        while True:
-            msg = agent.recv()
-            if msg.get("id") == 4 and "result" in msg:
-                break
-            replay.append(msg)
-        agent.capture = True
+            agent.capture = False
+            agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+            replay = []
+            while True:
+                msg = agent.recv()
+                if msg.get("id") == 4 and "result" in msg:
+                    break
+                replay.append(msg)
+            agent.capture = True
 
-        r_user = replay[0]["params"]["update"]
-        assert r_user["sessionUpdate"] == "user_message_chunk"
-        assert r_user["content"]["text"] == "stream-please"
-        # Exactly the two already-logged chunks, coalesced, never a
-        # partial piece and never the third one that hasn't happened yet.
-        r_agent_texts = [
-            m["params"]["update"]["content"]["text"]
-            for m in replay[1:]
-            if m.get("method") == "session/update"
-            and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
-        ]
-        assert "".join(r_agent_texts) == "Looking that ", r_agent_texts
-        r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
-        assert r_task["params"]["task"]["status"] == "running"
-        # Nothing waiting yet either: no tool call has even been placed.
-        assert not any(m.get("method") == "session/request_permission" for m in replay)
+            r_user = replay[0]["params"]["update"]
+            assert r_user["sessionUpdate"] == "user_message_chunk"
+            assert r_user["content"]["text"] == "stream-please"
+            # Exactly the two already-logged chunks, coalesced, never a
+            # partial piece and never the third one that hasn't happened yet.
+            r_agent_texts = [
+                m["params"]["update"]["content"]["text"]
+                for m in replay[1:]
+                if m.get("method") == "session/update"
+                and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+            ]
+            assert "".join(r_agent_texts) == "Looking that ", r_agent_texts
+            r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
+            assert r_task["params"]["task"]["status"] == "running"
+            # Nothing waiting yet either: no tool call has even been placed.
+            assert not any(m.get("method") == "session/request_permission" for m in replay)
 
-        release_gate(gate)  # let "up..." and the tool call through
+            release_gate(gate)  # let "up..." and the tool call through
 
-        third = agent.recv()["params"]["update"]
-        assert third["sessionUpdate"] == "agent_message_chunk"
-        assert third["content"]["text"] == "up..."
-        tool_call = agent.recv()["params"]["update"]
-        assert tool_call["sessionUpdate"] == "tool_call"
-        tool_call_id = tool_call["toolCallId"]
-        waiting = agent.recv()
-        assert waiting["params"]["task"]["status"] == "waiting"
-        permission = agent.recv()
-        request_id = permission["id"]
-        agent.answer(request_id, "allow")
-        agent.recv()  # _skink/task running
-        tool_update = agent.recv()["params"]["update"]
-        assert tool_update["toolCallId"] == tool_call_id
-        assert tool_update["status"] == "completed"
-        final_chunk = agent.recv()["params"]["update"]
-        assert final_chunk["content"]["text"] == "Found it."
-        idle = agent.recv()
-        assert idle["params"]["task"]["status"] == "idle"
-        reply = agent.recv()
-        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+            third = agent.recv()["params"]["update"]
+            assert third["sessionUpdate"] == "agent_message_chunk"
+            assert third["content"]["text"] == "up..."
+            tool_call = agent.recv()["params"]["update"]
+            assert tool_call["sessionUpdate"] == "tool_call"
+            tool_call_id = tool_call["toolCallId"]
+            waiting = agent.recv()
+            assert waiting["params"]["task"]["status"] == "waiting"
+            permission = agent.recv()
+            request_id = permission["id"]
+            agent.answer(request_id, "allow")
+            agent.recv()  # _skink/task running
+            tool_update = agent.recv()["params"]["update"]
+            assert tool_update["toolCallId"] == tool_call_id
+            assert tool_update["status"] == "completed"
+            final_chunk = agent.recv()["params"]["update"]
+            assert final_chunk["content"]["text"] == "Found it."
+            idle = agent.recv()
+            assert idle["params"]["task"]["status"] == "idle"
+            reply = agent.recv()
+            assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
 
-        live_updates, live_task = agent.updates, agent.last_task
-    finally:
-        agent.close()
-        server.shutdown()
+            live_updates, live_task = agent.updates, agent.last_task
+        finally:
+            agent.close()
+            server.shutdown()
 
-    # A later, fully independent cold reload (no gate, no race at all)
-    # must show exactly the same final picture as the live run above: the
-    # replay-batch-plus-subsequent-live sequence the peek actually saw is
-    # not a separate, lesser view, it is the same turn.
-    server = pages_server()
-    pages = pages_entry(server)
-    agent = Agent(store)
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
-        while True:
-            msg = agent.recv()
-            if msg.get("id") == 2 and "result" in msg:
-                break
-        assert_equivalent("atomic", live_updates, live_task, agent.updates, agent.last_task)
-    finally:
-        agent.close()
-        server.shutdown()
-print("PASS (j) C1: a mid-turn load lands between two live chunks with no "
-     "duplicate and no gap; replay-then-live equals a cold reload")
+        # A later, fully independent cold reload (no gate, no race at all)
+        # must show exactly the same final picture as the live run above: the
+        # replay-batch-plus-subsequent-live sequence the peek actually saw is
+        # not a separate, lesser view, it is the same turn.
+        server = pages_server()
+        pages = pages_entry(server)
+        agent = Agent(store)
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+            while True:
+                msg = agent.recv()
+                if msg.get("id") == 2 and "result" in msg:
+                    break
+            assert_equivalent("atomic", live_updates, live_task, agent.updates, agent.last_task)
+        finally:
+            agent.close()
+            server.shutdown()
+    print("PASS (j) C1: a mid-turn load lands between two live chunks with no "
+         "duplicate and no gap; replay-then-live equals a cold reload")
+else:
+    print("SKIP (j) needs a FIFO test gate, which this platform lacks")
 
 
 # ---------------------------------------------------------------------------
@@ -1416,59 +1423,62 @@ print("PASS (p) A5: a mid-turn load carrying _meta.skinkOffline is refused, not 
 # and the chunk is still delivered live exactly once, with the replay that
 # follows showing that same single copy, never torn or doubled.
 # ---------------------------------------------------------------------------
-with tempfile.TemporaryDirectory() as root:
-    store = Path(root) / "gate-text"
-    gate = Path(root) / "gate"
-    os.mkfifo(gate)
-    agent = Agent(store, env={"SKINK_TEST_GATE_TEXT": str(gate)})
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/new", cwd=str(store))
-        sid = agent.recv()["result"]["sessionId"]
-        agent.request(3, "session/prompt", sessionId=sid,
-                      prompt=[{"type": "text", "text": "hi"}])
-        agent.recv()  # user_message_chunk
-        agent.recv()  # _skink/task running
-        # The worker is now blocked in the gate: "OK" is already logged
-        # under taskStream, but update() hasn't sent it yet, and taskStream
-        # itself isn't released until it does.
+if HAS_FIFO:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "gate-text"
+        gate = Path(root) / "gate"
+        os.mkfifo(gate)
+        agent = Agent(store, env={"SKINK_TEST_GATE_TEXT": str(gate)})
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/new", cwd=str(store))
+            sid = agent.recv()["result"]["sessionId"]
+            agent.request(3, "session/prompt", sessionId=sid,
+                          prompt=[{"type": "text", "text": "hi"}])
+            agent.recv()  # user_message_chunk
+            agent.recv()  # _skink/task running
+            # The worker is now blocked in the gate: "OK" is already logged
+            # under taskStream, but update() hasn't sent it yet, and taskStream
+            # itself isn't released until it does.
 
-        agent.capture = False
-        agent.request(4, "session/load", sessionId=sid, cwd=str(store))
-        ready, _, _ = select.select([agent.proc.stdout], [], [], 0.3)
-        assert not ready, "a peek must block for the whole gated section"
+            agent.capture = False
+            agent.request(4, "session/load", sessionId=sid, cwd=str(store))
+            ready, _, _ = select.select([agent.proc.stdout], [], [], 0.3)
+            assert not ready, "a peek must block for the whole gated section"
 
-        release_gate(gate)
+            release_gate(gate)
 
-        live_chunk = agent.recv()["params"]["update"]
-        assert live_chunk["sessionUpdate"] == "agent_message_chunk"
-        assert live_chunk["content"]["text"] == "OK"
+            live_chunk = agent.recv()["params"]["update"]
+            assert live_chunk["sessionUpdate"] == "agent_message_chunk"
+            assert live_chunk["content"]["text"] == "OK"
 
-        replay = []
-        while True:
-            msg = agent.recv()
-            if msg.get("id") == 4 and "result" in msg:
-                break
-            replay.append(msg)
-        agent.capture = True
-        r_texts = [
-            m["params"]["update"]["content"]["text"]
-            for m in replay
-            if m.get("method") == "session/update"
-            and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
-        ]
-        assert r_texts == ["OK"], r_texts
+            replay = []
+            while True:
+                msg = agent.recv()
+                if msg.get("id") == 4 and "result" in msg:
+                    break
+                replay.append(msg)
+            agent.capture = True
+            r_texts = [
+                m["params"]["update"]["content"]["text"]
+                for m in replay
+                if m.get("method") == "session/update"
+                and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+            ]
+            assert r_texts == ["OK"], r_texts
 
-        idle = agent.recv()
-        assert idle["method"] == "_skink/task"
-        assert idle["params"]["task"]["status"] == "idle"
-        reply = agent.recv()
-        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
-    finally:
-        agent.close()
-print("PASS (q) G1: a peek gated between text() and update() blocks for the whole "
-     "section, and the chunk is delivered live exactly once")
+            idle = agent.recv()
+            assert idle["method"] == "_skink/task"
+            assert idle["params"]["task"]["status"] == "idle"
+            reply = agent.recv()
+            assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+        finally:
+            agent.close()
+    print("PASS (q) G1: a peek gated between text() and update() blocks for the whole "
+         "section, and the chunk is delivered live exactly once")
+else:
+    print("SKIP (q) needs a FIFO test gate, which this platform lacks")
 
 
 # ---------------------------------------------------------------------------
@@ -1478,63 +1488,66 @@ print("PASS (q) G1: a peek gated between text() and update() blocks for the whol
 # the exact window the timeout race used to leave open, and it must never
 # see the permission re-sent.
 # ---------------------------------------------------------------------------
-with tempfile.TemporaryDirectory() as root:
-    store = Path(root) / "gate-approve"
-    gate = Path(root) / "gate"
-    os.mkfifo(gate)
-    server = pages_server()
-    pages = pages_entry(server)
-    agent = Agent(store, env={"SKINK_TEST_PERMISSION_SECONDS": "1",
-                              "SKINK_TEST_GATE_APPROVE": str(gate)})
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
-        sid = agent.recv()["result"]["sessionId"]
-        agent.request(3, "session/prompt", sessionId=sid,
-                      prompt=[{"type": "text", "text": "search-please"}])
-        agent.recv()  # user_message_chunk
-        agent.recv()  # _skink/task running
-        agent.recv()  # agent_message_chunk "Looking that up..."
-        agent.recv()  # tool_call
-        agent.recv()  # _skink/task waiting
-        permission = agent.recv()
-        assert permission["method"] == "session/request_permission"
+if HAS_FIFO:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "gate-approve"
+        gate = Path(root) / "gate"
+        os.mkfifo(gate)
+        server = pages_server()
+        pages = pages_entry(server)
+        agent = Agent(store, env={"SKINK_TEST_PERMISSION_SECONDS": "1",
+                                  "SKINK_TEST_GATE_APPROVE": str(gate)})
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+            sid = agent.recv()["result"]["sessionId"]
+            agent.request(3, "session/prompt", sessionId=sid,
+                          prompt=[{"type": "text", "text": "search-please"}])
+            agent.recv()  # user_message_chunk
+            agent.recv()  # _skink/task running
+            agent.recv()  # agent_message_chunk "Looking that up..."
+            agent.recv()  # tool_call
+            agent.recv()  # _skink/task waiting
+            permission = agent.recv()
+            assert permission["method"] == "session/request_permission"
 
-        # Never answered: approve() waits out SKINK_TEST_PERMISSION_SECONDS,
-        # then - per A1 - marks the permission resolved right away, before
-        # it ever reaches the gate just below. Give the real 1-second timer
-        # time to actually elapse first: peeking a permission that's still
-        # genuinely pending is a different, already-covered case (scenario
-        # (a)/(b)/(k)) where a re-send is correct, not this one.
-        time.sleep(1.5)
-        agent.capture = False
-        agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
-        replay = []
-        while True:
-            msg = agent.recv()
-            if msg.get("id") == 4 and "result" in msg:
-                break
-            replay.append(msg)
-        agent.capture = True
-        # A1's whole point: this peek must never see the already-timed-out
-        # permission re-sent, however it lands relative to the gate.
-        assert not any(m.get("method") == "session/request_permission" for m in replay)
+            # Never answered: approve() waits out SKINK_TEST_PERMISSION_SECONDS,
+            # then - per A1 - marks the permission resolved right away, before
+            # it ever reaches the gate just below. Give the real 1-second timer
+            # time to actually elapse first: peeking a permission that's still
+            # genuinely pending is a different, already-covered case (scenario
+            # (a)/(b)/(k)) where a re-send is correct, not this one.
+            time.sleep(1.5)
+            agent.capture = False
+            agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+            replay = []
+            while True:
+                msg = agent.recv()
+                if msg.get("id") == 4 and "result" in msg:
+                    break
+                replay.append(msg)
+            agent.capture = True
+            # A1's whole point: this peek must never see the already-timed-out
+            # permission re-sent, however it lands relative to the gate.
+            assert not any(m.get("method") == "session/request_permission" for m in replay)
 
-        release_gate(gate)
+            release_gate(gate)
 
-        agent.recv()  # _skink/task running
-        tool_update = agent.recv()["params"]["update"]
-        assert tool_update["status"] == "failed"
-        agent.recv()  # agent_message_chunk "Can't search."
-        agent.recv()  # _skink/task idle
-        reply = agent.recv()
-        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
-    finally:
-        agent.close()
-        server.shutdown()
-print("PASS (r) G2/A1: a timed-out permission is marked resolved before a racing peek "
-     "can ever see it re-sent")
+            agent.recv()  # _skink/task running
+            tool_update = agent.recv()["params"]["update"]
+            assert tool_update["status"] == "failed"
+            agent.recv()  # agent_message_chunk "Can't search."
+            agent.recv()  # _skink/task idle
+            reply = agent.recv()
+            assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+        finally:
+            agent.close()
+            server.shutdown()
+    print("PASS (r) G2/A1: a timed-out permission is marked resolved before a racing peek "
+         "can ever see it re-sent")
+else:
+    print("SKIP (r) needs a FIFO test gate, which this platform lacks")
 
 
 # ---------------------------------------------------------------------------
@@ -1543,58 +1556,61 @@ print("PASS (r) G2/A1: a timed-out permission is marked resolved before a racing
 # (from idleTaskStatus), never a stale "running" for a turn that's already
 # over.
 # ---------------------------------------------------------------------------
-with tempfile.TemporaryDirectory() as root:
-    store = Path(root) / "gate-closeturn"
-    gate = Path(root) / "gate"
-    os.mkfifo(gate)
-    agent = Agent(store, env={"SKINK_TEST_GATE_CLOSETURN": str(gate)})
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/new", cwd=str(store))
-        sid = agent.recv()["result"]["sessionId"]
-        agent.request(3, "session/prompt", sessionId=sid,
-                      prompt=[{"type": "text", "text": "hi"}])
-        agent.recv()  # user_message_chunk
-        agent.recv()  # _skink/task running
-        agent.recv()  # agent_message_chunk "OK"
-        # The worker reaches the gate right after sending that very
-        # chunk, with nothing else in between. testGate() opens the FIFO
-        # for reading, which POSIX blocks until a writer attaches; opening
-        # it for writing here therefore itself blocks until the worker is
-        # actually parked at the gate (turnRunning already false,
-        # closeTurn's own terminal _skink/task not yet sent) - no sleep,
-        # no race, and nothing is written yet, so the worker stays parked
-        # until released below, well after the peek this is for.
-        held = open(gate, "wb")
-        agent.capture = False
-        agent.request(4, "session/load", sessionId=sid, cwd=str(store))
-        replay = []
-        while True:
-            msg = agent.recv()
-            if msg.get("id") == 4 and "result" in msg:
-                break
-            replay.append(msg)
-        agent.capture = True
-        r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
-        # R1: never "running" here - the turn is already finished, even
-        # though the live _skink/task telling the original caller so
-        # hasn't gone out yet.
-        assert r_task["params"]["task"]["status"] == "idle", r_task
-        assert r_task["params"]["task"]["stopReason"] == "end_turn"
+if HAS_FIFO:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "gate-closeturn"
+        gate = Path(root) / "gate"
+        os.mkfifo(gate)
+        agent = Agent(store, env={"SKINK_TEST_GATE_CLOSETURN": str(gate)})
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/new", cwd=str(store))
+            sid = agent.recv()["result"]["sessionId"]
+            agent.request(3, "session/prompt", sessionId=sid,
+                          prompt=[{"type": "text", "text": "hi"}])
+            agent.recv()  # user_message_chunk
+            agent.recv()  # _skink/task running
+            agent.recv()  # agent_message_chunk "OK"
+            # The worker reaches the gate right after sending that very
+            # chunk, with nothing else in between. testGate() opens the FIFO
+            # for reading, which POSIX blocks until a writer attaches; opening
+            # it for writing here therefore itself blocks until the worker is
+            # actually parked at the gate (turnRunning already false,
+            # closeTurn's own terminal _skink/task not yet sent) - no sleep,
+            # no race, and nothing is written yet, so the worker stays parked
+            # until released below, well after the peek this is for.
+            held = open(gate, "wb")
+            agent.capture = False
+            agent.request(4, "session/load", sessionId=sid, cwd=str(store))
+            replay = []
+            while True:
+                msg = agent.recv()
+                if msg.get("id") == 4 and "result" in msg:
+                    break
+                replay.append(msg)
+            agent.capture = True
+            r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
+            # R1: never "running" here - the turn is already finished, even
+            # though the live _skink/task telling the original caller so
+            # hasn't gone out yet.
+            assert r_task["params"]["task"]["status"] == "idle", r_task
+            assert r_task["params"]["task"]["stopReason"] == "end_turn"
 
-        held.write(b"x")
-        held.close()
+            held.write(b"x")
+            held.close()
 
-        idle = agent.recv()
-        assert idle["method"] == "_skink/task"
-        assert idle["params"]["task"]["status"] == "idle"
-        reply = agent.recv()
-        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
-    finally:
-        agent.close()
-print("PASS (s) G3/R1: a peek gated right after turnRunning clears reports the turn's "
-     "real, finished status, never a stale running")
+            idle = agent.recv()
+            assert idle["method"] == "_skink/task"
+            assert idle["params"]["task"]["status"] == "idle"
+            reply = agent.recv()
+            assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+        finally:
+            agent.close()
+    print("PASS (s) G3/R1: a peek gated right after turnRunning clears reports the turn's "
+         "real, finished status, never a stale running")
+else:
+    print("SKIP (s) needs a FIFO test gate, which this platform lacks")
 
 
 # ---------------------------------------------------------------------------
@@ -2096,62 +2112,65 @@ print("PASS (v) R1: a receipt torn by a crash and closed as failed by "
 # already-expired permission as still pending. A peek gated to land exactly
 # there must still report it as not pending, from the deadline alone.
 # ---------------------------------------------------------------------------
-with tempfile.TemporaryDirectory() as root:
-    store = Path(root) / "gate-approve-timeout"
-    gate = Path(root) / "gate"
-    os.mkfifo(gate)
-    server = pages_server()
-    pages = pages_entry(server)
-    agent = Agent(store, env={"SKINK_TEST_PERMISSION_SECONDS": "1",
-                              "SKINK_TEST_GATE_APPROVE_TIMEOUT": str(gate)})
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
-        sid = agent.recv()["result"]["sessionId"]
-        agent.request(3, "session/prompt", sessionId=sid,
-                      prompt=[{"type": "text", "text": "search-please"}])
-        agent.recv()  # user_message_chunk
-        agent.recv()  # _skink/task running
-        agent.recv()  # agent_message_chunk "Looking that up..."
-        agent.recv()  # tool_call
-        agent.recv()  # _skink/task waiting
-        permission = agent.recv()
-        assert permission["method"] == "session/request_permission"
+if HAS_FIFO:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "gate-approve-timeout"
+        gate = Path(root) / "gate"
+        os.mkfifo(gate)
+        server = pages_server()
+        pages = pages_entry(server)
+        agent = Agent(store, env={"SKINK_TEST_PERMISSION_SECONDS": "1",
+                                  "SKINK_TEST_GATE_APPROVE_TIMEOUT": str(gate)})
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+            sid = agent.recv()["result"]["sessionId"]
+            agent.request(3, "session/prompt", sessionId=sid,
+                          prompt=[{"type": "text", "text": "search-please"}])
+            agent.recv()  # user_message_chunk
+            agent.recv()  # _skink/task running
+            agent.recv()  # agent_message_chunk "Looking that up..."
+            agent.recv()  # tool_call
+            agent.recv()  # _skink/task waiting
+            permission = agent.recv()
+            assert permission["method"] == "session/request_permission"
 
-        # The worker's own wait_for gives up after ~1 second (the real
-        # timer, not the gate) and is now parked right in the gap this
-        # gate exists to land a peek in: opening the FIFO for writing
-        # blocks, deterministically, until that happens.
-        held = open(gate, "wb")
-        agent.capture = False
-        agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
-        replay = []
-        while True:
-            msg = agent.recv()
-            if msg.get("id") == 4 and "result" in msg:
-                break
-            replay.append(msg)
-        agent.capture = True
-        # A1's whole point, landed in the exact gap this time: this peek
-        # must never see the already-timed-out permission re-sent.
-        assert not any(m.get("method") == "session/request_permission" for m in replay)
+            # The worker's own wait_for gives up after ~1 second (the real
+            # timer, not the gate) and is now parked right in the gap this
+            # gate exists to land a peek in: opening the FIFO for writing
+            # blocks, deterministically, until that happens.
+            held = open(gate, "wb")
+            agent.capture = False
+            agent.request(4, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+            replay = []
+            while True:
+                msg = agent.recv()
+                if msg.get("id") == 4 and "result" in msg:
+                    break
+                replay.append(msg)
+            agent.capture = True
+            # A1's whole point, landed in the exact gap this time: this peek
+            # must never see the already-timed-out permission re-sent.
+            assert not any(m.get("method") == "session/request_permission" for m in replay)
 
-        held.write(b"x")
-        held.close()
+            held.write(b"x")
+            held.close()
 
-        agent.recv()  # _skink/task running
-        tool_update = agent.recv()["params"]["update"]
-        assert tool_update["status"] == "failed"
-        agent.recv()  # agent_message_chunk "Can't search."
-        agent.recv()  # _skink/task idle
-        reply = agent.recv()
-        assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
-    finally:
-        agent.close()
-        server.shutdown()
-print("PASS (w) A1: a peek landed in the real gap between wait_for giving up and "
-     "resolved being set still reports an expired permission as not pending")
+            agent.recv()  # _skink/task running
+            tool_update = agent.recv()["params"]["update"]
+            assert tool_update["status"] == "failed"
+            agent.recv()  # agent_message_chunk "Can't search."
+            agent.recv()  # _skink/task idle
+            reply = agent.recv()
+            assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
+        finally:
+            agent.close()
+            server.shutdown()
+    print("PASS (w) A1: a peek landed in the real gap between wait_for giving up and "
+         "resolved being set still reports an expired permission as not pending")
+else:
+    print("SKIP (w) needs a FIFO test gate, which this platform lacks")
 
 
 # ---------------------------------------------------------------------------
@@ -2160,51 +2179,54 @@ print("PASS (w) A1: a peek landed in the real gap between wait_for giving up and
 # so a later read calls it failed regardless of the real stopReason, and the
 # live status sent right after must already agree with that.
 # ---------------------------------------------------------------------------
-with tempfile.TemporaryDirectory() as root:
-    store = Path(root) / "turnend-throws"
-    gate = Path(root) / "gate"
-    os.mkfifo(gate)
-    agent = Agent(store, env={"SKINK_TEST_GATE_TEXT": str(gate)})
-    log_path = None
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/new", cwd=str(store))
-        sid = agent.recv()["result"]["sessionId"]
-        log_path = store / "tasks" / f"{sid}.jsonl"
-        agent.request(3, "session/prompt", sessionId=sid,
-                      prompt=[{"type": "text", "text": "hi"}])
-        agent.recv()  # user_message_chunk
-        agent.recv()  # _skink/task running
+if HAS_FIFO:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "turnend-throws"
+        gate = Path(root) / "gate"
+        os.mkfifo(gate)
+        agent = Agent(store, env={"SKINK_TEST_GATE_TEXT": str(gate)})
+        log_path = None
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/new", cwd=str(store))
+            sid = agent.recv()["result"]["sessionId"]
+            log_path = store / "tasks" / f"{sid}.jsonl"
+            agent.request(3, "session/prompt", sessionId=sid,
+                          prompt=[{"type": "text", "text": "hi"}])
+            agent.recv()  # user_message_chunk
+            agent.recv()  # _skink/task running
 
-        # Lands exactly after task.text("OK") buffered it but before the
-        # live chunk is sent (same rendezvous as (q)): the file is made
-        # unwritable while the worker is held there, so closeTurn's own
-        # turnEnd() - which flushes that buffered text first - fails
-        # deterministically, not by chance.
-        held = open(gate, "wb")
-        os.chmod(log_path, 0o400)
-        held.write(b"x")
-        held.close()
+            # Lands exactly after task.text("OK") buffered it but before the
+            # live chunk is sent (same rendezvous as (q)): the file is made
+            # unwritable while the worker is held there, so closeTurn's own
+            # turnEnd() - which flushes that buffered text first - fails
+            # deterministically, not by chance.
+            held = open(gate, "wb")
+            os.chmod(log_path, 0o400)
+            held.write(b"x")
+            held.close()
 
-        chunk = agent.recv()["params"]["update"]
-        assert chunk["content"]["text"] == "OK"
+            chunk = agent.recv()["params"]["update"]
+            assert chunk["content"]["text"] == "OK"
 
-        task = agent.recv()["params"]["task"]
-        assert task["status"] == "failed", task
-        assert task["stopReason"] == "failed", task
+            task = agent.recv()["params"]["task"]
+            assert task["status"] == "failed", task
+            assert task["stopReason"] == "failed", task
 
-        reply = agent.recv()
-        assert reply["id"] == 3
-    finally:
-        if log_path is not None:
-            try:
-                os.chmod(log_path, 0o600)
-            except OSError:
-                pass
-        agent.close()
-print("PASS (x): a turnEnd() that throws sends failed live, never idle/cancelled, "
-     "for a turn the log itself has no turn_end for")
+            reply = agent.recv()
+            assert reply["id"] == 3
+        finally:
+            if log_path is not None:
+                try:
+                    os.chmod(log_path, 0o600)
+                except OSError:
+                    pass
+            agent.close()
+    print("PASS (x): a turnEnd() that throws sends failed live, never idle/cancelled, "
+         "for a turn the log itself has no turn_end for")
+else:
+    print("SKIP (x) needs a FIFO test gate, which this platform lacks")
 
 
 # ---------------------------------------------------------------------------
@@ -2252,24 +2274,26 @@ with tempfile.TemporaryDirectory() as root:
     # a replace() at revision 0 silently overwrite a real document this
     # call only failed to read, losing it. It must error instead, and the
     # real document on disk must come through untouched.
-    before = prefs_path.read_bytes()
-    os.chmod(prefs_path, 0o000)
-    try:
-        agent = Agent(store)
+    # Windows has no POSIX permission bits to make a file unreadable this way.
+    if os.name != "nt":
+        before = prefs_path.read_bytes()
+        os.chmod(prefs_path, 0o000)
         try:
-            agent.request(1, "initialize", protocolVersion=1)
-            assert agent.recv()["id"] == 1
-            agent.request(2, "skink/preferences", **{})
-            assert "error" in agent.recv()
+            agent = Agent(store)
+            try:
+                agent.request(1, "initialize", protocolVersion=1)
+                assert agent.recv()["id"] == 1
+                agent.request(2, "skink/preferences", **{})
+                assert "error" in agent.recv()
 
-            agent.request(3, "skink/preferences", revision=1,
-                          values={"ui.theme": "light"})
-            assert "error" in agent.recv()
+                agent.request(3, "skink/preferences", revision=1,
+                              values={"ui.theme": "light"})
+                assert "error" in agent.recv()
+            finally:
+                agent.close()
         finally:
-            agent.close()
-    finally:
-        os.chmod(prefs_path, 0o600)
-    assert prefs_path.read_bytes() == before, "an unreadable file must never be overwritten"
+            os.chmod(prefs_path, 0o600)
+        assert prefs_path.read_bytes() == before, "an unreadable file must never be overwritten"
 
     # A document from a newer version than this build understands is a
     # real error too, never "invalid": overwriting it at revision 0 could
