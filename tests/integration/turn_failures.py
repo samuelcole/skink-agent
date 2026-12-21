@@ -3,12 +3,14 @@ instead of silently dropping the question, and a genuine failure must reply
 instead of going silent."""
 
 import json
+import os
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 KEY = "test-only-bearer"
 PAGE = "test-only-page-token"
@@ -147,6 +149,35 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             assert "break-tool" in history and any(
                 "webpane_open" in m for m in history
             )
+
+            # record() can itself throw (e.g. a disk or permission error
+            # saving the note). That must not escape the catch handler and
+            # take the worker thread, and the whole process, down with it:
+            # the turn's real reply must still go out and the agent must
+            # still answer afterward. Only meaningful with real POSIX
+            # permission bits; skip elsewhere rather than fake it.
+            if os.name == "posix" and os.geteuid() != 0:
+                readonly = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                (chat_dir,) = {f.parent for f in Path(store).rglob("chats.json.lock")}
+                mode = chat_dir.stat().st_mode
+                chat_dir.chmod(0o500)  # read + execute, no write
+                try:
+                    result, chunks = rpc(
+                        p, "session/prompt",
+                        {"sessionId": readonly,
+                         "prompt": [{"type": "text", "text": "break-tool"}]},
+                    )
+                    assert "result" not in result
+                    assert result["error"]["data"]["reason"] == "turn_failed"
+                    assert p.poll() is None  # the process is still alive
+                    # And the JSON-RPC loop is still fully responsive.
+                    assert "sessions" in rpc(p, "session/list", {"cwd": store})[0][
+                        "result"
+                    ]
+                finally:
+                    chat_dir.chmod(mode)
 
             # A prompt with a content part that is neither text nor a
             # recognized resource gets a clear, visible reply and never

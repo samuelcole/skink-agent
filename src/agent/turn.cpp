@@ -356,9 +356,16 @@ void Session::run(Provider &provider, json id, string question, string visible,
     bool cancelled = stopped;
     // Quiet record only: the client already has its own handling for
     // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
-    record(visible, cancelled ? "[Cancelled before finishing.]"
-                               : "[Cut off before finishing: reached the "
-                                 "length limit.]");
+    // Best-effort: record() touches live[sid] and the store, so it must run
+    // (and finish) before busy clears and a later message can delete or
+    // otherwise disturb that same chat; and a failure to save the note
+    // (e.g. a disk error) must not escape and take the reply with it.
+    try {
+      record(visible, cancelled ? "[Cancelled before finishing.]"
+                                 : "[Cut off before finishing: reached the "
+                                   "length limit.]");
+    } catch (...) {
+    }
     plan.reset();
     busy = false;
     result(id, {{"stopReason", cancelled ? "cancelled" : "max_tokens"}});
@@ -370,11 +377,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
     lock_guard lock(approval);
     bool cancelled = stopped;
     plan.reset();
-    busy = false;
     if (cancelled) {
       // A deliberate cancel can also surface here (e.g. a transport abort
-      // from the stopped flag) rather than through Truncated.
-      record(visible, "[Cancelled before finishing.]");
+      // from the stopped flag) rather than through Truncated. Record before
+      // clearing busy, and never let a save failure escape; see above.
+      try {
+        record(visible, "[Cancelled before finishing.]");
+      } catch (...) {
+      }
+      busy = false;
       result(id, {{"stopReason", "cancelled"}});
     } else {
       string tool = lastToolName;
@@ -383,7 +394,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
       string note = tool.empty()
           ? "Something went wrong, so this turn didn't finish."
           : "The " + tool + " tool failed, so this turn didn't finish.";
-      record(visible, note);
+      try {
+        record(visible, note);
+      } catch (...) {
+      }
+      busy = false;
       // Still a protocol error (the client's chat UI finishes it as a
       // failed turn via data.reason == "turn_failed"), but now tagged and
       // recorded rather than a bare, untagged -32603.
