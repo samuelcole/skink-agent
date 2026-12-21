@@ -10,6 +10,8 @@ import sys
 import tempfile
 import threading
 
+from memory_runtime import make_runtime
+
 # Leave the blocked operation in CTest output if the harness stalls.
 faulthandler.dump_traceback_later(25, repeat=True)
 calls = []
@@ -112,12 +114,9 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
 # Interrupt a hung retain. The next process must see durable opt-out.
 with tempfile.TemporaryDirectory() as root:
     runtime = Path(root) / "runtime"
-    child = runtime / "python/bin/python3.12"
-    child.parent.mkdir(parents=True)
-    child.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_child.py").read_text())
-    child.chmod(0o700)
+    make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
     env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
-    with subprocess.Popen([sys.argv[1], "gecko", "local", root], text=True, env=env,
+    with subprocess.Popen([sys.argv[1], "gecko", "local", root], encoding="utf-8", env=env,
                           stdin=-1, stdout=-1) as proc:
         try:
             assert proc.stdout.readline().startswith("skink-agent ")
@@ -146,7 +145,7 @@ with tempfile.TemporaryDirectory() as root:
             while not receipt.exists():
                 assert time.monotonic() < deadline, "retain did not start"
                 time.sleep(0.01)
-            assert receipt.read_text() == "待" * 400
+            assert receipt.read_text(encoding="utf-8") == "待" * 400
             started = time.monotonic()
             assert "result" in rpc(control, action="disable")
             assert time.monotonic() - started < 5, "disable waited for hung retention"
@@ -163,12 +162,9 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     server.lookups = 0
     pages["url"] = f"http://127.0.0.1:{server.server_port}/mcp"
     runtime = Path(root) / "runtime"
-    child = runtime / "python/bin/python3.12"
-    child.parent.mkdir(parents=True)
-    child.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_child.py").read_text())
-    child.chmod(0o700)
+    make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
     env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
-    with subprocess.Popen([sys.argv[1], "gecko", "local", root], text=True, env=env,
+    with subprocess.Popen([sys.argv[1], "gecko", "local", root], encoding="utf-8", env=env,
                           stdin=-1, stdout=-1) as proc:
         try:
             assert proc.stdout.readline().startswith("skink-agent ")

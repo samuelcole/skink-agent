@@ -7,6 +7,8 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from memory_runtime import make_runtime
+
 binary, model = sys.argv[1:]
 
 
@@ -14,7 +16,7 @@ binary, model = sys.argv[1:]
 def start(mode, root, runtime):
     env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime), CANARY="not for child")
     with subprocess.Popen([binary, mode, model, root], stdin=-1, stdout=-1,
-                          text=True, env=env) as proc:
+                          encoding="utf-8", env=env) as proc:
         try:
             if mode == "gecko":
                 assert proc.stdout.readline().strip() == "skink-agent 0.2.0"
@@ -46,14 +48,12 @@ def turn(rpc, text, **metadata):
     return sid, answer
 
 
-with tempfile.TemporaryDirectory() as tmp:
+# A path that isn't ASCII and has a space, like a Windows user's own folder can.
+with tempfile.TemporaryDirectory(prefix="skink 待 ") as tmp:
     base = Path(tmp)
     root = base / "one"
     runtime = base / "runtime"
-    child = runtime / "python/bin/python3.12"
-    child.parent.mkdir(parents=True)
-    child.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("memory_child.py").read_text())
-    child.chmod(0o700)
+    make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
     records = root / "memory/records"
     control = "_skink/memory"
     marker = "zircon-larch-731"
