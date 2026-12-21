@@ -317,19 +317,17 @@ def exercise(server, store):
         ] == sessions[:1]
     files = list(Path(store).rglob("chats.json"))
     assert len(files) == 2
+    note = "Something went wrong, so this turn didn't finish."
     for file in files:
-        assert all(
-            s not in file.read_text()
-            for s in (
-                KEY,
-                PAGE,
-                "unauthorized",
-                "unavailable",
-                "redirect",
-                "echo",
-                "oversize",
-            )
-        )
+        text = file.read_text()
+        # A failed turn is recorded now, but never with a credential or any
+        # content the provider actually sent: only the fixed note.
+        assert all(s not in text for s in (KEY, PAGE, KEY[:6], KEY[6:], "unexpected"))
+        (entry,) = json.loads(text).values()
+        turns = entry["turns"]
+        for failure in ["unauthorized", "unavailable", "redirect", "echo", "oversize"]:
+            (turn,) = [t for t in turns if t["user"] == failure]
+            assert turn["assistant"] == note
     rename = "_goose/unstable/session/rename"
     first, foreign = sessions
     with agent(base + "/api/v1", store) as p:

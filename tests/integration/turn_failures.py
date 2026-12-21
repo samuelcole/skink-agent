@@ -1,0 +1,354 @@
+"""Turns that don't finish: a failed, cut-off or cancelled turn keeps its
+question and a fixed note in history and chats.json, a failure replies with a
+tagged error, and an unsupported prompt part gets a visible note."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+KEY = "test-only-bearer"
+PAGE = "test-only-page-token"
+if hasattr(signal, "alarm"):
+    signal.alarm(60)
+
+requests = []
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/mcp":
+            if request["method"] == "tools/list":
+                result = {"tools": [
+                    {"name": "webpane_open", "description": "open",
+                     "inputSchema": {"type": "object"}},
+                    # A linked tool's name comes from the page server, and
+                    # can be anything: odd characters or over-length must
+                    # never reach a failure note unsanitized.
+                    {"name": "linked__bad name<", "description": "odd",
+                     "inputSchema": {"type": "object"}},
+                    {"name": "linked__" + "a" * 64, "description": "long",
+                     "inputSchema": {"type": "object"}},
+                ]}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(
+                    {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                ).encode())
+                return
+            if request["params"].get("arguments", {}).get("url") == "https://ok.example/":
+                result = {"content": [{"type": "text", "text": "opened"}]}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(
+                    {"jsonrpc": "2.0", "id": request["id"], "result": result}
+                ).encode())
+                return
+            # A malformed tools/call reply makes Session::mcp()'s json::parse
+            # throw, the same way a broken transport would.
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"not json")
+            return
+        requests.append(request)
+        last = request["messages"][-1]
+        prompt = last["content"]
+
+        def event(delta, finish=None):
+            data = {"choices": [{"delta": delta, "finish_reason": finish}]}
+            self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
+
+        if last.get("role") == "tool" and prompt == "opened":
+            # The provider itself fails on the very next completion, right
+            # after a tool call that had already succeeded.
+            self.send_response(401)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        if prompt == "cutoff":
+            # Avoid a trailing character that matches the fake bearer key's
+            # first letter: Stream holds back a possible credential prefix.
+            event({"content": "chunk"})
+            event({"content": ""}, "length")
+        elif prompt == "break-tool":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__webpane_open",
+                                                 "arguments": "{}"}}]}, "tool_calls")
+        elif prompt == "succeed-then-fail":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__webpane_open",
+                                                 "arguments": '{"url":"https://ok.example/"}'}}]},
+                  "tool_calls")
+        elif prompt == "break-odd-tool":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__linked__bad name<",
+                                                 "arguments": "{}"}}]}, "tool_calls")
+        elif prompt == "break-long-tool":
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__linked__" + "a" * 64,
+                                                 "arguments": "{}"}}]}, "tool_calls")
+        else:
+            event({"content": "ok"}, "stop")
+        self.wfile.write(b"data: [DONE]\r\n\r\n")
+
+
+def write(p, msg):
+    print(json.dumps(msg), file=p.stdin, flush=True)
+
+
+def rpc(p, method, params):
+    write(p, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    chunks = []
+    for line in p.stdout:
+        msg = json.loads(line)
+        if msg.get("id") == 1:
+            return msg, chunks
+        if msg.get("method") == "session/update":
+            update = msg["params"]["update"]
+            if update["sessionUpdate"] == "agent_message_chunk":
+                # Keep the sessionId alongside the text: a chunk must land
+                # in the session it belongs to, not just land somewhere.
+                chunks.append((msg["params"]["sessionId"], update["content"]["text"]))
+    raise AssertionError("agent disconnected")
+
+
+with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
+    ("127.0.0.1", 0), Fixture
+) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    with subprocess.Popen(
+        [sys.argv[1], "acp", "--gateway", store], stdin=-1, stdout=-1, text=True
+    ) as p:
+        try:
+            write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
+
+            # A cut-off (max_tokens) turn is recorded quietly: the reply and
+            # stopReason are unchanged, but no live bubble is streamed for it.
+            cutoff = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0][
+                "result"
+            ]["sessionId"]
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": cutoff, "prompt": [{"type": "text", "text": "cutoff"}]},
+            )
+            assert result["result"]["stopReason"] == "max_tokens"
+            assert chunks == [(cutoff, "chunk")]  # only the model's own partial reply
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert any(s["sessionId"] == cutoff for s in sessions)
+            del requests[:]
+            rpc(
+                p, "session/prompt",
+                {"sessionId": cutoff, "prompt": [{"type": "text", "text": "ok"}]},
+            )
+            history = [m["content"] for m in requests[-1]["messages"]]
+            assert "cutoff" in history and any(
+                "cut off" in m.lower() for m in history
+            )
+
+            # A genuine failure (a tool's transport breaking) is recorded,
+            # but still replies with a tagged protocol error: the client's
+            # chat UI already finishes a reply with data.reason ==
+            # "turn_failed" as a failed turn, and provider auth/credit
+            # failures need to keep surfacing as errors too.
+            failing = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0][
+                "result"
+            ]["sessionId"]
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": failing,
+                 "prompt": [{"type": "text", "text": "break-tool"}]},
+            )
+            assert "result" not in result
+            assert result["error"]["data"]["reason"] == "turn_failed"
+            assert not chunks  # no live note chunk for this path
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert any(s["sessionId"] == failing for s in sessions)
+            del requests[:]
+            rpc(
+                p, "session/prompt",
+                {"sessionId": failing, "prompt": [{"type": "text", "text": "ok"}]},
+            )
+            history = [m["content"] for m in requests[-1]["messages"]]
+            assert "break-tool" in history and any(
+                "webpane_open" in m for m in history
+            )
+
+            # lastToolName must only ever name a tool that itself failed.
+            # Here the tool call succeeds, and only the *next* completion
+            # (after that success) fails: the saved note must be the
+            # generic one, naming no tool at all.
+            succeeded = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0][
+                "result"
+            ]["sessionId"]
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": succeeded,
+                 "prompt": [{"type": "text", "text": "succeed-then-fail"}]},
+            )
+            assert "result" not in result
+            assert result["error"]["data"]["reason"] == "turn_failed"
+            del requests[:]
+            rpc(
+                p, "session/prompt",
+                {"sessionId": succeeded, "prompt": [{"type": "text", "text": "ok"}]},
+            )
+            history = [m["content"] for m in requests[-1]["messages"]]
+            assert "succeed-then-fail" in history
+            # Exactly the generic note: if the successful call had been
+            # blamed, this would instead read "The webpane_open tool
+            # failed...".
+            assert "Something went wrong, so this turn didn't finish." in history
+
+            # A failing tool whose name has disallowed characters, or runs
+            # over the length bound, must fall back to the generic note
+            # rather than putting the raw, unvalidated name in it.
+            for failure in ["break-odd-tool", "break-long-tool"]:
+                odd = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                result, chunks = rpc(
+                    p, "session/prompt",
+                    {"sessionId": odd,
+                     "prompt": [{"type": "text", "text": failure}]},
+                )
+                assert "result" not in result
+                assert result["error"]["data"]["reason"] == "turn_failed"
+                del requests[:]
+                rpc(
+                    p, "session/prompt",
+                    {"sessionId": odd, "prompt": [{"type": "text", "text": "ok"}]},
+                )
+                history = [m["content"] for m in requests[-1]["messages"]]
+                assert failure in history
+                assert (
+                    "Something went wrong, so this turn didn't finish." in history
+                )
+                # Never the raw tool name, whatever the sanitizer would
+                # have let through.
+                assert not any("linked__" in m for m in history)
+
+            # record() can itself throw (e.g. a disk or permission error
+            # saving the note). That must not escape the catch handler and
+            # take the worker thread, and the whole process, down with it:
+            # the turn's real reply must still go out and the agent must
+            # still answer afterward. Only meaningful with real POSIX
+            # permission bits; skip elsewhere rather than fake it.
+            if os.name == "posix" and os.geteuid() != 0:
+                readonly = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                (chat_dir,) = {f.parent for f in Path(store).rglob("chats.json.lock")}
+                mode = chat_dir.stat().st_mode
+                chat_dir.chmod(0o500)  # read + execute, no write
+                try:
+                    result, chunks = rpc(
+                        p, "session/prompt",
+                        {"sessionId": readonly,
+                         "prompt": [{"type": "text", "text": "break-tool"}]},
+                    )
+                    assert "result" not in result
+                    assert result["error"]["data"]["reason"] == "turn_failed"
+                    assert p.poll() is None  # the process is still alive
+                    # And the JSON-RPC loop is still fully responsive.
+                    assert "sessions" in rpc(p, "session/list", {"cwd": store})[0][
+                        "result"
+                    ]
+                finally:
+                    chat_dir.chmod(mode)
+
+            # A prompt with a content part that is neither text nor a
+            # recognized resource gets a clear, visible reply and never
+            # starts a turn: no completion request ever reaches the
+            # fixture, and the session stays out of the list (no turn was
+            # ever committed).
+            note = "I can't use part of that message, so I skipped this turn."
+            unsupported = rpc(
+                p, "session/new", {"cwd": store, "mcpServers": [pages]}
+            )[0]["result"]["sessionId"]
+            before = len(requests)
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": unsupported,
+                 "prompt": [{"type": "image", "data": "aGk=", "mimeType": "image/png"}]},
+            )
+            assert result["result"]["stopReason"] == "end_turn"
+            assert chunks == [(unsupported, note)]
+            assert len(requests) == before
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert not any(s["sessionId"] == unsupported for s in sessions)
+
+            # A malformed part (not even an object) must be rejected the
+            # same visible way, never thrown as a bare protocol error.
+            malformed = rpc(
+                p, "session/new", {"cwd": store, "mcpServers": [pages]}
+            )[0]["result"]["sessionId"]
+            before = len(requests)
+            result, chunks = rpc(
+                p, "session/prompt",
+                {"sessionId": malformed, "prompt": ["not-an-object"]},
+            )
+            assert result["result"]["stopReason"] == "end_turn"
+            assert chunks == [(malformed, note)]
+            assert len(requests) == before
+            sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
+            assert not any(s["sessionId"] == malformed for s in sessions)
+        finally:
+            p.stdin.close()
+            p.wait(timeout=6)
+
+        # A routed local turn can fail before run() ever starts a turn at
+        # all, while the local model itself is loading (no GGUF file here).
+        # That failure must be recorded and tagged exactly as a failure
+        # inside run() would be, never a bare, unrecorded protocol error.
+        # _skink/prompt requires a browser client, so this needs gecko mode.
+        with subprocess.Popen(
+            [sys.argv[1], "gecko", "--gateway", store], stdin=-1, stdout=-1,
+            text=True,
+        ) as p:
+            try:
+                write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
+                assert p.stdout.readline() == "skink-agent 0.2.0\n"
+                local = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                result, chunks = rpc(
+                    p, "_skink/prompt",
+                    {"sessionId": local, "route": "local",
+                     "prompt": [{"type": "text", "text": "route-local"}]},
+                )
+                assert "result" not in result
+                assert result["error"]["data"]["reason"] == "turn_failed"
+                assert not chunks  # no live note chunk for this path either
+                assert p.poll() is None  # the process is still alive
+                sessions = rpc(p, "session/list", {"cwd": store})[0]["result"][
+                    "sessions"
+                ]
+                assert any(s["sessionId"] == local for s in sessions)
+                del requests[:]
+                rpc(
+                    p, "session/prompt",
+                    {"sessionId": local, "prompt": [{"type": "text", "text": "ok"}]},
+                )
+                history = [m["content"] for m in requests[-1]["messages"]]
+                assert "route-local" in history
+                assert (
+                    "Something went wrong, so this turn didn't finish." in history
+                )
+            finally:
+                p.stdin.close()
+                p.wait(timeout=6)
+print("PASS cut-off, failed and unsupported-content turns are recorded and never go silent")

@@ -150,6 +150,10 @@ string Session::execute(const string &name, const json &args) {
       }
     }
   } catch (...) {
+    // Only a call that itself failed names its tool in a later failure
+    // note. A successful call earlier in the same turn must never be
+    // blamed for an unrelated failure that comes after it.
+    lastToolName = name;
     update("tool_call_update", {{"toolCallId", key}, {"status", "failed"}});
     throw;
   }

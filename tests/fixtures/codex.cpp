@@ -38,7 +38,11 @@ int main(int argc, char **argv) {
     if (method != "turn/start")
       continue;
     auto input = req.at("params").at("input").at(0).at("text").get<string>();
-    ofstream("inputs", ios::app) << json::parse(input).dump() << endl;
+    auto transcript = json::parse(input);
+    ofstream("inputs", ios::app) << transcript.dump() << endl;
+    // Match only the newest message, never a past turn still carried in the
+    // transcript (e.g. a recorded cancellation note from an earlier turn).
+    auto latest = transcript.at("messages").back().at("content").get<string>();
     auto delta = [](string text) {
       cout << json{{"method", "item/agentMessage/delta"},
                    {"params",
@@ -49,7 +53,7 @@ int main(int argc, char **argv) {
     };
     delta(R"({"action":"","arguments":"","text":"mari)");
     // Deliberately leave a turn pending until the client cancels it.
-    if (input.find("Count from") != string::npos)
+    if (latest.find("Count from") != string::npos)
       continue;
     delta(R"(gold"})");
     cout << json{{"method", "turn/completed"},

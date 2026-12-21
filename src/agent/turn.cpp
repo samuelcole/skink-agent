@@ -2,6 +2,7 @@
 #include "agent/session.h"
 #include "tools/tool_context.h"
 #include <algorithm>
+#include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
@@ -148,11 +149,28 @@ void Session::discardPreview() {
   stopped = false;
 }
 
+// Approval must already be held: this mutates chat.history and the store,
+// both otherwise only touched under that lock. Commit first: if the store
+// throws, chat.history must not disagree with what was actually saved.
+void Session::record(const string &visible, const string &note) {
+  if (visible.empty())
+    return;
+  auto &chat = live.at(sid);
+  store.commit(sid, visible, note, chat.recalled);
+  common_chat_msg user, assistant;
+  user.role = "user";
+  user.content = visible;
+  assistant.role = "assistant";
+  assistant.content = note;
+  chat.history.push_back(std::move(user));
+  chat.history.push_back(std::move(assistant));
+}
 void Session::run(Provider &provider, json id, string question, string visible,
                   string recall, bool typed) {
   auto &chat = live.at(sid);
   auto plan = std::move(preview);
   preview.reset();
+  lastToolName.clear();
   try {
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
@@ -337,21 +355,77 @@ void Session::run(Provider &provider, json id, string question, string visible,
     result(id, response);
   } catch (Truncated &) {
     lock_guard lock(approval);
+    bool cancelled = stopped;
+    // Quiet record only: the client already has its own handling for
+    // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
+    // Best-effort: record() touches live[sid] and the store, so it must run
+    // (and finish) before busy clears and a later message can delete or
+    // otherwise disturb that same chat; and a failure to save the note
+    // (e.g. a disk error) must not escape and take the reply with it.
+    try {
+      record(visible, cancelled ? "[Cancelled before finishing.]"
+                                 : "[Cut off before finishing: reached the "
+                                   "length limit.]");
+    } catch (...) {
+    }
     plan.reset();
     busy = false;
-    result(id, {{"stopReason", stopped ? "cancelled" : "max_tokens"}});
+    result(id, {{"stopReason", cancelled ? "cancelled" : "max_tokens"}});
   } catch (const MemoryRefusal &refusal) {
+    // Excluded from the general rule in name only: the question still
+    // vanished otherwise. Record it too, best-effort, before busy clears;
+    // the reply itself (a specific, structured, actionable error) is
+    // unchanged.
     plan.reset();
+    lock_guard lock(approval);
+    try {
+      record(visible, "There wasn't enough memory to run the model for "
+                      "this turn.");
+    } catch (...) {
+    }
     busy = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (...) {
-    bool cancelled = stopped;
+    // Reset the plan before taking the lock: destroying an unconsumed
+    // preview future blocks until its generation finishes, and while it
+    // does, stop() (which also takes this lock) could never set stopped,
+    // deadlocking a cancel against this very turn.
     plan.reset();
-    busy = false;
-    if (cancelled)
+    lock_guard lock(approval);
+    bool cancelled = stopped;
+    if (cancelled) {
+      // A deliberate cancel can also surface here (e.g. a transport abort
+      // from the stopped flag) rather than through Truncated. Record before
+      // clearing busy, and never let a save failure escape; see above.
+      try {
+        record(visible, "[Cancelled before finishing.]");
+      } catch (...) {
+      }
+      busy = false;
       result(id, {{"stopReason", "cancelled"}});
-    else
-      errorReply(id, -32603);
+    } else {
+      // lastToolName only ever names a tool that itself failed (set in
+      // execute()'s own catch, never on a success), but it still comes
+      // from the page server. Never put an unvalidated name in the note.
+      static const regex safeName("[A-Za-z0-9_-]{1,64}");
+      string tool = lastToolName;
+      if (tool.starts_with("pages__"))
+        tool.erase(0, 7);
+      if (!regex_match(tool, safeName))
+        tool.clear();
+      string note = tool.empty()
+          ? "Something went wrong, so this turn didn't finish."
+          : "The " + tool + " tool failed, so this turn didn't finish.";
+      try {
+        record(visible, note);
+      } catch (...) {
+      }
+      busy = false;
+      // Still a protocol error (the client's chat UI finishes it as a
+      // failed turn via data.reason == "turn_failed"), but now tagged and
+      // recorded rather than a bare, untagged -32603.
+      errorReply(id, -32603, {{"reason", "turn_failed"}});
+    }
   }
 }
 void Session::stop() {
