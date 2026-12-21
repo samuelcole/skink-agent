@@ -37,6 +37,10 @@ public:
     worker.start(file);
     return "local";
   }
+  void prepare() override {
+    waitWhilePressured(stopped);
+    worker.prepare();
+  }
   common_chat_msg generate(const Generation &step) override {
     if (step.session == "memory")
       waitWhilePressured(stopped);

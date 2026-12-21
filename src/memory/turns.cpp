@@ -71,8 +71,12 @@ json Session::memoryControl(Provider &provider, const json &p) {
       "map_list",      "map_put",         "map_delete", "site_tool_get",
       "site_tool_put", "site_tool_delete"};
   require(allowed.contains(tool));
-  return service(provider).call(tool, p.at("arguments"),
-                                p.value("_meta", json::object()));
+  auto &svc = service(provider);
+  // Without the model, the memory service decides by crude rules and still
+  // reports success. Refuse first, so the client can send the call again.
+  if (tool == "retain" || tool == "delete")
+    provider.prepare();
+  return svc.call(tool, p.at("arguments"), p.value("_meta", json::object()));
 }
 
 void Session::openMemory(const Provider &provider) {

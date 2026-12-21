@@ -9,10 +9,6 @@
 #include <stdexcept>
 
 namespace {
-// 1 GiB of headroom above the estimate, so the model never pushes the
-// machine into swap even when the estimate is slightly optimistic.
-constexpr std::uint64_t kHeadroom = std::uint64_t(1) << 30;
-
 std::chrono::seconds idleTimeout() {
   if (const char *env = std::getenv("SKINK_TEST_IDLE_SECONDS")) {
     try {
@@ -132,7 +128,7 @@ void Inference::loadLocked() {
 
   const std::uint64_t required = estimateRequiredBytes(params);
   const MemoryState mem = memoryState();
-  if (mem.available < required + kHeadroom)
+  if (mem.available < required)
     throw MemoryRefusal(required, mem.available);
 
   next->routes = std::make_unique<server_routes>(params, next->context);
@@ -174,6 +170,13 @@ void Inference::start(const std::string &model) {
   loadLocked();
   lastUse = std::chrono::steady_clock::now();
   idler = std::thread([this] { idleLoop(); });
+}
+
+void Inference::prepare() {
+  std::lock_guard<std::mutex> lock(guard);
+  if (!state)
+    loadLocked();
+  lastUse = std::chrono::steady_clock::now();
 }
 
 void Inference::complete(const std::string &body, const std::atomic_bool &stop,

@@ -27,6 +27,7 @@ public:
   Inference();
   ~Inference();
   void start(const std::string &model);
+  void prepare();
   void complete(const std::string &body, const std::atomic_bool &stop,
                 const LineHandler &line);
 };

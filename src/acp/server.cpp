@@ -139,6 +139,9 @@ void Session::serve(Provider *provider, const string &modelName) {
             auto response = memoryControl(*provider, p);
             busy = false;
             result(id, response);
+          } catch (const MemoryRefusal &refusal) {
+            busy = false;
+            errorReply(id, -32603, memoryErrorData(refusal));
           } catch (...) {
             memory.reset();
             busy = false;
