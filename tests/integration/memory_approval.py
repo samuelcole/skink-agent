@@ -184,28 +184,47 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     server.shutdown()
 
 
-# A malformed recall resource (a non-string uri, a recall-shaped resource
-# missing its text, or non-object annotations) must never throw on the
-# native provider: it's skipped like any other non-matching resource, and
-# the turn still completes normally instead of surfacing a bare error.
+# A malformed recall resource must never throw on the native provider: a
+# resource that doesn't fully match the recall shape is just skipped, like
+# any other non-matching resource, and the turn still completes normally
+# instead of surfacing a bare error. Each case below malforms exactly one
+# field and keeps every other field valid, so each one can only pass by
+# way of the check for the field it targets: a case with more than one
+# malformed field could pass even if the check for the one under test were
+# missing or incomplete, as long as some other check still rejected it.
+good_uri = "skink-memory://recall/0"
+good_annotations = dict(audience=["assistant"])
 with tempfile.TemporaryDirectory() as root:
     with subprocess.Popen([sys.argv[1], "acp", "local", root],
                           text=True, stdin=-1, stdout=-1) as proc:
         try:
             rpc("initialize", protocolVersion=1)
             sid = rpc("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
-            for bad_resource in [
-                dict(uri=1, mimeType="text/plain", text="x"),
-                dict(uri="skink-memory://recall/0", mimeType="text/plain"),
-                dict(uri="skink-memory://recall/0", mimeType="text/plain", text=1),
-            ]:
+            cases = [
+                # missing text
+                (good_annotations, dict(uri=good_uri, mimeType="text/plain")),
+                # numeric text
+                (good_annotations,
+                 dict(uri=good_uri, mimeType="text/plain", text=1)),
+                # null text
+                (good_annotations,
+                 dict(uri=good_uri, mimeType="text/plain", text=None)),
+                # numeric uri
+                (good_annotations,
+                 dict(uri=1, mimeType="text/plain", text="x")),
+                # non-object annotations, otherwise a fully valid resource
+                ("not-an-object",
+                 dict(uri=good_uri, mimeType="text/plain", text="x")),
+            ]
+            for annotations, bad_resource in cases:
                 prompt = [
-                    dict(type="resource", annotations="not-an-object",
+                    dict(type="resource", annotations=annotations,
                          resource=bad_resource),
                     dict(type="text", text="hi"),
                 ]
                 reply = rpc("session/prompt", sessionId=sid, prompt=prompt)
-                assert "error" not in reply, reply
-                assert reply["result"]["stopReason"] == "end_turn", reply
+                assert "error" not in reply, (annotations, bad_resource, reply)
+                assert reply["result"]["stopReason"] == "end_turn", (
+                    annotations, bad_resource, reply)
         finally:
             proc.stdin.close()
