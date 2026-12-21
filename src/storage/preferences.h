@@ -16,6 +16,8 @@ class Preferences {
 
 public:
   void open(const std::string &root);
-  json read() const;                 // {revision, identifier, updated_at, values}
+  // Not const: a first call can mint and persist the identifier (a real
+  // disk side effect), though it never touches this object's own state.
+  json read();                             // {revision, identifier, updated_at, values}
   json replace(const json &request) const; // {revision, identifier, updated_at, values}
 };

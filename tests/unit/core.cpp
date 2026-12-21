@@ -54,7 +54,7 @@ static void checkTaskLog() {
   log.text("one ");
   log.text("two ");
   log.text("three");
-  log.toolCall("tool-1", "pages__x_page__y", "other", json::object());
+  log.toolCall("tool-1", "pages__x_page__y", "other");
   log.toolStatus("tool-1", "completed");
   log.turnEnd("end_turn");
 
@@ -94,8 +94,55 @@ static void checkTaskLog() {
   std::filesystem::remove_all(root);
 }
 
+// S2/S3: a tool's title is capped at 256 bytes without splitting a UTF-8
+// code point, and no rawInput (an argument - a typed form value, a
+// password, a tokened URL) is ever logged at all.
+static void checkTitleCapAndNoRawInput() {
+  using json = nlohmann::json;
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto root = std::filesystem::temp_directory_path() /
+             ("skink-title-cap-test-" + std::to_string(stamp));
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+
+  TaskLog log;
+  log.create(root.string(), "native-1", "native", "fixture");
+
+  // 254 ASCII bytes, then a 3-byte UTF-8 code point (U+2603 SNOWMAN)
+  // straddling byte 256: a plain substr(0, 256) would cut it in half.
+  std::string title(254, 'x');
+  title += "\xE2\x98\x83"; // U+2603, 3 bytes
+  title += "tail";
+  log.toolCall("tool-1", title, "other");
+  log.turnEnd("end_turn");
+
+  auto events = log.readEvents();
+  auto &call = events.at(0);
+  if (call.at("type") != "tool_call")
+    throw std::runtime_error("expected the tool_call event second");
+  if (call.contains("rawInput"))
+    throw std::runtime_error("rawInput must never be logged at all");
+  std::string logged = call.at("title").get<std::string>();
+  if (logged.size() > 256)
+    throw std::runtime_error("logged title exceeds the 256-byte cap");
+  // Only 2 of the snowman's 3 bytes fit in the 256-byte cap: the whole
+  // code point is dropped, backing up to the last byte that's whole,
+  // rather than keeping a torn byte sequence.
+  if (logged != std::string(254, 'x'))
+    throw std::runtime_error(
+        "title cap split a UTF-8 code point instead of backing up over it");
+  // Still valid, re-parseable JSON (dumpSafe never throws on it either).
+  auto roundTrip = json::parse(call.dump());
+  if (roundTrip != call)
+    throw std::runtime_error("capped title did not round-trip through JSON");
+
+  TaskLog::erase(root.string(), "native-1");
+  std::filesystem::remove_all(root);
+}
+
 int main() {
   checkTaskLog();
+  checkTitleCapAndNoRawInput();
   ChatStore store;
   auto key = store.create("native", "/one");
   if (key != "native-1" || !store.turns(key, "/one").empty() ||

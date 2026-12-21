@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <regex>
+#include <set>
 #include <unicode.h>
 #include <vector>
 using namespace std;
@@ -159,10 +160,22 @@ json ChatStore::list(const json &p, const json &defaults) const {
       list.push_back(info(key, defaults));
   return list;
 }
+void ChatStore::markStarted(const string &key) {
+  auto &entry = sessions.at(key);
+  if (entry.value("started", false))
+    return;
+  auto next = sessions;
+  next.at(key)["started"] = true;
+  if (!storePath.empty())
+    persist(std::move(next));
+  else
+    sessions.swap(next);
+}
+
 json ChatStore::emptyEntries(const json &p, const json &defaults) const {
   json list = json::array();
   for (const auto &[key, entry] : sessions.items())
-    if (entry.at("turns").empty() &&
+    if (entry.value("started", false) && entry.at("turns").empty() &&
         (!p.contains("cwd") || p.at("cwd") == entry.at("cwd")))
       list.push_back(info(key, defaults));
   return list;
@@ -216,14 +229,19 @@ void ChatStore::importControls(const string &key, const json &items) {
   auto &entry = next.at(key);
   auto &turns = entry.at("turns");
   static const regex uuid("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+  // One scan to build the existing set, not one re-scan of all turns per
+  // imported item (up to 64 of them): O(turns + items), not O(turns *
+  // items).
+  set<string> existing;
+  for (const auto &turn : turns)
+    if (turn.contains("controlId"))
+      existing.insert(turn.at("controlId").get<string>());
   for (const auto &item : items) {
     string id = item.at("id"), words = item.at("words");
     auto answer = receipt(item.at("action"));
     require(id.size() == 36 && regex_match(id, uuid) && !words.empty() &&
             words.size() <= 512);
-    if (any_of(turns.begin(), turns.end(), [&](const json &turn) {
-          return turn.value("controlId", "") == id;
-        }))
+    if (!existing.insert(id).second)
       continue;
     turns.push_back(
         {{"user", words}, {"assistant", answer}, {"controlId", id}});

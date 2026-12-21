@@ -13,22 +13,48 @@ using namespace std;
 using json = nlohmann::json;
 
 namespace {
-constexpr size_t kMaxTitle = 256;
-constexpr size_t kMaxRawInput = 16 * 1024;
+constexpr size_t kMaxTitle = 256; // bytes, not characters
 
-// A line that doesn't parse as JSON (a torn write, or garbage) is skipped,
-// not thrown: one bad line must never make the rest of this log, or
-// another session's own log, unreadable. Counted to stderr so it's not
-// silent, never into the log itself.
-bool parseLine(const string &line, const string &path, json &out) {
+// Truncates to at most maxBytes bytes without splitting a UTF-8 code
+// point: backs up over any trailing continuation bytes (10xxxxxx) a
+// plain substr(0, maxBytes) could otherwise leave dangling.
+string utf8SafeTruncate(const string &text, size_t maxBytes) {
+  if (text.size() <= maxBytes)
+    return text;
+  size_t cut = maxBytes;
+  while (cut > 0 &&
+        (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+    --cut;
+  return text.substr(0, cut);
+}
+
+// Never throws on invalid UTF-8 (a title or question can carry anything
+// a page or a person typed): replaces an invalid byte sequence with
+// U+FFFD rather than raising, for every line this log writes.
+string dumpSafe(const json &value) {
+  return value.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+// A line that doesn't parse as JSON (a torn write, or garbage), or that
+// parses but isn't itself a well-formed event (an object with a string
+// "type"), is skipped, not thrown: one bad line must never make the rest
+// of this log, or another session's own log, unreadable. Counted to
+// stderr so it's not silent, never into the log itself - except when
+// quiet is set (the file's very last line, with no closing newline after
+// it: a process that died mid-write, the routine and expected case, not
+// worth a warning).
+bool parseLine(const string &line, const string &path, json &out,
+               bool quiet = false) {
   try {
     out = json::parse(line);
-    return true;
+    if (out.is_object() && out.contains("type") && out.at("type").is_string())
+      return true;
   } catch (...) {
+  }
+  if (!quiet)
     cerr << "skink-agent: skipping a malformed task log line in " << path
         << endl;
-    return false;
-  }
+  return false;
 }
 } // namespace
 
@@ -98,10 +124,16 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
     return json();
   ifstream in(p);
   string line;
-  json header;
-  if (!getline(in, line) || line.empty() || !parseLine(line, p.string(), header))
+  if (!getline(in, line) || line.empty())
     return json();
-  return header;
+  // The header has no "type" field (it isn't an event), so this can't go
+  // through parseLine's event-shaped check; a header that fails to parse
+  // at all just means an unreadable log, same as a missing one.
+  try {
+    return json::parse(line);
+  } catch (...) {
+    return json();
+  }
 }
 
 vector<json> TaskLog::readEventsFor(const string &root,
@@ -121,7 +153,7 @@ vector<json> TaskLog::readEventsFor(const string &root,
       continue;
     }
     json event;
-    if (parseLine(line, p.string(), event))
+    if (parseLine(line, p.string(), event, in.eof()))
       events.push_back(std::move(event));
   }
   return events;
@@ -140,7 +172,7 @@ void TaskLog::create(const string &root, const string &session,
                  {"created_at", now()},
                  {"provenance",
                   {{"providerId", providerId}, {"modelId", modelId}}}};
-  appendStore(path, header.dump() + "\n");
+  appendStore(path, dumpSafe(header) + "\n");
 }
 
 void TaskLog::open(const string &root, const string &session) {
@@ -152,6 +184,8 @@ void TaskLog::open(const string &root, const string &session) {
   bool first = true;
   int maxSeq = 0;
   json header;
+  receiptIds.clear();
+  string openReceipt; // the controlId of the turn_start just seen, if any
   while (getline(in, line)) {
     if (line.empty())
       continue;
@@ -163,10 +197,19 @@ void TaskLog::open(const string &root, const string &session) {
       continue;
     }
     json obj;
-    if (!parseLine(line, path.string(), obj))
+    if (!parseLine(line, path.string(), obj, in.eof()))
       continue;
     if (obj.contains("seq") && obj.at("seq").is_number_integer())
       maxSeq = max(maxSeq, obj.at("seq").get<int>());
+    // Same single pass also builds the closed-receipt set hasReceipt
+    // uses, instead of a second, separate scan later.
+    const string type = obj.value("type", "");
+    if (type == "turn_start")
+      openReceipt = obj.contains("controlId")
+                       ? obj.at("controlId").get<string>()
+                       : string();
+    else if (type == "turn_end" && !openReceipt.empty())
+      receiptIds.insert(std::move(openReceipt));
   }
   require(!first);
   identifier = header.at("identifier").get<string>();
@@ -174,10 +217,23 @@ void TaskLog::open(const string &root, const string &session) {
 }
 
 void TaskLog::append(json event) {
+  appendAll({std::move(event)});
+}
+
+// One write for every event given: a crash between them (the OS writing
+// only part of this one appendStore call) is the same torn-write case
+// the newline guard already handles, but a multi-event receipt can never
+// be split by two separate append() calls landing on either side of a
+// concurrent reader's own read, the way receiptTurn relies on.
+void TaskLog::appendAll(vector<json> events) {
   lock_guard lock(*guard);
-  event["seq"] = ++sequence;
-  event["at"] = now();
-  appendStore(path, event.dump() + "\n");
+  string lines;
+  for (auto &event : events) {
+    event["seq"] = ++sequence;
+    event["at"] = now();
+    lines += dumpSafe(event) + "\n";
+  }
+  appendStore(path, lines);
 }
 
 void TaskLog::text(const string &chunk) {
@@ -201,19 +257,16 @@ void TaskLog::turnStart(const string &question) {
 }
 
 void TaskLog::toolCall(const string &toolCallId, const string &title,
-                       const string &kind, const json &rawInput) {
+                       const string &kind) {
   flushText();
-  string loggedTitle =
-      title.size() > kMaxTitle ? title.substr(0, kMaxTitle) : title;
-  auto serialized = rawInput.dump();
-  json loggedInput = serialized.size() > kMaxRawInput
-      ? json{{"_truncated", true}, {"bytes", serialized.size()}}
-      : rawInput;
+  // No rawInput here at all: a tool's typed-in form values, a password or
+  // a tokened URL must never become part of this durable log. The live
+  // tool_call update (built separately, in pages.cpp) still carries the
+  // real argument; only the log, and so a later replay of it, never does.
   append({{"type", "tool_call"},
          {"toolCallId", toolCallId},
-         {"title", loggedTitle},
-         {"kind", kind},
-         {"rawInput", loggedInput}});
+         {"title", utf8SafeTruncate(title, kMaxTitle)},
+         {"kind", kind}});
 }
 
 void TaskLog::toolStatus(const string &toolCallId, const string &status) {
@@ -245,20 +298,20 @@ void TaskLog::turnEnd(const string &stopReason) {
 void TaskLog::receiptTurn(const string &controlId, const string &question,
                           const string &answer) {
   flushText();
-  append({{"type", "turn_start"},
-         {"question", question},
-         {"echo", false},
-         {"controlId", controlId}});
-  append({{"type", "text"}, {"text", answer}});
-  append({{"type", "turn_end"}, {"stopReason", "end_turn"}});
+  // One write, not three separate append() calls: a reader can never see
+  // this receipt half-logged (turn_start alone, with no text or turn_end
+  // yet), which hasReceipt below relies on.
+  appendAll({{{"type", "turn_start"},
+             {"question", question},
+             {"echo", false},
+             {"controlId", controlId}},
+            {{"type", "text"}, {"text", answer}},
+            {{"type", "turn_end"}, {"stopReason", "end_turn"}}});
+  receiptIds.insert(controlId);
 }
 
 bool TaskLog::hasReceipt(const string &controlId) const {
-  for (auto &e : readEvents())
-    if (e.value("type", "") == "turn_start" &&
-        e.value("controlId", "") == controlId)
-      return true;
-  return false;
+  return !controlId.empty() && receiptIds.contains(controlId);
 }
 
 vector<json> TaskLog::readEvents() const {
@@ -277,7 +330,7 @@ vector<json> TaskLog::readEvents() const {
       continue;
     }
     json event;
-    if (parseLine(line, path.string(), event))
+    if (parseLine(line, path.string(), event, in.eof()))
       events.push_back(std::move(event));
   }
   return events;

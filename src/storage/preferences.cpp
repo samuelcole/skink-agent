@@ -40,25 +40,40 @@ json Preferences::load() const {
   require(filesystem::file_size(file) <= 128 * 1024);
   auto doc = json::parse(ifstream(file));
   require(doc.at("version") == 1 && doc.at("revision").is_number_unsigned() &&
-          doc.at("identifier").is_string() && doc.at("values").is_object());
+          doc.at("identifier").is_string() && doc.at("values").is_object() &&
+          doc.at("updated_at").is_string());
   return doc;
 }
 
-json Preferences::read() const {
+// Not actually const: a first read can mint and persist the file's
+// identifier (see below), a real side effect on disk even though it
+// never touches this object's own in-memory state.
+json Preferences::read() {
   json result;
   // Mints and persists the identifier on the very first read, not only on
   // the first replace(): "minted once, kept for every later revision"
   // means once overall, not once per unwritten call. Without this, two
   // reads before any replace() could otherwise each mint their own.
-  withFileLock(file.parent_path(), [&] {
+  try {
+    withFileLock(file.parent_path(), [&] {
+      auto doc = load();
+      if (!filesystem::exists(file))
+        saveStore(file, doc.dump());
+      result = {{"revision", doc.at("revision")},
+                {"identifier", doc.at("identifier")},
+                {"updated_at", doc.at("updated_at")},
+                {"values", doc.at("values")}};
+    });
+  } catch (...) {
+    // A read-only store (no writable directory for the lock file, a
+    // read-only filesystem) still answers a read: the defaults, just
+    // never persisted. Only a replace actually needs to write.
     auto doc = load();
-    if (!filesystem::exists(file))
-      saveStore(file, doc.dump());
     result = {{"revision", doc.at("revision")},
               {"identifier", doc.at("identifier")},
               {"updated_at", doc.at("updated_at")},
               {"values", doc.at("values")}};
-  });
+  }
   return result;
 }
 
@@ -80,14 +95,20 @@ json Preferences::replace(const json &request) const {
       require(validKey(key));
     auto values = request.at("values");
     require(values.dump().size() <= 64 * 1024);
-    doc["values"] = values;
-    doc["revision"] = doc.at("revision").get<uint64_t>() + 1;
-    doc["updated_at"] = now();
-    saveStore(file, doc.dump());
-    result = {{"revision", doc.at("revision")},
-              {"identifier", doc.at("identifier")},
-              {"updated_at", doc.at("updated_at")},
-              {"values", doc.at("values")}};
+    // A clean document, not doc mutated in place: an older file (from
+    // before "rev" was dropped) could still carry one, and mutating doc
+    // rather than rebuilding it would silently carry that stale field
+    // forward into the new revision forever.
+    json clean = {{"version", 1},
+                  {"revision", doc.at("revision").get<uint64_t>() + 1},
+                  {"identifier", doc.at("identifier")},
+                  {"updated_at", now()},
+                  {"values", values}};
+    saveStore(file, clean.dump());
+    result = {{"revision", clean.at("revision")},
+              {"identifier", clean.at("identifier")},
+              {"updated_at", clean.at("updated_at")},
+              {"values", clean.at("values")}};
   });
   return result;
 }

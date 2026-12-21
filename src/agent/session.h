@@ -25,22 +25,29 @@ public:
 private:
   std::string sid;
   std::atomic_bool stopped{false}, busy{false};
-  // Set only while run() itself is actually running a turn for sid, never
-  // for busy memory-control or sampling work: session/list and a peek's
-  // own "is this session running" check must not report "running" for
-  // unrelated busy work that happens to share the process.
+  // True only from the moment a turn's own worker thread is actually
+  // spawned (set synchronously on the dispatch thread, before the
+  // thread starts) until closeTurn clears it, under taskStream, before
+  // the terminal status is sent - never true for busy memory-control or
+  // sampling work, which sets busy but never this: session/list and a
+  // peek's own "is this session running" check must not report
+  // "running" for unrelated busy work that happens to share the process.
   std::atomic_bool turnRunning{false};
   std::mutex output, approval, memoryAccess;
-  // A leaf lock, taken inside approval (never the reverse) and outside
-  // output (which send()/update() takes inside it): the worker holds it
-  // across logging a task event and sending its live counterpart, so the
-  // two never happen with a reader's flush-snapshot-replay interleaved
-  // between them; the reader holds it across that whole flush, snapshot
-  // and replay (including a re-sent permission and the final _skink/task)
-  // so it can never straddle a live write either way. approve() never
-  // holds it while actually waiting for an answer: changed.wait_for
-  // releases approval (and this is only ever taken nested inside
-  // approval) for up to 90 seconds while it waits.
+  // Ordering: approval, then taskStream, then pendingPermissionGuard
+  // (never the reverse of any pair), and always outside output (which
+  // send()/update() takes inside it). Not a leaf itself - it nests
+  // pendingPermissionGuard - but nothing taskStream-holding code calls
+  // ever takes approval or output, so it can never be the middle of a
+  // cycle. The worker holds it across logging a task event and sending
+  // its live counterpart, so the two never happen with a reader's
+  // flush-snapshot-replay interleaved between them; the reader holds it
+  // across that whole flush, snapshot and replay (including a re-sent
+  // permission and the final _skink/task) so it can never straddle a
+  // live write either way. approve() never holds it while actually
+  // waiting for an answer: changed.wait_for releases approval (and this
+  // is only ever taken nested inside approval) for up to 90 seconds
+  // while it waits.
   std::mutex taskStream;
   std::condition_variable changed;
   std::string pending;

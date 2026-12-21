@@ -99,15 +99,37 @@ string Session::approve(json tool) {
       sendTask(sid, "waiting", nullopt,
               json{{"requestId", pending}, {"toolCallId", toolCallId}, {"title", title}});
     }
-    send(message);
-    // Only now has the request line actually been written: a peek must
-    // never re-send it before this point.
-    lock_guard<mutex> guard(pendingPermissionGuard);
-    if (pendingPermission)
-      pendingPermission->sent = true;
+    // A cancel that raced in before this point (still under approval, so
+    // nothing else can have changed stopped between here and the wait
+    // below) means the turn is already ending: never actually send a
+    // request for a permission no one can still be asked about.
+    if (!stopped) {
+      send(message);
+      // Only now has the request line actually been written: a peek must
+      // never re-send it before this point.
+      lock_guard<mutex> guard(pendingPermissionGuard);
+      if (pendingPermission)
+        pendingPermission->sent = true;
+    }
   }
   changed.wait_for(lock, permissionTimeout(),
                    [this] { return stopped || decision.has_value(); });
+  // A timeout (neither an answer nor a stop) is itself a decided outcome
+  // ("expired" below): mark resolved right away, before the gate, so a
+  // peek racing exactly this instant can never see "sent but not yet
+  // resolved" and re-send a permission whose wait has already given up.
+  // An answer or a stop already set resolved themselves, synchronously,
+  // the moment they decided; this only covers the remaining timeout case.
+  {
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    if (pendingPermission && !pendingPermission->resolved && !stopped &&
+        !decision.has_value())
+      pendingPermission->resolved = true;
+  }
+  // Test-only (G2): widens the window between the wait above returning
+  // and pending/resolved being fully torn down below, so a test can land
+  // a peek deterministically inside it, including the timeout path.
+  testGate("SKINK_TEST_GATE_APPROVE");
   string requestId = pending;
   bool allowed = !stopped && decision.value_or(false);
   string outcome = stopped                ? "cancelled"
@@ -165,7 +187,7 @@ string Session::execute(const string &name, const json &args) {
     // them to.
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen()) {
-      chat.task.toolCall(key, name, "other", args);
+      chat.task.toolCall(key, name, "other");
       chat.task.toolStatus(key, "pending");
     }
     update("tool_call", call);

@@ -30,6 +30,13 @@ struct MemoryState {
 };
 MemoryState memoryState();
 
+// Test-only rendezvous: if envVar names an existing FIFO, blocks until a
+// test opens it for writing and sends one byte, then returns. A no-op
+// (returns immediately) if envVar is unset, so this is inert, compiled
+// in, in every build. Lets a test land deterministically inside a single
+// named race window in production code, without any production sleep.
+void testGate(const char *envVar);
+
 // A local model's estimated footprint does not fit in free memory. Carries
 // the decimal byte figures for both startup reporting and a JSON-RPC error.
 struct MemoryRefusal : std::runtime_error {

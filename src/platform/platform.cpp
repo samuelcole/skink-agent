@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -116,8 +117,9 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
     throw std::runtime_error("Cannot create task log permissions");
   SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
   HANDLE file =
-      CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, &attrs,
-                 OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_DATA,
+                 FILE_SHARE_READ, &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                 nullptr);
   LocalFree(descriptor);
   if (file == INVALID_HANDLE_VALUE)
     throw std::runtime_error("Cannot open task log");
@@ -142,8 +144,10 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   if (!CloseHandle(file) || !ok)
     throw std::runtime_error("Cannot append task log");
 #else
+  // O_RDWR, not O_WRONLY: the newline guard below reads the file's last
+  // byte back (pread fails with EBADF on a write-only descriptor).
   int fd = open(path.c_str(),
-               O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+               O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0)
     throw std::runtime_error("Cannot open task log");
   // A prior append that died mid-write can leave the file not ending in a
@@ -153,7 +157,7 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   if (fstat(fd, &info) == 0 && info.st_size > 0) {
     char last = '\0';
     if (pread(fd, &last, 1, info.st_size - 1) == 1 && last != '\n') {
-      size_t n;
+      ssize_t n;
       do {
         n = write(fd, "\n", 1);
       } while (n != 1 && errno == EINTR);
@@ -199,7 +203,8 @@ void withFileLock(const std::filesystem::path &directory,
   UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &ov);
   CloseHandle(file);
 #else
-  int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  int fd =
+      open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0 || flock(fd, LOCK_EX) != 0) {
     if (fd >= 0)
       close(fd);
@@ -277,5 +282,22 @@ MemoryState memoryState() {
   return state;
 #else
   return {0, false};
+#endif
+}
+
+void testGate(const char *envVar) {
+  const char *path = std::getenv(envVar);
+  if (!path)
+    return;
+#ifdef _WIN32
+  // Not implemented: the project's own test harnesses run POSIX-only (see
+  // appendStore's own Windows caveat elsewhere); a FIFO has no Windows
+  // equivalent used here. Unset on Windows, so production behavior there
+  // is unaffected either way.
+#else
+  if (FILE *f = fopen(path, "r")) {
+    fgetc(f);
+    fclose(f);
+  }
 #endif
 }

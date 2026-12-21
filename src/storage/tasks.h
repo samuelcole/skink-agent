@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,15 @@ class TaskLog {
   std::string textBuffer;
   int sequence = 0;
   std::unique_ptr<std::mutex> guard = std::make_unique<std::mutex>();
+  // Every closed receipt's controlId, built with one scan at open() (and
+  // kept up to date by receiptTurn itself), so hasReceipt is a lookup,
+  // never a fresh whole-log scan per shortcut or per imported item.
+  std::set<std::string> receiptIds;
   void append(json event);
+  // One write for every event given, each still getting its own seq/at:
+  // used where more than one event must never be split across two
+  // separate appendStore calls (see receiptTurn).
+  void appendAll(std::vector<json> events);
 
 public:
   std::string identifier;
@@ -51,13 +60,12 @@ public:
   void turnStart(const std::string &question);
   void text(const std::string &chunk);
   void flushText();
-  // title is capped at 256 characters and rawInput at 16 KB serialized
-  // (replaced with {"_truncated":true,"bytes":n} over that): size limits
-  // on the durable log only. A live tool_call keeps the original, full
-  // values; only what's written here, and so what a later replay shows,
-  // is capped.
+  // title is capped at 256 bytes (never splitting a UTF-8 code point).
+  // No rawInput is logged at all: see the .cpp for why. A live tool_call
+  // keeps the original, full title and its rawInput; only what's written
+  // here, and so what a later replay shows, is capped or omitted.
   void toolCall(const std::string &toolCallId, const std::string &title,
-               const std::string &kind, const json &rawInput);
+               const std::string &kind);
   void toolStatus(const std::string &toolCallId, const std::string &status);
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);

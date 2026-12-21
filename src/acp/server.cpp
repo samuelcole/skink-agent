@@ -169,29 +169,22 @@ void Session::serve(Provider *provider, const string &modelName) {
         // (chats.json's own turns stay empty until it has) still belongs
         // here once its task log shows it started one. No committed
         // transcript means no search query can ever match it.
+        // emptyEntries already filters to "started" sessions (a flag in
+        // chats.json itself, set once at the first turn_start): no task
+        // log needs to be opened here just to find that out.
         if (!(p.contains("_meta") && p.at("_meta").contains("query")))
-          for (auto &entry : store.emptyEntries(p, defaults)) {
-            string key = entry.at("sessionId");
-            bool started = false;
-            try {
-              for (auto &e : TaskLog::readEventsFor(storeRoot, key))
-                if (e.value("type", "") == "turn_start") {
-                  started = true;
-                  break;
-                }
-            } catch (...) {
-              // One bad log must never fail session/list for other chats.
-            }
-            if (started)
-              sessions.push_back(std::move(entry));
-          }
+          for (auto &entry : store.emptyEntries(p, defaults))
+            sessions.push_back(std::move(entry));
         for (auto &entry : sessions) {
           string key = entry.at("sessionId");
           string status = "idle", identifier;
           try {
             if (turnRunning && key == sid) {
               lock_guard<mutex> guard(pendingPermissionGuard);
-              status = pendingPermission ? "waiting" : "running";
+              status = pendingPermission && pendingPermission->sent &&
+                              !pendingPermission->resolved
+                          ? "waiting"
+                          : "running";
             }
             auto header = TaskLog::readHeaderFor(storeRoot, key);
             if (!header.is_null() && header.contains("identifier")) {
@@ -208,9 +201,13 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id, {{"sessions", sessions}});
       } else if (m == "session/new" || m == "session/load") {
         // Decided once, here, and passed in: openChat never re-derives
-        // whether this is a peek from busy and sid itself.
+        // whether this is a peek from busy and sid itself. A5: this
+        // allows a read-only peek even while busy is true for reasons
+        // other than a running turn (memory-control work on this same
+        // session) - peekTask itself (via turnRunning) already reports
+        // idleTaskStatus rather than "running" for that case.
         bool peek =
-            m == "session/load" && turnRunning && p.value("sessionId", "") == sid;
+            m == "session/load" && busy && p.value("sessionId", "") == sid;
         require(provider);
         require(peek || !busy);
         if (!peek && worker.joinable())
@@ -289,6 +286,10 @@ void Session::serve(Provider *provider, const string &modelName) {
             visible += text;
         }
         if (unsupported) {
+          // A7: live-only, by design - never logged to the task log and
+          // never committed to chats.json. Nothing happened worth
+          // recording: no turn ever started, and a reload has nothing
+          // truthful to replay here (see README).
           sid = key;
           update("agent_message_chunk",
                  {{"content",
@@ -328,11 +329,19 @@ void Session::serve(Provider *provider, const string &modelName) {
             // never echoes the question live, only its answer (below).
             // Logged only once per controlId, however many times this
             // exact shortcut is retried or repeated: hasReceipt asks the
-            // log itself, not chats.json's own (separate) dedupe.
-            if (chat.task.isOpen() && !chat.task.hasReceipt(controlId))
+            // log itself, not chats.json's own (separate) dedupe. A
+            // repeat (already logged) sends no live answer chunk either,
+            // the same nothing a later replay of the already-logged
+            // receipt would send a second time: live stays equal to
+            // replay for a retry, not just for the first try.
+            bool already = chat.task.isOpen() && chat.task.hasReceipt(controlId);
+            if (chat.task.isOpen() && !already) {
               chat.task.receiptTurn(controlId, visible, answer);
-            update("agent_message_chunk",
-                   {{"content", {{"type", "text"}, {"text", answer}}}});
+              store.markStarted(key);
+            }
+            if (!already)
+              update("agent_message_chunk",
+                     {{"content", {{"type", "text"}, {"text", answer}}}});
           }
           result(id, {{"stopReason", "end_turn"}});
           continue;

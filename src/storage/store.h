@@ -15,11 +15,15 @@ public:
   void open(const char *dir);
   json info(const std::string &key, const json &defaults) const;
   json list(const json &p, const json &defaults) const;
-  // info() for every session with no committed turn yet (optionally
-  // matching cwd), so a caller can decide - by checking each one's task
-  // log for a turn_start - whether its first turn has actually started
-  // and so belongs in a session list too. Never filtered by a search
-  // query: an uncommitted session has no transcript text to match one.
+  // Marks a session as having started its first turn (idempotent and
+  // cheap after the first call): a flag in chats.json itself, so
+  // emptyEntries below never has to open a task log to find out.
+  void markStarted(const std::string &key);
+  // info() for every started session with no committed turn yet
+  // (optionally matching cwd): a first turn that's begun but not yet
+  // committed still belongs in a session list. Never filtered by a
+  // search query: an uncommitted session has no transcript text to match
+  // one.
   json emptyEntries(const json &p, const json &defaults) const;
   std::string create(const std::string &providerId, const std::string &cwd);
   const json &turns(const std::string &key, const std::string &cwd) const;

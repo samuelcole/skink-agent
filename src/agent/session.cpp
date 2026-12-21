@@ -83,11 +83,12 @@ void Session::replayTaskLocked(const string &key) {
     else if (type == "tool_call") {
       string id = e.at("toolCallId");
       string status = latestStatus.contains(id) ? latestStatus.at(id) : "pending";
+      // No rawInput: the log never held it (live-only; see TaskLog), so
+      // replay must not invent an empty one in its place either.
       update("tool_call", {{"toolCallId", id},
                           {"title", e.value("title", "")},
                           {"kind", e.value("kind", "other")},
-                          {"status", status},
-                          {"rawInput", e.value("rawInput", json::object())}});
+                          {"status", status}});
       if (status == "completed" || status == "failed") {
         json upd = {{"toolCallId", id}, {"status", status}};
         if (toolRequest.contains(id)) {
@@ -134,8 +135,18 @@ void Session::peekTask(const string &key) {
                  {"toolCallId", snapshot->toolCallId},
                  {"title", snapshot->title}});
     send(snapshot->message);
-  } else {
+    return;
+  }
+  // The worker's own closeTurn clears turnRunning before sending the
+  // terminal status, both under this same taskStream lock: a peek that
+  // lands after that clear but races the send itself must report the
+  // turn's real, finished status (from the log just replayed above), not
+  // "running" for a turn that has already ended.
+  if (turnRunning)
     sendTask(key, "running");
+  else {
+    auto [status, stopReason] = idleTaskStatus(key);
+    sendTask(key, status, stopReason);
   }
 }
 
@@ -207,13 +218,33 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   require(servers.is_array() && servers.size() <= 1);
   auto fresh = servers.empty() ? pair<string, string>{} : endpoint(servers[0]);
 
-  string key;
+  string key = load ? p.at("sessionId").get<string>()
+                    : store.create(provider.id, cwd);
+  // A1: open (or create) the task log into a local instance first, before
+  // anything else that depends on this key (importControls, store.turns)
+  // runs at all. Either call can throw (a missing or unreadable log; one
+  // that already exists at the same path); a failure here must leave
+  // neither live[key] nor sid touched, so a failed load leaves nothing
+  // half-bound. For a fresh session, store.create() just above already
+  // persisted its chats.json entry; roll that back rather than leave an
+  // entry with no task log ever able to back it.
+  TaskLog task;
+  try {
+    if (load)
+      task.open(storeRoot, key);
+    else
+      task.create(storeRoot, key, provider.id, modelName);
+  } catch (...) {
+    if (!load)
+      store.erase(key);
+    throw;
+  }
+
   vector<common_chat_msg> restored;
   bool recalled = false;
   vector<string> guard;
   const json *offline = nullptr;
   if (load) {
-    key = p.at("sessionId");
     if (p.contains("_meta") && p.at("_meta").contains("skinkOffline")) {
       require(localTools);
       offline = &p.at("_meta").at("skinkOffline");
@@ -233,19 +264,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         restored.push_back(message);
       }
     }
-
-  } else {
-    key = store.create(provider.id, cwd);
   }
-  // A1: open (or create) the task log into a local instance first. Either
-  // can throw (a missing or unreadable log; an existing one at the same
-  // path); a failure here must leave neither live[key] nor sid touched,
-  // so a failed load leaves nothing half-bound.
-  TaskLog task;
-  if (load)
-    task.open(storeRoot, key);
-  else
-    task.create(storeRoot, key, provider.id, modelName);
   live[key] = {std::move(fresh),  std::move(restored), false,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
@@ -271,6 +290,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         string words = item.at("words");
         string answer = ChatStore::receipt(item.at("action"));
         live[key].task.receiptTurn(controlId, words, answer);
+        store.markStarted(key);
       }
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);
