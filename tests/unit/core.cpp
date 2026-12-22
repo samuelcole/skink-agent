@@ -7,6 +7,7 @@
 #include <fstream>
 #include <regex>
 #include <stdexcept>
+#include <thread>
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
@@ -142,7 +143,32 @@ static void checkTitleCapAndNoRawInput() {
   std::filesystem::remove_all(root);
 }
 
+// Windows won't replace a file that another program, such as a virus scanner,
+// is reading. A save waits for it.
+static void checkSaveWhileRead() {
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto root = std::filesystem::temp_directory_path() /
+             ("skink-save-test-" + std::to_string(stamp));
+  std::filesystem::create_directories(root);
+  saveStore(root / "chats.json", "old");
+  std::ifstream reader(root / "chats.json");
+  if (!reader)
+    throw std::runtime_error("cannot read the saved file");
+  std::thread closer([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    reader.close();
+  });
+  saveStore(root / "chats.json", "new");
+  closer.join();
+  std::string saved;
+  std::ifstream(root / "chats.json") >> saved;
+  if (saved != "new")
+    throw std::runtime_error("a save was lost while the file was being read");
+  std::filesystem::remove_all(root);
+}
+
 int main() {
+  checkSaveWhileRead();
   checkTaskLog();
   checkTitleCapAndNoRawInput();
   ChatStore store;
