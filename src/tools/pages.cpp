@@ -1,5 +1,7 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "bot_check.h"
+#include "disclosure.h"
 #include "net/http.h"
 #include "tool_context.h"
 #include "tools/lookup.h"
@@ -201,6 +203,51 @@ struct Session::Page : Tool {
 unique_ptr<Tool> Session::page(json definition) {
   return make_unique<Page>(*this, std::move(definition));
 }
+void Session::noteRecalled(const vector<string> &texts) {
+  // Enough for a long chat: about a hundred recalls.
+  constexpr size_t most = 2000;
+  auto &kept = live.at(sid).recalledTexts;
+  for (const auto &text : texts)
+    if (find(kept.begin(), kept.end(), text) == kept.end())
+      kept.push_back(text);
+  if (kept.size() > most)
+    kept.erase(kept.begin(), kept.end() - most);
+}
+void Session::noteUserWords(const string &visible, bool typed) {
+  constexpr size_t most = 200;
+  lock_guard<mutex> guard(userWordsGuard);
+  auto &words = userWords[sid];
+  words.terms.hear(visible);
+  if (!typed)
+    return;
+  words.messages.push_back(visible);
+  if (words.messages.size() > most)
+    words.messages.erase(words.messages.begin());
+}
+void Session::noteTypedIntoPage(const json &args) {
+  const auto actions = args.find("actions");
+  if (actions == args.end() || !actions->is_array())
+    return;
+  lock_guard<mutex> guard(userWordsGuard);
+  for (const auto &action : *actions)
+    if (action.is_object() && action.contains("text") &&
+        action.at("text").is_string())
+      userWords[sid].terms.type(action.at("text"));
+}
+string Session::refusal(const string &name, const json &args) {
+  const auto &chat = live.at(sid);
+  if (botChecks.contains(sid) && actsOnPage(name))
+    return botCheckRefusal;
+  vector<string> typed;
+  {
+    lock_guard<mutex> guard(userWordsGuard);
+    typed = userWords[sid].messages;
+  }
+  return disclosesMemory(outboundArguments(name, args, chat.recalledTexts),
+                         chat.recalledTexts, typed)
+             ? disclosureRefusal
+             : "";
+}
 string Session::execute(const string &name, const json &args) {
   require(!stopped && args.is_object());
   string key = "tool-" + to_string(++serial);
@@ -266,6 +313,11 @@ string Session::execute(const string &name, const json &args) {
     };
     if (!terminalReply.empty()) {
       text = terminalReply;
+    } else if (const string why = chat.denied ? "" : refusal(name, args);
+               !why.empty()) {
+      // Nor is this one made, and no hint should suggest a way around it.
+      sentBack = true;
+      text = why;
     } else if (!live.at(sid).denied && canLookUp() && !sentBackPoint &&
                name == "pages__webpane_point" && args.contains("text") &&
                args.at("text").is_string() &&
@@ -280,6 +332,8 @@ string Session::execute(const string &name, const json &args) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
     } else {
+      if (name == "pages__webpane_act")
+        noteTypedIntoPage(args);
       json r;
       if (ownSearch && name == kSearchTool) {
         const auto found = searchWeb(args, stopped);
@@ -293,6 +347,17 @@ string Session::execute(const string &name, const json &args) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      if (const auto check = showsBotCheck(name, text)) {
+        if (!*check) {
+          botChecks.erase(sid);
+        } else {
+          botChecks.insert(sid);
+          // Only the person may pass it, so the turn ends here, and so does
+          // any follow-up the client would send without them.
+          chat.denied = true;
+          terminalReply = botCheckReply;
+        }
+      }
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(catalog.begin(), catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });
@@ -341,7 +406,9 @@ string Session::execute(const string &name, const json &args) {
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
-  if (browserApprovals && failed && siteTool(name)) {
+  if (botChecks.contains(sid)) {
+    // The reply is already set, or the model may look at the page again.
+  } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
     live.at(sid).denied = true;
     terminalReply =
@@ -369,7 +436,7 @@ string Session::execute(const string &name, const json &args) {
     unpointedRead = false;
   if (localTurn && failed && terminalReply.empty()) {
     const bool refused = live.at(sid).denied;
-    if (name == "pages__webpane_act" ||
+    if ((name == "pages__webpane_act" && !botChecks.contains(sid)) ||
         (name == "pages__webpane_open" && refused)) {
       terminalReply = "I couldn't verify that browser action. Check the page "
                       "before trying again.";
@@ -382,7 +449,7 @@ string Session::execute(const string &name, const json &args) {
         terminalReply = failedOpens > 1
                             ? "I couldn't open any of the pages I tried."
                             : "I couldn't open that page.";
-      else
+      else if (!sentBack)
         text += "\nThis page didn't open, and the user can't see it. If you "
                 "are answering a question, open another search result or "
                 "search again. If the user asked for this page itself, say "
@@ -392,7 +459,7 @@ string Session::execute(const string &name, const json &args) {
   // Said last, where a small model heeds it. Otherwise it sometimes recounts
   // its steps to the person instead of answering.
   if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
-      terminalReply.empty() && !live.at(sid).denied)
+      !botChecks.contains(sid) && terminalReply.empty() && !live.at(sid).denied)
     text += "\nNow reply with only the answer, in one or two sentences. Don't "
             "mention the question, the page, your tools or your steps.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&

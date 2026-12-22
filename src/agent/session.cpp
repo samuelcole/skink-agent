@@ -384,7 +384,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
 
   vector<common_chat_msg> restored;
   bool recalled = false;
-  vector<string> guard;
+  vector<string> guard, recalledTexts;
+  PersonalTerms said;
   const json *offline = nullptr;
   if (load) {
     if (p.contains("_meta") && p.at("_meta").contains("skinkOffline")) {
@@ -397,8 +398,12 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       if (turn.contains("controlId"))
         continue;
       recalled |= turn.value("recalled", false);
-      if (browserClient && recalled)
-        guard.push_back(turn.at("assistant"));
+      if (recalled) {
+        recalledTexts.push_back(turn.at("assistant"));
+        if (browserClient)
+          guard.push_back(turn.at("assistant"));
+      }
+      said.hear(turn.at("user"));
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -411,6 +416,11 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
   sid = key;
+  noteRecalled(recalledTexts);
+  {
+    lock_guard<mutex> guard(userWordsGuard);
+    userWords.try_emplace(key, UserWords{std::move(said), {}});
+  }
   if (load) {
     // No process is running this chat right now (the only live, busy case
     // returned above already): any turn a previous process left open was
