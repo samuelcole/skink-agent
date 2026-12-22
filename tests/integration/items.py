@@ -129,6 +129,11 @@ with tempfile.TemporaryDirectory() as root:
             {"action": "add", "text": "nul\0"},
             {"action": "add", "url": "javascript:alert(1)"},
             {"action": "add", "url": "file:///etc/passwd"},
+            {"action": "add", "text": "x", "page": "https://example.com"},
+            {"action": "update", "id": ident, "page": 7},
+            {"action": "update", "id": ident, "page": "x" * 9000},
+            {"action": "update", "id": ident, "page": "javascript:alert(1)"},
+            {"action": "update", "id": ident, "page": "file:///etc/passwd"},
             {"action": "add", "text": "x", "parent": "nobody"},
             {"action": "add", "text": "x", "state": "done"},
             {"action": "add", "text": "x", "identifier": ident},
@@ -226,6 +231,7 @@ with tempfile.TemporaryDirectory() as root:
                json.dumps({**good, "items": [{"text": "no identifier"}]}).encode(),
                json.dumps({**good, "items": good["items"] * 2}).encode(),
                json.dumps({**good, "items": [{**good["items"][0], "parent": "gone"}]}).encode(),
+               json.dumps({**good, "items": [{**good["items"][0], "page": 7}]}).encode(),
                json.dumps({**good, "items": [{**good["items"][0], "sessionId": "../x"}]}).encode(),
                json.dumps({**good, "items": [
                    {**good["items"][0], "sessionId": "native-1"},
@@ -296,3 +302,41 @@ with tempfile.TemporaryDirectory() as root:
             finally:
                 (store / "tasks").chmod(0o700)
 print("PASS (g) an unreadable chat keeps its item and is never left behind by a removal")
+
+# (h) The page beside an item's chat: kept apart from the url it started
+# from, on disk once reported even if the agent is killed, and closed is
+# remembered as closed rather than as never opened.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "pages"
+    with Agent(store) as agent:
+        started = agent.item(action="add", url="https://example.com/walden")
+        ident = started["identifier"]
+        other = agent.item(action="add", text="read outside")["identifier"]
+        assert "page" not in started
+        agent.item(action="update", id=ident, page="https://example.com/1")
+        shown = agent.item(action="update", id=ident, page="https://example.com/2?q=a@b#c")
+        assert shown["page"] == "https://example.com/2?q=a@b#c"
+        assert shown["url"] == "https://example.com/walden"
+        assert "page" not in agent.items()[1]
+        agent.proc.kill()
+        agent.proc.wait(timeout=10)
+    with Agent(store) as agent:
+        assert agent.items()[0] == shown
+        closed = agent.item(action="update", id=ident, page=None)
+        assert closed["page"] is None and closed["url"] == "https://example.com/walden"
+        for given, kept in (
+            ("https://sam:secret@example.com/a", "https://example.com/a"),
+            ("HTTP://a@b@example.com", "HTTP://example.com"),
+            ("https://example.com\\@evil.example/", "https://example.com\\@evil.example/"),
+            ("https://example.com/@sam", "https://example.com/@sam"),
+        ):
+            assert agent.item(action="update", id=other, page=given)["page"] == kept, given
+    saved = (store / "items" / "items.json").read_text(encoding="utf-8")
+    assert "secret" not in saved
+    with Agent(store) as agent:
+        first, second = agent.items()
+        assert "page" in first and first["page"] is None
+        assert second["page"] == "https://example.com/@sam"
+        agent.call("skink/items", action="remove", id=other)
+    assert "@sam" not in (store / "items" / "items.json").read_text(encoding="utf-8")
+print("PASS (h) an item's page survives a kill, stays closed, and goes with the item")

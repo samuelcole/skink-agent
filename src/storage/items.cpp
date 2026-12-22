@@ -43,13 +43,26 @@ void setText(json &item, const json &value) {
   item["text"] = text;
 }
 
-void setUrl(json &item, const json &value) {
+const string &webAddress(const json &value) {
   static const regex scheme("^https?://", regex::icase);
   const auto &url = value.get_ref<const string &>();
   require(url.size() <= 8192 &&
           regex_search(url, scheme) &&
           ranges::none_of(url, [](unsigned char c) { return c <= ' '; }));
-  item["url"] = url;
+  return url;
+}
+
+// Null is a page the person closed, which isn't the same as no page yet: an
+// item that started from a url would otherwise open it again.
+void setPage(json &item, const json &value) {
+  if (value.is_null()) {
+    item["page"] = nullptr;
+    return;
+  }
+  // Browsers also end the host at a backslash.
+  static const regex credentials(R"(^(https?://)[^/\\?#]*@)", regex::icase);
+  item["page"] = regex_replace(webAddress(value), credentials, "$1",
+                               regex_constants::format_first_only);
 }
 
 json &find(json &items, const string &id) {
@@ -89,6 +102,8 @@ json Items::load() const {
         require(item.at(key).is_string());
       for (auto key : {"text", "url", "sessionId", "finished_at"})
         require(!item.contains(key) || item.at(key).is_string());
+      require(!item.contains("page") || item.at("page").is_null() ||
+              item.at("page").is_string());
       require(validState(item.at("state")));
       require(item.contains("text") || item.contains("url"));
       require(!item.contains("parent") ||
@@ -131,7 +146,7 @@ json Items::add(const json &request) const {
   if (request.contains("text"))
     setText(item, request.at("text"));
   if (request.contains("url"))
-    setUrl(item, request.at("url"));
+    item["url"] = webAddress(request.at("url"));
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
     if (request.contains("parent")) {
@@ -146,7 +161,8 @@ json Items::add(const json &request) const {
 }
 
 json Items::update(const json &request) const {
-  onlyFields(request, {"action", "id", "text", "url", "state", "sessionId"});
+  onlyFields(request,
+             {"action", "id", "text", "url", "page", "state", "sessionId"});
   require(request.size() > 2);
   auto id = request.at("id").get<string>();
   json result;
@@ -156,7 +172,9 @@ json Items::update(const json &request) const {
     if (request.contains("text"))
       setText(item, request.at("text"));
     if (request.contains("url"))
-      setUrl(item, request.at("url"));
+      item["url"] = webAddress(request.at("url"));
+    if (request.contains("page"))
+      setPage(item, request.at("page"));
     if (request.contains("state")) {
       require(validState(request.at("state")));
       item["state"] = request.at("state");
