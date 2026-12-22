@@ -117,7 +117,7 @@ filesystem::path TaskLog::logPath(const string &root, const string &session) {
 }
 
 void TaskLog::erase(const string &root, const string &session) {
-  filesystem::remove(logPath(root, session));
+  removeFile(logPath(root, session));
 }
 
 json TaskLog::readHeaderFor(const string &root, const string &session) {
@@ -155,7 +155,7 @@ vector<json> TaskLog::readEventsFor(const string &root,
       continue;
     }
     json event;
-    if (parseLine(line, p.string(), event, in.eof()))
+    if (parseLine(line, utf8Path(p), event, in.eof()))
       events.push_back(std::move(event));
   }
   return events;
@@ -211,7 +211,7 @@ void TaskLog::open(const string &root, const string &session) {
       continue;
     }
     json obj;
-    if (!parseLine(line, path.string(), obj, in.eof()))
+    if (!parseLine(line, utf8Path(path), obj, in.eof()))
       continue;
     // A line can parse as a well-formed event (an object with a string
     // "type") and still carry a field of the wrong JSON type, or be
@@ -377,7 +377,7 @@ vector<json> TaskLog::readEvents() const {
       continue;
     }
     json event;
-    if (parseLine(line, path.string(), event, in.eof()))
+    if (parseLine(line, utf8Path(path), event, in.eof()))
       events.push_back(std::move(event));
   }
   return events;

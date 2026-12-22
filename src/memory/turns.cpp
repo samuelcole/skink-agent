@@ -51,7 +51,7 @@ json Session::memoryControl(Provider &provider, const json &p) {
   if (action == "status")
     return {{"enabled", memoryEnabled}};
   if (action == "disable") {
-    fs::remove(flag);
+    removeFile(flag);
     memoryEnabled = false;
     memory.reset();
     return json::object();
