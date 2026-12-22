@@ -140,10 +140,12 @@ A chat with a first turn already started, but not yet committed to `chats.json` 
 
 `STORE/items/items.json` holds the person's to-do list: `version` and `items`, in the order they were added. An item is something to get done, whether or not Skink ever works on it. It has an `identifier` (UUIDv7, never changed), `created_at`, `updated_at`, a `state` (`open`, `done`, or `archived`), and `text`, `url` or both (an item can start from a page with no request). It can also have a `parent` (fixed when it's added), a `sessionId` (the chat that ran it) and a `finished_at` (from when it stopped being open). Text is capped at 4 KB. A URL must be `http` or `https`, up to 8 KB.
 
+`page` is the web page open beside the item's chat, so a client can bring it back after a restart; `url` stays what the item started from. The client reports it on each navigation. It's absent until then, and `null` once the person closes the page, which means nothing should reopen, `url` included. It follows the rules for a URL, and a user name or password in it is dropped before it's saved. The rest of the address is kept as it is, so it can hold private data such as a sign-in code. It's never given to a model, and goes when the item is removed.
+
 `skink/items` reads and changes it, in a process with a provider (not `--setup`):
 
 - No params: `{items}`, everything on the list, ticked-off items included. `{"archived": true}`: everything off it.
-- `{"action": "add", text?, url?, parent?}` and `{"action": "update", id, text?, url?, state?, sessionId?}`: `{item}`. An unknown field is refused.
+- `{"action": "add", text?, url?, parent?}` and `{"action": "update", id, text?, url?, page?, state?, sessionId?}`: `{item}`. An unknown field is refused.
 - `{"action": "remove", id}`: deletes the item and everything under it, with their chats and task logs. It's refused while a turn runs.
 
 An item with a chat is returned with that chat's `status` (as in `session/list`), its `taskIdentifier` and, when no turn is running, a `result`: the start of the last turn's text, up to 500 bytes. These are read from the task log each time and never stored in the list. If the chat was deleted on its own, the item is returned without a `sessionId`; a chat whose log is only damaged or unreadable stays linked, without a `taskIdentifier`. An item keeps its chat for as long as that chat exists, and a chat belongs to one item.
