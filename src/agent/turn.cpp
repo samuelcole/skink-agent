@@ -490,6 +490,19 @@ void Session::run(Provider &provider, json id, string question, string visible,
     closeTurn("memory");
     busy = false;
     errorReply(id, -32603, memoryErrorData(refusal));
+  } catch (const ModelMissing &) {
+    // Only reachable with the background-load opt-in active (see
+    // Inference::buildState): the local model file went missing after
+    // startup, same shape as the memory refusal just above.
+    plan.reset();
+    lock_guard lock(approval);
+    try {
+      record(visible, noteForStopReason("model_missing"));
+    } catch (...) {
+    }
+    closeTurn("model_missing");
+    busy = false;
+    errorReply(id, -32603, {{"reason", "model_missing"}});
   } catch (...) {
     // Reset the plan before taking the lock: destroying an unconsumed
     // preview future blocks until its generation finishes, and while it

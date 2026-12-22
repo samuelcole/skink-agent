@@ -60,6 +60,20 @@ private:
   bool localTurn = false;
   std::string storeRoot;
   std::unique_ptr<Provider> alternateLocal;
+  // Set once in start(), never mutated after: gecko mode, a local
+  // provider, and the SKINK_BACKGROUND_LOAD opt-in all held at once. Read
+  // freely afterward with no lock, including from serve()'s single
+  // stdin-reading thread, since nothing else ever writes it again.
+  bool backgroundLoadActive = false;
+  // Guards both reading-or-writing modelStatus and sending the message
+  // that reports it (the initialize reply's own _meta, or _skink/model),
+  // so whichever of the two - the startup load's own completion, or the
+  // initialize request itself - gets here first finishes that whole
+  // "read/update state, then send" step before the other can start it:
+  // the ordering Transport promises between the two on the wire.
+  std::mutex modelStatusGuard;
+  json modelStatus;
+  void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false, memoryEnabled = false;
   std::unique_ptr<MemoryService> memory;
   MemoryService &service(Provider &provider);

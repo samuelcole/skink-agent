@@ -111,15 +111,24 @@ void Session::serve(Provider *provider, const string &modelName) {
         sampling = false;
       }
       if (m == "initialize") {
-        result(id, {{"protocolVersion", 1},
-                    {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
-                    {"agentCapabilities",
-                     {{"loadSession", true},
-                      {"sessionCapabilities",
-                       {{"list", json::object()},
-                        {"delete", json::object()},
-                        {"close", json::object()}}},
-                      {"mcpCapabilities", {{"http", true}}}}}});
+        json body = {{"protocolVersion", 1},
+                     {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
+                     {"agentCapabilities",
+                      {{"loadSession", true},
+                       {"sessionCapabilities",
+                        {{"list", json::object()},
+                         {"delete", json::object()},
+                         {"close", json::object()}}},
+                       {"mcpCapabilities", {{"http", true}}}}}};
+        if (backgroundLoadActive) {
+          // See modelStatusGuard: read-the-state and send-this-reply are
+          // one step, ordered against the startup load's own completion.
+          lock_guard<mutex> lock(modelStatusGuard);
+          body["_meta"] = {{"skink", {{"model", modelStatus}}}};
+          result(id, body);
+        } else {
+          result(id, body);
+        }
       } else if (m == "_skink/memory") {
         require(browserClient && localTools);
         // A page tool can need the site's saved guide while generation is
@@ -151,6 +160,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           } catch (const MemoryRefusal &refusal) {
             busy = false;
             errorReply(id, -32603, memoryErrorData(refusal));
+          } catch (const ModelMissing &) {
+            busy = false;
+            errorReply(id, -32603, {{"reason", "model_missing"}});
           } catch (...) {
             memory.reset();
             busy = false;
@@ -426,6 +438,9 @@ void Session::serve(Provider *provider, const string &modelName) {
             } catch (const MemoryRefusal &refusal) {
               busy = false;
               errorReply(id, -32603, memoryErrorData(refusal));
+            } catch (const ModelMissing &) {
+              busy = false;
+              errorReply(id, -32603, {{"reason", "model_missing"}});
             } catch (...) {
               busy = false;
               errorReply(id, -32603);
@@ -518,14 +533,54 @@ void Session::start(const string &source, const string &root, bool gecko) {
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);
+  // Opt-in, and only in gecko mode with the local provider: everything
+  // else loads exactly as before, byte-for-byte, including a startup
+  // memory or missing-model refusal that still exits before ever printing
+  // the ready line (see main.cpp).
+  backgroundLoadActive = gecko && provider && provider->id == "native" &&
+                        environmentVariable("SKINK_BACKGROUND_LOAD") == "1";
   string model;
   if (provider) {
     store.open(provider->store.c_str());
     openMemory(*provider);
-    model = provider->start();
-    require(!model.empty());
+    if (backgroundLoadActive) {
+      // Local::start() always returns this fixed model ID regardless of
+      // how its load turns out, so defaults/read and providers/list can
+      // already report it without waiting for that load to even begin.
+      model = "local";
+      modelStatus = {{"state", "loading"}};
+    } else {
+      model = provider->start();
+      require(!model.empty());
+    }
   }
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
+  // Strictly after the ready line: nothing the background load's own
+  // completion sends may ever precede it on stdout.
+  if (backgroundLoadActive)
+    provider->startBackground(
+        [this](ModelLoadOutcome outcome) { onModelLoadDone(outcome); });
   serve(provider.get(), model);
+}
+
+// Runs off the background loader's own thread (see Provider::startBackground),
+// never the main stdin-reading thread. See modelStatusGuard for why this
+// must read-or-write modelStatus and send its message as one step.
+void Session::onModelLoadDone(const ModelLoadOutcome &outcome) {
+  json status;
+  if (outcome.ok)
+    status = {{"state", "ready"}};
+  else if (outcome.memory)
+    status = {{"state", "failed"},
+              {"reason", "memory"},
+              {"required", outcome.required},
+              {"available", outcome.available}};
+  else if (outcome.missing)
+    status = {{"state", "failed"}, {"reason", "model_missing"}};
+  else
+    status = {{"state", "failed"}, {"reason", "load_failed"}};
+  lock_guard<mutex> lock(modelStatusGuard);
+  modelStatus = status;
+  send({{"method", "_skink/model"}, {"params", modelStatus}});
 }

@@ -40,6 +40,7 @@ if(SKINK_TEST_MODEL)
   agent_test(controls controls "${SKINK_TEST_MODEL}")
   agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
   agent_test(memory-fit memory_fit "${SKINK_TEST_MODEL}")
+  agent_test(startup startup "${SKINK_TEST_MODEL}")
   add_test(NAME tasks COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/tasks.py"
     "$<TARGET_FILE:tasks-agent>" "${SKINK_TEST_MODEL}")
