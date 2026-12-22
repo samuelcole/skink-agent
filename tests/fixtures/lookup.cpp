@@ -3,6 +3,7 @@
 // SKINK_TEST_SCRIPT is a JSON list of replies, {"text": …} or {"tool": …,
 // "args": …}, used in order. Each request the model got is appended to
 // SKINK_TEST_REQUESTS, one JSON object per line.
+#include "providers/completion.h"
 #include "providers/provider.h"
 #include <cstdlib>
 #include <fstream>
@@ -37,9 +38,15 @@ public:
     }
     if (turn.contains("text")) {
       reply.content = turn.at("text");
-      if (step.chunk)
-        step.chunk(reply.content);
     }
+    // As chatCompletion() treats a local model's empty reply.
+    if (reply.content.empty() && reply.tool_calls.empty()) {
+      if (step.messages.back().role != "tool")
+        throw runtime_error("Invalid or interrupted response");
+      reply.content = noToolSummaryReply(step.messages.back());
+    }
+    if (step.chunk && !reply.content.empty())
+      step.chunk(reply.content);
     return reply;
   }
 };
