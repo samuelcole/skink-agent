@@ -100,7 +100,8 @@ SearchResult searchWeb(const json &args, const atomic_bool &stop) {
         args.at("max_results").get<long long>(), 1, kMaxResults));
   // For tests, and only ever this computer.
   const char *test = getenv("SKINK_TEST_SEARCH_URL");
-  if (test && siteOf(test) != "127.0.0.1")
+  if (test && (siteOf(test) != "127.0.0.1" ||
+               string(test).find_first_of("@\\") != string::npos))
     test = nullptr;
   try {
     const auto body = json::parse(
@@ -197,6 +198,6 @@ string stepText(const string &tool, const string &site, const string &status) {
     return pick("Reading the page", "Read the page", "Couldn't read the page");
   if (tool == "pages__webpane_point")
     return pick("Finding the passage", "Pointed out the passage",
-                "Couldn't point out the passage");
+                "Looked for the passage");
   return {};
 }

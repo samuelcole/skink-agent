@@ -336,6 +336,11 @@ def _():
     assert [c[0] for c in r["calls"]].count("webpane_point") == 1 and len(r["seen"]) == 5, r["calls"]
     r = run([GOOD, call("webpane_read"), ANSWER, block])
     assert r["calls"][-1][0] == "webpane_point", r["calls"]
+    # Nobody is asked to allow a call that won't be made, or told it failed.
+    r = run([block, FOUND, ANSWER], recall="deny")
+    assert r["asked"] == ["pages__webpane_point"] and r["calls"] == [], r["asked"]
+    assert "only the line" in r["seen"][1]["messages"][-1]["content"], r["seen"][1]["messages"][-1]
+    assert r["steps"][0] == "Looked for the passage", r["steps"]
 
 
 @check("steps read in plain words, live and after a reload")

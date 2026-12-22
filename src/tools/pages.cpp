@@ -266,18 +266,19 @@ string Session::execute(const string &name, const json &args) {
     };
     if (!terminalReply.empty()) {
       text = terminalReply;
-    } else if (live.at(sid).denied || denied()) {
-      live.at(sid).denied = true;
-      text = "Denied. Do not retry.";
-    } else if (localTurn && canLookUp() && !sentBackPoint &&
+    } else if (!live.at(sid).denied && canLookUp() && !sentBackPoint &&
                name == "pages__webpane_point" && args.contains("text") &&
                args.at("text").is_string() &&
                args.at("text").get<string>().size() > kLongPassage) {
+      // Before asking permission, since this call is never made.
       // A small model that points at a whole timetable also answers from the
       // wrong line of it.
       sentBackPoint = sentBack = true;
       text = "Too much to point at. Point at only the line that answers the "
              "question, then answer from that line.";
+    } else if (live.at(sid).denied || denied()) {
+      live.at(sid).denied = true;
+      text = "Denied. Do not retry.";
     } else {
       json r;
       if (ownSearch && name == kSearchTool) {
