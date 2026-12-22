@@ -165,6 +165,24 @@ void Session::record(const string &visible, const string &note) {
   chat.history.push_back(std::move(user));
   chat.history.push_back(std::move(assistant));
 }
+void Session::recordUnstarted(const string &visible, const string &stopReason) {
+  try {
+    record(visible, noteForStopReason(stopReason));
+  } catch (...) {
+    // Best-effort, as in run(): the reply must still go out.
+  }
+  try {
+    lock_guard<mutex> stream(taskStream);
+    auto &chat = live.at(sid);
+    chat.task.turnStart(visible);
+    if (!visible.empty())
+      update("user_message_chunk",
+             {{"content", {{"type", "text"}, {"text", visible}}}});
+    chat.task.turnEnd(stopReason);
+    sendTask(sid, taskStatusForStopReason(stopReason), stopReason);
+  } catch (...) {
+  }
+}
 void Session::run(Provider &provider, json id, string question, string visible,
                   string recall, bool typed) {
   auto &chat = live.at(sid);
@@ -175,7 +193,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
   // throwing after the success path already closed it (and so already
   // cleared busy) must never fall into a catch below and close it again.
   bool turnEnded = false;
-  auto closeTurn = [&](const string &stopReason) {
+  auto closeTurn = [&](const string &stopReason, const string &tool = "") {
     if (turnEnded)
       return;
     turnEnded = true;
@@ -183,7 +201,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     {
       lock_guard<mutex> stream(taskStream);
       try {
-        chat.task.turnEnd(stopReason);
+        chat.task.turnEnd(stopReason, tool);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -451,9 +469,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     // (e.g. a disk error) must not escape and take the reply with it.
     string reason = cancelled ? "cancelled" : "max_tokens";
     try {
-      record(visible, cancelled ? "[Cancelled before finishing.]"
-                                 : "[Cut off before finishing: reached the "
-                                   "length limit.]");
+      record(visible, noteForStopReason(reason));
     } catch (...) {
     }
     closeTurn(reason);
@@ -468,8 +484,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(visible, "There wasn't enough memory to run the model for "
-                      "this turn.");
+      record(visible, noteForStopReason("memory"));
     } catch (...) {
     }
     closeTurn("memory");
@@ -495,7 +510,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       // clearing busy, and never let a save failure escape; see above.
       if (!turnEnded) {
         try {
-          record(visible, "[Cancelled before finishing.]");
+          record(visible, noteForStopReason("cancelled"));
         } catch (...) {
         }
       }
@@ -512,16 +527,13 @@ void Session::run(Provider &provider, json id, string question, string visible,
         tool.erase(0, 7);
       if (!regex_match(tool, safeName))
         tool.clear();
-      string note = tool.empty()
-          ? "Something went wrong, so this turn didn't finish."
-          : "The " + tool + " tool failed, so this turn didn't finish.";
       if (!turnEnded) {
         try {
-          record(visible, note);
+          record(visible, noteForStopReason("failed", tool));
         } catch (...) {
         }
       }
-      closeTurn("failed");
+      closeTurn("failed", tool);
       busy = false;
       // Still a protocol error (the client's chat UI finishes it as a
       // failed turn via data.reason == "turn_failed"), but now tagged and

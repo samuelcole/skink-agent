@@ -508,6 +508,10 @@ with tempfile.TemporaryDirectory() as root:
         r_update = agent.recv()["params"]["update"]
         assert r_update["status"] == "failed"
         assert r_update["_meta"]["skink"]["permission"] == "cancelled"
+        # Replay adds the note live never streamed.
+        note_chunk = agent.recv()["params"]["update"]
+        assert note_chunk["sessionUpdate"] == "agent_message_chunk"
+        assert note_chunk["content"]["text"] == "[Cancelled before finishing.]"
         idle = agent.recv()
         assert idle["method"] == "_skink/task"
         assert idle["params"]["task"]["status"] == "cancelled"
@@ -516,7 +520,10 @@ with tempfile.TemporaryDirectory() as root:
         assert idle["params"]["task"]["stopReason"] == "cancelled"
         load_reply = agent.recv()
         assert load_reply["id"] == 2
-        assert_equivalent("cancel", live_updates, live_task, agent.updates, agent.last_task)
+        # Everything but that note is still the same as live.
+        assert_equivalent(
+            "cancel", live_updates + [note_chunk], live_task, agent.updates, agent.last_task
+        )
     finally:
         agent.close()
         server.shutdown()
@@ -822,6 +829,12 @@ with tempfile.TemporaryDirectory() as root:
             assert r_update["toolCallId"] == tool_call_id
             assert r_update["status"] == "failed"
             assert r_update["_meta"]["skink"]["permission"] == "expired"
+
+            # No tool is known to blame. load_and_check() runs twice, so
+            # this also proves a second load doesn't repeat the note.
+            note = agent.recv()["params"]["update"]
+            assert note["sessionUpdate"] == "agent_message_chunk"
+            assert note["content"]["text"] == "Something went wrong, so this turn didn't finish."
 
             failed_task = agent.recv()
             assert failed_task["method"] == "_skink/task"
@@ -1772,6 +1785,7 @@ with tempfile.TemporaryDirectory() as root:
                 u = msg["params"]["update"]
                 if u["sessionUpdate"] == "agent_message_chunk":
                     texts.append(u["content"]["text"])
+        # The dangling turn_start shows no question, so it gets no note.
         assert "".join(texts) == "OK", texts
 
         # A real turn afterward still works: open()'s own maxSeq/receipt

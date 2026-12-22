@@ -41,6 +41,22 @@ string Session::taskStatusForStopReason(const string &stopReason) {
   return "failed";
 }
 
+string Session::noteForStopReason(const string &stopReason, const string &tool) {
+  if (stopReason == "end_turn")
+    return "";
+  if (stopReason == "cancelled")
+    return "[Cancelled before finishing.]";
+  if (stopReason == "max_tokens")
+    return "[Cut off before finishing: reached the length limit.]";
+  if (stopReason == "memory")
+    return "There wasn't enough memory to run the model for this turn.";
+  // "failed", or any stopReason this build doesn't recognize - the same
+  // fallback taskStatusForStopReason uses: an unrecognized value is never
+  // treated as if nothing went wrong.
+  return tool.empty() ? "Something went wrong, so this turn didn't finish."
+                      : "The " + tool + " tool failed, so this turn didn't finish.";
+}
+
 void Session::sendTask(const string &key, const string &status,
                        const optional<string> &stopReason,
                        const json &waiting) {
@@ -98,6 +114,7 @@ void Session::replayTaskLocked(const string &key) {
       requestOutcome[*requestId] = *outcome;
     }
   }
+  bool asked = false; // whether the current turn showed a question
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
     if (type == "turn_start") {
@@ -113,7 +130,8 @@ void Session::replayTaskLocked(const string &key) {
       bool echo = true; // absent: an ordinary turn, show it as usual.
       if (e.contains("echo"))
         echo = requiredField<bool>(e, "echo").value_or(false);
-      if (question && !question->empty() && echo)
+      asked = question && !question->empty() && echo;
+      if (asked)
         update("user_message_chunk",
               {{"content", {{"type", "text"}, {"text", *question}}}});
     } else if (type == "text") {
@@ -142,10 +160,20 @@ void Session::replayTaskLocked(const string &key) {
         }
         update("tool_call_update", upd);
       }
+    } else if (type == "turn_end") {
+      // Live never streams this note: that client learns the outcome from
+      // the prompt's reply. An unreadable stopReason counts as failed, the
+      // same as idleTaskStatus. A turn that showed no question (a nudge or
+      // a torn receipt) gets no note, the same as record().
+      auto stopReason = requiredField<string>(e, "stopReason").value_or("failed");
+      auto note = noteForStopReason(stopReason, eventField<string>(e, "tool", ""));
+      if (asked && !note.empty())
+        update("agent_message_chunk", {{"content", {{"type", "text"}, {"text", note}}}});
+      asked = false;
     }
-    // tool_status, permission_open, permission_close and turn_end have no
-    // ACP update of their own: they're already folded into the tool_call
-    // and tool_call_update above, and the status the caller sends next.
+    // tool_status, permission_open and permission_close have no ACP
+    // update of their own: they're already folded into the tool_call and
+    // tool_call_update above, and the status the caller sends next.
   }
 }
 

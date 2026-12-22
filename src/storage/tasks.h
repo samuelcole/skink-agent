@@ -113,7 +113,8 @@ public:
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
                        const std::string &outcome);
-  void turnEnd(const std::string &stopReason);
+  // tool: the sanitized name of the tool that failed the turn, if known.
+  void turnEnd(const std::string &stopReason, const std::string &tool = "");
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact
