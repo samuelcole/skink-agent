@@ -68,7 +68,7 @@ class Server(BaseHTTPRequestHandler):
         if name == "webpane_open":
             failed = "dead" in args["url"]
             text = "The page did not load." if failed else json.dumps({"url": args["url"], "title": "Hours"})
-        elif name == "webpane_read":
+        elif name in ("webpane_read", "webpane_snapshot"):
             text = s.page
         elif name == "webpane_point":
             failed = "8 p.m." not in args["text"]
@@ -81,10 +81,11 @@ class Server(BaseHTTPRequestHandler):
 
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
         recall=None, mode="acp", results=RESULTS, cancel=False,
-        page="The Central Library closes at 8 p.m. on Tuesday."):
+        page="The Central Library closes at 8 p.m. on Tuesday.", then=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
-    the answer for each tool, allowing the rest."""
+    the answer for each tool, allowing the rest. then is a second question in
+    the same chat."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
@@ -142,6 +143,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             threading.Thread(target=stop, daemon=True).start()
         ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
         server.release.set()
+        if then:
+            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
         _, replay = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         proc.stdin.close()
         assert proc.wait(20) == 0
@@ -514,6 +517,25 @@ def _():
     # A page that was already open is no search result.
     r = run([READ_IT, ANSWER])
     assert "exactly that one" not in r["seen"][1]["messages"][-1]["content"], "said without a search"
+
+
+@check("the check follows any way of reading a page, and only the turn that searched")
+def _():
+    search = call("web_search", query="library hours")
+    r = run([search, GOOD, call("webpane_snapshot"), ANSWER], tools=(OPEN, READ, tool("webpane_snapshot")))
+    assert "exactly that one" in r["seen"][3]["messages"][-1]["content"], "a snapshot went unchecked"
+    # The next question starts fresh, about a page that's already open.
+    r = run([search, GOOD, READ_IT, FOUND, ANSWER, READ_IT, FOUND, ANSWER], then="and what's on this page?")
+    late = [m["content"] for seen in r["seen"][5:] for m in seen["messages"]]
+    assert len(r["seen"]) == 8 and any(c.startswith("The Central Library") for c in late), r["seen"][5:]
+    assert not any("exactly that one" in c or "The user asked:" in c for c in late), late
+    # A long question isn't repeated, in part or in full. The check still is.
+    r = run([search, GOOD, READ_IT, FOUND, ANSWER], question="when does it close? " + "é" * 300)
+    read = r["seen"][3]["messages"][-1]["content"]
+    assert "exactly that one" in read and "The user asked:" not in read, read
+    # A search that found nothing: a page opened after it is still checked.
+    r = run([search, GOOD, READ_IT, FOUND, ANSWER], results=[])
+    assert "exactly that one" in r["seen"][3]["messages"][-1]["content"], "nothing found, nothing checked"
 
 
 @check("steps read in plain words, live and after a reload")

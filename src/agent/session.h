@@ -82,7 +82,7 @@ private:
   std::string terminalReply;
   std::string lastToolName;
   // This turn's looking up: pages that wouldn't open, whether the last page
-  // read still has to be pointed at, and whether a search has found anything.
+  // read still has to be pointed at, and whether a search has run.
   int failedOpens = 0;
   bool unpointedRead = false;
   bool sentBackPoint = false;

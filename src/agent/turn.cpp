@@ -494,11 +494,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
               require(!stopped);
               if (got.tool_calls.empty()) {
                 // Only this turn's tool results are in the messages.
-                bool searched = false, acted = false;
+                bool usedSearch = false, acted = false;
                 for (const auto &m : sent) {
                   if (m.role != "tool")
                     continue;
-                  searched |= m.tool_name == kSearchTool;
+                  usedSearch |= m.tool_name == kSearchTool;
                   acted |= m.tool_name != kSearchTool &&
                            m.tool_name != "pages__webpane_open" &&
                            m.tool_name != "pages__webpane_read" &&
@@ -509,7 +509,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 // fine end when the page was asked for, not after a search.
                 const bool quiet =
                     silent(got.content) ||
-                    (searched && sent.back().role == "tool" &&
+                    (usedSearch && sent.back().role == "tool" &&
                      got.content == noToolSummaryReply(sent.back()));
                 // After an action, "I'll start the book" describes what was
                 // done. Asking again could do it twice.

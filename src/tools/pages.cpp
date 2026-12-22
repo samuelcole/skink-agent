@@ -503,8 +503,8 @@ string Session::execute(const string &name, const json &args) {
     return text;
   auto context = toolContext(name, text);
   // Added after a long page is cut to fit, so it's never what's cut.
-  if (searched && !failed && name == "pages__webpane_read" &&
-      terminalReply.empty())
+  if (searched && !failed && terminalReply.empty() &&
+      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     context += checkPage(quotedQuestion);
   return context;
 }
