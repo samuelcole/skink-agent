@@ -118,7 +118,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
-                steps=steps(updates), replayed=steps(replay), updates=updates)
+                steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay)
 
 
 def steps(updates):
@@ -252,6 +252,8 @@ def _():
             "Pointed out the passage"]
     assert r["steps"] == want, r["steps"]
     assert r["replayed"] == want, r["replayed"]
+    finished = [u["_meta"]["skink"]["step"] for u in r["replay"] if u["sessionUpdate"] == "tool_call_update"]
+    assert finished == want, finished
     opening = [u["_meta"]["skink"]["step"] for u in r["updates"] if u["sessionUpdate"] == "tool_call"]
     assert opening == ["Searching the web", "Opening dead.example", "Opening library.example", "Reading the page",
                        "Finding the passage"], opening

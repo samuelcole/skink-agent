@@ -100,6 +100,8 @@ class Fixture(BaseHTTPRequestHandler):
                      "_meta": {"ui": {"prefersBorder": False}}}]})
             return self.reply(request, error={"code": -32601, "message": "nope"})
         assert self.headers.get("Authorization") == "Bearer " + KEY
+        # The UI brings no search here, and only the local model gets the agent's.
+        assert "web_search" not in json.dumps(request.get("tools", [])), request["tools"]
         last = request["messages"][-1]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
