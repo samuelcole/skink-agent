@@ -57,6 +57,11 @@ target_link_libraries(tool-context-test PRIVATE skink-core)
 add_dependencies(agent-tests tool-context-test)
 add_test(NAME tool-context COMMAND tool-context-test)
 
+add_executable(completion-test unit/completion.cpp)
+target_link_libraries(completion-test PRIVATE skink-core)
+add_dependencies(agent-tests completion-test)
+add_test(NAME completion COMMAND completion-test)
+
 add_executable(memory-agent ../src/main.cpp fixtures/memory.cpp)
 target_link_libraries(memory-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests memory-agent)

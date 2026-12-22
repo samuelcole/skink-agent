@@ -99,7 +99,50 @@ struct Stream {
   }
 };
 
+// webPane.ts omits "title" when the user never saw the page, and reports the
+// site's HTTP error in "status". Neither sets isError.
+bool wasShown(const json &body) {
+  auto title = body.find("title");
+  auto status = body.find("status");
+  return title != body.end() && title->is_string() &&
+         (status == body.end() || !status->is_number() ||
+          status->get<double>() < 400);
+}
+
+// A redirect chooses the final url and chat text is rendered as markdown, so
+// only a plain host[:port] is ever named. Empty when there isn't one.
+string plainHost(const string &url) {
+  size_t start = url.starts_with("https://")  ? 8
+                 : url.starts_with("http://") ? 7
+                                              : string::npos;
+  if (start == string::npos)
+    return {};
+  auto host = url.substr(start, url.find_first_of("/?#\\", start) - start);
+  if (auto at = host.rfind('@'); at != string::npos)
+    host.erase(0, at + 1);
+  if (host.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
+                             "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") !=
+      string::npos)
+    return {};
+  return host;
+}
+
 } // namespace
+
+std::string noToolSummaryReply(const common_chat_msg &lastTool) {
+  static const string generic = "The tool returned without a summary.";
+  if (lastTool.tool_name != "pages__webpane_open")
+    return generic;
+  auto body = json::parse(lastTool.content, nullptr, false);
+  if (!body.is_object() || !wasShown(body))
+    return generic;
+  auto url = body.find("url");
+  if (url == body.end() || !url->is_string())
+    return generic;
+  auto host = plainHost(url->get<string>());
+  return host.empty() ? generic : "Opened " + host + ".";
+}
+
 common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
@@ -131,7 +174,7 @@ common_chat_msg chatCompletion(const Generation &step,
   if (stream.msg.content.empty() && stream.msg.tool_calls.empty()) {
     require(local && !step.messages.empty() &&
             step.messages.back().role == "tool");
-    stream.msg.content = "The tool returned without a summary.";
+    stream.msg.content = noToolSummaryReply(step.messages.back());
     if (step.chunk)
       step.chunk(stream.msg.content);
   }
