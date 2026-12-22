@@ -228,6 +228,27 @@ void Session::peekTask(const string &key) {
 // this process currently has open. Carries the ended turn's own
 // stopReason too, the same way the live turn-end push does, so a later
 // replay's final _skink/task is equal to what a live client already saw.
+pair<string, string> Session::taskState(const string &key) {
+  string status = "idle", identifier;
+  try {
+    if (turnRunning && key == sid) {
+      lock_guard<mutex> guard(pendingPermissionGuard);
+      status = pendingPermission && pendingPermission->stillPending()
+                   ? "waiting"
+                   : "running";
+    }
+    auto header = TaskLog::readHeaderFor(storeRoot, key);
+    if (!header.is_null() && header.contains("identifier")) {
+      identifier = header.at("identifier").get<string>();
+      if (status == "idle")
+        status = idleTaskStatus(key).first;
+    }
+  } catch (...) {
+    // Isolated per session: one bad log never fails the rest.
+  }
+  return {status, identifier};
+}
+
 pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
   auto events = TaskLog::readEventsFor(storeRoot, key);
   if (lastOpenTurnStart(events) >= 0)

@@ -13,13 +13,15 @@ from pathlib import Path
 if hasattr(signal, "alarm"):
     signal.alarm(120)
 
-binary = sys.argv[1]
+# The scripted agent always has a provider, so the settings check needs the
+# real one.
+binary, real = sys.argv[1:]
 UUID7 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 
 class Agent:
-    def __init__(self, store, source="local"):
+    def __init__(self, store, source="local", binary=binary):
         self.proc = subprocess.Popen(
             [binary, "acp", source, str(store)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
@@ -142,7 +144,7 @@ with tempfile.TemporaryDirectory() as root:
         assert (store / "items" / "items.json").read_bytes() == before
         assert texts(agent.items()) == ["keep me"]
     # A settings process has no chats, so it can't honor a removal.
-    with Agent(store, "--setup") as agent:
+    with Agent(store, "--setup", real) as agent:
         agent.refuse("skink/items")
 print("PASS (b) malformed requests are refused and write nothing")
 

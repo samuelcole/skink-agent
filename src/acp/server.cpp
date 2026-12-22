@@ -165,6 +165,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Preferences grant nothing, so (unlike skink/permissions) this
         // works in the main process too, not just --setup.
         result(id, p.empty() ? preferences.read() : preferences.replace(p));
+      } else if (m == "skink/items") {
+        require(provider);
+        itemRequest(*provider, id, p);
       } else if (m == "session/list") {
         lock_guard lock(approval);
         auto sessions = store.list(p, defaults);
@@ -180,23 +183,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             sessions.push_back(std::move(entry));
         for (auto &entry : sessions) {
           string key = entry.at("sessionId");
-          string status = "idle", identifier;
-          try {
-            if (turnRunning && key == sid) {
-              lock_guard<mutex> guard(pendingPermissionGuard);
-              status = pendingPermission && pendingPermission->stillPending()
-                          ? "waiting"
-                          : "running";
-            }
-            auto header = TaskLog::readHeaderFor(storeRoot, key);
-            if (!header.is_null() && header.contains("identifier")) {
-              identifier = header.at("identifier").get<string>();
-              if (status == "idle")
-                status = idleTaskStatus(key).first;
-            }
-          } catch (...) {
-            // Isolated per session: one bad log never fails the rest.
-          }
+          auto [status, identifier] = taskState(key);
           entry["_meta"]["status"] = status;
           entry["_meta"]["taskIdentifier"] = identifier;
         }
@@ -527,6 +514,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   storeRoot = root;
   permissions.open(root);
   preferences.open(root);
+  items.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);
