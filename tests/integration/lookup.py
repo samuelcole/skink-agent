@@ -249,8 +249,11 @@ def _():
 @check("memory never leaves in a search or a passage, even with permission")
 def _():
     memory = "a remembered detail"
-    r = run([call("web_search", query="who has " + memory), ANSWER], recall="allow")
-    assert r["searches"] == [] and r["asked"] == [], (r["searches"], r["asked"])
+    # Control characters become spaces on the way out, so they count as spaces.
+    for query in ("who has " + memory, memory.replace(" ", "\x01"), memory.replace(" ", "\x7f")):
+        for mode in ("acp", "gecko"):
+            r = run([call("web_search", query=query), ANSWER], recall="allow", mode=mode)
+            assert r["searches"] == [] and r["asked"] == [], (query, mode, r["searches"], r["asked"])
     # The last reply is to the agent's own request to point at the answer.
     point = call("webpane_point", text=memory)
     r = run([GOOD, READ_IT, point, ANSWER, point], recall="allow")

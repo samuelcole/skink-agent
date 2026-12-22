@@ -236,7 +236,12 @@ def a_bot_check_goes_to_the_person():
                     url=ORIGIN + "/gone", status=404, note="The pane still shows the page it was on")), True)}
                 assert a.ask("Try another.", opening) == [opening]
                 assert a.ask("Go on.", click) == [], "a failed open ended a bot check"
-                # So does closing the chat and coming back to it.
+                # Pages that won't open still end the turn, and say so.
+                server.replies = {"webpane_open": ("The page did not load.", True)}
+                assert a.ask("Look elsewhere.", *[opening] * 5) == [opening] * 3, a.server.calls
+                assert "couldn't open" in a.answer, a.answer
+                assert a.ask("Go on.", click) == [], "failed opens ended a bot check"
+                # Closing the chat and coming back to it leaves the check in force.
                 assert "result" in a.rpc("session/close", sessionId=a.sid)
                 a.open(a.sid)
                 assert a.ask("Go on.", click) == [], "closing the chat ended a bot check"

@@ -111,7 +111,8 @@ u32string foldText(string_view text) {
         continue;
       }
     }
-    if (isSpace(c)) {
+    // What's sent may have its control characters turned into spaces.
+    if (isSpace(c) || c < 0x20 || (c >= 0x7f && c < 0xa0)) {
       space = true;
     } else if (c >= 0xfb00 && c <= 0xfb06) {
       for (char32_t letter : ligatures[c - 0xfb00])

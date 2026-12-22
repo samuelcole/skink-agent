@@ -15,6 +15,7 @@ static void text() {
   require(foldText("\u1112\u1161\u11ab\u1100\u1173\u11af") == U"\ud55c\uae00");
   require(foldText("か\u3099パ") == foldText("がハ\u309a"));
   require(foldText("ｶﾞｲﾄﾞ") == foldText("ガイド"));
+  require(foldText("a\x01remembered\x7f\u0085 detail") == U"a remembered detail");
   require(utf8(codePoints("a\u00e9\u5f85📚")) == "a\u00e9\u5f85📚");
   require(codePoints("a\xff\xe5\x81").size() == 4);
   require(percentDecoded("%41%zz%4") == "A%zz%4");

@@ -434,9 +434,9 @@ string Session::execute(const string &name, const json &args) {
                        name == "pages__webpane_open" ||
                        name == "pages__webpane_close"))
     unpointedRead = false;
-  if (localTurn && failed && terminalReply.empty() && !botChecks.contains(sid)) {
+  if (localTurn && failed && terminalReply.empty()) {
     const bool refused = live.at(sid).denied;
-    if (name == "pages__webpane_act" ||
+    if ((name == "pages__webpane_act" && !botChecks.contains(sid)) ||
         (name == "pages__webpane_open" && refused)) {
       terminalReply = "I couldn't verify that browser action. Check the page "
                       "before trying again.";
@@ -449,7 +449,7 @@ string Session::execute(const string &name, const json &args) {
         terminalReply = failedOpens > 1
                             ? "I couldn't open any of the pages I tried."
                             : "I couldn't open that page.";
-      else
+      else if (!sentBack)
         text += "\nThis page didn't open, and the user can't see it. If you "
                 "are answering a question, open another search result or "
                 "search again. If the user asked for this page itself, say "
@@ -459,7 +459,7 @@ string Session::execute(const string &name, const json &args) {
   // Said last, where a small model heeds it. Otherwise it sometimes recounts
   // its steps to the person instead of answering.
   if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
-      terminalReply.empty() && !live.at(sid).denied)
+      !botChecks.contains(sid) && terminalReply.empty() && !live.at(sid).denied)
     text += "\nNow reply with only the answer, in one or two sentences. Don't "
             "mention the question, the page, your tools or your steps.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
