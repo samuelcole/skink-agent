@@ -29,7 +29,7 @@ bool Session::canLookUp() const {
     return any_of(catalog.begin(), catalog.end(),
                   [&](const auto &t) { return t.at("name") == name; });
   };
-  return offers(kSearchTool) && offers("pages__webpane_open");
+  return localTurn && offers(kSearchTool) && offers("pages__webpane_open");
 }
 std::string Session::hint() const {
   std::string prefix;

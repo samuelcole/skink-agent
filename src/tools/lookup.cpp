@@ -8,7 +8,7 @@ using namespace std;
 using json = nlohmann::json;
 namespace {
 constexpr size_t kResults = 5, kMaxResults = 10;
-constexpr size_t kTitle = 200, kSnippet = 600;
+constexpr size_t kTitle = 200, kSnippet = 600, kAddress = 1000;
 constexpr long kTimeoutSeconds = 20;
 
 // One line of text, cut at a character boundary.
@@ -36,6 +36,9 @@ string clip(const json &item, const char *key, size_t limit) {
 // Answer cards the provider wrote itself and search engines' click redirects
 // are not pages the agent can open and cite.
 bool sourcePage(const string &url) {
+  // Before any matching: std::regex recurses on long input.
+  if (url.size() > kAddress)
+    return false;
   static const regex redirect(
       R"(https?://([^/]*\.)?(duckduckgo\.com/(l|go)/|google\.[a-z.]+/url\?|bing\.com/ck/).*)",
       regex::icase);
@@ -95,7 +98,10 @@ SearchResult searchWeb(const json &args, const atomic_bool &stop) {
   if (args.contains("max_results") && args.at("max_results").is_number_integer())
     limit = static_cast<size_t>(clamp<long long>(
         args.at("max_results").get<long long>(), 1, kMaxResults));
+  // For tests, and only ever this computer.
   const char *test = getenv("SKINK_TEST_SEARCH_URL");
+  if (test && !string(test).starts_with("http://127.0.0.1:"))
+    test = nullptr;
   try {
     const auto body = json::parse(
         postJson(test ? test : "https://api.keenable.ai/v1/search/public", "",
@@ -137,17 +143,31 @@ string today() {
 }
 
 string siteOf(const string &url) {
-  static const regex address(R"(https?://(?:[^/?#@]*@)?([^/?#:@]+).*)",
-                             regex::icase);
-  smatch found;
-  // Bounded before matching: std::regex recurses on long input.
-  const string head = url.substr(0, 300);
-  if (!regex_match(head, found, address))
+  const auto lower = [](string text) {
+    for (auto &c : text)
+      if (c >= 'A' && c <= 'Z')
+        c = static_cast<char>(c - 'A' + 'a');
+    return text;
+  };
+  const auto start = url.find("://");
+  if (start == string::npos)
     return {};
-  string site = found[1];
-  for (auto &c : site)
-    if (c >= 'A' && c <= 'Z')
-      c = static_cast<char>(c - 'A' + 'a');
+  const auto scheme = lower(url.substr(0, start));
+  if (scheme != "http" && scheme != "https")
+    return {};
+  // As browsers read it: a backslash ends the host too, and a sign-in runs to
+  // the last @ before that.
+  const auto from = start + 3;
+  string site = url.substr(from, url.find_first_of("/\\?#", from) - from);
+  if (const auto at = site.rfind('@'); at != string::npos)
+    site.erase(0, at + 1);
+  const auto bracket = site.rfind(']');
+  if (const auto port = site.rfind(':');
+      port != string::npos && (bracket == string::npos || port > bracket))
+    site.erase(port);
+  site = lower(std::move(site));
+  if (site.size() > 255)
+    return {}; // longer than any host name
   return site.starts_with("www.") ? site.substr(4) : site;
 }
 

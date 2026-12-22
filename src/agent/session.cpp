@@ -1,6 +1,6 @@
 #include "agent/session.h"
-#include "tools/lookup.h"
 #include "agent/check.h"
+#include "tools/lookup.h"
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;

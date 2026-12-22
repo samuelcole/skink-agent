@@ -41,11 +41,11 @@ When the browser offers a page snapshot, form actions and site-level changes, al
 
 Every provider is told today's date, in the computer's own time zone. The rest of this section is for the local model, in a chat whose UI offers `webpane_open`.
 
-- **When.** The model is told to look up facts instead of answering from memory, and not to ask first. Greetings, writing, advice, reminders and the user's own plans need no search. This is guidance to the model, not a filter: nothing inspects a query before it is sent, except that a chat that recalled memory asks for permission when the browser isn't already guarding it.
+- **When.** The model is told to look up facts instead of answering from memory, and not to ask first. Greetings, writing, advice, reminders and the user's own plans need no search. This is guidance to the model, not a filter: nothing inspects a query before it is sent, except that a chat that recalled memory asks for permission first, in the browser too.
 - **Search.** If the UI has no `web_search` of its own, the agent adds one. It posts the query and the number of results to Keenable's public endpoint with the app name `Skink`, and nothing else about the chat. A UI's own `web_search` always wins. Other providers never get the agent's search. Results that aren't pages, such as answer cards and click redirects, are dropped.
 - **A page that won't open.** The model is told to try another result. The third failure in a turn ends it.
 - **Pointing.** If an answer came from a page and nothing on it was pointed out, the model is asked once more, with `webpane_point` as its only tool. A passage that can't be found never costs the answer.
-- **Steps.** `tool_call` and `tool_call_update` carry `_meta.skink.step`, a plain description such as `Opening example.org` or `Couldn't open that page`. It is absent for tools with no wording here. The title stays the tool's name. The task log keeps the site's host so a reload reads the same, never the query or the full address.
+- **Steps.** `tool_call` and `tool_call_update` carry `_meta.skink.step`, a plain description such as `Opening example.org` or `Couldn't open that page`. It is absent for tools with no wording here. The title stays the tool's name. A reload sends each step once, with its final status and the wording for it. The task log keeps the site's host so a reload reads the same, never the query or the full address.
 
 `tests/integration/lookup.py` covers this with a scripted model and a loopback search service, set with `SKINK_TEST_SEARCH_URL`.
 

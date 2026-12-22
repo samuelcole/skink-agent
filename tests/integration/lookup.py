@@ -46,14 +46,20 @@ class Server(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except OSError:
+            pass  # a stopped search hangs up
 
     def do_POST(self):
         s = self.server
         m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/search":
             s.searches.append((m, dict(self.headers)))
-            return self.reply(s.search_status, {"results": RESULTS} if s.search_status == 200 else {})
+            if s.hang:
+                s.searching.set()
+                s.release.wait(30)
+            return self.reply(s.search_status, {"results": s.results} if s.search_status == 200 else {})
         if m["method"] == "tools/list":
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"tools": s.tools}})
         name, args = m["params"]["name"], m["params"]["arguments"]
@@ -74,13 +80,15 @@ class Server(BaseHTTPRequestHandler):
 
 
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
-        recall=None):
+        recall=None, mode="acp", results=RESULTS, cancel=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
+    server.results, server.hang = results, cancel
+    server.searching, server.release = threading.Event(), threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
     with tempfile.TemporaryDirectory() as root:
@@ -88,8 +96,10 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         script_file.write_text(json.dumps(script))
         env = dict(os.environ, SKINK_TEST_SCRIPT=str(script_file), SKINK_TEST_REQUESTS=str(requests),
                    SKINK_TEST_SEARCH_URL=base + "/search")
-        proc = subprocess.Popen([binary, "acp", "local", root + "/store"], stdin=-1, stdout=-1,
+        proc = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                 text=True, encoding="utf-8", env=env)
+        if mode == "gecko":
+            assert proc.stdout.readline().startswith("skink-agent ")
         n = 0
 
         def rpc(method, **params):
@@ -101,6 +111,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 m = json.loads(line)
                 if m.get("method") == "session/update":
                     updates.append(m["params"]["update"])
+                elif m.get("method") == "_skink/recalled":
+                    print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
+                        outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
                 elif m.get("method") == "session/request_permission":
                     assert recall, "asked for permission: " + line
                     asked.append(m["params"]["toolCall"]["title"])
@@ -119,7 +132,14 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if recall:
             prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]), resource=dict(
                 uri="skink-memory://recall/0", mimeType="text/plain", text="a remembered detail")))
-        _, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
+        if cancel:
+            def stop():
+                assert server.searching.wait(20)
+                print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))),
+                      file=proc.stdin, flush=True)
+            threading.Thread(target=stop, daemon=True).start()
+        ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
+        server.release.set()
         _, replay = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         proc.stdin.close()
         assert proc.wait(20) == 0
@@ -128,7 +148,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
-                steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked)
+                steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"])
 
 
 def steps(updates):
@@ -218,12 +238,43 @@ def _():
     assert r["asked"][0] == "pages__web_search" and len(r["searches"]) == 1, r["asked"]
     r = run(script, recall="deny")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [] and r["calls"] == [], r["asked"]
+    # A browser guards its own tools itself, but it never sees this search.
+    r = run(script, recall="deny", mode="gecko")
+    assert r["asked"] == ["pages__web_search"] and r["searches"] == [], (r["asked"], r["searches"])
 
 
 @check("a refused page ends the turn")
 def _():
     r = run([GOOD, DEAD, ANSWER], recall="deny")
     assert r["calls"] == [] and len(r["seen"]) == 1 and r["said"].startswith("I couldn't verify"), r["said"]
+
+
+@check("a search can be stopped")
+def _():
+    r = run([call("web_search", query="library hours"), ANSWER], cancel=True)
+    assert r["stop"] == "cancelled" and len(r["seen"]) == 1, (r["stop"], r["said"])
+
+
+@check("a hostile result is dropped, and doesn't stop the search")
+def _():
+    good = RESULTS[-1]
+    bad = [{"title": "Long", "url": "https://a." + "x" * 400_000 + "/"}, {"title": "Click", "url": "https://www.google.com/url?q=x"},
+           {"title": "Duck", "url": "https://duckduckgo.com/l/?u=x"}, {"title": "Bing", "url": "https://www.bing.com/ck/a?u=x"},
+           {"url": 7}, "text", None]
+    r = run([call("web_search", query="library hours"), ANSWER], results=bad + [good])
+    found = json.loads(r["seen"][1]["messages"][-1]["content"])["results"]
+    assert [x["url"] for x in found] == [good["url"]] and r["said"] == ANSWER["text"], str(found)[:200]
+
+
+@check("a step names the site the browser goes to, never part of a sign-in")
+def _():
+    for url, site in {"https://tok@part@library.example/x": "library.example",
+                      "https://library.example\\@other.example/": "library.example",
+                      "https://WWW.Library.example:8443?a@b": "library.example",
+                      "http://[::1]:8080/": "[::1]"}.items():
+        r = run([call("webpane_open", url=url), ANSWER])
+        assert r["steps"] == ["Opened " + site], (url, r["steps"])
+        assert "part" not in r["log"] and "tok" not in r["log"], url
 
 
 @check("an empty query is not sent")
@@ -237,7 +288,7 @@ def _():
     r = run([DEAD, GOOD, call("webpane_read"), FOUND, ANSWER])
     assert r["said"] == ANSWER["text"], r["said"]
     told = r["seen"][1]["messages"][-1]["content"]
-    assert "another" in told, told
+    assert "open another search result" in told, told
 
 
 @check("pages that keep failing end the turn in plain words")
@@ -277,6 +328,9 @@ def _():
             "Pointed out the passage"]
     assert r["steps"] == want, r["steps"]
     assert r["replayed"] == want, r["replayed"]
+    # A reload sends each step with its final status, so its first wording is final too.
+    first = [u["_meta"]["skink"]["step"] for u in r["replay"] if u["sessionUpdate"] == "tool_call"]
+    assert first == want, first
     finished = [u["_meta"]["skink"]["step"] for u in r["replay"] if u["sessionUpdate"] == "tool_call_update"]
     assert finished == want, finished
     opening = [u["_meta"]["skink"]["step"] for u in r["updates"] if u["sessionUpdate"] == "tool_call"]

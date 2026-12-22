@@ -49,6 +49,7 @@ bool Session::siteTool(const string &name) {
 }
 json Session::tools() {
   json list = json::array();
+  ownSearch = false;
   if (live.at(sid).endpoint.first.empty())
     return list;
   auto available = mcp("tools/list", json::object()).at("tools");
@@ -77,8 +78,6 @@ json Session::tools() {
   if (localTurn && offers("pages__webpane_open") && !offers(kSearchTool)) {
     list.push_back(searchTool());
     ownSearch = true;
-  } else {
-    ownSearch = false;
   }
   return list;
 }
@@ -242,7 +241,10 @@ string Session::execute(const string &name, const json &args) {
   string permissionOutcome;
   try {
     const auto denied = [&] {
-      const bool disclosure = !browserClient && live.at(sid).recalled;
+      // The browser guards what its own tools send. It never sees this search.
+      const bool disclosure =
+          live.at(sid).recalled &&
+          (!browserClient || (ownSearch && name == kSearchTool));
       const auto ask = [&] {
         permissionOutcome = approve(call);
         return permissionOutcome == "allowed";

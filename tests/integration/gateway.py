@@ -41,6 +41,8 @@ class Fixture(BaseHTTPRequestHandler):
                             "webpane_act",
                             "set_site_level",
                             "webpane_execute",
+                            "webpane_open",
+                            "web_search",
                         )
                     ]
                 }
@@ -110,7 +112,11 @@ class Fixture(BaseHTTPRequestHandler):
                 "pages__webpane_snapshot",
                 "pages__webpane_act",
                 "pages__set_site_level",
+                "pages__webpane_open",
+                "pages__web_search",
             }
+            # The UI's search is offered; the local model's guidance is not.
+            assert "Look up facts" not in json.dumps(request["messages"])
             event(
                 {
                     "tool_calls": [
