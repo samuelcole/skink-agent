@@ -117,7 +117,7 @@ filesystem::path TaskLog::logPath(const string &root, const string &session) {
 }
 
 void TaskLog::erase(const string &root, const string &session) {
-  filesystem::remove(logPath(root, session));
+  removeFile(logPath(root, session));
 }
 
 json TaskLog::readHeaderFor(const string &root, const string &session) {

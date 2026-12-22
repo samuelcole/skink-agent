@@ -155,32 +155,46 @@ static void checkTitleCapAndNoRawInput() {
   std::filesystem::remove_all(root);
 }
 
-// Windows won't replace a file that another program, such as a virus scanner,
-// is reading. A save waits for it.
-static void checkSaveWhileRead() {
+// Windows won't replace or delete a file that another program, such as a virus
+// scanner, is reading. Both wait for it.
+static void checkChangesWhileRead() {
   auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
   auto root = std::filesystem::temp_directory_path() /
              ("skink-save-test-" + std::to_string(stamp));
   std::filesystem::create_directories(root);
-  saveStore(root / "chats.json", "old");
-  std::ifstream reader(root / "chats.json");
-  if (!reader)
-    throw std::runtime_error("cannot read the saved file");
-  std::thread closer([&] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    reader.close();
-  });
-  saveStore(root / "chats.json", "new");
-  closer.join();
+  auto file = root / "chats.json";
+  saveStore(file, "old");
+  auto whileRead = [&](const std::function<void()> &change) {
+    std::ifstream reader(file);
+    if (!reader)
+      throw std::runtime_error("cannot read the saved file");
+    std::thread closer([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      reader.close();
+    });
+    std::exception_ptr failure;
+    try {
+      change();
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    closer.join();
+    if (failure)
+      std::rethrow_exception(failure);
+  };
+  whileRead([&] { saveStore(file, "new"); });
   std::string saved;
-  std::ifstream(root / "chats.json") >> saved;
+  std::ifstream(file) >> saved;
   if (saved != "new")
     throw std::runtime_error("a save was lost while the file was being read");
+  whileRead([&] { removeFile(file); });
+  if (std::filesystem::exists(file))
+    throw std::runtime_error("a delete was lost while the file was being read");
   std::filesystem::remove_all(root);
 }
 
 int main() {
-  checkSaveWhileRead();
+  checkChangesWhileRead();
   checkTaskLog();
   checkTitleCapAndNoRawInput();
   ChatStore store;
