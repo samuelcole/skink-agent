@@ -90,6 +90,12 @@ class Agent:
     def notifications(self, method):
         return [m for m in self.log if m.get("method") == method]
 
+    def wait_for_notification(self, method, index=0):
+        """Reads until the notification at this 0-based index exists."""
+        while len(self.notifications(method)) <= index:
+            self._read_one()
+        return self.notifications(method)[index]
+
     def close(self, timeout=30):
         self.proc.stdin.close()
         return self.proc.wait(timeout)
@@ -209,7 +215,40 @@ with tempfile.TemporaryDirectory() as root:
     assert elapsed < 5, f"stdin EOF mid-load didn't exit promptly: {elapsed}"
 print("PASS stdin EOF mid-load exits 0 promptly, not after the whole load")
 
-# 11. Too little memory for the startup load: the notification and a later
+# 11. _skink/memory's retain/delete path (Inference::prepare) waits for the
+# startup load too, rather than refusing at once under pressure with a
+# required figure the load hasn't set yet.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 64 * GiB, pressured=True)
+    env = dict(
+        os.environ,
+        SKINK_BACKGROUND_LOAD="1",
+        SKINK_TEST_LOAD_SECONDS="2",
+        SKINK_TEST_MEMORY_STATE=str(state),
+    )
+    agent = Agent(root / "store", model, env)
+    try:
+        agent.ready()
+        assert "result" in agent.call("_skink/memory", action="enable")
+
+        began = time.monotonic()
+        retain_id = agent.send(
+            "_skink/memory", action="call", name="retain",
+            arguments={"content": "I like tea."},
+        )
+        refusal = agent.wait(retain_id)
+        elapsed = time.monotonic() - began
+        assert elapsed >= 1.5, f"refused before the load could have finished: {elapsed}"
+        data = refusal["error"]["data"]
+        assert data["reason"] == "memory", refusal
+        assert data["required"] > 0, "required was never set by the load that just ran"
+        assert data["available"] == 64 * GiB, data
+    finally:
+        assert agent.close() == 0
+print("PASS a retain under pressure waits for the startup load, reporting the real required figure")
+
+# 12. Too little memory for the startup load: the notification and a later
 # request both report "memory", in-band, exactly the same structured data;
 # the items list is unaffected; and once memory frees up, a fresh request
 # (not one that was itself waiting) retries on its own and succeeds,
@@ -237,6 +276,11 @@ with tempfile.TemporaryDirectory() as root:
         required = data["required"]
         assert required > data["available"], data
 
+        # The prompt's own error and this notification come from two
+        # independent threads with no ordering between them: wait for the
+        # notification itself rather than assuming the reply already
+        # implied it had arrived.
+        agent.wait_for_notification("_skink/model")
         models = agent.notifications("_skink/model")
         assert len(models) == 1, models
         assert models[0]["params"] == {
@@ -258,7 +302,7 @@ with tempfile.TemporaryDirectory() as root:
         assert agent.close() == 0
 print("PASS too little memory for the startup load fails in-band and the agent recovers once memory frees up")
 
-# 12. A missing local model file: the same shape as scenario 11, but for the
+# 13. A missing local model file: the same shape as scenario 12, but for the
 # file being missing rather than memory, and recovering once the file is
 # actually there.
 with tempfile.TemporaryDirectory() as root:
@@ -278,6 +322,7 @@ with tempfile.TemporaryDirectory() as root:
         failed = agent.call("session/prompt", **prompt_params(sid))
         assert failed["error"]["data"] == {"reason": "model_missing"}, failed
 
+        agent.wait_for_notification("_skink/model")
         models = agent.notifications("_skink/model")
         assert len(models) == 1, models
         assert models[0]["params"] == {
@@ -296,11 +341,51 @@ with tempfile.TemporaryDirectory() as root:
         assert agent.close() == 0
 print("PASS a missing local model file fails in-band and the agent recovers once the file is there")
 
-# 13. Without the opt-in, none of this is reachable: no _meta on initialize,
+# 14. A model file that exists but won't load (corrupt) gets the generic
+# load_failed startup reason, with no special in-band reason of its own: a
+# prompt against it falls back to the ordinary turn_failed, the process
+# stays up, the list still works, and a good file in its place recovers.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    corrupt = root / "models" / "corrupt.gguf"
+    corrupt.parent.mkdir(parents=True, exist_ok=True)
+    corrupt.write_bytes(b"not a real gguf file")
+    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1")
+    agent = Agent(root / "store", corrupt, env)
+    try:
+        agent.ready()
+        listed = agent.call("skink/items")
+        assert listed["result"]["items"] == [], listed
+        sid = agent.call("session/new", cwd=str(root / "store"), mcpServers=[])[
+            "result"
+        ]["sessionId"]
+
+        failed = agent.call("session/prompt", **prompt_params(sid))
+        assert failed["error"]["data"] == {"reason": "turn_failed"}, failed
+
+        agent.wait_for_notification("_skink/model")
+        models = agent.notifications("_skink/model")
+        assert len(models) == 1, models
+        assert models[0]["params"] == {
+            "state": "failed",
+            "reason": "load_failed",
+        }, models
+
+        shutil.copy(model, corrupt)
+        retry = agent.call("session/prompt", **prompt_params(sid, "hello again"))
+        assert retry["result"]["stopReason"] == "end_turn", retry
+        assert agent.notifications("_skink/model") == models, agent.notifications(
+            "_skink/model"
+        )
+    finally:
+        assert agent.close() == 0
+print("PASS a corrupt model file fails as load_failed/turn_failed, and a good file in its place recovers")
+
+# 15. Without the opt-in, none of this is reachable: no _meta on initialize,
 # no _skink/model ever, and a startup refusal still exits 3 with the exact
 # memory line on stdout, before the ready line - unchanged (memory_fit.py
-# covers this path more fully; this is this unit's own check that it never
-# gained the opt-in's machinery by accident).
+# covers this path more fully; this just confirms the opt-in's own
+# machinery never activates by accident).
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
     state = memory_state_file(root, 1 * GiB)
@@ -323,7 +408,7 @@ with tempfile.TemporaryDirectory() as root:
     assert "_skink" not in out and "_meta" not in out, out
 print("PASS without the opt-in, startup is unchanged: no _meta, no _skink/model, the same exit 3")
 
-# 14. Without the opt-in, but with plenty of memory: the ordinary
+# 16. Without the opt-in, but with plenty of memory: the ordinary
 # synchronous startup still works, and initialize still carries no _meta.
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
