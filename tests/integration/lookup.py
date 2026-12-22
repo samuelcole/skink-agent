@@ -195,7 +195,8 @@ def _():
     assert any(f"Tomorrow is {d:%A}, {d:%B} {d.day}, {d.year}." in seen["messages"][-1]["content"] for d in tomorrows)
     assert "pages__web_search" in seen["tools"], seen["tools"]
     assert "pages__web_search" in prompt, "no lookup guidance"
-    assert "matter of opinion" in seen["messages"][0]["content"], "no word on reasons and opinions"
+    assert "Never say a tool's name" in seen["messages"][0]["content"], "no word on tool names"
+    assert "matter of opinion" in prompt, "no word on opinions"
 
 
 @check("without pages there is no search, only the date")
@@ -333,7 +334,7 @@ def _():
     assert [c[1] for c in r["calls"] if c[0] == "webpane_point"] == [FOUND["args"]], r["calls"]
     assert "only the line" in r["seen"][3]["messages"][-1]["content"], r["seen"][3]["messages"][-1]
     # Right before it answers, the model is told not to narrate its steps.
-    assert "matter of opinion" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
+    assert "pick one" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
     assert "Don't mention" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
     # Only once, and never in the reminder: a broad highlight beats none.
     r = run([GOOD, call("webpane_read"), block, block, ANSWER])
@@ -356,6 +357,19 @@ def _():
     # An answer that skips pointing is still said, once.
     r = run([GOOD, call("webpane_read"), ANSWER, FOUND])
     assert r["said"] == ANSWER["text"], r["said"]
+
+
+@check("what it's about to do isn't said before a tool call, but a longer answer is kept")
+def _():
+    about = "First, I need to open the page."
+    r = run([{"text": about, **call("webpane_open", url="https://library.example/hours")},
+             {"text": "Now I will read it.", **call("webpane_read")}, {"text": "8 p.m."}], tools=(OPEN, READ))
+    assert r["said"] == "8 p.m.", r["said"]
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], r["calls"]
+    told = "The library is a good place to start, and here is why. " * 5
+    r = run([{"text": told, **call("webpane_open", url="https://library.example/hours")}, {"text": "It's open."}],
+            tools=(OPEN,))
+    assert r["said"] == told + "\n\nIt's open.", r["said"]
 
 
 @check("steps read in plain words, live and after a reload")

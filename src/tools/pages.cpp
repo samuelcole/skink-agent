@@ -394,10 +394,9 @@ string Session::execute(const string &name, const json &args) {
   if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
       terminalReply.empty() && !live.at(sid).denied)
     text += "\nNow reply to the user in one or two sentences: the answer, and "
-            "briefly why. Don't mention the page, your tools or your steps. "
-            "If the question is a matter of opinion, such as what's best or "
-            "whether something counts as something else, start with \"It's "
-            "arguable:\" and give the case for each side.";
+            "briefly why. If people disagree on it, pick one side, say why, "
+            "and say it's a matter of opinion. Don't mention the page, your "
+            "tools or your steps.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {
