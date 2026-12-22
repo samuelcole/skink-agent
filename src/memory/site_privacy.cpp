@@ -131,6 +131,19 @@ Text withoutEmails(View text) {
   return out.append(text.substr(from));
 }
 
+// Whether text has value at this place. A name such as Val or Mai is also part
+// of {value} or {email}, so it only counts as a whole word.
+bool hasAt(View text, size_t at, View value) {
+  if (!text.substr(at).starts_with(value))
+    return false;
+  if (View(U"value").find(value) == View::npos &&
+      View(U"email").find(value) == View::npos)
+    return true;
+  const auto end = at + value.size();
+  return (!at || !isWord(text[at - 1])) &&
+         (end == text.size() || !isWord(text[end]));
+}
+
 // Replaces every occurrence of any value, in any case, the longest first.
 Text without(Text text, const vector<Text> &values, View by) {
   if (values.empty())
@@ -139,7 +152,7 @@ Text without(Text text, const vector<Text> &values, View by) {
   Text out;
   for (size_t i = 0; i < text.size();) {
     const auto hit = find_if(values.begin(), values.end(), [&](const Text &v) {
-      return View(folded).substr(i).starts_with(v);
+      return hasAt(folded, i, v);
     });
     if (hit == values.end()) {
       out += text[i++];
@@ -221,7 +234,10 @@ struct Generalizer {
   bool holdsTyped(View text) const {
     const auto name = slug(text);
     return any_of(typedSlugs.begin(), typedSlugs.end(), [&](const Text &t) {
-      return name.find(t) != Text::npos;
+      for (auto at = name.find(t); at != Text::npos; at = name.find(t, at + 1))
+        if (hasAt(name, at, t))
+          return true;
+      return false;
     });
   }
   vector<Text> saidIn(View text) const {
@@ -653,12 +669,11 @@ void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
       sort(place / i, old.is_array() && find(old.begin(), old.end(),
                                              map.at(place)[i]) != old.end());
   }
-  // "val" would match inside the placeholders themselves, on every save.
+  // These two are the placeholders' own names, and say nothing about anyone.
   auto fresh = terms;
   erase_if(fresh.typed, [](const string &value) {
     const auto text = lower(codePoints(value));
-    return View(U"value").find(text) != View::npos ||
-           View(U"email").find(text) != View::npos;
+    return text == U"value" || text == U"email";
   });
   // One typed word, such as "shoes", is as likely to be the site's as the
   // user's, so on its own it doesn't change what's already saved.

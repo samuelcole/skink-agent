@@ -206,6 +206,19 @@ static void siteMaps() {
   generalizeMap(twice, val);
   generalizeMap(twice, val, twice);
   require(twice == held);
+  // A name that's part of a placeholder's is still a name.
+  PersonalTerms mai;
+  mai.type("Mai");
+  auto hers = json::parse(R"({"site":{"name":"Mail for Mai"},"sections":[
+    {"id":"mai-orders","title":"Mai's orders","url":"/mai"},
+    {"id":"mail","title":"Email","url":"/email"}]})");
+  generalizeMap(hers, mai);
+  require(hers.at("site").at("name") == "Mail for {value}");
+  require(hers.at("sections")[0].at("id") == "value-orders");
+  require(hers.at("sections")[0].at("title") == "{value}'s orders");
+  require(hers.at("sections")[0].at("urlPattern") == "/{value}");
+  require(hers.at("sections")[1] ==
+          json::parse(R"({"id":"mail","title":"Email","url":"/email"})"));
   PersonalTerms names;
   names.type("sam");
   names.type("sam cole");
