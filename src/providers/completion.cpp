@@ -101,21 +101,70 @@ struct Stream {
 
 } // namespace
 
+namespace {
+
+// Matches the shapes webPane.ts actually returns from pages__webpane_open
+// (ui/src/acp/webPane.ts): a page the user never saw omits "title" entirely
+// (page.shown===false, closed before it showed), and a page the site
+// answered with an HTTP error carries "status" >= 400. Neither is a page
+// worth naming as opened. A bot-check challenge has no field of its own to
+// check here (skink-gecko exposes none today) and so isn't caught by this;
+// that gap is accepted for now (SKK-400 review) since it only affects
+// wording, not safety.
+bool wasShownAndLive(const json &body) {
+  auto title = body.find("title");
+  if (title == body.end() || !title->is_string())
+    return false;
+  auto status = body.find("status");
+  return status == body.end() || !status->is_number() ||
+         status->get<double>() < 400;
+}
+
+// The url is the page's own, after any redirect it chose, so it isn't
+// trusted input. Before this function existed it only ever reached the
+// model inside tool-result JSON; naming it in the agent's own chat text is
+// new, and that text is rendered as markdown, so any character that could
+// open a link, image, emphasis or code span, or any control character,
+// disqualifies it rather than being escaped (SKK-400 review).
+bool unsafeForChatText(const string &url) {
+  for (unsigned char c : url) {
+    if (c < 0x20 || c == 0x7f)
+      return true;
+    switch (c) {
+    case '[':
+    case ']':
+    case '(':
+    case ')':
+    case '`':
+    case '<':
+    case '>':
+    case '*':
+    case '_':
+    case ' ':
+      return true;
+    }
+  }
+  return false;
+}
+
+} // namespace
+
 std::string noToolSummaryReply(const common_chat_msg &lastTool) {
   static const string generic = "The tool returned without a summary.";
   if (lastTool.tool_name != "pages__webpane_open")
     return generic;
-  // Mirrors skink-gecko's own reading of a successful open's result text
-  // (SkinkUIParent.sys.mjs parses opened.text the same way to get its url).
   // Never throws on an unexpected shape: a type_error here would fail the
   // whole turn, not just fall back to the line below.
   auto body = json::parse(lastTool.content, nullptr, false);
-  if (!body.is_object())
+  if (!body.is_object() || !wasShownAndLive(body))
     return generic;
   auto it = body.find("url");
   if (it == body.end() || !it->is_string() || it->get<string>().empty())
     return generic;
-  return "Opened " + it->get<string>() + ".";
+  string url = it->get<string>();
+  if (unsafeForChatText(url))
+    return generic;
+  return "Opened " + url + ".";
 }
 
 common_chat_msg chatCompletion(const Generation &step,
