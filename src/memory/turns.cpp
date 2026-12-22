@@ -76,8 +76,61 @@ json Session::memoryControl(Provider &provider, const json &p) {
   // reports success. Refuse first, so the client can send the call again.
   if (tool == "retain" || tool == "delete")
     provider.prepare(stopped);
-  return service(provider).call(tool, p.at("arguments"),
-                                p.value("_meta", json::object()));
+  auto meta = p.value("_meta", json::object());
+  json stored;
+  if (tool == "map_put") {
+    const auto current = service(provider).call(
+        "map_get", {{"origin", p.at("arguments").at("origin")}});
+    if (current.is_object() && current.contains("map") &&
+        current.at("map").is_object())
+      stored = current.at("map").value("body", json());
+  }
+  auto arguments = siteRecord(tool, p.at("arguments"), meta, stored);
+  return service(provider).call(tool, arguments, meta);
+}
+
+json Session::siteRecord(const string &tool, json arguments, json &meta,
+                         const json &stored) {
+  if (tool != "map_put" && tool != "site_tool_put")
+    return arguments;
+  require(meta.is_object());
+  PersonalTerms terms;
+  {
+    const auto provenance = meta.value("skink/provenance", json::object());
+    const auto chat = provenance.is_object() ? provenance.value("chat_id", "") : "";
+    lock_guard<mutex> guard(userWordsGuard);
+    if (const auto it = userWords.find(chat); it != userWords.end())
+      terms = it->second.terms;
+    else
+      // Not saved from a chat, as when an older map is moved. What was typed
+      // in any of them still stays out.
+      for (const auto &[key, words] : userWords)
+        terms.typed.insert(terms.typed.end(), words.terms.typed.begin(),
+                           words.terms.typed.end());
+  }
+  // The client sees the site's own navigation, and the agent doesn't. A word
+  // the site publishes says nothing about the user who also said it.
+  if (const auto words = meta.find("skink/siteWords"); words != meta.end()) {
+    if (words->is_array())
+      for (const auto &word : *words)
+        if (word.is_string())
+          for (const auto &known : wordsOf(word))
+            terms.said.erase(known);
+    meta.erase(words);
+  }
+  if (tool == "map_put") {
+    require(arguments.at("body").is_object());
+    generalizeMap(arguments.at("body"), terms, stored);
+  } else {
+    // Its own content, not the site's address or the record's field names.
+    require(arguments.at("body").is_object());
+    json content = json::array();
+    for (const auto &part : arguments.at("body"))
+      content.push_back(part);
+    if (holdsPersonal(content, terms))
+      throw PersonalRecord();
+  }
+  return arguments;
 }
 
 void Session::openMemory(const Provider &provider) {
@@ -158,6 +211,7 @@ string Session::recallTurn(Provider &provider, const string &text) {
   }
   if (browserClient)
     registerRecall(contents, receipts);
+  noteRecalled(contents);
   return context + "\n";
 }
 

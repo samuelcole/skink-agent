@@ -82,3 +82,10 @@ add_test(NAME memory-approval COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_approval.py" "$<TARGET_FILE:memory-agent>")
 # Five process starts and two loopback servers share this integration budget.
 set_tests_properties(memory-approval PROPERTIES TIMEOUT 120)
+add_test(NAME page-safety COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>")
+set_tests_properties(page-safety PROPERTIES TIMEOUT 120)
+add_executable(page-safety-test unit/page_safety.cpp)
+target_link_libraries(page-safety-test PRIVATE skink-core)
+add_dependencies(agent-tests page-safety-test)
+add_test(NAME page-safety-rules COMMAND page-safety-test)

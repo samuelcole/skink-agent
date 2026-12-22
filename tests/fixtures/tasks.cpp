@@ -6,6 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 using namespace std;
+// A short text before a tool call is held back, so what this model says first
+// is long enough to be shown.
+static const string kLong(200, '.');
 class Scripted final : public Provider {
 public:
   Scripted(const string &root, const atomic_bool &stop)
@@ -25,7 +28,7 @@ public:
     if (last.role == "user" && !step.tools.empty() &&
         last.content.find("search-please") != string::npos) {
       if (step.chunk)
-        step.chunk("Looking that up...");
+        step.chunk(kLong + "Looking that up...");
       auto &call = reply.tool_calls.emplace_back();
       call.id = "call-1";
       call.name = "pages__test_page__search";
@@ -43,7 +46,7 @@ public:
     if (last.role == "user" && !step.tools.empty() &&
         last.content.find("stream-please") != string::npos) {
       const char *gate = getenv("SKINK_TEST_STREAM_GATE");
-      const char *pieces[] = {"Looking ", "that ", "up..."};
+      const string pieces[] = {kLong + "Looking ", "that ", "up..."};
       for (size_t i = 0; i < 3; ++i) {
         if (step.chunk)
           step.chunk(pieces[i]);

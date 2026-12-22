@@ -1,3 +1,4 @@
+#include "memory/site_privacy.h"
 #include "agent/check.h"
 #include "agent/session.h"
 #include "platform/platform.h"
@@ -163,6 +164,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           } catch (const ModelMissing &) {
             busy = false;
             errorReply(id, -32603, {{"reason", "model_missing"}});
+          } catch (const PersonalRecord &) {
+            busy = false;
+            errorReply(id, -32603, {{"reason", "personal_details"}});
           } catch (...) {
             memory.reset();
             busy = false;
@@ -220,6 +224,11 @@ void Session::serve(Provider *provider, const string &modelName) {
         store.erase(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
+        botChecks.erase(key);
+        {
+          lock_guard<mutex> guard(userWordsGuard);
+          userWords.erase(key);
+        }
         result(id);
       } else if (m == "session/close") {
         require(!busy);
@@ -352,6 +361,12 @@ void Session::serve(Provider *provider, const string &modelName) {
             !routed && localTools && !visible.empty() &&
             (!browserClient ||
              p.value("_meta", json::object()).value("skinkTyped", false));
+        // The browser says which messages the user typed. Others can carry
+        // words that came from a page.
+        const bool userTyped =
+            !visible.empty() &&
+            (!browserClient ||
+             p.value("_meta", json::object()).value("skinkTyped", false));
         // Only browser chrome writes this private method. Public prompts
         // ignore route fields, even in a Gecko process.
         unique_ptr<Provider> remote;
@@ -402,8 +417,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         // is already true for this turn but turnRunning still isn't.
         turnRunning = true;
         worker = thread([this, target, keep = std::move(remote), id, prompt,
-                         visible, recall, typed] {
-          run(*target, id, prompt, visible, recall, typed);
+                         visible, recall, typed, userTyped] {
+          run(*target, id, prompt, visible, recall, typed, userTyped);
         });
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
@@ -512,6 +527,9 @@ void Session::serve(Provider *provider, const string &modelName) {
     } catch (const MemoryRefusal &refusal) {
       if (!id.is_null())
         errorReply(id, -32603, memoryErrorData(refusal));
+    } catch (const PersonalRecord &) {
+      if (!id.is_null())
+        errorReply(id, -32603, {{"reason", "personal_details"}});
     } catch (...) {
       if (!id.is_null())
         errorReply(id, -32602);

@@ -44,8 +44,10 @@ std::string Session::hint() const {
         "pages__webpane_open, read it with pages__webpane_read, point at the "
         "shortest exact words that answer with pages__webpane_point, then answer in one "
         "or two sentences from that page, without describing your steps. For hours and schedules use only "
-        "the line for the day asked about. Greetings, writing, advice, "
-        "reminders and the user's own plans need no search.]\n";
+        "the line for the day asked about. Answer greetings, "
+        "writing, advice and the user's own plans directly. Asked for a "
+        "favorite or a suggestion, pick the one most people praise, say why in "
+        "a few words, and add that it's a matter of opinion.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
   const auto hasControls = [this] {
@@ -99,6 +101,7 @@ std::string Session::instructions() const {
             "before controlling it. ";
   return "You are Skink, a browser with page controls. Today is " + today() +
          ". " + browser +
+         "Never say a tool's name, an ID or an anchor in an answer. "
          "Answer from conversation history without tools for recall. "
          "Never send conversation details to a search engine. "
          "When the user explicitly requests a search on a named engine, "
@@ -243,8 +246,11 @@ void Session::recordUnstarted(const string &visible, const string &stopReason) {
   }
 }
 void Session::run(Provider &provider, json id, string question, string visible,
-                  string recall, bool typed) {
+                  string recall, bool typed, bool userTyped) {
   auto &chat = live.at(sid);
+  noteUserWords(visible, userTyped);
+  if (!recall.empty())
+    noteRecalled({recall});
   auto plan = std::move(preview);
   preview.reset();
   lastToolName.clear();
@@ -372,6 +378,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     unpointedRead = false;
     sentBackPoint = false;
     reader = {};
+    bool spoke = false; // words already shown before a tool call
     while (true) {
       vector<unique_ptr<Tool>> pages;
       for (auto &t : catalog)
@@ -380,7 +387,14 @@ void Session::run(Provider &provider, json id, string question, string visible,
       callbacks.push_back(make_unique<Limit>(left, catalog, stopped));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &tools,
-              const ResponseCallback &chunk) {
+              const ResponseCallback &out) {
+            // Everything said after an earlier text starts a new paragraph.
+            const ResponseCallback chunk = [&](const string &text) {
+              if (!out || text.empty())
+                return;
+              out(spoke ? "\n\n" + text : text);
+              spoke = false;
+            };
             if (!terminalReply.empty()) {
               common_chat_msg reply;
               reply.role = "assistant";
@@ -405,9 +419,39 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 // A failed preview never substitutes for a confirmed request.
               }
               require(!stopped);
+              if (reused && !reply.tool_calls.empty())
+                reply.content.clear();
               if (reused && !verifyControl && chunk && !reply.content.empty())
                 chunk(reply.content);
             }
+            // A small model says what it's about to do, then does it. Hold its
+            // opening words until it's clear no tool call follows. A longer
+            // text is an answer in itself and streams once it's past that.
+            const auto held = [&](const auto &sent, size_t limit) {
+              string opening;
+              bool streaming = false;
+              auto got = provider.generate(
+                  {sid, sent, tools, [&](const string &text) {
+                     if (streaming)
+                       return chunk(text);
+                     opening += text;
+                     if (opening.size() <= limit)
+                       return;
+                     streaming = true;
+                     chunk(opening);
+                   }});
+              require(!stopped);
+              if (got.tool_calls.empty()) {
+                if (!streaming)
+                  chunk(got.content);
+              } else if (streaming) {
+                spoke = true;
+              } else {
+                got.content.clear();
+              }
+              return got;
+            };
+            constexpr size_t kOpening = 200;
             if (!reused) {
               if (localTurn && left < 11) {
                 auto bounded = messages;
@@ -421,20 +465,16 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     if (chunk)
                       chunk(reply.content);
                   }
-                } else if (unpointedRead && canLookUp()) {
-                  // A small model may think aloud before it points. Hold its
-                  // words until it's clear they are the answer.
-                  reply = provider.generate({sid, bounded, tools, {}});
-                  require(!stopped);
-                  if (!reply.tool_calls.empty())
-                    reply.content.clear();
-                  else if (chunk && !reply.content.empty())
-                    chunk(reply.content);
                 } else {
-                  reply = provider.generate({sid, bounded, tools, chunk});
+                  // Between reading and pointing it may think aloud at length.
+                  reply = held(bounded, unpointedRead && canLookUp()
+                                            ? string::npos
+                                            : kOpening);
                 }
               } else if (verifyControl) {
                 reply = provider.generate({sid, messages, tools, {}});
+              } else if (localTurn) {
+                reply = held(messages, kOpening);
               } else {
                 reply = provider.generate({sid, messages, tools, chunk});
               }

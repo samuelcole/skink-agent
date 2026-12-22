@@ -19,6 +19,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# What the scripted model says before its tool call: over the 200 bytes that
+# are held back (tests/fixtures/tasks.cpp).
+LONG = "." * 200
+SAID = LONG + "Looking that up..."
+
+
 if hasattr(signal, "alarm"):
     signal.alarm(170)
 
@@ -252,7 +258,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
 
         a = agent.recv()["params"]["update"]
         assert a["sessionUpdate"] == "agent_message_chunk"
-        assert a["content"]["text"] == "Looking that up..."
+        assert a["content"]["text"] == SAID
 
         tool_call = agent.recv()["params"]["update"]
         assert tool_call["sessionUpdate"] == "tool_call"
@@ -283,7 +289,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
         assert r_user["content"]["text"] == "search-please"
         r_agent = agent.recv()["params"]["update"]
         assert r_agent["sessionUpdate"] == "agent_message_chunk"
-        assert r_agent["content"]["text"] == "Looking that up..."
+        assert r_agent["content"]["text"] == SAID
         r_tool = agent.recv()["params"]["update"]
         assert r_tool["sessionUpdate"] == "tool_call" and r_tool["toolCallId"] == tool_call_id
         assert r_tool["status"] == "pending"
@@ -321,7 +327,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
 
         final_chunk = agent.recv()["params"]["update"]
         assert final_chunk["sessionUpdate"] == "agent_message_chunk"
-        expect_text = "Found it." if outcome == "allow" else "Can't search."
+        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Can't search.")
         assert final_chunk["content"]["text"] == expect_text
 
         idle = agent.recv()
@@ -359,7 +365,7 @@ def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome
 
         r_agent = agent.recv()["params"]["update"]
         assert r_agent["sessionUpdate"] == "agent_message_chunk"
-        assert r_agent["content"]["text"] == "Looking that up..."
+        assert r_agent["content"]["text"] == SAID
 
         r_tool = agent.recv()["params"]["update"]
         assert r_tool["sessionUpdate"] == "tool_call" and r_tool["toolCallId"] == tool_call_id
@@ -375,7 +381,7 @@ def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome
 
         r_final = agent.recv()["params"]["update"]
         assert r_final["sessionUpdate"] == "agent_message_chunk"
-        expect_text = "Found it." if outcome == "allow" else "Can't search."
+        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Can't search.")
         assert r_final["content"]["text"] == expect_text
 
         idle = agent.recv()
@@ -814,7 +820,7 @@ with tempfile.TemporaryDirectory() as root:
 
             r_agent = agent.recv()["params"]["update"]
             assert r_agent["sessionUpdate"] == "agent_message_chunk"
-            assert r_agent["content"]["text"] == "Looking that up..."
+            assert r_agent["content"]["text"] == SAID
 
             # The tool_call itself already carries the closed-out status:
             # replay folds to the latest known status, never a separate
@@ -909,7 +915,7 @@ with tempfile.TemporaryDirectory() as root:
 
         final_chunk = agent.recv()["params"]["update"]
         assert final_chunk["sessionUpdate"] == "agent_message_chunk"
-        assert final_chunk["content"]["text"] == "Can't search."
+        assert final_chunk["content"]["text"] == "\n\nCan't search."
 
         idle = agent.recv()
         assert idle["method"] == "_skink/task"
@@ -989,7 +995,7 @@ if HAS_FIFO:
             agent.recv()  # _skink/task running
 
             first = agent.recv()["params"]["update"]
-            assert first["content"]["text"] == "Looking "
+            assert first["content"]["text"] == LONG + "Looking "
             release_gate(gate)  # let "that " through
 
             second = agent.recv()["params"]["update"]
@@ -1020,7 +1026,7 @@ if HAS_FIFO:
                 if m.get("method") == "session/update"
                 and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
             ]
-            assert "".join(r_agent_texts) == "Looking that ", r_agent_texts
+            assert "".join(r_agent_texts) == LONG + "Looking that ", r_agent_texts
             r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
             assert r_task["params"]["task"]["status"] == "running"
             # Nothing waiting yet either: no tool call has even been placed.
@@ -1044,7 +1050,7 @@ if HAS_FIFO:
             assert tool_update["toolCallId"] == tool_call_id
             assert tool_update["status"] == "completed"
             final_chunk = agent.recv()["params"]["update"]
-            assert final_chunk["content"]["text"] == "Found it."
+            assert final_chunk["content"]["text"] == "\n\nFound it."
             idle = agent.recv()
             assert idle["params"]["task"]["status"] == "idle"
             reply = agent.recv()

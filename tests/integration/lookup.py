@@ -167,6 +167,7 @@ def call(name, **args):
 ANSWER = {"text": "It closes at 8 p.m."}
 GOOD = call("webpane_open", url="https://library.example/hours")
 DEAD = call("webpane_open", url="https://dead.example/hours")
+READ_IT = call("webpane_read")
 FOUND = call("webpane_point", text="closes at 8 p.m.")
 checks = []
 
@@ -195,6 +196,8 @@ def _():
     assert any(f"Tomorrow is {d:%A}, {d:%B} {d.day}, {d.year}." in seen["messages"][-1]["content"] for d in tomorrows)
     assert "pages__web_search" in seen["tools"], seen["tools"]
     assert "pages__web_search" in prompt, "no lookup guidance"
+    assert "Never say a tool's name" in seen["messages"][0]["content"], "no word on tool names"
+    assert "matter of opinion" in prompt, "no word on opinions"
 
 
 @check("without pages there is no search, only the date")
@@ -243,6 +246,24 @@ def _():
     # A browser guards its own tools itself, but it never sees this search.
     r = run(script, recall="deny", mode="gecko")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [], (r["asked"], r["searches"])
+
+
+@check("memory never leaves in a search or a passage, even with permission")
+def _():
+    memory = "a remembered detail"
+    # Control characters become spaces on the way out, so they count as spaces.
+    for query in ("who has " + memory, memory.replace(" ", "\x01"), memory.replace(" ", "\x7f")):
+        for mode in ("acp", "gecko"):
+            r = run([call("web_search", query=query), ANSWER], recall="allow", mode=mode)
+            assert r["searches"] == [] and r["asked"] == [], (query, mode, r["searches"], r["asked"])
+    # The last reply is to the agent's own request to point at the answer.
+    point = call("webpane_point", text=memory)
+    r = run([GOOD, READ_IT, point, ANSWER, point], recall="allow")
+    assert "webpane_point" not in [name for name, _ in r["calls"]], r["calls"]
+    # The model hears why, and isn't told to try a shorter piece of it.
+    assert len(r["seen"]) == 5, len(r["seen"])
+    heard = r["seen"][3]["messages"][-1]["content"]
+    assert "from your memory" in heard and "shorter" not in heard, heard
 
 
 @check("a refused page ends the turn")
@@ -332,7 +353,8 @@ def _():
     assert [c[1] for c in r["calls"] if c[0] == "webpane_point"] == [FOUND["args"]], r["calls"]
     assert "only the line" in r["seen"][3]["messages"][-1]["content"], r["seen"][3]["messages"][-1]
     # Right before it answers, the model is told not to narrate its steps.
-    assert "only the answer" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
+    assert "pick one" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
+    assert "Don't mention" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
     # Only once, and never in the reminder: a broad highlight beats none.
     r = run([GOOD, call("webpane_read"), block, block, ANSWER])
     assert [c[0] for c in r["calls"]].count("webpane_point") == 1 and len(r["seen"]) == 5, r["calls"]
@@ -354,6 +376,22 @@ def _():
     # An answer that skips pointing is still said, once.
     r = run([GOOD, call("webpane_read"), ANSWER, FOUND])
     assert r["said"] == ANSWER["text"], r["said"]
+
+
+@check("what it's about to do isn't said before a tool call, but a longer answer is kept")
+def _():
+    about = "First, I need to open the page."
+    r = run([{"text": about, **call("webpane_open", url="https://library.example/hours")},
+             {"text": "Now I will read it.", **call("webpane_read")}, {"text": "8 p.m."}], tools=(OPEN, READ))
+    assert r["said"] == "8 p.m.", r["said"]
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], r["calls"]
+    told = "The library is a good place to start, and here is why. " * 5
+    r = run([{"text": told, **call("webpane_open", url="https://library.example/hours")}, {"text": "It's open."}],
+            tools=(OPEN,))
+    assert r["said"] == told + "\n\nIt's open.", r["said"]
+    # So does a message the agent writes itself.
+    r = run([{"text": told, **DEAD}] + [DEAD] * 5, tools=(OPEN,))
+    assert r["said"].startswith(told + "\n\nI couldn't open"), r["said"]
 
 
 @check("steps read in plain words, live and after a reload")
