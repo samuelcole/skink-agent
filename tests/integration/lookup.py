@@ -331,6 +331,8 @@ def _():
     r = run([GOOD, call("webpane_read"), block, FOUND, ANSWER])
     assert [c[1] for c in r["calls"] if c[0] == "webpane_point"] == [FOUND["args"]], r["calls"]
     assert "only the line" in r["seen"][3]["messages"][-1]["content"], r["seen"][3]["messages"][-1]
+    # Right before it answers, the model is told not to narrate its steps.
+    assert "only the answer" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
     # Only once, and never in the reminder: a broad highlight beats none.
     r = run([GOOD, call("webpane_read"), block, block, ANSWER])
     assert [c[0] for c in r["calls"]].count("webpane_point") == 1 and len(r["seen"]) == 5, r["calls"]
@@ -341,6 +343,17 @@ def _():
     assert r["asked"] == ["pages__webpane_point"] and r["calls"] == [], r["asked"]
     assert "only the line" in r["seen"][1]["messages"][-1]["content"], r["seen"][1]["messages"][-1]
     assert r["steps"][0] == "Looked for the passage", r["steps"]
+
+
+@check("thinking aloud between reading and pointing isn't shown as the answer")
+def _():
+    aloud = {**FOUND, "text": "The user asked about hours. I will now point."}
+    r = run([GOOD, call("webpane_read"), aloud, ANSWER])
+    assert r["said"] == ANSWER["text"], r["said"]
+    assert "I will now" not in json.dumps(r["replay"]) + json.dumps(r["seen"][3]), "kept"
+    # An answer that skips pointing is still said, once.
+    r = run([GOOD, call("webpane_read"), ANSWER, FOUND])
+    assert r["said"] == ANSWER["text"], r["said"]
 
 
 @check("steps read in plain words, live and after a reload")

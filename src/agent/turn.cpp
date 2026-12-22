@@ -43,7 +43,7 @@ std::string Session::hint() const {
         "whether to search: call pages__web_search, open the best result with "
         "pages__webpane_open, read it with pages__webpane_read, point at the "
         "shortest exact words that answer with pages__webpane_point, then answer in one "
-        "or two sentences from that page. For hours and schedules use only "
+        "or two sentences from that page, without describing your steps. For hours and schedules use only "
         "the line for the day asked about. Greetings, writing, advice, "
         "reminders and the user's own plans need no search.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
@@ -421,6 +421,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     if (chunk)
                       chunk(reply.content);
                   }
+                } else if (unpointedRead && canLookUp()) {
+                  // A small model may think aloud before it points. Hold its
+                  // words until it's clear they are the answer.
+                  reply = provider.generate({sid, bounded, tools, {}});
+                  require(!stopped);
+                  if (!reply.tool_calls.empty())
+                    reply.content.clear();
+                  else if (chunk && !reply.content.empty())
+                    chunk(reply.content);
                 } else {
                   reply = provider.generate({sid, bounded, tools, chunk});
                 }

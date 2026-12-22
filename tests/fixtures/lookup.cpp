@@ -34,7 +34,8 @@ public:
       call.id = "call-" + to_string(next);
       call.name = turn.at("tool");
       call.arguments = turn.at("args").dump();
-    } else {
+    }
+    if (turn.contains("text")) {
       reply.content = turn.at("text");
       if (step.chunk)
         step.chunk(reply.content);

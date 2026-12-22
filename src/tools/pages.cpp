@@ -275,7 +275,7 @@ string Session::execute(const string &name, const json &args) {
       // wrong line of it.
       sentBackPoint = sentBack = true;
       text = "Too much to point at. Point at only the line that answers the "
-             "question, then answer from that line.";
+             "question. Say nothing else yet.";
     } else if (live.at(sid).denied || denied()) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
@@ -389,6 +389,12 @@ string Session::execute(const string &name, const json &args) {
                 "it didn't open.";
     }
   }
+  // Said last, where a small model heeds it. Otherwise it sometimes recounts
+  // its steps to the person instead of answering.
+  if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
+      terminalReply.empty() && !live.at(sid).denied)
+    text += "\nNow reply with only the answer, in one or two sentences. Don't "
+            "mention the question, the page, your tools or your steps.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {
