@@ -128,7 +128,7 @@ SearchResult searchWeb(const json &args, const atomic_bool &stop) {
 namespace {
 const char *const days[] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
                             "Thursday", "Friday", "Saturday"};
-tm localNow() {
+string date(int daysAhead) {
   const time_t now = time(nullptr);
   tm local{};
 #ifdef _WIN32
@@ -136,18 +136,20 @@ tm localNow() {
 #else
   localtime_r(&now, &local);
 #endif
-  return local;
-}
-} // namespace
-string tomorrow() { return days[(localNow().tm_wday + 1) % 7]; }
-string today() {
-  const tm local = localNow();
+  // Midday, so a clock change can't move the day. mktime fixes up the rest.
+  local.tm_mday += daysAhead;
+  local.tm_hour = 12;
+  local.tm_isdst = -1;
+  mktime(&local);
   static const char *months[] = {
       "January", "February", "March",     "April",   "May",      "June",
       "July",    "August",   "September", "October", "November", "December"};
   return string(days[local.tm_wday]) + ", " + months[local.tm_mon] + " " +
          to_string(local.tm_mday) + ", " + to_string(local.tm_year + 1900);
 }
+} // namespace
+string today() { return date(0); }
+string tomorrow() { return date(1); }
 
 string siteOf(const string &url) {
   const auto lower = [](string text) {

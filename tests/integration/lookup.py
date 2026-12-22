@@ -192,7 +192,7 @@ def _():
     days = {before, datetime.date.today()}
     assert any(f"{d:%A, %B} {d.day}, {d.year}" in prompt for d in days), prompt[-600:]
     tomorrows = {d + datetime.timedelta(1) for d in days}
-    assert any(f"Tomorrow is {d:%A}" in seen["messages"][-1]["content"] for d in tomorrows)
+    assert any(f"Tomorrow is {d:%A}, {d:%B} {d.day}, {d.year}." in seen["messages"][-1]["content"] for d in tomorrows)
     assert "pages__web_search" in seen["tools"], seen["tools"]
     assert "pages__web_search" in prompt, "no lookup guidance"
 

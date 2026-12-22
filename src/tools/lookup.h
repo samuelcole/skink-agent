@@ -23,8 +23,7 @@ SearchResult searchWeb(const nlohmann::json &args, const std::atomic_bool &stop)
 // The provider's reply reduced to pages the agent can open and cite.
 nlohmann::json searchResults(const nlohmann::json &body, size_t limit);
 
-// "Tuesday, December 22, 2026" and "Wednesday", in the computer's own time
-// zone.
+// Such as "Tuesday, December 22, 2026", in the computer's own time zone.
 std::string today();
 std::string tomorrow();
 
