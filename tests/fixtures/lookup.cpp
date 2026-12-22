@@ -1,0 +1,48 @@
+// Script generation only, like fixtures/tasks.cpp: production session, tool
+// and search code with a model that says exactly what the test wrote.
+// SKINK_TEST_SCRIPT is a JSON list of replies, {"text": …} or {"tool": …,
+// "args": …}, used in order. Each request the model got is appended to
+// SKINK_TEST_REQUESTS, one JSON object per line.
+#include "providers/provider.h"
+#include <cstdlib>
+#include <fstream>
+#include <nlohmann/json.hpp>
+using namespace std;
+using json = nlohmann::json;
+class Scripted final : public Provider {
+  json script;
+  size_t next = 0;
+
+public:
+  Scripted(const string &root, const atomic_bool &stop)
+      : Provider("native", "fixture", root, stop) {
+    ifstream(getenv("SKINK_TEST_SCRIPT")) >> script;
+  }
+  string start() override { return "fixture"; }
+  common_chat_msg generate(const Generation &step) override {
+    json seen = {{"messages", json::array()}, {"tools", json::array()}};
+    for (const auto &m : step.messages)
+      seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
+    for (const auto &t : step.tools)
+      seen["tools"].push_back(t.name);
+    ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
+    const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};
+    common_chat_msg reply;
+    reply.role = "assistant";
+    if (turn.contains("tool")) {
+      auto &call = reply.tool_calls.emplace_back();
+      call.id = "call-" + to_string(next);
+      call.name = turn.at("tool");
+      call.arguments = turn.at("args").dump();
+    } else {
+      reply.content = turn.at("text");
+      if (step.chunk)
+        step.chunk(reply.content);
+    }
+    return reply;
+  }
+};
+unique_ptr<Provider> selectProvider(const string &, const string &root,
+                                    const atomic_bool &stop) {
+  return make_unique<Scripted>(root, stop);
+}
