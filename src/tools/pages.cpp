@@ -393,8 +393,11 @@ string Session::execute(const string &name, const json &args) {
   // its steps to the person instead of answering.
   if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
       terminalReply.empty() && !live.at(sid).denied)
-    text += "\nNow reply with only the answer, in one or two sentences. Don't "
-            "mention the question, the page, your tools or your steps.";
+    text += "\nNow reply to the user in one or two sentences: the answer, and "
+            "briefly why. Don't mention the page, your tools or your steps. "
+            "If the question is a matter of opinion, such as what's best or "
+            "whether something counts as something else, start with \"It's "
+            "arguable:\" and give the case for each side.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {

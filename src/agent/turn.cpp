@@ -99,6 +99,9 @@ std::string Session::instructions() const {
             "before controlling it. ";
   return "You are Skink, a browser with page controls. Today is " + today() +
          ". " + browser +
+         "Give the reason for an answer, briefly. When something is a matter "
+         "of opinion, such as what's best or what counts as something, say "
+         "so and give the case for each side instead of ruling on it. "
          "Answer from conversation history without tools for recall. "
          "Never send conversation details to a search engine. "
          "When the user explicitly requests a search on a named engine, "
