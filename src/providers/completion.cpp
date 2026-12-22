@@ -100,6 +100,24 @@ struct Stream {
 };
 
 } // namespace
+
+std::string noToolSummaryReply(const common_chat_msg &lastTool) {
+  static const string generic = "The tool returned without a summary.";
+  if (lastTool.tool_name != "pages__webpane_open")
+    return generic;
+  // Mirrors skink-gecko's own reading of a successful open's result text
+  // (SkinkUIParent.sys.mjs parses opened.text the same way to get its url).
+  // Never throws on an unexpected shape: a type_error here would fail the
+  // whole turn, not just fall back to the line below.
+  auto body = json::parse(lastTool.content, nullptr, false);
+  if (!body.is_object())
+    return generic;
+  auto it = body.find("url");
+  if (it == body.end() || !it->is_string() || it->get<string>().empty())
+    return generic;
+  return "Opened " + it->get<string>() + ".";
+}
+
 common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
@@ -131,7 +149,7 @@ common_chat_msg chatCompletion(const Generation &step,
   if (stream.msg.content.empty() && stream.msg.tool_calls.empty()) {
     require(local && !step.messages.empty() &&
             step.messages.back().role == "tool");
-    stream.msg.content = "The tool returned without a summary.";
+    stream.msg.content = noToolSummaryReply(step.messages.back());
     if (step.chunk)
       step.chunk(stream.msg.content);
   }
