@@ -1,0 +1,36 @@
+#pragma once
+#include <atomic>
+#include <nlohmann/json.hpp>
+#include <string>
+
+// Looking things up on the web: the search the agent brings itself, and the
+// words for it. Kept here, not in a UI, so every UI that can show a page gets
+// the same behavior.
+
+inline constexpr const char *kSearchTool = "pages__web_search";
+
+// The tool as the model sees it. Offered only when the UI can open a page and
+// has no search of its own.
+nlohmann::json searchTool();
+
+struct SearchResult {
+  bool failed;
+  std::string text;
+};
+// Sends the query, and nothing else about the chat, to Keenable's public
+// endpoint. Throws only when stopped.
+SearchResult searchWeb(const nlohmann::json &args, const std::atomic_bool &stop);
+// The provider's reply reduced to pages the agent can open and cite.
+nlohmann::json searchResults(const nlohmann::json &body, size_t limit);
+
+// Such as "Tuesday, December 22, 2026", in the computer's own time zone.
+std::string today();
+std::string tomorrow();
+
+// What a step is called for the person watching, such as "Opening
+// example.org" or "Couldn't open that page". Empty for a tool with no wording
+// here. site may be empty.
+std::string stepText(const std::string &tool, const std::string &site,
+                     const std::string &status);
+// The host of an http(s) address, without "www."; empty if there is none.
+std::string siteOf(const std::string &url);

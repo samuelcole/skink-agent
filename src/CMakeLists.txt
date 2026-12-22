@@ -7,6 +7,7 @@ add_library(skink-core STATIC
   memory/turns.cpp
   memory/site_privacy.cpp
   tools/frames.cpp
+  tools/lookup.cpp
   tools/pages.cpp
   tools/disclosure.cpp
   tools/bot_check.cpp

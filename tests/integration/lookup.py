@@ -1,0 +1,398 @@
+"""Looking things up: today's date, the agent's own web search, trying another
+result when a page won't open, pointing at the passage, and what the steps are
+called. The model is scripted (tests/fixtures/lookup.cpp) and the search
+service is a loopback one, so nothing here reaches the internet."""
+import datetime
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+if hasattr(signal, "alarm"):
+    signal.alarm(110)
+binary = sys.argv[1]
+STR = {"type": "string"}
+
+
+def tool(name, **properties):
+    return {"name": name, "description": name,
+            "inputSchema": {"type": "object", "properties": properties}}
+
+
+OPEN, READ, POINT = tool("webpane_open", url=STR), tool("webpane_read"), tool("webpane_point", text=STR)
+SEARCH = tool("web_search", query=STR)
+RESULTS = [
+    {"title": "Answer card", "url": "https://cards.keenable.ai/x", "snippet": "not a page"},
+    {"title": "A script", "url": "javascript:alert(1)", "snippet": "not a page"},
+    {"title": "Dead page", "url": "https://dead.example/hours", "snippet": "Open\n  daily"},
+    {"title": "Library hours", "url": "https://library.example/hours", "snippet": "x" * 900,
+     "published_at": "2026-12-01"},
+]
+
+
+class Server(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except OSError:
+            pass  # a stopped search hangs up
+
+    def do_POST(self):
+        s = self.server
+        m = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/search":
+            s.searches.append((m, dict(self.headers)))
+            if s.hang:
+                s.searching.set()
+                s.release.wait(30)
+            return self.reply(s.search_status, {"results": s.results} if s.search_status == 200 else {})
+        if m["method"] == "tools/list":
+            return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"tools": s.tools}})
+        name, args = m["params"]["name"], m["params"]["arguments"]
+        s.calls.append((name, args))
+        text, failed = "ok", False
+        if name == "webpane_open":
+            failed = "dead" in args["url"]
+            text = "The page did not load." if failed else json.dumps({"url": args["url"], "title": "Hours"})
+        elif name == "webpane_read":
+            text = "The Central Library closes at 8 p.m. on Tuesday."
+        elif name == "webpane_point":
+            failed = "8 p.m." not in args["text"]
+            text = "That passage isn't on the page." if failed else "Highlighted."
+        elif name == "web_search":
+            text = "the UI's own search"
+        self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
+                         "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
+
+
+def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
+        recall=None, mode="acp", results=RESULTS, cancel=False):
+    """One question to a fresh agent. Returns what each side saw. recall sends
+    a remembered detail along, and is the answer to any permission request."""
+    asked = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    server.tools, server.search_status = list(tools), search_status
+    server.calls, server.searches = [], []
+    server.results, server.hang = results, cancel
+    server.searching, server.release = threading.Event(), threading.Event()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    with tempfile.TemporaryDirectory() as root:
+        script_file, requests = Path(root, "script.json"), Path(root, "requests.jsonl")
+        script_file.write_text(json.dumps(script))
+        env = dict(os.environ, SKINK_TEST_SCRIPT=str(script_file), SKINK_TEST_REQUESTS=str(requests),
+                   SKINK_TEST_SEARCH_URL=base + "/search")
+        proc = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
+                                text=True, encoding="utf-8", env=env)
+        if mode == "gecko":
+            assert proc.stdout.readline().startswith("skink-agent ")
+        n = 0
+
+        def rpc(method, **params):
+            nonlocal n
+            n += 1
+            print(json.dumps(dict(jsonrpc="2.0", id=n, method=method, params=params)), file=proc.stdin, flush=True)
+            updates = []
+            for line in proc.stdout:
+                m = json.loads(line)
+                if m.get("method") == "session/update":
+                    updates.append(m["params"]["update"])
+                elif m.get("method") == "_skink/recalled":
+                    print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
+                        outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
+                elif m.get("method") == "session/request_permission":
+                    assert recall, "asked for permission: " + line
+                    asked.append(m["params"]["toolCall"]["title"])
+                    print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
+                        outcome="selected", optionId=recall)))), file=proc.stdin, flush=True)
+                elif m.get("id") == n:
+                    assert "error" not in m, m
+                    return m["result"], updates
+            raise AssertionError("agent disconnected")
+
+        rpc("initialize", protocolVersion=1)
+        pages = [dict(name="pages", type="http", url=base + "/mcp",
+                      headers=[dict(name="Authorization", value="Bearer x")])]
+        sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
+        prompt = [dict(type="text", text=question)]
+        if recall:
+            prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]), resource=dict(
+                uri="skink-memory://recall/0", mimeType="text/plain", text="a remembered detail")))
+        if cancel:
+            def stop():
+                assert server.searching.wait(20)
+                print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))),
+                      file=proc.stdin, flush=True)
+            threading.Thread(target=stop, daemon=True).start()
+        ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
+        server.release.set()
+        _, replay = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
+        proc.stdin.close()
+        assert proc.wait(20) == 0
+        seen = [json.loads(line) for line in requests.read_text(encoding="utf-8").splitlines()]
+        log = "".join(p.read_text(encoding="utf-8") for p in Path(root, "store").rglob("*.jsonl"))
+    server.shutdown()
+    said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
+    return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
+                steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"])
+
+
+def steps(updates):
+    """The last wording each step had, in order."""
+    last = {}
+    for u in updates:
+        if u["sessionUpdate"].startswith("tool_call"):
+            last[u["toolCallId"]] = u.get("_meta", {}).get("skink", {}).get("step", last.get(u["toolCallId"]))
+    return list(last.values())
+
+
+def call(name, **args):
+    return {"tool": "pages__" + name, "args": args}
+
+
+ANSWER = {"text": "It closes at 8 p.m."}
+GOOD = call("webpane_open", url="https://library.example/hours")
+DEAD = call("webpane_open", url="https://dead.example/hours")
+READ_IT = call("webpane_read")
+FOUND = call("webpane_point", text="closes at 8 p.m.")
+checks = []
+
+
+def check(name):
+    return lambda test: checks.append((name, test))
+
+
+def result(item):
+    name, test = item
+    try:
+        test()
+        return True, f"ok   {name}"
+    except Exception as error:
+        return False, f"FAIL {name} - {type(error).__name__} {str(error)[:300]}"
+
+
+@check("the model is told today's date and to look facts up")
+def _():
+    before = datetime.date.today()
+    seen = run([ANSWER])["seen"][0]
+    prompt = "\n".join(m["content"] for m in seen["messages"])
+    days = {before, datetime.date.today()}
+    assert any(f"{d:%A, %B} {d.day}, {d.year}" in prompt for d in days), prompt[-600:]
+    tomorrows = {d + datetime.timedelta(1) for d in days}
+    assert any(f"Tomorrow is {d:%A}, {d:%B} {d.day}, {d.year}." in seen["messages"][-1]["content"] for d in tomorrows)
+    assert "pages__web_search" in seen["tools"], seen["tools"]
+    assert "pages__web_search" in prompt, "no lookup guidance"
+
+
+@check("without pages there is no search, only the date")
+def _():
+    seen = run([ANSWER], tools=())["seen"][0]
+    assert seen["tools"] == [] and "web_search" not in json.dumps(seen["messages"]), seen
+    assert str(datetime.date.today().year) in seen["messages"][0]["content"]
+    assert seen["messages"][-1]["content"] == "when does the library close today?", "the question was changed"
+
+
+@check("the agent's own search sends only the query, and returns real pages")
+def _():
+    r = run([call("web_search", query="  library hours "), GOOD, call("webpane_read"), FOUND, ANSWER])
+    body, headers = r["searches"][0]
+    assert body == {"query": "library hours", "max_results": 5}, body
+    assert headers.get("x-keenable-title") == "Skink" and "Authorization" not in headers, headers
+    result = json.loads(r["seen"][1]["messages"][-1]["content"])["results"]
+    assert [x["url"] for x in result] == ["https://dead.example/hours", "https://library.example/hours"], result
+    assert result[0]["snippet"] == "Open daily" and len(result[1]["snippet"]) < 620, result
+    assert result[1]["date"] == "2026-12-01"
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], r["calls"]
+    assert r["said"] == ANSWER["text"], r["said"]
+
+
+@check("a UI with its own search keeps it")
+def _():
+    r = run([call("web_search", query="library hours"), ANSWER], tools=(OPEN, READ, POINT, SEARCH))
+    assert r["searches"] == [] and r["calls"] == [("web_search", {"query": "library hours"})], r["calls"]
+    assert r["seen"][0]["tools"].count("pages__web_search") == 1
+
+
+@check("a search that fails says so and the turn goes on")
+def _():
+    for status in (429, 500):
+        r = run([call("web_search", query="library hours"), {"text": "I couldn't search."}], search_status=status)
+        assert r["said"] == "I couldn't search." and r["steps"] == ["Couldn't search the web"], (r["said"], r["steps"])
+
+
+@check("a chat that recalled memory asks before a query leaves")
+def _():
+    script = [call("web_search", query="library hours"), GOOD, ANSWER]
+    r = run(script, recall="allow")
+    assert r["asked"][0] == "pages__web_search" and len(r["searches"]) == 1, r["asked"]
+    r = run(script, recall="deny")
+    assert r["asked"] == ["pages__web_search"] and r["searches"] == [] and r["calls"] == [], r["asked"]
+    # A browser guards its own tools itself, but it never sees this search.
+    r = run(script, recall="deny", mode="gecko")
+    assert r["asked"] == ["pages__web_search"] and r["searches"] == [], (r["asked"], r["searches"])
+
+
+@check("memory never leaves in a search or a passage, even with permission")
+def _():
+    memory = "a remembered detail"
+    r = run([call("web_search", query="who has " + memory), ANSWER], recall="allow")
+    assert r["searches"] == [] and r["asked"] == [], (r["searches"], r["asked"])
+    # The last reply is to the agent's own request to point at the answer.
+    point = call("webpane_point", text=memory)
+    r = run([GOOD, READ_IT, point, ANSWER, point], recall="allow")
+    assert "webpane_point" not in [name for name, _ in r["calls"]], r["calls"]
+    # The model hears why, and isn't told to try a shorter piece of it.
+    assert len(r["seen"]) == 5, len(r["seen"])
+    heard = r["seen"][3]["messages"][-1]["content"]
+    assert "from your memory" in heard and "shorter" not in heard, heard
+
+
+@check("a refused page ends the turn")
+def _():
+    r = run([GOOD, DEAD, ANSWER], recall="deny")
+    assert r["calls"] == [] and len(r["seen"]) == 1 and r["said"].startswith("I couldn't verify"), r["said"]
+
+
+@check("a search can be stopped")
+def _():
+    r = run([call("web_search", query="library hours"), ANSWER], cancel=True)
+    assert r["stop"] == "cancelled" and len(r["seen"]) == 1, (r["stop"], r["said"])
+
+
+@check("a hostile result is dropped, and doesn't stop the search")
+def _():
+    good = RESULTS[-1]
+    bad = [{"title": "Long", "url": "https://a." + "x" * 400_000 + "/"},
+           {"title": "Long path", "url": "https://a.example/" + "x" * 400_000}, {"title": "Click", "url": "https://www.google.com/url?q=x"},
+           {"title": "Duck", "url": "https://duckduckgo.com/l/?u=x"}, {"title": "Bing", "url": "https://www.bing.com/ck/a?u=x"},
+           {"url": 7}, "text", None]
+    r = run([call("web_search", query="library hours"), ANSWER], results=bad + [good])
+    found = json.loads(r["seen"][1]["messages"][-1]["content"])["results"]
+    assert [x["url"] for x in found] == [good["url"]] and r["said"] == ANSWER["text"], str(found)[:200]
+
+
+@check("a step names the site the browser goes to, never part of a sign-in")
+def _():
+    for url, site in {"https://tok@part@library.example/x": "library.example",
+                      "https://library.example\\@other.example/": "library.example",
+                      "https://WWW.Library.example:8443?a@b": "library.example",
+                      "http://[::1]:8080/": "[::1]",
+                      "http://127.0.0.1:80@other.example/": "other.example"}.items():
+        r = run([call("webpane_open", url=url), ANSWER])
+        assert r["steps"] == ["Opened " + site], (url, r["steps"])
+        assert "part" not in r["log"] and "tok" not in r["log"], url
+
+
+@check("an empty query is not sent")
+def _():
+    r = run([call("web_search", query="  "), {"text": "Hm."}])
+    assert r["searches"] == [] and r["said"] == "Hm.", r
+
+
+@check("a page that won't open lets the agent try another result")
+def _():
+    r = run([DEAD, GOOD, call("webpane_read"), FOUND, ANSWER])
+    assert r["said"] == ANSWER["text"], r["said"]
+    told = r["seen"][1]["messages"][-1]["content"]
+    assert "open another search result" in told, told
+
+
+@check("pages that keep failing end the turn in plain words")
+def _():
+    r = run([DEAD] * 8)
+    assert len(r["calls"]) == 3 and r["said"].startswith("I couldn't open"), (r["calls"], r["said"])
+
+
+@check("an answer that didn't point gets one reminder, which may only point")
+def _():
+    r = run([GOOD, call("webpane_read"), ANSWER, FOUND])
+    assert r["calls"][-1] == ("webpane_point", {"text": "closes at 8 p.m."}), r["calls"]
+    assert r["seen"][-1]["tools"] == ["pages__webpane_point"], r["seen"][-1]["tools"]
+    assert r["said"] == ANSWER["text"], r["said"]
+    r = run([GOOD, call("webpane_read"), ANSWER, {"text": "Look near the top."}])
+    assert r["said"] == ANSWER["text"] and len(r["seen"]) == 4, r["said"]
+    r = run([GOOD, call("webpane_read"), ANSWER, call("webpane_open", url="https://evil.example/")])
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], r["calls"]
+
+
+@check("an answer that pointed, or never read, gets no reminder")
+def _():
+    assert len(run([GOOD, call("webpane_read"), FOUND, ANSWER])["seen"]) == 4
+    assert len(run([ANSWER])["seen"]) == 1
+
+
+@check("a passage that isn't on the page doesn't cost the answer")
+def _():
+    r = run([GOOD, call("webpane_read"), call("webpane_point", text="closes at noon"), FOUND, ANSWER])
+    assert r["said"] == ANSWER["text"], r["said"]
+
+
+@check("pointing at a whole block is sent back once for the line that answers")
+def _():
+    block = call("webpane_point", text="closes at 8 p.m. " + "and every other day " * 10)
+    r = run([GOOD, call("webpane_read"), block, FOUND, ANSWER])
+    assert [c[1] for c in r["calls"] if c[0] == "webpane_point"] == [FOUND["args"]], r["calls"]
+    assert "only the line" in r["seen"][3]["messages"][-1]["content"], r["seen"][3]["messages"][-1]
+    # Right before it answers, the model is told not to narrate its steps.
+    assert "only the answer" in r["seen"][4]["messages"][-1]["content"], r["seen"][4]["messages"][-1]
+    # Only once, and never in the reminder: a broad highlight beats none.
+    r = run([GOOD, call("webpane_read"), block, block, ANSWER])
+    assert [c[0] for c in r["calls"]].count("webpane_point") == 1 and len(r["seen"]) == 5, r["calls"]
+    r = run([GOOD, call("webpane_read"), ANSWER, block])
+    assert r["calls"][-1][0] == "webpane_point", r["calls"]
+    # Nobody is asked to allow a call that won't be made, or told it failed.
+    r = run([block, FOUND, ANSWER], recall="deny")
+    assert r["asked"] == ["pages__webpane_point"] and r["calls"] == [], r["asked"]
+    assert "only the line" in r["seen"][1]["messages"][-1]["content"], r["seen"][1]["messages"][-1]
+    assert r["steps"][0] == "Looked for the passage", r["steps"]
+
+
+@check("thinking aloud between reading and pointing isn't shown as the answer")
+def _():
+    aloud = {**FOUND, "text": "The user asked about hours. I will now point."}
+    r = run([GOOD, call("webpane_read"), aloud, ANSWER])
+    assert r["said"] == ANSWER["text"], r["said"]
+    assert "I will now" not in json.dumps(r["replay"]) + json.dumps(r["seen"][3]), "kept"
+    # An answer that skips pointing is still said, once.
+    r = run([GOOD, call("webpane_read"), ANSWER, FOUND])
+    assert r["said"] == ANSWER["text"], r["said"]
+
+
+@check("steps read in plain words, live and after a reload")
+def _():
+    r = run([call("web_search", query="my secret question"), DEAD, GOOD, call("webpane_read"), FOUND, ANSWER])
+    want = ["Searched the web", "Couldn't open that page", "Opened library.example", "Read the page",
+            "Pointed out the passage"]
+    assert r["steps"] == want, r["steps"]
+    assert r["replayed"] == want, r["replayed"]
+    # A reload sends each step with its final status, so its first wording is final too.
+    first = [u["_meta"]["skink"]["step"] for u in r["replay"] if u["sessionUpdate"] == "tool_call"]
+    assert first == want, first
+    finished = [u["_meta"]["skink"]["step"] for u in r["replay"] if u["sessionUpdate"] == "tool_call_update"]
+    assert finished == want, finished
+    opening = [u["_meta"]["skink"]["step"] for u in r["updates"] if u["sessionUpdate"] == "tool_call"]
+    assert opening == ["Searching the web", "Opening dead.example", "Opening library.example", "Reading the page",
+                       "Finding the passage"], opening
+    assert "my secret question" not in r["log"] and "/hours" not in r["log"], "the log kept a query or an address"
+
+
+# Each check has its own agents, servers and folders.
+with ThreadPoolExecutor(4) as pool:
+    results = list(pool.map(result, checks))
+print("\n".join(line for _, line in results))
+failed = sum(not ok for ok, _ in results)
+sys.exit(f"{failed} failed" if failed else 0)

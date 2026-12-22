@@ -13,6 +13,13 @@ add_executable(tasks-agent ../src/main.cpp fixtures/tasks.cpp)
 target_link_libraries(tasks-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests tasks-agent)
 
+add_executable(lookup-agent ../src/main.cpp fixtures/lookup.cpp)
+target_link_libraries(lookup-agent PRIVATE skink-core CURL::libcurl)
+add_dependencies(agent-tests lookup-agent)
+add_test(NAME lookup COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>")
+set_tests_properties(lookup PROPERTIES TIMEOUT 120)
+
 add_executable(core-test unit/core.cpp)
 target_link_libraries(core-test PRIVATE skink-core)
 add_dependencies(agent-tests core-test)
