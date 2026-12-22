@@ -49,7 +49,7 @@ int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
 
 string postJson(const string &url, const string &auth,
                 const nlohmann::json &payload, const atomic_bool *stop,
-                const LineHandler &line) {
+                const LineHandler &line, const HttpOptions &options) {
   require(!stop || !*stop);
   unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(),
                                                    curl_easy_cleanup);
@@ -64,10 +64,15 @@ string postJson(const string &url, const string &auth,
   if (!auth.empty())
     require(
         curl_slist_append(headers.get(), ("Authorization: " + auth).c_str()));
+  for (const auto &header : options.headers)
+    require(curl_slist_append(headers.get(), header.c_str()));
   curl_easy_setopt(h, CURLOPT_URL, url.c_str());
   curl_easy_setopt(h, CURLOPT_PROXY, "");
   curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(h, CURLOPT_TIMEOUT, stop ? 120L : 3L);
+  curl_easy_setopt(h, CURLOPT_TIMEOUT,
+                   options.timeoutSeconds ? options.timeoutSeconds
+                   : stop                 ? 120L
+                                          : 3L);
   curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers.get());
   curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.c_str());
   curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, Body::write);
@@ -80,6 +85,8 @@ string postJson(const string &url, const string &auth,
   auto code = curl_easy_perform(h);
   long status = 0;
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
-  require(code == CURLE_OK && status >= 200 && status < 300);
+  if (status && (status < 200 || status >= 300))
+    throw HttpStatus(status);
+  require(code == CURLE_OK && status);
   return b.data;
 }

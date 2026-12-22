@@ -111,8 +111,9 @@ public:
   // No rawInput is logged at all: see the .cpp for why. A live tool_call
   // keeps the original, full title and its rawInput; only what's written
   // here, and so what a later replay shows, is capped or omitted.
+  // site is the host a step opens, never its full address.
   void toolCall(const std::string &toolCallId, const std::string &title,
-               const std::string &kind);
+               const std::string &kind, const std::string &site = "");
   void toolStatus(const std::string &toolCallId, const std::string &status);
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
