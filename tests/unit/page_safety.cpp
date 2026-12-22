@@ -185,6 +185,35 @@ static void siteMaps() {
   generalizeMap(tools, sea);
   require(tools.at("x-skink").at("tools")[0].at("description") ==
           "Search the {value} by season");
+  // One typed word doesn't wear away what's saved. A phrase or number goes.
+  const auto site = json::parse(R"({"sections":[
+    {"id":"search","title":"Search results","url":"/search"},
+    {"id":"running-shoes","title":"Running shoes","url":"/category/shoes/running"}]})");
+  PersonalTerms words;
+  words.type("sea");
+  words.type("shoes");
+  auto resaved = site;
+  generalizeMap(resaved, words, site);
+  require(resaved == site);
+  // "val" is in {value}, and mustn't grow it on each save.
+  PersonalTerms val;
+  val.type("Val");
+  val.type("value");
+  const auto held = json::parse(R"({"sections":[
+    {"id":"to-value","title":"Shoes for {value}","urlPattern":"/a/{value}"}],
+    "x-skink":{"tools":[{"description":"Shoes for {value}"}]}})");
+  auto twice = held;
+  generalizeMap(twice, val);
+  generalizeMap(twice, val, twice);
+  require(twice == held);
+  PersonalTerms names;
+  names.type("sam");
+  names.type("sam cole");
+  auto described = json::parse(R"({"x-skink":{"tools":[
+    {"description":"Finds order 88123 for Sam Cole"}]}})");
+  generalizeMap(described, names);
+  require(described.at("x-skink").at("tools")[0].at("description") ==
+          "Finds order {id} for {value}");
   // Any shape a client sends is survived.
   for (auto text : {"1", "null", R"({"sections":1,"workflows":[1,{"steps":[2,{}]}]})",
                     R"({"sections":[{"url":3}],"x-skink":{"guide":"x","tools":[{"description":1}]}})"}) {

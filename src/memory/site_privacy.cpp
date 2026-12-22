@@ -154,8 +154,12 @@ Text without(Text text, const vector<Text> &values, View by) {
 // The same, but whole words only: typing "sea" mustn't match "search".
 Text withoutWhole(View text, const deque<string> &values) {
   Text out(text);
-  for (const auto &value : values) {
-    const auto wanted = lower(codePoints(value));
+  vector<Text> longest;
+  for (const auto &value : values)
+    longest.push_back(lower(codePoints(value)));
+  stable_sort(longest.begin(), longest.end(),
+              [](auto &a, auto &b) { return a.size() > b.size(); });
+  for (const auto &wanted : longest) {
     const auto folded = lower(out);
     Text next;
     size_t from = 0;
@@ -543,6 +547,13 @@ static void strip(json &map, const PersonalTerms &terms, json *alongside) {
     for (auto key : {"url", "urlPattern"})
       g.address(codePoints(stringAt(section, key)));
   });
+  each(member(alongside, "workflows"), [&](json &workflow) {
+    each(member(&workflow, "steps"), [&](json &step) {
+      if (auto *action = member(member(&step, "x-skink"), "action"))
+        if (action->is_object())
+          g.address(codePoints(stringAt(*action, "url")));
+    });
+  });
   change(guide, "text", prose);
   each(member(guide, "topics"), [&](json &topic) {
     change(&topic, "text", prose);
@@ -560,7 +571,11 @@ static void strip(json &map, const PersonalTerms &terms, json *alongside) {
          // The user reads this when asked to allow the tool, so "sea" mustn't
          // break up "search".
          change(&tool, "description", [&](View value) {
-           return withoutWhole(withoutEmails(value), terms.typed);
+           Text out;
+           eachRun(withoutEmails(value), [&](View run, bool word) {
+             out += word && longNumber(run) ? View(U"{id}") : run;
+           });
+           return withoutWhole(out, terms.typed);
          });
        });
   for (auto key : {"name", "description"})
@@ -638,10 +653,22 @@ void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
       sort(place / i, old.is_array() && find(old.begin(), old.end(),
                                              map.at(place)[i]) != old.end());
   }
-  auto unsaid = terms;
-  unsaid.said.clear();
-  strip(kept, unsaid, nullptr);
-  strip(map, terms, &kept);
+  // "val" would match inside the placeholders themselves, on every save.
+  auto fresh = terms;
+  erase_if(fresh.typed, [](const string &value) {
+    const auto text = lower(codePoints(value));
+    return View(U"value").find(text) != View::npos ||
+           View(U"email").find(text) != View::npos;
+  });
+  // One typed word, such as "shoes", is as likely to be the site's as the
+  // user's, so on its own it doesn't change what's already saved.
+  auto old = fresh;
+  old.said.clear();
+  erase_if(old.typed, [](const string &value) {
+    return value.find_first_of(" \t\r\n0123456789@") == string::npos;
+  });
+  strip(map, fresh, &kept);
+  strip(kept, old, nullptr);
   for (const auto &at : unchanged)
     map[at] = std::move(kept[at]);
 

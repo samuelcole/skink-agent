@@ -62,6 +62,8 @@ class Pages(BaseHTTPRequestHandler):
         elif request["method"] == "tools/call":
             name = request["params"]["name"]
             self.server.calls.append((name, request["params"]["arguments"]))
+            if self.server.during:
+                self.server.during()
             text, failed = self.server.replies.get(name, ("ok", False))
             result = dict(content=[dict(type="text", text=text)], isError=failed)
         else:
@@ -91,6 +93,9 @@ class Agent:
             msg = json.loads(line)
             if msg.get("id") == self.serial:
                 return msg
+            if msg.get("id") == "during":
+                self.meanwhile = msg
+                self.replied.set()
             if msg.get("method") in ("session/request_permission", "_skink/recalled"):
                 self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             update = msg.get("params", {}).get("update", {})
@@ -154,7 +159,7 @@ def store(facts=(MEMORY,)):
             dict(content=fact, provenance=dict(source="user_turn", site=None, fragment=None,
                                                at="2026-01-12T13:00:00Z", chat_id="earlier"))
             for fact in facts]), encoding="utf-8")
-        server.calls, server.replies = [], {}
+        server.calls, server.replies, server.during = [], {}, None
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             yield root, server
@@ -289,6 +294,19 @@ def learned_sites_hold_nothing_personal():
             tool = dict(origin=ORIGIN, name="find", body=dict(code="go('size eleven wide')", inputSchema={}))
             reply, kept = save("site_tool_put", tool)
             assert reply["error"]["data"]["reason"] == "personal_details" and kept == [], (reply, kept)
+            # The same while a turn runs, which is when an agent saves its tools.
+            a.replied = threading.Event()
+
+            def during():
+                server.during = None
+                a.send(id="during", method="_skink/memory", params=dict(
+                    action="call", name="site_tool_put", arguments=tool, _meta={"skink/provenance": dict(
+                        source="agent_saved", chat_id=a.sid, at="2026-01-12T13:00:00Z")}))
+                a.replied.wait(20)
+            server.during = during
+            a.ask("Look.", ("webpane_read", {}))
+            assert a.replied.is_set() and a.meanwhile["error"].get("data") == \
+                dict(reason="personal_details"), a.meanwhile
             tool["body"]["code"] = "go(input.size)"
             reply, kept = save("site_tool_put", tool)
             assert "result" in reply and len(kept) == 1, reply

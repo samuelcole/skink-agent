@@ -27,8 +27,9 @@ std::set<std::u32string> wordsOf(const std::string &text);
 // /search/site/<word>: a top-level path such as /events is how the site works.
 //
 // A client saves a whole map each time. Entries that are already in stored,
-// the site's current map, keep the words this chat's user happened to say, or
-// every chat would wear away what others learned. Everything else still goes.
+// the site's current map, keep the words this chat's user happened to say, and
+// any single word they typed, or every chat would wear away what others
+// learned. Everything else still goes.
 void generalizeMap(nlohmann::json &map, const PersonalTerms &terms,
                    const nlohmann::json &stored = nullptr);
 

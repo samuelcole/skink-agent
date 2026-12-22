@@ -512,6 +512,9 @@ void Session::serve(Provider *provider, const string &modelName) {
     } catch (const MemoryRefusal &refusal) {
       if (!id.is_null())
         errorReply(id, -32603, memoryErrorData(refusal));
+    } catch (const PersonalRecord &) {
+      if (!id.is_null())
+        errorReply(id, -32603, {{"reason", "personal_details"}});
     } catch (...) {
       if (!id.is_null())
         errorReply(id, -32602);
