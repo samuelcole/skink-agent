@@ -459,9 +459,12 @@ string Session::execute(const string &name, const json &args) {
   // Said last, where a small model heeds it. Otherwise it sometimes recounts
   // its steps to the person instead of answering.
   if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
-      !botChecks.contains(sid) && terminalReply.empty() && !live.at(sid).denied)
-    text += "\nNow reply with only the answer, in one or two sentences. Don't "
-            "mention the question, the page, your tools or your steps.";
+      !botChecks.contains(sid) && terminalReply.empty() &&
+      !live.at(sid).denied)
+    text += "\nNow reply to the user in one or two sentences: the answer, and "
+            "briefly why. If people disagree on it, pick one side, say why, "
+            "and say it's a matter of opinion. Don't mention the page, your "
+            "tools or your steps.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {

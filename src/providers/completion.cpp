@@ -130,7 +130,7 @@ string plainHost(const string &url) {
 } // namespace
 
 std::string noToolSummaryReply(const common_chat_msg &lastTool) {
-  static const string generic = "The tool returned without a summary.";
+  static const string generic = "I don't have anything to add.";
   if (lastTool.tool_name != "pages__webpane_open")
     return generic;
   auto body = json::parse(lastTool.content, nullptr, false);
