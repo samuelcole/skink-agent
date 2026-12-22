@@ -199,6 +199,24 @@ with tempfile.TemporaryDirectory() as root:
             assert data["reason"] == "memory", data
             assert data["available"] == 1 * GiB, data
             assert data["required"] > data["available"], data
+            # The refusal came before the turn started; it still replays.
+            rpc_write(
+                proc,
+                "session/load",
+                {"sessionId": sid, "cwd": str(root / "store"), "mcpServers": []},
+                3,
+            )
+            replay = []
+            for line in proc.stdout:
+                message = json.loads(line)
+                if message.get("id") == 3:
+                    break
+                if message.get("method") == "session/update":
+                    replay.append(message["params"]["update"]["content"]["text"])
+            assert replay == [
+                "hello",
+                "There wasn't enough memory to run the model for this turn.",
+            ], replay
         finally:
             proc.stdin.close()
             assert proc.wait(30) == 0
@@ -447,6 +465,27 @@ with tempfile.TemporaryDirectory() as root:
             assert data["reason"] == "memory", data
             assert data["available"] == 1 * GiB, data
             assert data["required"] > data["available"], data
+
+            # A reload shows why the question has no answer.
+            reload_chunks = []
+            rpc_write(
+                proc,
+                "session/load",
+                {"sessionId": sid, "cwd": str(root / "store"), "mcpServers": []},
+                4,
+            )
+            for line in proc.stdout:
+                message = json.loads(line)
+                if message.get("id") == 4:
+                    break
+                if message.get("method") == "session/update":
+                    update = message["params"]["update"]
+                    if update["sessionUpdate"] == "agent_message_chunk":
+                        reload_chunks.append(update["content"]["text"])
+            # The first turn's own reply comes from a real model.
+            note = "There wasn't enough memory to run the model for this turn."
+            assert reload_chunks[-1:] == [note], reload_chunks
+            assert reload_chunks.count(note) == 1, reload_chunks
         finally:
             proc.stdin.close()
             assert proc.wait(30) == 0

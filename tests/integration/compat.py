@@ -111,13 +111,13 @@ with tempfile.TemporaryDirectory() as store:
                         3, "session/load", cwd=store, sessionId=sid, mcpServers=[]
                     )
                     # The cancelled turn is now recorded too: its question
-                    # and the real text streamed before the cutoff (the
-                    # task log's own record of what happened, not the short
-                    # note chats.json keeps for the model) replay ahead of
-                    # the later marigold turn.
-                    assert len(replay) == 4
+                    # and the real text streamed before the cutoff replay
+                    # ahead of the later marigold turn, with the note live
+                    # never streamed right after that text.
+                    assert len(replay) == 5
                     assert "count from 1 to 500" in replay[0].lower()
                     assert replay[1]
+                    assert replay[2] == "[Cancelled before finishing.]"
                     assert "marigold" in replay[-1].lower()
                 else:
                     sid = rpc(2, "session/new", cwd=store, mcpServers=[])[0][

@@ -1,6 +1,7 @@
 """Turns that don't finish: a failed, cut-off or cancelled turn keeps its
 question and a fixed note in history and chats.json, a failure replies with a
-tagged error, and an unsupported prompt part gets a visible note."""
+tagged error, an unsupported prompt part gets a visible note, and a reload
+shows the same note the live turn never streamed."""
 
 import json
 import os
@@ -147,6 +148,14 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             )
             assert result["result"]["stopReason"] == "max_tokens"
             assert chunks == [(cutoff, "chunk")]  # only the model's own partial reply
+            # Live streams no note for this turn; a reload adds it.
+            _, reload_chunks = rpc(
+                p, "session/load", {"sessionId": cutoff, "cwd": store, "mcpServers": [pages]},
+            )
+            assert reload_chunks == [
+                (cutoff, "chunk"),
+                (cutoff, "[Cut off before finishing: reached the length limit.]"),
+            ]
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert any(s["sessionId"] == cutoff for s in sessions)
             del requests[:]
@@ -175,6 +184,12 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             assert "result" not in result
             assert result["error"]["data"]["reason"] == "turn_failed"
             assert not chunks  # no live note chunk for this path
+            _, reload_chunks = rpc(
+                p, "session/load", {"sessionId": failing, "cwd": store, "mcpServers": [pages]},
+            )
+            assert reload_chunks == [
+                (failing, "The webpane_open tool failed, so this turn didn't finish.")
+            ]
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert any(s["sessionId"] == failing for s in sessions)
             del requests[:]
@@ -201,6 +216,12 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             )
             assert "result" not in result
             assert result["error"]["data"]["reason"] == "turn_failed"
+            _, reload_chunks = rpc(
+                p, "session/load", {"sessionId": succeeded, "cwd": store, "mcpServers": [pages]},
+            )
+            assert reload_chunks == [
+                (succeeded, "Something went wrong, so this turn didn't finish.")
+            ]
             del requests[:]
             rpc(
                 p, "session/prompt",
@@ -227,6 +248,12 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 )
                 assert "result" not in result
                 assert result["error"]["data"]["reason"] == "turn_failed"
+                _, reload_chunks = rpc(
+                    p, "session/load", {"sessionId": odd, "cwd": store, "mcpServers": [pages]},
+                )
+                assert reload_chunks == [
+                    (odd, "Something went wrong, so this turn didn't finish.")
+                ]
                 del requests[:]
                 rpc(
                     p, "session/prompt",
@@ -334,6 +361,24 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert result["error"]["data"]["reason"] == "turn_failed"
                 assert not chunks  # no live note chunk for this path either
                 assert p.poll() is None  # the process is still alive
+                # The turn never reached run(), but its question and the
+                # reason still replay.
+                update_kinds = []
+                write(p, {"jsonrpc": "2.0", "id": 1, "method": "session/load",
+                          "params": {"sessionId": local, "cwd": store,
+                                     "mcpServers": [pages]}})
+                for line in p.stdout:
+                    msg = json.loads(line)
+                    if msg.get("id") == 1:
+                        break
+                    if msg.get("method") == "session/update":
+                        u = msg["params"]["update"]
+                        update_kinds.append((u["sessionUpdate"], u["content"]["text"]))
+                assert update_kinds == [
+                    ("user_message_chunk", "route-local"),
+                    ("agent_message_chunk",
+                     "Something went wrong, so this turn didn't finish."),
+                ], update_kinds
                 sessions = rpc(p, "session/list", {"cwd": store})[0]["result"][
                     "sessions"
                 ]

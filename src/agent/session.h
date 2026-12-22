@@ -72,6 +72,8 @@ private:
   std::string terminalReply;
   std::string lastToolName;
   void record(const std::string &visible, const std::string &note);
+  // Saves and logs a question that failed before run() could start its turn.
+  void recordUnstarted(const std::string &visible, const std::string &stopReason);
   ReaderOutcome reader;
   struct Preview {
     std::string token, session;
@@ -171,6 +173,10 @@ private:
   std::pair<std::string, std::optional<std::string>>
   idleTaskStatus(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
+  // The note saved in chats.json, and shown on replay, for a turn that
+  // didn't finish; empty for end_turn. tool must already be sanitized.
+  static std::string noteForStopReason(const std::string &stopReason,
+                                       const std::string &tool = "");
   // A task log loaded fresh (never the live, busy session in this process)
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any

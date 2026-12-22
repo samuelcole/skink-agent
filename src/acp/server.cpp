@@ -375,21 +375,12 @@ void Session::serve(Provider *provider, const string &modelName) {
                 alternateLocal = std::move(candidate);
               } catch (const MemoryRefusal &refusal) {
                 lock_guard lock(approval);
-                try {
-                  record(visible,
-                         "There wasn't enough memory to run the model for "
-                         "this turn.");
-                } catch (...) {
-                }
+                recordUnstarted(visible, "memory");
                 errorReply(id, -32603, memoryErrorData(refusal));
                 continue;
               } catch (...) {
                 lock_guard lock(approval);
-                try {
-                  record(visible,
-                         "Something went wrong, so this turn didn't finish.");
-                } catch (...) {
-                }
+                recordUnstarted(visible, "failed");
                 errorReply(id, -32603, {{"reason", "turn_failed"}});
                 continue;
               }

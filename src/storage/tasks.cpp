@@ -319,9 +319,12 @@ void TaskLog::permissionClose(const string &requestId,
       {{"type", "permission_close"}, {"requestId", requestId}, {"outcome", outcome}});
 }
 
-void TaskLog::turnEnd(const string &stopReason) {
+void TaskLog::turnEnd(const string &stopReason, const string &tool) {
   flushText();
-  append({{"type", "turn_end"}, {"stopReason", stopReason}});
+  json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
+  if (!tool.empty())
+    event["tool"] = tool;
+  append(std::move(event));
 }
 
 void TaskLog::receiptTurn(const string &controlId, const string &question,
