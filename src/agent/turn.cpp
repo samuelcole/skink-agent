@@ -25,9 +25,6 @@ struct Limit : Callback {
   }
 };
 
-// Whether a reply stops at saying what it's about to do: its last sentence is
-// "I will summarize…" and nothing follows. An offer that waits for the person
-// ("I'll look again if you like") is a fine place to stop.
 bool silent(const string &text) {
   return text.find_first_not_of(" \t\r\n") == string::npos ||
          text == kNothingToAdd;
@@ -36,6 +33,9 @@ size_t lastSentence(const string &text, size_t end) {
   const auto start = text.find_last_of(".!?:\n", end);
   return start == string::npos ? 0 : start + 1;
 }
+// Whether a reply stops at saying what it's about to do: its last sentence is
+// "I will summarize…" and nothing follows. An offer that waits for the person
+// ("I'll look again if you like") is a fine place to stop.
 bool endsOnPromise(const string &text) {
   const auto end = text.find_last_not_of(" \t\r\n.!:*");
   if (end == string::npos)
@@ -408,7 +408,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
     sentBackPoint = false;
     reader = {};
     bool spoke = false; // words already shown before a tool call
-    bool nudged = false; // asked once this turn to finish its answer
+    // Asked this turn to finish: once after silence, once after a promise.
+    bool askedToSpeak = false, askedToAct = false;
     string draft; // a long text dropped before a tool call: maybe the answer
     while (true) {
       vector<unique_ptr<Tool>> pages;
@@ -498,23 +499,29 @@ void Session::run(Provider &provider, json id, string question, string visible,
                      got.content == noToolSummaryReply(sent.back()));
                 // After an action, "I'll start the book" describes what was
                 // done. Asking again could do it twice.
-                const bool promised = !acted && endsOnPromise(got.content);
-                if ((quiet || promised) && !live.at(sid).denied) {
+                const bool denied = live.at(sid).denied;
+                const bool promised =
+                    (!acted || denied) && endsOnPromise(got.content);
+                if (quiet || promised) {
+                  bool &asked = quiet ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
-                  if (!nudged) {
-                    // Ask once for the rest. After silence it can only speak,
-                    // so no action is repeated just to get a last message.
-                    nudged = true;
+                  if (!asked && !denied) {
+                    // Ask for the rest. After silence it can only speak, so
+                    // no action is repeated just to get a last message.
+                    asked = true;
                     const bool canAct = !quiet && left > 0;
-                    auto asked = sent;
+                    auto again = sent;
                     if (!quiet)
-                      asked.push_back(got);
+                      again.push_back(got);
                     common_chat_msg note;
                     note.role = "user";
                     note.content =
                         quiet ? "[Skink's note, not the user's: the user has "
                                 "seen no answer yet. Give it now, in one or "
-                                "two sentences, from what you found." +
+                                "two sentences, from " +
+                                    string(acted ? "what the tools returned."
+                                                 : "what you found. If you "
+                                                   "found nothing, say so.") +
                                     (draft.empty() ? string{}
                                                    : " Your unseen draft: " +
                                                          draft) +
@@ -522,10 +529,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                               : "[Skink's note, not the user's: you said what "
                                 "you would do and stopped. Do it now, then "
                                 "give the user the answer.]";
-                    asked.push_back(note);
+                    again.push_back(note);
                     try {
                       rest = provider.generate(
-                          {sid, asked, canAct ? tools : decltype(tools){}, {}});
+                          {sid, again, canAct ? tools : decltype(tools){}, {}});
                     } catch (...) {
                       // An empty or cut-off reply. What's left is below.
                       rest = {};
@@ -538,7 +545,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   if (rest.tool_calls.empty() &&
                       (silent(rest.content) || endsOnPromise(rest.content))) {
                     unpointedRead = false; // nothing to point at
-                    rest.content = !draft.empty() ? draft
+                    rest.content = denied ? "Okay, I stopped there."
+                                   : !draft.empty() ? draft
                                    : acted ? kNothingToAdd
                                            : "I couldn't finish that. Try "
                                              "asking again.";
@@ -546,13 +554,13 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   if (!rest.tool_calls.empty())
                     rest.content.clear();
                   // Words already on screen stay, and the rest goes below.
-                  spoke = streaming;
+                  spoke = spoke || streaming;
                   chunk(rest.content);
                   if (streaming) {
+                    spoke = !rest.tool_calls.empty();
                     rest.content =
                         got.content +
                         (rest.content.empty() ? "" : "\n\n" + rest.content);
-                    spoke = !rest.tool_calls.empty();
                   }
                   return rest;
                 }
@@ -562,6 +570,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   chunk(got.content);
               } else if (streaming) {
                 spoke = true;
+                draft.clear();
               } else {
                 // Written while pointing at the page just read, it may be the
                 // answer. Before any other tool it's a plan, or out of date.

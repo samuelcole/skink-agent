@@ -266,7 +266,9 @@ def _():
 @check("silence later in a turn, blank text and a bare 'Opened' aren't answers")
 def _():
     r = run([GOOD, READ_IT, {"text": PROMISE}, FOUND, {"text": ""}, ANSWER])
-    assert r["said"] == GAVE_UP and len(r["seen"]) == 5, r["said"]
+    assert r["said"] == ANSWER["text"], r["said"]
+    r = run([GOOD, dict(READ_IT, text=FILMS), FOUND, {"text": ""}, ANSWER])
+    assert r["said"] == FILMS + "\n\n" + ANSWER["text"], r["said"]
     r = run([GOOD, READ_IT, FOUND, {"text": " \n"}, ANSWER])
     assert r["said"] == ANSWER["text"], r["said"]
     r = run([call("web_search", query="library hours"), GOOD, {"text": ""}, ANSWER])
@@ -280,6 +282,14 @@ def _():
     r = run([GOOD, READ_IT, FOUND, {"text": ""}, GOOD, ANSWER])
     assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], r["calls"]
     assert r["said"] == GAVE_UP, r["said"]
+
+
+@check("after a no, the turn ends plainly")
+def _():
+    act = tool("site_page__save", id=STR)
+    for last in ({"text": PROMISE}, {"text": ""}):
+        r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny")
+        assert r["said"] == "Okay, I stopped there." and len(r["seen"]) == 2, r["said"]
 
 
 @check("a finished action isn't done twice, and an old draft isn't shown")
