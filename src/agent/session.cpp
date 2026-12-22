@@ -114,7 +114,8 @@ void Session::replayTaskLocked(const string &key) {
       requestOutcome[*requestId] = *outcome;
     }
   }
-  bool asked = false; // whether the current turn showed a question
+  // Whether the current turn has shown a question, and any reply text.
+  bool asked = false, replied = false;
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
     if (type == "turn_start") {
@@ -131,14 +132,17 @@ void Session::replayTaskLocked(const string &key) {
       if (e.contains("echo"))
         echo = requiredField<bool>(e, "echo").value_or(false);
       asked = question && !question->empty() && echo;
+      replied = false;
       if (asked)
         update("user_message_chunk",
               {{"content", {{"type", "text"}, {"text", *question}}}});
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
-      if (text)
+      if (text) {
+        replied = true;
         update("agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *text}}}});
+      }
     } else if (type == "tool_call") {
       auto toolCallIdField = requiredField<string>(e, "toolCallId");
       if (!toolCallIdField || toolCallIdField->empty())
@@ -167,6 +171,9 @@ void Session::replayTaskLocked(const string &key) {
       // a torn receipt) gets no note, the same as record().
       auto stopReason = requiredField<string>(e, "stopReason").value_or("failed");
       auto note = noteForStopReason(stopReason, eventField<string>(e, "tool", ""));
+      // Clients join a turn's chunks, so keep the note off its partial reply.
+      if (replied && !note.empty())
+        note = "\n\n" + note;
       if (asked && !note.empty())
         update("agent_message_chunk", {{"content", {{"type", "text"}, {"text", note}}}});
       asked = false;

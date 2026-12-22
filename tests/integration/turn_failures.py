@@ -154,7 +154,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             )
             assert reload_chunks == [
                 (cutoff, "chunk"),
-                (cutoff, "[Cut off before finishing: reached the length limit.]"),
+                (cutoff, "\n\n[Cut off before finishing: reached the length limit.]"),
             ]
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert any(s["sessionId"] == cutoff for s in sessions)
