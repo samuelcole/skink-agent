@@ -82,7 +82,8 @@ class Server(BaseHTTPRequestHandler):
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
         recall=None, mode="acp", results=RESULTS, cancel=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
-    a remembered detail along, and is the answer to any permission request."""
+    a remembered detail along, and is the answer to any permission request, or
+    the answer for each tool, allowing the rest."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
@@ -118,7 +119,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     assert recall, "asked for permission: " + line
                     asked.append(m["params"]["toolCall"]["title"])
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
-                        outcome="selected", optionId=recall)))), file=proc.stdin, flush=True)
+                        outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
                     assert "error" not in m, m
                     return m["result"], updates
@@ -290,6 +291,13 @@ def _():
     for last in ({"text": PROMISE}, {"text": ""}):
         r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny")
         assert r["said"] == "Okay, I stopped there." and len(r["seen"]) == 2, r["said"]
+
+
+@check("a no to the highlight doesn't lose the answer")
+def _():
+    r = run([GOOD, READ_IT, dict(FOUND, text=FILMS), {"text": ""}, ANSWER],
+            recall={"pages__webpane_point": "deny"})
+    assert r["asked"][-1] == "pages__webpane_point" and r["said"] == FILMS, (r["asked"], r["said"])
 
 
 @check("a finished action isn't done twice, and an old draft isn't shown")

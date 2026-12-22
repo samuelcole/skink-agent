@@ -545,8 +545,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   if (rest.tool_calls.empty() &&
                       (silent(rest.content) || endsOnPromise(rest.content))) {
                     unpointedRead = false; // nothing to point at
-                    rest.content = denied ? "Okay, I stopped there."
-                                   : !draft.empty() ? draft
+                    rest.content = !draft.empty() ? draft
+                                   : denied ? "Okay, I stopped there."
                                    : acted ? kNothingToAdd
                                            : "I couldn't finish that. Try "
                                              "asking again.";
