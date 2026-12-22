@@ -9,6 +9,7 @@
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
+constexpr size_t kLongPassage = 120;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 chrono::seconds permissionTimeout() {
@@ -233,7 +234,7 @@ string Session::execute(const string &name, const json &args) {
     update("tool_call", call);
   }
   string text;
-  bool failed = true;
+  bool failed = true, sentBack = false;
   json done = {{"toolCallId", key}};
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
@@ -268,6 +269,15 @@ string Session::execute(const string &name, const json &args) {
     } else if (live.at(sid).denied || denied()) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
+    } else if (localTurn && canLookUp() && !sentBackPoint &&
+               name == "pages__webpane_point" && args.contains("text") &&
+               args.at("text").is_string() &&
+               args.at("text").get<string>().size() > kLongPassage) {
+      // A small model that points at a whole timetable also answers from the
+      // wrong line of it.
+      sentBackPoint = sentBack = true;
+      text = "Too much to point at. Point at only the line that answers the "
+             "question, then answer from that line.";
     } else {
       json r;
       if (ownSearch && name == kSearchTool) {
@@ -362,7 +372,7 @@ string Session::execute(const string &name, const json &args) {
         (name == "pages__webpane_open" && refused)) {
       terminalReply = "I couldn't verify that browser action. Check the page "
                       "before trying again.";
-    } else if (name == "pages__webpane_point" && !refused) {
+    } else if (name == "pages__webpane_point" && !refused && !sentBack) {
       // The answer matters more than the highlight.
       text += "\nNothing is highlighted. Copy a shorter exact passage from "
               "what you read, or answer without pointing.";

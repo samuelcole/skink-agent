@@ -37,12 +37,12 @@ std::string Session::hint() const {
   // pick the right line of an hours table.
   if (canLookUp())
     prefix =
-        "[Today is " + today() +
+        "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
         "news, don't answer from memory, don't guess an address and don't ask "
         "whether to search: call pages__web_search, open the best result with "
         "pages__webpane_open, read it with pages__webpane_read, point at the "
-        "exact supporting words with pages__webpane_point, then answer in one "
+        "shortest exact words that answer with pages__webpane_point, then answer in one "
         "or two sentences from that page. For hours and schedules use only "
         "the line for the day asked about. Greetings, writing, advice, "
         "reminders and the user's own plans need no search.]\n";
@@ -150,6 +150,7 @@ void Session::pointAtAnswer(Provider &provider,
       it == catalog.end() || live.at(sid).denied || stopped)
     return;
   unpointedRead = false;
+  sentBackPoint = true; // no second try here: a broad highlight beats none
   auto asked = messages;
   compactResults(asked);
   common_chat_msg note;
@@ -369,6 +370,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     terminalReply.clear();
     failedOpens = 0;
     unpointedRead = false;
+    sentBackPoint = false;
     reader = {};
     while (true) {
       vector<unique_ptr<Tool>> pages;

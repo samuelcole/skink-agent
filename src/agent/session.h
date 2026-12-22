@@ -84,6 +84,7 @@ private:
   // page read still has to be pointed at.
   int failedOpens = 0;
   bool unpointedRead = false;
+  bool sentBackPoint = false;
   bool canLookUp() const;
   void pointAtAnswer(Provider &provider,
                      const std::vector<common_chat_msg> &messages);

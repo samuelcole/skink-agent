@@ -191,6 +191,8 @@ def _():
     prompt = "\n".join(m["content"] for m in seen["messages"])
     days = {before, datetime.date.today()}
     assert any(f"{d:%A, %B} {d.day}, {d.year}" in prompt for d in days), prompt[-600:]
+    tomorrows = {d + datetime.timedelta(1) for d in days}
+    assert any(f"Tomorrow is {d:%A}" in seen["messages"][-1]["content"] for d in tomorrows)
     assert "pages__web_search" in seen["tools"], seen["tools"]
     assert "pages__web_search" in prompt, "no lookup guidance"
 
@@ -258,7 +260,8 @@ def _():
 @check("a hostile result is dropped, and doesn't stop the search")
 def _():
     good = RESULTS[-1]
-    bad = [{"title": "Long", "url": "https://a." + "x" * 400_000 + "/"}, {"title": "Click", "url": "https://www.google.com/url?q=x"},
+    bad = [{"title": "Long", "url": "https://a." + "x" * 400_000 + "/"},
+           {"title": "Long path", "url": "https://a.example/" + "x" * 400_000}, {"title": "Click", "url": "https://www.google.com/url?q=x"},
            {"title": "Duck", "url": "https://duckduckgo.com/l/?u=x"}, {"title": "Bing", "url": "https://www.bing.com/ck/a?u=x"},
            {"url": 7}, "text", None]
     r = run([call("web_search", query="library hours"), ANSWER], results=bad + [good])
@@ -271,7 +274,8 @@ def _():
     for url, site in {"https://tok@part@library.example/x": "library.example",
                       "https://library.example\\@other.example/": "library.example",
                       "https://WWW.Library.example:8443?a@b": "library.example",
-                      "http://[::1]:8080/": "[::1]"}.items():
+                      "http://[::1]:8080/": "[::1]",
+                      "http://127.0.0.1:80@other.example/": "other.example"}.items():
         r = run([call("webpane_open", url=url), ANSWER])
         assert r["steps"] == ["Opened " + site], (url, r["steps"])
         assert "part" not in r["log"] and "tok" not in r["log"], url
@@ -319,6 +323,19 @@ def _():
 def _():
     r = run([GOOD, call("webpane_read"), call("webpane_point", text="closes at noon"), FOUND, ANSWER])
     assert r["said"] == ANSWER["text"], r["said"]
+
+
+@check("pointing at a whole block is sent back once for the line that answers")
+def _():
+    block = call("webpane_point", text="closes at 8 p.m. " + "and every other day " * 10)
+    r = run([GOOD, call("webpane_read"), block, FOUND, ANSWER])
+    assert [c[1] for c in r["calls"] if c[0] == "webpane_point"] == [FOUND["args"]], r["calls"]
+    assert "only the line" in r["seen"][3]["messages"][-1]["content"], r["seen"][3]["messages"][-1]
+    # Only once, and never in the reminder: a broad highlight beats none.
+    r = run([GOOD, call("webpane_read"), block, block, ANSWER])
+    assert [c[0] for c in r["calls"]].count("webpane_point") == 1 and len(r["seen"]) == 5, r["calls"]
+    r = run([GOOD, call("webpane_read"), ANSWER, block])
+    assert r["calls"][-1][0] == "webpane_point", r["calls"]
 
 
 @check("steps read in plain words, live and after a reload")

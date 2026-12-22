@@ -23,8 +23,10 @@ SearchResult searchWeb(const nlohmann::json &args, const std::atomic_bool &stop)
 // The provider's reply reduced to pages the agent can open and cite.
 nlohmann::json searchResults(const nlohmann::json &body, size_t limit);
 
-// "Tuesday, December 22, 2026", in the computer's own time zone.
+// "Tuesday, December 22, 2026" and "Wednesday", in the computer's own time
+// zone.
 std::string today();
+std::string tomorrow();
 
 // What a step is called for the person watching, such as "Opening
 // example.org" or "Couldn't open that page". Empty for a tool with no wording

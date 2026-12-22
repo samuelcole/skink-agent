@@ -100,7 +100,7 @@ SearchResult searchWeb(const json &args, const atomic_bool &stop) {
         args.at("max_results").get<long long>(), 1, kMaxResults));
   // For tests, and only ever this computer.
   const char *test = getenv("SKINK_TEST_SEARCH_URL");
-  if (test && !string(test).starts_with("http://127.0.0.1:"))
+  if (test && siteOf(test) != "127.0.0.1")
     test = nullptr;
   try {
     const auto body = json::parse(
@@ -125,7 +125,10 @@ SearchResult searchWeb(const json &args, const atomic_bool &stop) {
   }
 }
 
-string today() {
+namespace {
+const char *const days[] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
+                            "Thursday", "Friday", "Saturday"};
+tm localNow() {
   const time_t now = time(nullptr);
   tm local{};
 #ifdef _WIN32
@@ -133,8 +136,12 @@ string today() {
 #else
   localtime_r(&now, &local);
 #endif
-  static const char *days[] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
-                               "Thursday", "Friday", "Saturday"};
+  return local;
+}
+} // namespace
+string tomorrow() { return days[(localNow().tm_wday + 1) % 7]; }
+string today() {
+  const tm local = localNow();
   static const char *months[] = {
       "January", "February", "March",     "April",   "May",      "June",
       "July",    "August",   "September", "October", "November", "December"};
@@ -188,6 +195,6 @@ string stepText(const string &tool, const string &site, const string &status) {
     return pick("Reading the page", "Read the page", "Couldn't read the page");
   if (tool == "pages__webpane_point")
     return pick("Finding the passage", "Pointed out the passage",
-                "Couldn't find that passage");
+                "Couldn't point out the passage");
   return {};
 }
