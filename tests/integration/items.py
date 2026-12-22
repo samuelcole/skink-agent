@@ -327,6 +327,10 @@ with tempfile.TemporaryDirectory() as root:
         for given, kept in (
             ("https://sam:secret@example.com/a", "https://example.com/a"),
             ("HTTP://a@b@example.com", "HTTP://example.com"),
+            ("https:///sam:secret@example.com/a", "https:///example.com/a"),
+            ("https://\\sam:secret@example.com/a", "https://\\example.com/a"),
+            ("https://sam:secret@example.com", "https://example.com"),
+            ("https://" + "x" * 8184, "https://" + "x" * 8184),
             ("https://example.com\\@evil.example/", "https://example.com\\@evil.example/"),
             ("https://example.com/@sam", "https://example.com/@sam"),
         ):

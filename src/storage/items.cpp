@@ -59,10 +59,17 @@ void setPage(json &item, const json &value) {
     item["page"] = nullptr;
     return;
   }
-  // Browsers also end the host at a backslash.
-  static const regex credentials(R"(^(https?://)[^/\\?#]*@)", regex::icase);
-  item["page"] = regex_replace(webAddress(value), credentials, "$1",
-                               regex_constants::format_first_only);
+  // As a browser reads it: a backslash counts as a slash, and any number of
+  // them can come before the host.
+  auto page = webAddress(value);
+  auto start = page.find_first_not_of("/\\", page.find(':') + 1);
+  if (start != string::npos) {
+    auto end = page.find_first_of("/\\?#", start);
+    auto at = page.substr(start, end - start).rfind('@');
+    if (at != string::npos)
+      page.erase(start, at + 1);
+  }
+  item["page"] = std::move(page);
 }
 
 json &find(json &items, const string &id) {
