@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "providers/completion.h"
 #include "tools/lookup.h"
 #include "tools/tool_context.h"
 #include <algorithm>
@@ -23,6 +24,30 @@ struct Limit : Callback {
     require(left-- > 0);
   }
 };
+
+// Whether a reply stops at saying what it's about to do: its last sentence is
+// "I will summarize…" and nothing follows. An offer that waits for the person
+// ("I'll look again if you like") is a fine place to stop.
+size_t lastSentence(const string &text, size_t end) {
+  const auto start = text.find_last_of(".!?:\n", end);
+  return start == string::npos ? 0 : start + 1;
+}
+bool endsOnPromise(const string &text) {
+  const auto end = text.find_last_not_of(" \t\r\n.!:*");
+  if (end == string::npos)
+    return false;
+  const auto start = lastSentence(text, end);
+  // Bounded before matching: std::regex recurses on long input.
+  if (end - start > 300)
+    return false;
+  const string last = text.substr(start, end - start + 1);
+  static const regex promise(
+      R"(^\W*((now|next|first|then|ok|okay|so),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me) (now |then |first |also |just )?(search|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
+      regex::icase);
+  static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
+                           regex::icase);
+  return regex_match(last, promise) && !regex_match(last, waits);
+}
 } // namespace
 bool Session::canLookUp() const {
   const auto offers = [this](const char *name) {
@@ -379,6 +404,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
     sentBackPoint = false;
     reader = {};
     bool spoke = false; // words already shown before a tool call
+    bool nudged = false; // asked once this turn to finish its answer
+    string draft; // a long text dropped before a tool call: maybe the answer
     while (true) {
       vector<unique_ptr<Tool>> pages;
       for (auto &t : catalog)
@@ -424,6 +451,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
               if (reused && !verifyControl && chunk && !reply.content.empty())
                 chunk(reply.content);
             }
+            constexpr size_t kOpening = 200;
             // A small model says what it's about to do, then does it. Hold its
             // opening words until it's clear no tool call follows. A longer
             // text is an answer in itself and streams once it's past that.
@@ -441,17 +469,74 @@ void Session::run(Provider &provider, json id, string question, string visible,
                      chunk(opening);
                    }});
               require(!stopped);
+              const bool silent =
+                  got.content.empty() || got.content == kNothingToAdd;
+              if (got.tool_calls.empty() && !nudged &&
+                  (silent || endsOnPromise(got.content))) {
+                // Ask once for the rest. After silence it can only speak, so
+                // no action is ever repeated just to get a last message.
+                nudged = true;
+                auto asked = sent;
+                if (!silent)
+                  asked.push_back(got);
+                common_chat_msg note;
+                note.role = "user";
+                note.content =
+                    silent ? "[Skink's note, not the user's: the user has "
+                             "seen no answer yet. Give it now, in one or two "
+                             "sentences, from what you found." +
+                                 (draft.empty() ? string{}
+                                                : " Your unseen draft: " +
+                                                      draft) +
+                                 "]"
+                           : "[Skink's note, not the user's: you said what you "
+                             "would do and stopped. Do it now, then give the "
+                             "user the answer.]";
+                asked.push_back(note);
+                auto rest = provider.generate(
+                    {sid, asked, silent ? decltype(tools){} : tools, {}});
+                require(!stopped);
+                const bool failed =
+                    rest.tool_calls.empty() &&
+                    (rest.content.empty() || rest.content == kNothingToAdd ||
+                     endsOnPromise(rest.content));
+                if (failed)
+                  rest.content = silent && !draft.empty()
+                                     ? draft
+                                     : "I couldn't finish that. Try asking "
+                                       "again.";
+                if (streaming) {
+                  // Its first words are on screen: keep them and go on below.
+                  spoke = true;
+                  if (rest.tool_calls.empty()) {
+                    chunk(rest.content);
+                    rest.content = got.content + "\n\n" + rest.content;
+                  } else {
+                    rest.content = got.content;
+                  }
+                } else if (rest.tool_calls.empty()) {
+                  chunk(rest.content);
+                } else {
+                  rest.content.clear();
+                }
+                return rest;
+              }
               if (got.tool_calls.empty()) {
                 if (!streaming)
                   chunk(got.content);
               } else if (streaming) {
                 spoke = true;
               } else {
+                if (got.content.size() > kOpening) {
+                  draft = got.content;
+                  if (endsOnPromise(draft))
+                    draft.erase(lastSentence(
+                        draft, draft.find_last_not_of(" \t\r\n.!:*")));
+                }
                 got.content.clear();
               }
               return got;
             };
-            constexpr size_t kOpening = 200;
             if (!reused) {
               if (localTurn && left < 11) {
                 auto bounded = messages;

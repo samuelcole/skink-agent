@@ -222,6 +222,55 @@ def _():
     assert r["said"] == ANSWER["text"], r["said"]
 
 
+FILMS = ("The user is asking for the Oscar contenders. I will use the opened page. The frontrunners are All of a Sudden, "
+         "La Bola Negra, Digger, I Play Rocky, The Invite, The Odyssey, Possible Love and Project Hail Mary. ")
+PROMISE = "I will summarize the frontrunners from the page in one or two sentences."
+GAVE_UP = "I couldn't finish that. Try asking again."
+
+
+@check("a turn that goes silent after pointing still gets its answer")
+def _():
+    r = run([GOOD, READ_IT, dict(FOUND, text=FILMS + PROMISE), {"text": ""}, ANSWER])
+    assert r["said"] == ANSWER["text"], r["said"]
+    assert r["seen"][4]["tools"] == [], "a silent model must not get to repeat an action"
+    note = r["seen"][4]["messages"][-1]["content"]
+    assert "Project Hail Mary" in note and PROMISE not in note, note
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], r["calls"]
+
+
+@check("an answer written before pointing is never lost, even if the model stays silent")
+def _():
+    for again in ({"text": ""}, {"text": PROMISE}):
+        r = run([GOOD, READ_IT, dict(FOUND, text=FILMS + PROMISE), {"text": ""}, again, ANSWER])
+        assert r["said"].strip() == FILMS.strip() and len(r["seen"]) == 5, r["said"]
+
+
+@check("a promise at the end of a turn is carried out")
+def _():
+    r = run([{"text": "I'll search for the library's hours."}, call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])
+    assert len(r["searches"]) == 1 and r["said"] == ANSWER["text"], r["said"]
+    r = run([GOOD, READ_IT, FOUND, {"text": FILMS + PROMISE}, ANSWER])
+    assert r["said"] == FILMS + PROMISE + "\n\n" + ANSWER["text"], r["said"]
+    replayed = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
+    assert replayed == r["said"], replayed
+
+
+@check("a second promise or silence ends the turn plainly, without looping")
+def _():
+    for last in ({"text": PROMISE}, {"text": ""}):
+        for again in ({"text": PROMISE}, {"text": ""}):
+            r = run([GOOD, READ_IT, FOUND, last, again, ANSWER])
+            assert r["said"] == GAVE_UP and len(r["seen"]) == 5, (r["said"], len(r["seen"]))
+
+
+@check("offers and plain answers aren't taken for promises")
+def _():
+    for text in ("I'll look for more if you like, or tell me what you need them for.", "Let me know which one you like.",
+                 "It closes at 8 p.m. I will always say go early.", "Should I check Sunday too?", "I'll check again once you pick a day."):
+        r = run([GOOD, READ_IT, FOUND, {"text": text}, ANSWER])
+        assert r["said"] == text and len(r["seen"]) == 4, (text, r["said"])
+
+
 @check("a UI with its own search keeps it")
 def _():
     r = run([call("web_search", query="library hours"), ANSWER], tools=(OPEN, READ, POINT, SEARCH))
