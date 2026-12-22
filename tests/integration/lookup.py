@@ -167,6 +167,7 @@ def call(name, **args):
 ANSWER = {"text": "It closes at 8 p.m."}
 GOOD = call("webpane_open", url="https://library.example/hours")
 DEAD = call("webpane_open", url="https://dead.example/hours")
+READ_IT = call("webpane_read")
 FOUND = call("webpane_point", text="closes at 8 p.m.")
 checks = []
 
@@ -245,6 +246,24 @@ def _():
     # A browser guards its own tools itself, but it never sees this search.
     r = run(script, recall="deny", mode="gecko")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [], (r["asked"], r["searches"])
+
+
+@check("memory never leaves in a search or a passage, even with permission")
+def _():
+    memory = "a remembered detail"
+    # Control characters become spaces on the way out, so they count as spaces.
+    for query in ("who has " + memory, memory.replace(" ", "\x01"), memory.replace(" ", "\x7f")):
+        for mode in ("acp", "gecko"):
+            r = run([call("web_search", query=query), ANSWER], recall="allow", mode=mode)
+            assert r["searches"] == [] and r["asked"] == [], (query, mode, r["searches"], r["asked"])
+    # The last reply is to the agent's own request to point at the answer.
+    point = call("webpane_point", text=memory)
+    r = run([GOOD, READ_IT, point, ANSWER, point], recall="allow")
+    assert "webpane_point" not in [name for name, _ in r["calls"]], r["calls"]
+    # The model hears why, and isn't told to try a shorter piece of it.
+    assert len(r["seen"]) == 5, len(r["seen"])
+    heard = r["seen"][3]["messages"][-1]["content"]
+    assert "from your memory" in heard and "shorter" not in heard, heard
 
 
 @check("a refused page ends the turn")

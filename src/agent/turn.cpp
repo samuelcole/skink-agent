@@ -246,8 +246,11 @@ void Session::recordUnstarted(const string &visible, const string &stopReason) {
   }
 }
 void Session::run(Provider &provider, json id, string question, string visible,
-                  string recall, bool typed) {
+                  string recall, bool typed, bool userTyped) {
   auto &chat = live.at(sid);
+  noteUserWords(visible, userTyped);
+  if (!recall.empty())
+    noteRecalled({recall});
   auto plan = std::move(preview);
   preview.reset();
   lastToolName.clear();
