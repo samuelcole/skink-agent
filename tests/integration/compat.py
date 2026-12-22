@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as store:
                     assert len(replay) == 5
                     assert "count from 1 to 500" in replay[0].lower()
                     assert replay[1]
-                    assert replay[2] == "[Cancelled before finishing.]"
+                    assert replay[2] == "\n\n[Cancelled before finishing.]"
                     assert "marigold" in replay[-1].lower()
                 else:
                     sid = rpc(2, "session/new", cwd=store, mcpServers=[])[0][

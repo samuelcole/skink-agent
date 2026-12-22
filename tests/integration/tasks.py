@@ -511,7 +511,7 @@ with tempfile.TemporaryDirectory() as root:
         # Replay adds the note live never streamed.
         note_chunk = agent.recv()["params"]["update"]
         assert note_chunk["sessionUpdate"] == "agent_message_chunk"
-        assert note_chunk["content"]["text"] == "[Cancelled before finishing.]"
+        assert note_chunk["content"]["text"] == "\n\n[Cancelled before finishing.]"
         idle = agent.recv()
         assert idle["method"] == "_skink/task"
         assert idle["params"]["task"]["status"] == "cancelled"
@@ -834,7 +834,7 @@ with tempfile.TemporaryDirectory() as root:
             # this also proves a second load doesn't repeat the note.
             note = agent.recv()["params"]["update"]
             assert note["sessionUpdate"] == "agent_message_chunk"
-            assert note["content"]["text"] == "Something went wrong, so this turn didn't finish."
+            assert note["content"]["text"] == "\n\nSomething went wrong, so this turn didn't finish."
 
             failed_task = agent.recv()
             assert failed_task["method"] == "_skink/task"
