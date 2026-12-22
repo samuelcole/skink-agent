@@ -149,8 +149,22 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   if (close(fd) != 0 || !ok)
     throw std::runtime_error("Cannot save chat");
 #endif
+#ifdef _WIN32
+  // Another program, such as a virus scanner, can be reading the old file, and
+  // Windows won't replace it until it's closed. Wait up to two seconds.
+  std::error_code error;
+  for (int tries = 0; tries <= 40; ++tries) {
+    if (tries)
+      Sleep(50);
+    std::filesystem::rename(tmp, path, error);
+    if (error.value() != ERROR_ACCESS_DENIED &&
+        error.value() != ERROR_SHARING_VIOLATION)
+      break;
+  }
+  if (error)
+    throw std::runtime_error("Cannot save chat");
+#else
   std::filesystem::rename(tmp, path);
-#ifndef _WIN32
   // The rename itself - the directory entry now pointing at this data,
   // not the data itself - is only durable once the directory holding it
   // is flushed too: best-effort, since there's nothing left to correct
