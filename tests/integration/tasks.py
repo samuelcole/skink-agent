@@ -6,6 +6,7 @@ the same way fixtures/memory.cpp keeps memory timing exact for its own
 tests, instead of depending on a small real model's own tool-calling.
 SKINK_TEST_MODEL is still required and checked, so CI gates this suite the
 same way as the other model-dependent ones."""
+import errno
 import json
 import os
 import re
@@ -971,6 +972,18 @@ print("PASS (i) a permission left unanswered closes with outcome expired, live a
 # right after is still delivered live exactly once, never folded into the
 # replay and never dropped.
 # ---------------------------------------------------------------------------
+def reach_gate(path):
+    """Waits until the agent is blocked on the gate, and returns the open gate:
+    one byte written to it lets the agent go on."""
+    for _ in range(1000):
+        try:
+            return os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            assert error.errno == errno.ENXIO, error  # nobody is reading yet
+            time.sleep(0.01)
+    raise AssertionError("the agent never reached the gate")
+
+
 def release_gate(path):
     with open(path, "wb") as f:
         f.write(b"x")
@@ -1459,6 +1472,7 @@ if HAS_FIFO:
                           prompt=[{"type": "text", "text": "hi"}])
             agent.recv()  # user_message_chunk
             agent.recv()  # _skink/task running
+            held = reach_gate(gate)
             # The worker is now blocked in the gate: "OK" is already logged
             # under taskStream, but update() hasn't sent it yet, and taskStream
             # itself isn't released until it does.
@@ -1468,7 +1482,8 @@ if HAS_FIFO:
             ready, _, _ = select.select([agent.proc.stdout], [], [], 0.3)
             assert not ready, "a peek must block for the whole gated section"
 
-            release_gate(gate)
+            os.write(held, b"x")
+            os.close(held)
 
             live_chunk = agent.recv()["params"]["update"]
             assert live_chunk["sessionUpdate"] == "agent_message_chunk"

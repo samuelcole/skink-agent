@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "providers/completion.h"
 #include "tools/lookup.h"
 #include "tools/tool_context.h"
 #include <algorithm>
@@ -23,6 +24,43 @@ struct Limit : Callback {
     require(left-- > 0);
   }
 };
+
+bool silent(const string &text) {
+  return text.find_first_not_of(" \t\r\n") == string::npos ||
+         text == kNothingToAdd;
+}
+size_t lastSentence(const string &text, size_t end) {
+  const auto start = text.find_last_of(".!?:\n", end);
+  return start == string::npos ? 0 : start + 1;
+}
+// Whether a reply stops at saying what it's about to do: its last sentence is
+// "I will summarize…" and nothing follows. An offer that waits for the person
+// ("I'll look again if you like") is a fine place to stop.
+bool endsOnPromise(const string &text) {
+  const auto end = text.find_last_not_of(" \t\r\n.!:*");
+  if (end == string::npos)
+    return false;
+  const auto start = lastSentence(text, end);
+  // Bounded before matching: std::regex recurses on long input.
+  if (end - start > 300)
+    return false;
+  const string last = text.substr(start, end - start + 1);
+  // Building the patterns takes milliseconds on Linux, and few replies need it.
+  string lower = last;
+  for (char &c : lower)
+    c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+  if (lower.find("i will ") == string::npos &&
+      lower.find("ll ") == string::npos &&
+      lower.find(" going to ") == string::npos &&
+      lower.find("let me ") == string::npos)
+    return false;
+  static const regex promise(
+      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me) (now |then |first |also |just |go ahead and )?(search|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
+      regex::icase);
+  static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
+                           regex::icase);
+  return regex_match(last, promise) && !regex_match(last, waits);
+}
 } // namespace
 bool Session::canLookUp() const {
   const auto offers = [this](const char *name) {
@@ -379,6 +417,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
     sentBackPoint = false;
     reader = {};
     bool spoke = false; // words already shown before a tool call
+    // Asked this turn to finish: once after silence, once after a promise.
+    bool askedToSpeak = false, askedToAct = false;
+    string draft; // a long text dropped before a tool call: maybe the answer
     while (true) {
       vector<unique_ptr<Tool>> pages;
       for (auto &t : catalog)
@@ -411,7 +452,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
             if (plan && plan->generation.valid()) {
               try {
                 auto draft = plan->generation.get();
-                if (plan->catalog == catalog && plan->messages == messages) {
+                const bool finished = !draft.tool_calls.empty() ||
+                                      !(silent(draft.content) ||
+                                        endsOnPromise(draft.content));
+                if (finished && plan->catalog == catalog &&
+                    plan->messages == messages) {
                   reply = std::move(draft);
                   reused = usedPreview = true;
                 }
@@ -424,6 +469,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
               if (reused && !verifyControl && chunk && !reply.content.empty())
                 chunk(reply.content);
             }
+            constexpr size_t kOpening = 200;
             // A small model says what it's about to do, then does it. Hold its
             // opening words until it's clear no tool call follows. A longer
             // text is an answer in itself and streams once it's past that.
@@ -442,16 +488,113 @@ void Session::run(Provider &provider, json id, string question, string visible,
                    }});
               require(!stopped);
               if (got.tool_calls.empty()) {
+                // Only this turn's tool results are in the messages.
+                bool searched = false, acted = false;
+                for (const auto &m : sent) {
+                  if (m.role != "tool")
+                    continue;
+                  searched |= m.tool_name == kSearchTool;
+                  acted |= m.tool_name != kSearchTool &&
+                           m.tool_name != "pages__webpane_open" &&
+                           m.tool_name != "pages__webpane_read" &&
+                           m.tool_name != "pages__webpane_snapshot" &&
+                           m.tool_name != "pages__webpane_point";
+                }
+                // "Opened example.org." stands in for silence too. It's a
+                // fine end when the page was asked for, not after a search.
+                const bool quiet =
+                    silent(got.content) ||
+                    (searched && sent.back().role == "tool" &&
+                     got.content == noToolSummaryReply(sent.back()));
+                // After an action, "I'll start the book" describes what was
+                // done. Asking again could do it twice.
+                const bool denied = live.at(sid).denied;
+                const bool promised =
+                    (!acted || denied) && endsOnPromise(got.content);
+                if (quiet || promised) {
+                  bool &asked = quiet ? askedToSpeak : askedToAct;
+                  common_chat_msg rest;
+                  if (!asked && !denied) {
+                    // Ask for the rest. After silence it can only speak, so
+                    // no action is repeated just to get a last message.
+                    asked = true;
+                    const bool canAct = !quiet && left > 0;
+                    auto again = sent;
+                    if (!quiet)
+                      again.push_back(got);
+                    common_chat_msg note;
+                    note.role = "user";
+                    note.content =
+                        quiet ? "[Skink's note, not the user's: the user has "
+                                "seen no answer yet. Give it now, in one or "
+                                "two sentences, from " +
+                                    string(acted ? "what the tools returned."
+                                                 : "what you found. If you "
+                                                   "found nothing, say so.") +
+                                    (draft.empty() ? string{}
+                                                   : " Your unseen draft: " +
+                                                         draft) +
+                                    "]"
+                              : "[Skink's note, not the user's: you said what "
+                                "you would do and stopped. Do it now, then "
+                                "give the user the answer.]";
+                    again.push_back(note);
+                    try {
+                      rest = provider.generate(
+                          {sid, again, canAct ? tools : decltype(tools){}, {}});
+                    } catch (...) {
+                      // An empty or cut-off reply. What's left is below.
+                      rest = {};
+                    }
+                    require(!stopped);
+                    if (!canAct)
+                      rest.tool_calls.clear();
+                  }
+                  rest.role = "assistant";
+                  if (rest.tool_calls.empty() &&
+                      (silent(rest.content) || endsOnPromise(rest.content))) {
+                    unpointedRead = false; // nothing to point at
+                    rest.content = !draft.empty() ? draft
+                                   : denied ? "Okay, I stopped there."
+                                   : acted ? kNothingToAdd
+                                           : "I couldn't finish that. Try "
+                                             "asking again.";
+                  }
+                  if (!rest.tool_calls.empty())
+                    rest.content.clear();
+                  // Words already on screen stay, and the rest goes below.
+                  spoke = spoke || streaming;
+                  chunk(rest.content);
+                  if (streaming) {
+                    spoke = !rest.tool_calls.empty();
+                    rest.content =
+                        got.content +
+                        (rest.content.empty() ? "" : "\n\n" + rest.content);
+                  }
+                  return rest;
+                }
+              }
+              if (got.tool_calls.empty()) {
                 if (!streaming)
                   chunk(got.content);
               } else if (streaming) {
                 spoke = true;
+                draft.clear();
               } else {
+                // Written while pointing at the page just read, it may be the
+                // answer. Before any other tool it's a plan, or out of date.
+                if (got.tool_calls.front().name != "pages__webpane_point")
+                  draft.clear();
+                else if (got.content.size() > kOpening) {
+                  draft = got.content;
+                  if (endsOnPromise(draft))
+                    draft.erase(lastSentence(
+                        draft, draft.find_last_not_of(" \t\r\n.!:*")));
+                }
                 got.content.clear();
               }
               return got;
             };
-            constexpr size_t kOpening = 200;
             if (!reused) {
               if (localTurn && left < 11) {
                 auto bounded = messages;
