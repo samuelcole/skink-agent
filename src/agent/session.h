@@ -6,6 +6,7 @@
 #include "storage/permissions.h"
 #include "storage/preferences.h"
 #include "storage/store.h"
+#include "storage/suggestions.h"
 #include "storage/tasks.h"
 #include "tools/tool_context.h"
 #include <chrono>
@@ -71,6 +72,9 @@ private:
   Preferences preferences;
   Items items;
   void itemRequest(const Provider &provider, const json &id, const json &p);
+  Suggestions suggestions;
+  void suggestionRequest(const json &id, const json &p);
+  void seedFirstDaySuggestions();
   bool chatExists(const std::string &key) const;
   void describeItem(json &item);
   void removeItem(const Provider &provider, const json &id,

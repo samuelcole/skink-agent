@@ -75,6 +75,8 @@ void Items::open(const string &root) {
   file = nativePath(root) / "items" / "items.json";
 }
 
+bool Items::everUsed() const { return filesystem::exists(file); }
+
 json Items::load() const {
   try {
     if (!filesystem::exists(file))

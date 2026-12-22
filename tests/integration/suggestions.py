@@ -1,0 +1,296 @@
+"""The suggestions the agent keeps for the to-do list: the first-day ones seeded
+once on a store nothing has been written to, listed, accepted onto the list,
+dismissed for good, and what a damaged file does to them. Uses tasks-agent, the
+scripted local provider items.py also uses."""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+if hasattr(signal, "alarm"):
+    signal.alarm(120)
+
+binary, real = sys.argv[1:]
+UUID7 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+RECIPE = "Find a simple weeknight pasta recipe and open it."
+NEWS = "Open today's top news story and sum it up in three lines."
+BOOK = "Find a well-reviewed book to read this weekend."
+# Seeded book, news, recipe in one write; the list is newest first, and
+# ties in the stamp keep the order they were written in, reversed.
+FIRST_DAY = [RECIPE, NEWS, BOOK]
+
+
+class Agent:
+    def __init__(self, store, source="local", binary=binary):
+        self.proc = subprocess.Popen(
+            [binary, "acp", source, str(store)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        self.serial = 0
+        self.call("initialize", protocolVersion=1)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=10)
+
+    def reply(self, method, **params):
+        """The reply to one request, past any notifications before it."""
+        self.serial += 1
+        print(json.dumps({"jsonrpc": "2.0", "id": self.serial, "method": method,
+                          "params": params}), file=self.proc.stdin, flush=True)
+        self.notices = []
+        while True:
+            line = self.proc.stdout.readline()
+            assert line, "agent disconnected"
+            message = json.loads(line)
+            if message.get("id") == self.serial and "method" not in message:
+                return message
+            self.notices.append(message)
+
+    def call(self, method, **params):
+        reply = self.reply(method, **params)
+        assert "result" in reply, (method, params, reply)
+        return reply["result"]
+
+    def refuse(self, method, **params):
+        reply = self.reply(method, **params)
+        assert "error" in reply, (method, params, reply)
+        return reply["error"]
+
+    def suggestions(self, **params):
+        return self.call("skink/suggestions", **params)["suggestions"]
+
+    def items(self, **params):
+        return self.call("skink/items", **params)["items"]
+
+
+def texts(rows):
+    return [row.get("text") for row in rows]
+
+
+def store_file(store):
+    return store / "items" / "suggestions.json"
+
+
+# (a) Starting and closing the agent writes nothing. The first list on a store
+# nothing has been written to seeds the three first-day suggestions once, and a
+# restart doesn't seed again.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "fresh"
+    with Agent(store):
+        pass
+    assert not store_file(store).exists(), "start alone wrote the suggestions"
+    assert not (store / "items" / "items.json").exists()
+    with Agent(store) as agent:
+        listed = agent.suggestions()
+        assert texts(listed) == FIRST_DAY, listed
+        for row in listed:
+            assert UUID7.fullmatch(row["identifier"]), row
+            assert STAMP.fullmatch(row["created_at"]), row
+            assert row["source"] == "first_day"
+            assert "reason" not in row and "key" not in row and "url" not in row, row
+        assert agent.items() == []
+        first_ids = [row["identifier"] for row in listed]
+    with Agent(store) as agent:
+        again = agent.suggestions()
+        assert [row["identifier"] for row in again] == first_ids, again
+print("PASS (a) starting writes nothing; a fresh store seeds once, in order")
+
+# (a2) A store whose item list has been written gets no first-day seeds.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "has-items"
+    with Agent(store) as agent:
+        agent.call("skink/items", action="add", text="already here")
+    with Agent(store) as agent:
+        assert agent.suggestions() == []
+    assert not store_file(store).exists(), "a store with items got seeds"
+print("PASS (a2) a store with an existing item list gets no seeds")
+
+# (a3) A store that can't be written to still lists, with nothing offered and
+# nothing broken. Skipped when running as root, which can write anywhere.
+if os.name == "posix" and os.geteuid() != 0:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "readonly"
+        (store / "items").mkdir(parents=True)
+        (store / "items").chmod(0o500)
+        try:
+            with Agent(store) as agent:
+                assert agent.suggestions() == []
+        finally:
+            (store / "items").chmod(0o700)
+    print("PASS (a3) a store that can't be written still lists, empty")
+
+# (b) Accepting one puts it on the list, and removes it from the suggestions.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "accept"
+    with Agent(store) as agent:
+        recipe = next(r for r in agent.suggestions() if r["text"] == RECIPE)
+        item = agent.call("skink/suggestions", action="accept",
+                          id=recipe["identifier"])["item"]
+        assert UUID7.fullmatch(item["identifier"]), item
+        assert item["text"] == RECIPE and item["state"] == "open", item
+        assert "source" not in item and "key" not in item and "reason" not in item, item
+        assert RECIPE not in texts(agent.suggestions())
+        assert texts(agent.items()) == [RECIPE]
+        error = agent.refuse("skink/suggestions", action="accept", id=recipe["identifier"])
+        assert error["code"] == -32602, error
+    with Agent(store) as agent:
+        assert RECIPE not in texts(agent.suggestions())
+        assert texts(agent.items()) == [RECIPE]
+        assert agent.items()[0]["identifier"] == item["identifier"]
+        # Accepting doesn't dismiss: the idea is not in the dismissed list.
+    saved = json.loads(store_file(store).read_text(encoding="utf-8"))
+    assert {"source": "first_day", "key": "recipe"} not in saved["dismissed"], saved
+print("PASS (b) accepting a suggestion adds it to the list, once, across a restart")
+
+# (c) Dismissing one removes it, and it stays gone across a restart with the
+# rest untouched. The dismissal itself is written down.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "dismiss"
+    with Agent(store) as agent:
+        news = next(r for r in agent.suggestions() if r["text"] == NEWS)
+        assert agent.call("skink/suggestions", action="dismiss", id=news["identifier"]) == {}
+        assert NEWS not in texts(agent.suggestions())
+        error = agent.refuse("skink/suggestions", action="dismiss", id=news["identifier"])
+        assert error["code"] == -32602, error
+        left = [r["identifier"] for r in agent.suggestions()]
+        assert agent.items() == []
+    saved = json.loads(store_file(store).read_text(encoding="utf-8"))
+    assert {"source": "first_day", "key": "news"} in saved["dismissed"], saved
+    with Agent(store) as agent:
+        assert [r["identifier"] for r in agent.suggestions()] == left
+        assert NEWS not in texts(agent.suggestions())
+print("PASS (c) a dismissed suggestion stays gone across a restart")
+
+# (d) Bad requests change nothing: there is no ACP way to add a suggestion,
+# and accept or dismiss need exactly one id.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad"
+    with Agent(store) as agent:
+        ident = agent.suggestions()[0]["identifier"]
+        before = store_file(store).read_bytes()
+        for bad in (
+            {"action": "add", "text": "sneaky"},
+            {"action": "propose", "text": "sneaky"},
+            {"action": "clear"},
+            {"action": None},
+            {"action": "accept"},
+            {"action": "dismiss"},
+            {"action": "accept", "id": ident, "text": "x"},
+            {"action": "dismiss", "id": ident, "archived": True},
+            {"action": "accept", "id": "nobody"},
+            {"action": "dismiss", "id": "nobody"},
+            {"action": "dismiss", "id": 7},
+            {"action": "dismiss", "identifier": ident},
+            {"text": "x"},
+            {"surprise": 1},
+        ):
+            error = agent.refuse("skink/suggestions", **bad)
+            assert error["code"] == -32602, (bad, error)
+        assert store_file(store).read_bytes() == before
+        assert len(agent.suggestions()) == 3
+        assert agent.items() == []
+    # A settings process has no chats, so it can't honor a suggestion.
+    with Agent(store, "--setup", real) as agent:
+        agent.refuse("skink/suggestions")
+print("PASS (d) malformed requests are refused and write nothing")
+
+# (e) The list never has more than three, and a reason shows when a stored
+# suggestion has one. ACP can't add a fourth, so the store file gets one.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "cap"
+    with Agent(store) as agent:
+        agent.suggestions()
+    path = store_file(store)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["suggestions"].append({
+        "identifier": "0196f4c0-0000-7000-8000-000000000001",
+        "source": "later",
+        "key": "extra",
+        "text": "A fourth, newest suggestion.",
+        "reason": "Because you asked for one.",
+        "created_at": "2030-01-01T00:00:00Z",
+    })
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    with Agent(store) as agent:
+        capped = agent.suggestions()
+        assert len(capped) == 3, capped
+        assert capped[0]["text"] == "A fourth, newest suggestion.", capped
+        assert capped[0]["reason"] == "Because you asked for one.", capped
+        assert "key" not in capped[0] and capped[0]["source"] == "later", capped
+        # Newest first: the fourth, then the two newest seeds; the oldest seed
+        # (book) is the one left off.
+        assert texts(capped) == ["A fourth, newest suggestion.", RECIPE, NEWS], capped
+print("PASS (e) the list is capped at three and shows a stored reason")
+
+# (f) A list this build can't read is an error, never an empty list, and is
+# never written over.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "damaged"
+    with Agent(store) as agent:
+        agent.suggestions()
+    path = store_file(store)
+    good = json.loads(path.read_text(encoding="utf-8"))
+    first = good["suggestions"][0]
+    damaged = [
+        path.read_bytes()[:-9],
+        b"",
+        b"[]",
+        json.dumps({**good, "version": 2}).encode(),
+        json.dumps({**good, "suggestions": "nope"}).encode(),
+        json.dumps({**good, "dismissed": {}}).encode(),
+        json.dumps({**good, "suggestions": [{k: v for k, v in first.items()
+                                             if k != "identifier"}]}).encode(),
+        json.dumps({**good, "suggestions": good["suggestions"] * 2}).encode(),
+        json.dumps({**good, "suggestions": [{**first, "url": "https://example.com"}]}).encode(),
+        json.dumps({**good, "suggestions": [{k: v for k, v in first.items()
+                                             if k != "text"}]}).encode(),
+        json.dumps({**good, "suggestions": [{**first, "reason": 3}]}).encode(),
+        json.dumps({**good, "suggestions": [{**first, "key": ""}]}).encode(),
+        json.dumps({**good, "dismissed": [{"source": "first_day"}]}).encode(),
+    ]
+    for raw in damaged:
+        path.write_bytes(raw)
+        with Agent(store) as agent:
+            assert agent.refuse("skink/suggestions")["data"] == {
+                "reason": "suggestions_unreadable"}, raw
+            assert agent.refuse("skink/suggestions", action="accept",
+                                id=first["identifier"])["data"] == {
+                "reason": "suggestions_unreadable"}, raw
+            assert agent.refuse("skink/suggestions", action="dismiss",
+                                id=first["identifier"])["data"] == {
+                "reason": "suggestions_unreadable"}, raw
+            assert agent.items() == []
+        assert path.read_bytes() == raw
+print("PASS (f) an unreadable list is reported and left alone")
+
+# (g) Accepting while the item list can't be read fails with items_unreadable,
+# and the suggestion stays listed: it's only taken off after its item is added.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "items-damaged"
+    with Agent(store) as agent:
+        recipe = next(r for r in agent.suggestions() if r["text"] == RECIPE)
+    items_file = store / "items" / "items.json"
+    items_file.write_text("torn", encoding="utf-8")
+    with Agent(store) as agent:
+        error = agent.refuse("skink/suggestions", action="accept", id=recipe["identifier"])
+        assert error["code"] == -32603, error
+        assert error["data"] == {"reason": "items_unreadable"}, error
+        assert RECIPE in texts(agent.suggestions())
+        assert items_file.read_text(encoding="utf-8") == "torn"
+    items_file.unlink()
+    with Agent(store) as agent:
+        item = agent.call("skink/suggestions", action="accept",
+                          id=recipe["identifier"])["item"]
+        assert item["text"] == RECIPE, item
+        assert RECIPE not in texts(agent.suggestions())
+print("PASS (g) an accept that can't add the item keeps the suggestion listed")

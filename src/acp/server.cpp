@@ -168,6 +168,9 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "skink/items") {
         require(provider);
         itemRequest(*provider, id, p);
+      } else if (m == "skink/suggestions") {
+        require(provider);
+        suggestionRequest(id, p);
       } else if (m == "session/list") {
         lock_guard lock(approval);
         auto sessions = store.list(p, defaults);
@@ -515,6 +518,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   permissions.open(root);
   preferences.open(root);
   items.open(root);
+  suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);

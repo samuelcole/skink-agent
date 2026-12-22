@@ -22,6 +22,8 @@ class Items {
 
 public:
   void open(const std::string &root);
+  // True once the list has been written, not merely opened.
+  bool everUsed() const;
   // Items on the list, or, with archived, those off it. An item under an
   // archived parent is off the list with it, its own state unchanged.
   json list(bool archived) const;
