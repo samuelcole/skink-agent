@@ -8,6 +8,8 @@ add_library(skink-core STATIC
   tools/pages.cpp
   storage/store.cpp
   storage/permissions.cpp
+  storage/tasks.cpp
+  storage/preferences.cpp
   platform/platform.cpp
   net/http.cpp
   providers/provider.cpp

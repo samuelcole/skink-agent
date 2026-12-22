@@ -171,7 +171,82 @@ void Session::run(Provider &provider, json id, string question, string visible,
   auto plan = std::move(preview);
   preview.reset();
   lastToolName.clear();
+  // Closes the task's own turn at most once, however it ends: result()
+  // throwing after the success path already closed it (and so already
+  // cleared busy) must never fall into a catch below and close it again.
+  bool turnEnded = false;
+  auto closeTurn = [&](const string &stopReason) {
+    if (turnEnded)
+      return;
+    turnEnded = true;
+    bool logged = true;
+    {
+      lock_guard<mutex> stream(taskStream);
+      try {
+        chat.task.turnEnd(stopReason);
+      } catch (...) {
+        // A disk error here must not skip clearing turnRunning or sending
+        // the terminal status below: each step is best-effort on its own.
+        // But the log itself has no turn_end now, so a later read's own
+        // idleTaskStatus (see lastOpenTurnStart) will call this turn
+        // failed regardless of stopReason: the live status sent below
+        // must agree with that now, not with the stopReason this turn
+        // actually ended with.
+        logged = false;
+      }
+      // Cleared here, under taskStream, before this same lock is released
+      // below: a peek racing in right after (see peekTask's own
+      // turnRunning re-check, under the same lock) must never see
+      // turnRunning still true once this turn is already closed, even
+      // though the terminal _skink/task itself hasn't gone out yet.
+      turnRunning = false;
+    }
+    // Test-only: taskStream is released here, same as it would be for
+    // any real peek landing in this exact gap - turnRunning already
+    // false, the terminal _skink/task not sent yet - so a test can land a
+    // peek deterministically inside it and see idleTaskStatus's answer,
+    // not a lock blocking it until this function returns.
+    testGate("SKINK_TEST_GATE_CLOSETURN");
+    try {
+      lock_guard<mutex> stream(taskStream);
+      if (logged)
+        sendTask(sid, taskStatusForStopReason(stopReason), stopReason);
+      else
+        sendTask(sid, "failed", "failed");
+    } catch (...) {
+    }
+  };
   try {
+    // Record the task's own turn_start first, and also stream it live as a
+    // standard user_message_chunk: a client that didn't send this prompt
+    // (watching the same task from elsewhere) learns what was asked the
+    // same way a replay would show it, before any agent text follows.
+    // Logged even when empty (an assistant-only nudge with no visible
+    // question), but never echoed live, or replayed, when it is.
+    // Unlike the end-of-turn bookkeeping below, a failure logging the
+    // turn's own start is not swallowed: it must fail this turn outright
+    // (caught by this function's own catch-all below, same as any other
+    // failure), rather than run a turn with no record of it ever having
+    // started.
+    {
+      lock_guard<mutex> stream(taskStream);
+      chat.task.turnStart(visible);
+      if (!visible.empty())
+        update("user_message_chunk",
+              {{"content", {{"type", "text"}, {"text", visible}}}});
+    }
+    try {
+      lock_guard<mutex> approvalLock(approval);
+      store.markStarted(sid);
+    } catch (...) {
+      // Best-effort: at worst session/list under-reports a first turn
+      // for a moment, never a reason to fail the turn itself.
+    }
+    try {
+      lock_guard<mutex> stream(taskStream);
+      sendTask(sid, "running");
+    } catch (...) {
+    }
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
       next = chat.history;
@@ -301,7 +376,18 @@ void Session::run(Provider &provider, json id, string question, string visible,
           },
           std::move(pages), std::move(callbacks), instructions());
       try {
-        agent.run_loop(next, [this](const string &text) {
+        agent.run_loop(next, [this, &chat](const string &text) {
+          // Logged before it's sent, both under the same lock: a reader's
+          // flush-snapshot-replay can never land between the two, so it
+          // either already includes this chunk or hasn't yet and still
+          // receives it live, never both or neither.
+          lock_guard<mutex> stream(taskStream);
+          chat.task.text(text);
+          // Test-only: widens this exact window on demand so a test
+          // can land a peek deterministically between the log write above
+          // and the live send below, while still holding taskStream - a
+          // peek must block for the whole section, never interleave.
+          testGate("SKINK_TEST_GATE_TEXT");
           update("agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", text}}}});
         });
@@ -348,6 +434,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       }
       lock.lock();
     }
+    closeTurn("end_turn");
     busy = false;
     json response = {{"stopReason", "end_turn"}};
     if (usedPreview)
@@ -362,15 +449,17 @@ void Session::run(Provider &provider, json id, string question, string visible,
     // (and finish) before busy clears and a later message can delete or
     // otherwise disturb that same chat; and a failure to save the note
     // (e.g. a disk error) must not escape and take the reply with it.
+    string reason = cancelled ? "cancelled" : "max_tokens";
     try {
       record(visible, cancelled ? "[Cancelled before finishing.]"
                                  : "[Cut off before finishing: reached the "
                                    "length limit.]");
     } catch (...) {
     }
+    closeTurn(reason);
     plan.reset();
     busy = false;
-    result(id, {{"stopReason", cancelled ? "cancelled" : "max_tokens"}});
+    result(id, {{"stopReason", reason}});
   } catch (const MemoryRefusal &refusal) {
     // Excluded from the general rule in name only: the question still
     // vanished otherwise. Record it too, best-effort, before busy clears;
@@ -383,6 +472,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                       "this turn.");
     } catch (...) {
     }
+    closeTurn("memory");
     busy = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (...) {
@@ -393,14 +483,23 @@ void Session::run(Provider &provider, json id, string question, string visible,
     plan.reset();
     lock_guard lock(approval);
     bool cancelled = stopped;
+    // turnEnded already true here means the turn actually succeeded
+    // (closeTurn("end_turn") already ran) and it was only the reply after
+    // it - result() itself - that threw, landing here. The real,
+    // successful commit already happened; record() must never overwrite
+    // it with a second, wrong "this turn didn't finish" note for the
+    // same turn.
     if (cancelled) {
       // A deliberate cancel can also surface here (e.g. a transport abort
       // from the stopped flag) rather than through Truncated. Record before
       // clearing busy, and never let a save failure escape; see above.
-      try {
-        record(visible, "[Cancelled before finishing.]");
-      } catch (...) {
+      if (!turnEnded) {
+        try {
+          record(visible, "[Cancelled before finishing.]");
+        } catch (...) {
+        }
       }
+      closeTurn("cancelled");
       busy = false;
       result(id, {{"stopReason", "cancelled"}});
     } else {
@@ -416,14 +515,20 @@ void Session::run(Provider &provider, json id, string question, string visible,
       string note = tool.empty()
           ? "Something went wrong, so this turn didn't finish."
           : "The " + tool + " tool failed, so this turn didn't finish.";
-      try {
-        record(visible, note);
-      } catch (...) {
+      if (!turnEnded) {
+        try {
+          record(visible, note);
+        } catch (...) {
+        }
       }
+      closeTurn("failed");
       busy = false;
       // Still a protocol error (the client's chat UI finishes it as a
       // failed turn via data.reason == "turn_failed"), but now tagged and
-      // recorded rather than a bare, untagged -32603.
+      // recorded rather than a bare, untagged -32603. If the turn had
+      // actually already succeeded (turnEnded, above), the client still
+      // gets an error here only because its real reply never reached it -
+      // chats.json itself already has the right, successful note.
       errorReply(id, -32603, {{"reason", "turn_failed"}});
     }
   }
@@ -431,5 +536,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
 void Session::stop() {
   lock_guard lock(approval);
   stopped = true;
+  // See the answer handler in server.cpp: mark it resolved the instant a
+  // cancel decides the outcome, not only once approve() wakes up.
+  {
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    if (pendingPermission)
+      pendingPermission->resolved = true;
+  }
   changed.notify_all();
 }

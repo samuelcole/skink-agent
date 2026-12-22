@@ -1,0 +1,132 @@
+#pragma once
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+// Reads one field of an already-parsed log event, giving back "fallback"
+// for a field that's missing, or present with the wrong JSON type,
+// instead of throwing. A line that parsed as a well-formed event at all
+// (an object with a string "type"; see tasks.cpp's parseLine) can still
+// carry a field a hand-edited or partly-written line got wrong - a
+// number where a string was expected, say - and every reader of an
+// event past that point (TaskLog::open's own receipt scan,
+// Session::replayTaskLocked, Session::idleTaskStatus,
+// Session::closeInterruptedTurn) uses this one way to read a field, so
+// none of them can be made to throw by it.
+template <typename T>
+T eventField(const nlohmann::json &event, const char *key, T fallback) {
+  try {
+    if (event.contains(key))
+      return event.at(key).get<T>();
+  } catch (...) {
+  }
+  return fallback;
+}
+
+// Reads one field a reader actually needs to act on correctly, giving
+// back nullopt for a field that's missing or present with the wrong
+// JSON type, rather than a fallback value a caller might mistake for
+// real data. Unlike eventField, there's no safe default for these: a
+// tool_status with no string "status", a turn_end with no string
+// "stopReason", a permission_open/close with no string "requestId" or
+// "toolCallId" - none of these have a value that means "treat this
+// like it didn't say anything in particular". A caller gets an empty
+// optional and skips the whole event, the same as if the line hadn't
+// parsed at all. eventField's fallback stays reserved for fields whose
+// wrong value is merely cosmetic (a tool's title or kind).
+template <typename T>
+std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
+  try {
+    if (event.contains(key))
+      return event.at(key).get<T>();
+  } catch (...) {
+  }
+  return std::nullopt;
+}
+
+// The agent's own durable record of a task as it happens: what a person
+// watching would see, mid-turn and across a restart, never page text,
+// headers, recall resources or model-only nudges, and never fed to the
+// model. One append-only JSON Lines file per session,
+// STORE/tasks/<sessionId>.jsonl: a header line, then one JSON object per
+// event, each carrying its own "seq" and "at".
+//
+// text() only buffers; every other call flushes that buffer first (and
+// turnEnd() flushes it too), so streamed text is coalesced into one "text"
+// event per run, never one per chunk. A dedicated mutex (not the session's
+// approval lock) guards the buffer and every append, so a reader on another
+// thread (a mid-turn session/load) can flush and read without ever waiting
+// on a pending permission.
+class TaskLog {
+  using json = nlohmann::json;
+  std::filesystem::path path;
+  std::string textBuffer;
+  int sequence = 0;
+  std::unique_ptr<std::mutex> guard = std::make_unique<std::mutex>();
+  // Every closed receipt's controlId, built with one scan at open() (and
+  // kept up to date by receiptTurn itself), so hasReceipt is a lookup,
+  // never a fresh whole-log scan per shortcut or per imported item.
+  std::set<std::string> receiptIds;
+  void append(json event);
+  // One write for every event given, each still getting its own seq/at:
+  // used where more than one event must never be split across two
+  // separate appendStore calls (see receiptTurn).
+  void appendAll(std::vector<json> events);
+
+public:
+  std::string identifier;
+
+  static std::string mintIdentifier(); // RFC 9562 UUIDv7, lowercase
+  static std::filesystem::path logPath(const std::string &root,
+                                       const std::string &session);
+  static void erase(const std::string &root, const std::string &session);
+  // Header (or a null json if the log doesn't exist) and the events after
+  // it, in file order. Static so session/list can report on a session with
+  // no live, open TaskLog instance.
+  static json readHeaderFor(const std::string &root, const std::string &session);
+  static std::vector<json> readEventsFor(const std::string &root,
+                                         const std::string &session);
+
+  bool isOpen() const { return !path.empty(); }
+  // Starts a brand-new log with its header. The file must not already exist.
+  void create(const std::string &root, const std::string &session,
+             const std::string &providerId, const std::string &modelId);
+  // Opens an existing log for further appends, continuing its sequence.
+  void open(const std::string &root, const std::string &session);
+
+  void turnStart(const std::string &question);
+  void text(const std::string &chunk);
+  void flushText();
+  // title is capped at 256 bytes (never splitting a UTF-8 code point).
+  // No rawInput is logged at all: see the .cpp for why. A live tool_call
+  // keeps the original, full title and its rawInput; only what's written
+  // here, and so what a later replay shows, is capped or omitted.
+  void toolCall(const std::string &toolCallId, const std::string &title,
+               const std::string &kind);
+  void toolStatus(const std::string &toolCallId, const std::string &status);
+  void permissionOpen(const std::string &requestId,
+                      const std::string &toolCallId);
+  void permissionClose(const std::string &requestId,
+                       const std::string &outcome);
+  void turnEnd(const std::string &stopReason);
+  // A shortcut or offline-import receipt: a real thing that happened,
+  // logged the same shape run() logs a turn, but never echoed live and
+  // tagged with controlId so a later load can tell whether this exact
+  // receipt is already in the log (hasReceipt), independent of whatever
+  // chats.json separately knows.
+  void receiptTurn(const std::string &controlId, const std::string &question,
+                   const std::string &answer);
+  bool hasReceipt(const std::string &controlId) const;
+
+  // Every event after the header, in file order (thread-safe with the
+  // writers above, via the same per-log mutex). A line that fails to
+  // parse is skipped (and counted to stderr), not thrown: one torn or
+  // corrupt line must never make the rest of a log, or another session's
+  // own log, unreadable.
+  std::vector<json> readEvents() const;
+};

@@ -15,6 +15,24 @@ public:
   void open(const char *dir);
   json info(const std::string &key, const json &defaults) const;
   json list(const json &p, const json &defaults) const;
+  // Marks a session as having started its first turn (idempotent and
+  // cheap after the first call): a flag in chats.json itself, so
+  // emptyEntries below never has to open a task log to find out.
+  void markStarted(const std::string &key);
+  // info() for every started session with no committed turn yet
+  // (optionally matching cwd): a first turn that's begun but not yet
+  // committed still belongs in a session list. Never filtered by a
+  // search query: an uncommitted session has no transcript text to match
+  // one.
+  json emptyEntries(const json &p, const json &defaults) const;
+  // Reserves and persists the next session key, without yet adding any
+  // entry for it to chats.json: see insert() below.
+  std::string mintKey(const std::string &providerId);
+  // Adds the session entry for a key already minted by mintKey(), once
+  // whatever must exist before this session does (the task log) has
+  // actually been created: see session.cpp's openChat.
+  void insert(const std::string &key, const std::string &providerId,
+             const std::string &cwd);
   std::string create(const std::string &providerId, const std::string &cwd);
   const json &turns(const std::string &key, const std::string &cwd) const;
   static std::string receipt(std::string action);

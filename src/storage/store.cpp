@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <regex>
+#include <set>
 #include <unicode.h>
 #include <vector>
 using namespace std;
@@ -159,12 +160,32 @@ json ChatStore::list(const json &p, const json &defaults) const {
       list.push_back(info(key, defaults));
   return list;
 }
+void ChatStore::markStarted(const string &key) {
+  auto &entry = sessions.at(key);
+  if (entry.value("started", false))
+    return;
+  auto next = sessions;
+  next.at(key)["started"] = true;
+  if (!storePath.empty())
+    persist(std::move(next));
+  else
+    sessions.swap(next);
+}
+
+json ChatStore::emptyEntries(const json &p, const json &defaults) const {
+  json list = json::array();
+  for (const auto &[key, entry] : sessions.items())
+    if (entry.value("started", false) && entry.at("turns").empty() &&
+        (!p.contains("cwd") || p.at("cwd") == entry.at("cwd")))
+      list.push_back(info(key, defaults));
+  return list;
+}
 const json &ChatStore::turns(const string &key, const string &cwd) const {
   const auto &entry = sessions.at(key);
   require(entry.at("cwd") == cwd);
   return entry.at("turns");
 }
-string ChatStore::create(const string &providerId, const string &cwd) {
+string ChatStore::mintKey(const string &providerId) {
   require(sequence < numeric_limits<uint64_t>::max());
   auto number = to_string(sequence + 1);
   if (!storePath.empty())
@@ -172,12 +193,36 @@ string ChatStore::create(const string &providerId, const string &cwd) {
   ++sequence;
   string key = providerId + "-" + number;
   require(!sessions.contains(key));
+  return key;
+}
+
+void ChatStore::insert(const string &key, const string &providerId,
+                       const string &cwd) {
+  require(!sessions.contains(key));
+  // Built the same way mintKey() built this key, so this is just that
+  // call's own suffix again, not a second source of truth for it.
+  string number = key.substr(providerId.size() + 1);
   auto stamp = now();
-  sessions[key] = {{"cwd", cwd},
-                   {"title", "Native chat " + number},
-                   {"createdAt", stamp},
-                   {"updatedAt", stamp},
-                   {"turns", json::array()}};
+  auto next = sessions;
+  next[key] = {{"cwd", cwd},
+              {"title", "Native chat " + number},
+              {"createdAt", stamp},
+              {"updatedAt", stamp},
+              {"turns", json::array()}};
+  // Persisted immediately, not only once a turn commits: a task log can
+  // outlive a turn that never finished (a crash mid-turn), and a later
+  // load must still find the session that log belongs to. (A store with
+  // no path, as in a unit test that never calls open(), stays in memory
+  // only, same as before.)
+  if (!storePath.empty())
+    persist(std::move(next));
+  else
+    sessions.swap(next);
+}
+
+string ChatStore::create(const string &providerId, const string &cwd) {
+  string key = mintKey(providerId);
+  insert(key, providerId, cwd);
   return key;
 }
 
@@ -198,14 +243,19 @@ void ChatStore::importControls(const string &key, const json &items) {
   auto &entry = next.at(key);
   auto &turns = entry.at("turns");
   static const regex uuid("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+  // One scan to build the existing set, not one re-scan of all turns per
+  // imported item (up to 64 of them): O(turns + items), not O(turns *
+  // items).
+  set<string> existing;
+  for (const auto &turn : turns)
+    if (turn.contains("controlId"))
+      existing.insert(turn.at("controlId").get<string>());
   for (const auto &item : items) {
     string id = item.at("id"), words = item.at("words");
     auto answer = receipt(item.at("action"));
     require(id.size() == 36 && regex_match(id, uuid) && !words.empty() &&
             words.size() <= 512);
-    if (any_of(turns.begin(), turns.end(), [&](const json &turn) {
-          return turn.value("controlId", "") == id;
-        }))
+    if (!existing.insert(id).second)
       continue;
     turns.push_back(
         {{"user", words}, {"assistant", answer}, {"controlId", id}});

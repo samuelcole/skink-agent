@@ -3,11 +3,23 @@
 #include "net/http.h"
 #include "tool_context.h"
 #include <algorithm>
+#include <cstdlib>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 const string searchName = "pages__tale_fyi_page__search_tales";
+namespace {
+chrono::seconds permissionTimeout() {
+  if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
+    try {
+      return chrono::seconds(stoll(env));
+    } catch (...) {
+    }
+  }
+  return chrono::seconds(90);
+}
+} // namespace
 json Session::mcp(string method, json params) {
   const auto &[pageUrl, pageAuth] = live.at(sid).endpoint;
   string key = "page-" + to_string(++serial);
@@ -57,21 +69,107 @@ json Session::tools() {
   }
   return list;
 }
-bool Session::approve(json tool) {
+string Session::approve(json tool) {
   unique_lock lock(approval);
   pending = "approval-" + to_string(++serial);
   decision.reset();
   json options = json::array(
       {{{"optionId", "allow"}, {"name", "Allow once"}, {"kind", "allow_once"}},
        {{"optionId", "deny"}, {"name", "Deny"}, {"kind", "reject_once"}}});
-  send({{"method", "session/request_permission"},
-        {"id", pending},
-        {"params",
-         {{"sessionId", sid}, {"toolCall", tool}, {"options", options}}}});
-  changed.wait_for(lock, chrono::seconds(90),
+  string toolCallId = tool.value("toolCallId", ""), title = tool.value("title", "");
+  json message = {{"method", "session/request_permission"},
+                  {"id", pending},
+                  {"params", {{"sessionId", sid},
+                              {"toolCall", tool},
+                              {"options", options}}}};
+  {
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    pendingPermission = PendingPermission{pending, toolCallId, title, message};
+  }
+  auto &chat = live.at(sid);
+  // Only true once permissionOpen below has actually run: the tail of
+  // this function must then close it out and report "running" again,
+  // but never when nothing was ever opened (a cancel that raced in
+  // before any of this) - there is no open permission_close to match,
+  // and never having been "waiting" means nothing needs undoing back to
+  // "running" either.
+  bool opened = false;
+  // Logging the request, announcing "waiting" and sending the request
+  // itself all happen under one taskStream critical section (never held
+  // across the wait below, which releases approval and so must never be
+  // blocking a concurrent peek on this lock either): a peek can only ever
+  // see this permission as fully not-yet-open or fully open, never half.
+  {
+    lock_guard<mutex> stream(taskStream);
+    // A cancel that raced in before this point (still under approval, so
+    // nothing else can have changed stopped between here and the wait
+    // below) means the turn is already ending: never log this request as
+    // open, announce it as waiting, or actually send it - there is no
+    // one left who could still be asked about it.
+    if (!stopped) {
+      if (chat.task.isOpen()) {
+        chat.task.permissionOpen(pending, toolCallId);
+        opened = true;
+        sendTask(sid, "waiting", nullopt,
+                json{{"requestId", pending}, {"toolCallId", toolCallId}, {"title", title}});
+      }
+      send(message);
+      // Only now has the request line actually been written: a peek must
+      // never re-send it before this point.
+      lock_guard<mutex> guard(pendingPermissionGuard);
+      if (pendingPermission) {
+        pendingPermission->sent = true;
+        pendingPermission->deadline = chrono::steady_clock::now() + permissionTimeout();
+      }
+    }
+  }
+  changed.wait_for(lock, permissionTimeout(),
                    [this] { return stopped || decision.has_value(); });
+  // Test-only: widens the real gap between wait_for giving up just above
+  // and resolved actually being set just below - pendingPermissionGuard
+  // is free for the whole of it, so a peek (or session/list) landing
+  // here relies entirely on PendingPermission's own deadline, never on
+  // resolved, to know this request's wait is already over.
+  testGate("SKINK_TEST_GATE_APPROVE_TIMEOUT");
+  // A timeout (neither an answer nor a stop) is itself a decided outcome
+  // ("expired" below): mark resolved right away, before the gate, so a
+  // peek racing exactly this instant can never see "sent but not yet
+  // resolved" and re-send a permission whose wait has already given up.
+  // An answer or a stop already set resolved themselves, synchronously,
+  // the moment they decided; this only covers the remaining timeout case.
+  {
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    if (pendingPermission && !pendingPermission->resolved && !stopped &&
+        !decision.has_value())
+      pendingPermission->resolved = true;
+  }
+  // Test-only: widens the window between the wait above returning
+  // and pending/resolved being fully torn down below, so a test can land
+  // a peek deterministically inside it, including the timeout path.
+  testGate("SKINK_TEST_GATE_APPROVE");
+  string requestId = pending;
+  bool allowed = !stopped && decision.value_or(false);
+  string outcome = stopped                ? "cancelled"
+                   : decision.has_value() ? (allowed ? "allowed" : "denied")
+                                           : "expired";
   pending.clear();
-  return !stopped && decision.value_or(false);
+  {
+    // Covers a genuine timeout (nothing else has set resolved yet): the
+    // answer handler and stop() already set it themselves, synchronously,
+    // the instant they decide the outcome, so a peek racing the woken-up
+    // worker here can never see "sent but not yet resolved" and re-send
+    // an already-decided permission.
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    if (pendingPermission)
+      pendingPermission->resolved = true;
+    pendingPermission.reset();
+  }
+  if (opened && chat.task.isOpen()) {
+    lock_guard<mutex> stream(taskStream);
+    chat.task.permissionClose(requestId, outcome);
+    sendTask(sid, "running");
+  }
+  return outcome;
 }
 struct Session::Page : Tool {
   json def;
@@ -98,15 +196,35 @@ string Session::execute(const string &name, const json &args) {
                {"kind", "other"},
                {"status", "pending"},
                {"rawInput", args}};
-  update("tool_call", call);
+  auto &chat = live.at(sid);
+  {
+    // Logged before it's sent, both under one lock: see the text-chunk
+    // lambda in turn.cpp for why. The live update keeps the call's full,
+    // uncapped title and rawInput regardless of what the log itself caps
+    // them to.
+    lock_guard<mutex> stream(taskStream);
+    if (chat.task.isOpen()) {
+      chat.task.toolCall(key, name, "other");
+      chat.task.toolStatus(key, "pending");
+    }
+    update("tool_call", call);
+  }
   string text;
   bool failed = true;
   json done = {{"toolCallId", key}};
+  // Set only when a permission was actually asked for this call, so the
+  // final tool_call_update (success, failure or the catch below) can carry
+  // the same _meta.skink.permission a later replay computes from the log.
+  string permissionOutcome;
   try {
     const auto denied = [&] {
       const bool disclosure = !browserClient && live.at(sid).recalled;
+      const auto ask = [&] {
+        permissionOutcome = approve(call);
+        return permissionOutcome == "allowed";
+      };
       if (browserApprovals || !siteTool(name))
-        return disclosure && !approve(call);
+        return disclosure && !ask();
       const auto it = find_if(catalog.begin(), catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });
       if (it == catalog.end())
@@ -116,7 +234,7 @@ string Session::execute(const string &name, const json &args) {
         return true;
       if (!disclosure && decision == Permissions::Decision::Allow)
         return false;
-      return !approve(call) ||
+      return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
     };
     if (!terminalReply.empty()) {
@@ -154,13 +272,28 @@ string Session::execute(const string &name, const json &args) {
     // note. A successful call earlier in the same turn must never be
     // blamed for an unrelated failure that comes after it.
     lastToolName = name;
-    update("tool_call_update", {{"toolCallId", key}, {"status", "failed"}});
+    json failedUpdate = {{"toolCallId", key}, {"status", "failed"}};
+    if (!permissionOutcome.empty())
+      failedUpdate["_meta"] = {{"skink", {{"permission", permissionOutcome}}}};
+    {
+      lock_guard<mutex> stream(taskStream);
+      if (chat.task.isOpen())
+        chat.task.toolStatus(key, "failed");
+      update("tool_call_update", failedUpdate);
+    }
     throw;
   }
   done["status"] = failed ? "failed" : "completed";
   done["content"] = json::array(
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
-  update("tool_call_update", done);
+  if (!permissionOutcome.empty())
+    done["_meta"]["skink"]["permission"] = permissionOutcome;
+  {
+    lock_guard<mutex> stream(taskStream);
+    if (chat.task.isOpen())
+      chat.task.toolStatus(key, failed ? "failed" : "completed");
+    update("tool_call_update", done);
+  }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
   if (browserApprovals && failed && siteTool(name)) {

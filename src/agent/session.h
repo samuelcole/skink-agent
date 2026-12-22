@@ -3,8 +3,11 @@
 #include "platform/platform.h"
 #include "providers/provider.h"
 #include "storage/permissions.h"
+#include "storage/preferences.h"
 #include "storage/store.h"
+#include "storage/tasks.h"
 #include "tools/tool_context.h"
+#include <chrono>
 #include <condition_variable>
 #include <future>
 #include <map>
@@ -12,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <utility>
 
 class Session {
   using json = nlohmann::json;
@@ -22,7 +26,30 @@ public:
 private:
   std::string sid;
   std::atomic_bool stopped{false}, busy{false};
+  // True only from the moment a turn's own worker thread is actually
+  // spawned (set synchronously on the dispatch thread, before the
+  // thread starts) until closeTurn clears it, under taskStream, before
+  // the terminal status is sent - never true for busy memory-control or
+  // sampling work, which sets busy but never this: session/list and a
+  // peek's own "is this session running" check must not report
+  // "running" for unrelated busy work that happens to share the process.
+  std::atomic_bool turnRunning{false};
   std::mutex output, approval, memoryAccess;
+  // Ordering: approval, then taskStream, then pendingPermissionGuard
+  // (never the reverse of any pair), and always outside output (which
+  // send()/update() takes inside it). Not a leaf itself - it nests
+  // pendingPermissionGuard - but nothing taskStream-holding code calls
+  // ever takes approval or output, so it can never be the middle of a
+  // cycle. The worker holds it across logging a task event and sending
+  // its live counterpart, so the two never happen with a reader's
+  // flush-snapshot-replay interleaved between them; the reader holds it
+  // across that whole flush, snapshot and replay (including a re-sent
+  // permission and the final _skink/task) so it can never straddle a
+  // live write either way. approve() never holds it while actually
+  // waiting for an answer: changed.wait_for releases approval (and this
+  // is only ever taken nested inside approval) for up to 90 seconds
+  // while it waits.
+  std::mutex taskStream;
   std::condition_variable changed;
   std::string pending;
   std::optional<bool> decision;
@@ -40,6 +67,7 @@ private:
   std::string recallTurn(Provider &provider, const std::string &text);
   void retainTurn(Provider &provider, const std::string &text);
   Permissions permissions;
+  Preferences preferences;
   bool browserApprovals = false;
   std::string terminalReply;
   std::string lastToolName;
@@ -67,11 +95,93 @@ private:
     bool recalled = false;
     std::vector<std::string> restoreGuard;
     std::string cwd, lastProvider;
+    // The agent's own durable record of this task, replayed to any client
+    // that loads this session, mid-turn or after a restart. Never consulted
+    // for model history.
+    TaskLog task;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
   // bind a chat.
   std::map<std::string, LiveChat> live;
+
+  // The permission currently awaiting an answer, if any, published outside
+  // the approval mutex (which approve() releases for up to 90 seconds
+  // while changed.wait_for actually waits, so a concurrent mid-turn
+  // session/load never has to wait on a pending permission either).
+  std::mutex pendingPermissionGuard;
+  struct PendingPermission {
+    std::string requestId, toolCallId, title;
+    json message;
+    // sent only once the request line has actually been written (never
+    // re-sent before that); resolved once an answer, a timeout or stop()
+    // has decided its outcome (never re-sent after that either, even if
+    // the worker hasn't yet woken from its wait to notice).
+    bool sent = false;
+    bool resolved = false;
+    // Set the same instant as sent, to the same wall-clock limit
+    // approve()'s own wait_for gives up at. A peek (or session/list)
+    // checks this directly, instead of relying on resolved alone: the
+    // gap between that wait_for returning on a timeout and approve()
+    // actually setting resolved is real wall-clock time with
+    // pendingPermissionGuard free in between (nothing holds it across the
+    // wait), so sent-and-not-yet-resolved alone can't tell an expired
+    // request from one still genuinely pending. Past this deadline, no
+    // observer may treat the request as pending, whatever resolved says.
+    std::chrono::steady_clock::time_point deadline;
+    // True only while a request both has been sent and hasn't already
+    // been decided one way or another, including by its own deadline:
+    // the one check every outside observer of a pending permission
+    // (peekTask, session/list's "waiting") must share. resolved itself
+    // is set by whichever of three outcomes decides it first,
+    // synchronously, the instant it does: an answer (server.cpp's
+    // request_permission reply handler), a cancel (stop()), or - only
+    // when neither of those got there first - approve()'s own timeout,
+    // set right after its wait_for gives up.
+    bool stillPending() const {
+      return sent && !resolved && std::chrono::steady_clock::now() < deadline;
+    }
+  };
+  std::optional<PendingPermission> pendingPermission;
+
+  void sendTask(const std::string &key, const std::string &status,
+               const std::optional<std::string> &stopReason = std::nullopt,
+               const json &waiting = nullptr);
+  // Replays one session's task log as standard ACP session/updates, under
+  // taskStream (assumed already held by the caller): flush, snapshot and
+  // emit as one atomic step relative to any live write.
+  void replayTaskLocked(const std::string &key);
+  // The ordinary cold-load case: takes taskStream itself, flushes, and
+  // replays.
+  void replayTask(const std::string &key);
+  // The mid-turn peek case (session/load of the session busy in this very
+  // process): takes taskStream itself, flushes, replays, and then - still
+  // inside that same critical section - re-sends the exact same pending
+  // permission (only if it's been sent and isn't resolved yet) or reports
+  // "running", and sends the resulting _skink/task. Nothing here may take
+  // the approval mutex.
+  void peekTask(const std::string &key);
+  // The task's status, and the stopReason of the turn that produced it, for
+  // whatever a cold load finds once nothing is running: the log's own last
+  // turn_end, read straight from disk, or "failed" if the last turn never
+  // closed (the same outcome closeInterruptedTurn would write, without
+  // writing it). No stopReason (nullopt) only when the task never ran a
+  // turn at all, matching a live _skink/task that never had a turn_end to
+  // report one from either.
+  std::pair<std::string, std::optional<std::string>>
+  idleTaskStatus(const std::string &key);
+  static std::string taskStatusForStopReason(const std::string &stopReason);
+  // A task log loaded fresh (never the live, busy session in this process)
+  // can hold a turn no process is still running: a turn_start with no
+  // matching turn_end. Closes it truthfully, once, before replaying: any
+  // open permission to "expired", any tool call still pending to "failed",
+  // then the turn itself to stopReason "failed". A no-op once the turn is
+  // already closed, so loading the same session again writes nothing more.
+  // Scans only events after the log's last turn_start, never the whole log.
+  // Takes the TaskLog itself, not a session key: openChat calls this
+  // before binding live[key]/sid at all, so a throw here (a real disk
+  // error closing the turn out) never leaves a half-bound chat behind.
+  void closeInterruptedTurn(TaskLog &task);
 
   void send(json msg);
   void result(json id, json body = json::object());
@@ -79,7 +189,12 @@ private:
   static json memoryErrorData(const MemoryRefusal &refusal);
   void update(std::string type, json data);
   void serve(Provider *provider, const std::string &modelName);
-  void openChat(Provider &provider, const json &p, bool load, json id);
+  // peek is decided once by the caller (never re-derived here): a
+  // session/load of the session currently busy running a turn in this
+  // very process, for that same session. Any other combination of load
+  // and busy must already have been refused before this is called.
+  void openChat(Provider &provider, const json &p, bool load, bool peek,
+               json id, const std::string &modelName);
   void run(Provider &provider, json id, std::string question,
            std::string visible, std::string recall, bool typed);
   void stop();
@@ -87,7 +202,11 @@ private:
                       const json &receipts = json::array());
   json mcp(std::string method, json params);
   json tools();
-  bool approve(json tool);
+  // Returns the resolved outcome ("allowed", "denied", "expired" or
+  // "cancelled"), not just whether it was allowed, so a caller can attach
+  // the same outcome to the live tool_call_update that replay's own
+  // _meta.skink.permission already carries for the same call.
+  std::string approve(json tool);
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(json definition);
   std::string execute(const std::string &name, const json &args);

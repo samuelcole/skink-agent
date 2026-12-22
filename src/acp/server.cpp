@@ -53,6 +53,15 @@ void Session::serve(Provider *provider, const string &modelName) {
           auto outcome = msg["result"]["outcome"];
           decision = outcome.is_object() && outcome["outcome"] == "selected" &&
                      outcome["optionId"] == "allow";
+          // Mark it resolved the instant the outcome is decided, not only
+          // once approve() wakes up from its wait: a peek racing that
+          // wakeup must never see "sent but not yet resolved" and re-send
+          // an answer that already has one.
+          {
+            lock_guard<mutex> guard(pendingPermissionGuard);
+            if (pendingPermission)
+              pendingPermission->resolved = true;
+          }
           changed.notify_all();
         }
         continue;
@@ -149,19 +158,65 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Settings run in a dedicated --setup process. Neither model output
         // nor a page tool can submit a grant.
         result(id, p.empty() ? permissions.read() : permissions.replace(p));
+      } else if (m == "skink/preferences") {
+        // Preferences grant nothing, so (unlike skink/permissions) this
+        // works in the main process too, not just --setup.
+        result(id, p.empty() ? preferences.read() : preferences.replace(p));
       } else if (m == "session/list") {
         lock_guard lock(approval);
-        result(id, {{"sessions", store.list(p, defaults)}});
+        auto sessions = store.list(p, defaults);
+        // A session whose first turn has started but not yet committed
+        // (chats.json's own turns stay empty until it has) still belongs
+        // here once its task log shows it started one. No committed
+        // transcript means no search query can ever match it.
+        // emptyEntries already filters to "started" sessions (a flag in
+        // chats.json itself, set once at the first turn_start): no task
+        // log needs to be opened here just to find that out.
+        if (!(p.contains("_meta") && p.at("_meta").contains("query")))
+          for (auto &entry : store.emptyEntries(p, defaults))
+            sessions.push_back(std::move(entry));
+        for (auto &entry : sessions) {
+          string key = entry.at("sessionId");
+          string status = "idle", identifier;
+          try {
+            if (turnRunning && key == sid) {
+              lock_guard<mutex> guard(pendingPermissionGuard);
+              status = pendingPermission && pendingPermission->stillPending()
+                          ? "waiting"
+                          : "running";
+            }
+            auto header = TaskLog::readHeaderFor(storeRoot, key);
+            if (!header.is_null() && header.contains("identifier")) {
+              identifier = header.at("identifier").get<string>();
+              if (status == "idle")
+                status = idleTaskStatus(key).first;
+            }
+          } catch (...) {
+            // Isolated per session: one bad log never fails the rest.
+          }
+          entry["_meta"]["status"] = status;
+          entry["_meta"]["taskIdentifier"] = identifier;
+        }
+        result(id, {{"sessions", sessions}});
       } else if (m == "session/new" || m == "session/load") {
+        // Decided once, here, and passed in: openChat never re-derives
+        // whether this is a peek from busy and sid itself. This
+        // allows a read-only peek even while busy is true for reasons
+        // other than a running turn (memory-control work on this same
+        // session) - peekTask itself (via turnRunning) already reports
+        // idleTaskStatus rather than "running" for that case.
+        bool peek =
+            m == "session/load" && busy && p.value("sessionId", "") == sid;
         require(provider);
-        require(!busy);
-        if (worker.joinable())
+        require(peek || !busy);
+        if (!peek && worker.joinable())
           worker.join();
-        openChat(*provider, p, m == "session/load", id);
+        openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
         require(provider && !busy);
         auto key = p.at("sessionId").get<string>();
         store.erase(key);
+        TaskLog::erase(storeRoot, key);
         live.erase(key);
         result(id);
       } else if (m == "session/close") {
@@ -230,6 +285,10 @@ void Session::serve(Provider *provider, const string &modelName) {
             visible += text;
         }
         if (unsupported) {
+          // live-only, by design - never logged to the task log and
+          // never committed to chats.json. Nothing happened worth
+          // recording: no turn ever started, and a reload has nothing
+          // truthful to replay here (see README).
           sid = key;
           update("agent_message_chunk",
                  {{"content",
@@ -255,14 +314,34 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);
+          string controlId = p.at("_meta").at("skinkControlId");
           auto answer = ChatStore::receipt(p.at("_meta").at("skinkControl"));
           store.importControls(
               key,
-              json::array({{{"id", p.at("_meta").at("skinkControlId")},
+              json::array({{{"id", controlId},
                             {"words", visible},
                             {"action", p.at("_meta").at("skinkControl")}}}));
-          update("agent_message_chunk",
-                 {{"content", {{"type", "text"}, {"text", answer}}}});
+          {
+            lock_guard<mutex> stream(taskStream);
+            // A real thing that happened, recorded the same shape a run()
+            // turn is, but with no live user_message_chunk: this shortcut
+            // never echoes the question live, only its answer (below).
+            // Logged only once per controlId, however many times this
+            // exact shortcut is retried or repeated: hasReceipt asks the
+            // log itself, not chats.json's own (separate) dedupe. A
+            // repeat (already logged) sends no live answer chunk either,
+            // the same nothing a later replay of the already-logged
+            // receipt would send a second time: live stays equal to
+            // replay for a retry, not just for the first try.
+            bool already = chat.task.isOpen() && chat.task.hasReceipt(controlId);
+            if (chat.task.isOpen() && !already) {
+              chat.task.receiptTurn(controlId, visible, answer);
+              store.markStarted(key);
+            }
+            if (!already)
+              update("agent_message_chunk",
+                     {{"content", {{"type", "text"}, {"text", answer}}}});
+          }
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -324,6 +403,11 @@ void Session::serve(Provider *provider, const string &modelName) {
             p.contains("_meta"))
           quickControl = p.at("_meta").value("skinkQuick", "");
         busy = true;
+        // Set here, synchronously, on this dispatch thread, not inside
+        // run() itself on the worker thread: a session/list or a peek
+        // decision reads it immediately after, with no window where busy
+        // is already true for this turn but turnRunning still isn't.
+        turnRunning = true;
         worker = thread([this, target, keep = std::move(remote), id, prompt,
                          visible, recall, typed] {
           run(*target, id, prompt, visible, recall, typed);
@@ -448,6 +532,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   browserClient = gecko;
   storeRoot = root;
   permissions.open(root);
+  preferences.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);

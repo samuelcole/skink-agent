@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <stdexcept>
 #include <string_view>
 
@@ -8,6 +9,17 @@ std::filesystem::path nativePath(std::string_view utf8);
 void initializePlatform();
 void lockStore(const std::filesystem::path &directory);
 void saveStore(const std::filesystem::path &path, const std::string &data);
+
+// Appends one line to a file, creating it with owner-only permissions (like
+// saveStore) if it doesn't exist yet. Creates the parent directory too.
+void appendStore(const std::filesystem::path &path, const std::string &line);
+
+// Runs critical() while holding an exclusive, cross-process file lock on
+// "lock" inside directory, releasing it before returning (or on throw).
+// Unlike lockStore (held for the process's whole lifetime), this is safe to
+// call more than once from the same long-running process.
+void withFileLock(const std::filesystem::path &directory,
+                  const std::function<void()> &critical);
 
 // Free system memory and whether the OS reports it as under pressure. Reads
 // the real platform state, unless SKINK_TEST_MEMORY_STATE names a file
@@ -17,6 +29,13 @@ struct MemoryState {
   bool pressured;
 };
 MemoryState memoryState();
+
+// Test-only rendezvous: if envVar names an existing FIFO, blocks until a
+// test opens it for writing and sends one byte, then returns. A no-op
+// (returns immediately) if envVar is unset, so this is inert, compiled
+// in, in every build. Lets a test land deterministically inside a single
+// named race window in production code, without any production sleep.
+void testGate(const char *envVar);
 
 // A local model's estimated footprint does not fit in free memory. Carries
 // the decimal byte figures for both startup reporting and a JSON-RPC error.
