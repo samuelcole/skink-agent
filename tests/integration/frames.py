@@ -193,7 +193,9 @@ def main(server, store):
         assert update["content"] == [{"type": "content", "content": {"type": "text", "text": "list"}}], update
         for text in ("plain", "external", "foreign", "spoof", "broken", "open"):
             update = frame_update(agent, sid, text)
-            assert "_meta" not in update and "rawOutput" not in update, (text, update)
+            # Only the agent's own wording for a step, never a frame.
+            meta = {"skink": {"step": "Opened a page"}} if text == "open" else None
+            assert update.get("_meta") == meta and "rawOutput" not in update, (text, update)
         model_calls = [m for m in server.pages if m["method"] == "tools/call"]
         assert all("_meta" not in m["params"] for m in model_calls), model_calls
 

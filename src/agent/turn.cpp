@@ -32,15 +32,19 @@ bool Session::canLookUp() const {
   return offers(kSearchTool) && offers("pages__webpane_open");
 }
 std::string Session::hint() const {
-  std::string prefix = "[Today is " + today() + ".]\n";
+  std::string prefix;
+  // The date is in the instructions too. A small model needs it close by to
+  // pick the right line of an hours table.
   if (canLookUp())
-    prefix +=
-        "[If this asks about facts, places, hours, people, films, prices or "
+    prefix =
+        "[Today is " + today() +
+        ". If this asks about facts, places, hours, people, films, prices or "
         "news, don't answer from memory, don't guess an address and don't ask "
         "whether to search: call pages__web_search, open the best result with "
         "pages__webpane_open, read it with pages__webpane_read, point at the "
         "exact supporting words with pages__webpane_point, then answer in one "
-        "or two sentences from that page. Greetings, writing, advice, "
+        "or two sentences from that page. For hours and schedules use only "
+        "the line for the day asked about. Greetings, writing, advice, "
         "reminders and the user's own plans need no search.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
@@ -58,7 +62,7 @@ std::string Session::hint() const {
     return string{};
   };
   if (hasControls())
-    prefix = "[Open named items with pages__browser_choose. Page zoom "
+    prefix += "[Open named items with pages__browser_choose. Page zoom "
              "and scrolling are available via pages__browser_control.]\n";
   if (localTurn && !pageTool("play").empty())
     prefix += "[For audiobook playback use " + pageTool("play") +
@@ -93,7 +97,8 @@ std::string Session::instructions() const {
             "Use pages__browser_control only for direct control requests. "
           : "If a page control is unavailable, ask which page to open "
             "before controlling it. ";
-  return "You are Skink, a browser with page controls. " + browser +
+  return "You are Skink, a browser with page controls. Today is " + today() +
+         ". " + browser +
          "Answer from conversation history without tools for recall. "
          "Never send conversation details to a search engine. "
          "When the user explicitly requests a search on a named engine, "

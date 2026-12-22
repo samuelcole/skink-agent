@@ -166,7 +166,8 @@ def _():
 def _():
     seen = run([ANSWER], tools=())["seen"][0]
     assert seen["tools"] == [] and "web_search" not in json.dumps(seen["messages"]), seen
-    assert str(datetime.date.today().year) in seen["messages"][-1]["content"]
+    assert str(datetime.date.today().year) in seen["messages"][0]["content"]
+    assert seen["messages"][-1]["content"] == "when does the library close today?", "the question was changed"
 
 
 @check("the agent's own search sends only the query, and returns real pages")
