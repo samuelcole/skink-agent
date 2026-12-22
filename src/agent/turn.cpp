@@ -377,6 +377,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     failedOpens = 0;
     unpointedRead = false;
     sentBackPoint = false;
+    searched = false;
     reader = {};
     bool spoke = false; // words already shown before a tool call
     while (true) {

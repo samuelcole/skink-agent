@@ -12,6 +12,14 @@ using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
+// A small model answers from whatever page it landed on.
+constexpr auto kCheckPage =
+    "\n\n[Skink's note, not the page's: check this page before you answer. Is "
+    "it the place the user named? A similar name elsewhere is a different "
+    "place. Does it say what the user asked? Being listed isn't being "
+    "available: go by the line that gives the status now. If either answer is "
+    "no, tell the user you couldn't find out, and what this page is about "
+    "instead. Name anything they asked about that isn't here.]";
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 chrono::seconds permissionTimeout() {
@@ -465,6 +473,11 @@ string Session::execute(const string &name, const json &args) {
             "briefly why. If people disagree on it, pick one side, say why, "
             "and say it's a matter of opinion. Don't mention the page, your "
             "tools or your steps.";
+  if (searched && name == "pages__webpane_point" && !failed)
+    text += " If it was about another place, or didn't say, the answer is "
+            "that you couldn't find out.";
+  if (canLookUp() && name == kSearchTool && !failed)
+    searched = true;
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {
@@ -472,7 +485,14 @@ string Session::execute(const string &name, const json &args) {
     terminalReply = "Completed " + quickControl + ".";
   }
   catalog = tools();
-  return localTurn ? toolContext(name, text) : text;
+  if (!localTurn)
+    return text;
+  auto context = toolContext(name, text);
+  // Added after a long page is cut to fit, so it's never what's cut.
+  if (searched && !failed && name == "pages__webpane_read" &&
+      terminalReply.empty())
+    context += kCheckPage;
+  return context;
 }
 pair<string, string> Session::endpoint(const json &server) {
   require(server.at("name") == "pages");

@@ -81,11 +81,12 @@ private:
   bool ownSearch = false;
   std::string terminalReply;
   std::string lastToolName;
-  // This turn's looking up: pages that wouldn't open, and whether the last
-  // page read still has to be pointed at.
+  // This turn's looking up: pages that wouldn't open, whether the last page
+  // read still has to be pointed at, and whether a search has found anything.
   int failedOpens = 0;
   bool unpointedRead = false;
   bool sentBackPoint = false;
+  bool searched = false;
   bool canLookUp() const;
   void pointAtAnswer(Provider &provider,
                      const std::vector<common_chat_msg> &messages);
