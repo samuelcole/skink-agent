@@ -14,26 +14,16 @@
 // long with no generation, it frees the model and reloads (re-checking free
 // memory) on the next one.
 //
-// Exactly one load runs at a time, tracked by `loading` under `guard`. A
-// normal (re)load - start(), or a lazy reload inside prepare()/complete() -
-// still runs synchronously, holding `guard` throughout, same as ever. Only
-// startBackground() (the opt-in gecko startup path) loads on its own
-// thread, without holding `guard` while it works: a concurrent prepare() or
-// complete() finds `loading` true, releases `guard` and waits, polling the
-// caller's stop flag roughly every 100ms, so a cancel still returns
-// promptly instead of blocking for the whole load. A wait that ends because
-// the load it waited for failed reports that failure directly, never
-// starting a second load for it; a request that finds no load in flight
-// (even after an earlier one failed) retries on its own, same as today.
+// `loading`, under `guard`, tracks the one load that can be in flight.
+// start()/loadLocked() still load synchronously, holding `guard` the whole
+// time. Only startBackground() loads on its own thread without holding
+// `guard`, so a concurrent prepare()/complete() can see `loading`, release
+// `guard` and poll the caller's stop flag instead of blocking on it.
 class Inference {
   struct State;
   std::unique_ptr<State> state;
   std::string modelPath;
-  // Estimated at each load attempt. Atomic because buildState() (unlike
-  // the rest of this class) runs without `guard` held, so a concurrent
-  // prepare()'s pressured-refusal path (which reads this without waiting
-  // for a load) must never race a plain read/write with it.
-  std::atomic<std::uint64_t> required{0};
+  std::uint64_t required = 0;
   bool backgroundLoad = false; // Set only by startBackground(); see loadLocked.
   std::mutex guard;
   std::chrono::steady_clock::time_point lastUse;
@@ -48,26 +38,18 @@ class Inference {
   std::thread loader;          // Only used by startBackground().
   std::atomic_bool abandon{false};
 
-  // Builds params from scratch and loads the model, throwing MemoryRefusal
-  // rather than allocating into a machine with too little free memory, or
-  // ModelMissing (only once backgroundLoad is set) when the file itself
-  // isn't there. Touches no member but `modelPath`, `backgroundLoad`,
-  // `required` and `abandon` - never `state`, `loading` or `loadError` -
-  // so it is safe to call without `guard` held, and loadLocked's callers
-  // (which do hold `guard` throughout) are unaffected either way.
+  // Loads the model, throwing MemoryRefusal, or ModelMissing once
+  // backgroundLoad is set, for a missing file. Safe without `guard` held:
+  // touches only modelPath, backgroundLoad, required and abandon.
   std::unique_ptr<State> buildState();
   void loadLocked(); // publish(buildState()); caller still holds `guard`.
-  // Caller holds `guard`. Publishes a successfully built state: assigns
-  // it, marks the idle clock fresh (a load finishing must not look idle
-  // already), and - the first time this instance ever has a model loaded,
-  // whichever path got there - starts the idler thread that watches it.
+  // Caller holds `guard`. Starts the idler the first time any load
+  // succeeds, whichever path got there.
   void publish(std::unique_ptr<State> built);
   void idleLoop();
-  // Caller holds `lock` (already locked on `guard`) on entry and on return.
-  // If a load is in flight, waits for it, releasing `lock` while it does
-  // and polling `stop` so a cancel returns promptly rather than waiting out
-  // the whole load. Returns true if it had to wait for someone else's load
-  // at all (whether that load went on to succeed or fail).
+  // Caller holds `lock` on entry and on return. Waits out a load in
+  // flight, polling `stop` so a cancel returns promptly. True if it had
+  // to wait at all.
   bool waitForLoad(std::unique_lock<std::mutex> &lock,
                    const std::atomic_bool &stop);
 
@@ -75,10 +57,9 @@ public:
   Inference();
   ~Inference();
   void start(const std::string &model);
-  // Begins the whole startup load (file check, memory estimate, load,
-  // probe) on a dedicated thread and returns at once. onDone runs exactly
-  // once, off the caller's thread, when that load ends either way; never
-  // invoked at all if the destructor runs first (abandon).
+  // Begins the whole startup load on its own thread and returns at once.
+  // onDone runs exactly once when that load ends, unless the destructor
+  // (abandon) runs first.
   void startBackground(const std::string &model,
                        std::function<void(ModelLoadOutcome)> onDone);
   void prepare(const std::atomic_bool &stop);

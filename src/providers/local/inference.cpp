@@ -19,10 +19,8 @@ std::chrono::seconds idleTimeout() {
   return std::chrono::minutes(10);
 }
 
-// Test-only, and only ever consulted by the background startup load: an
-// artificial delay before that load's real work begins, so a test can
-// reliably land requests while it's still in flight. Interruptible by
-// abandon, the same as the real load's own progress callback below.
+// Test-only: delays the background startup load so a test can land
+// requests while it's still in flight. Interruptible by abandon.
 std::chrono::seconds testLoadDelay() {
   if (const char *env = std::getenv("SKINK_TEST_LOAD_SECONDS")) {
     try {
@@ -87,11 +85,8 @@ struct Inference::State {
 
 Inference::Inference() = default;
 Inference::~Inference() {
-  // Set before anything else: a load already running (the background
-  // startup load, or the real llama_model_load_from_file call its progress
-  // callback below can see this flag from) must abort as soon as it can,
-  // so stdin EOF mid-load still exits promptly rather than waiting out a
-  // whole model load first.
+  // Set first: a load in progress (see the progress callback below) must
+  // abort promptly, not run out its full delay first.
   abandon = true;
   {
     // Under the lock, or the notify can be lost before idleLoop waits.
@@ -99,10 +94,6 @@ Inference::~Inference() {
     idleStop = true;
   }
   idleWake.notify_all();
-  // Join the background loader before the idler and state.reset(): once
-  // abandon is set, the loader never touches `state` again (it only
-  // publishes a result under `guard`, below, and this flag short-circuits
-  // that), so there's nothing left for it to race with here.
   if (loader.joinable())
     loader.join();
   if (idler.joinable())
@@ -113,12 +104,8 @@ Inference::~Inference() {
   }
 }
 
-// Caller holds `guard`. Builds params from scratch and loads the model,
-// throwing MemoryRefusal rather than allocating into a machine with too
-// little free memory. Never touches `state`, `loading` or `loadError`
-// itself, and never holds `guard` for the load itself when called from
-// startBackground - only loadLocked's caller (an ordinary synchronous
-// (re)load) holds `guard` across this whole call.
+// Never touches `state`, `loading` or `loadError`: safe to call with or
+// without `guard` held (see the header).
 std::unique_ptr<Inference::State> Inference::buildState() {
   if (!std::filesystem::is_regular_file(nativePath(modelPath))) {
     if (backgroundLoad)
@@ -195,8 +182,14 @@ void Inference::loadLocked() { publish(buildState()); }
 void Inference::publish(std::unique_ptr<State> built) {
   state = std::move(built);
   lastUse = std::chrono::steady_clock::now();
-  if (!idler.joinable())
-    idler = std::thread([this] { idleLoop(); });
+  if (!idler.joinable()) {
+    try {
+      idler = std::thread([this] { idleLoop(); });
+    } catch (...) {
+      // Idle unload is an optimization: don't fail (or, run from the
+      // loader thread, terminate()) a load that otherwise succeeded.
+    }
+  }
 }
 
 bool Inference::waitForLoad(std::unique_lock<std::mutex> &lock,
@@ -204,9 +197,7 @@ bool Inference::waitForLoad(std::unique_lock<std::mutex> &lock,
   bool waited = false;
   while (loading) {
     waited = true;
-    lock.unlock();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    lock.lock();
+    loadWake.wait_for(lock, std::chrono::milliseconds(100));
     if (stop.load() && loading)
       throw std::runtime_error("Cancelled while waiting for the model to load");
   }
@@ -270,9 +261,7 @@ void Inference::startBackground(const std::string &model,
         } catch (const ModelMissing &) {
           outcome.missing = true;
         } catch (...) {
-          // Any other failure: outcome stays "neither", the generic
-          // load_failed startup reason, with no special in-band reason
-          // for a later request either (that falls back to turn_failed).
+          // Neither: the generic load_failed/turn_failed case.
         }
       } else {
         publish(std::move(built));
@@ -281,8 +270,7 @@ void Inference::startBackground(const std::string &model,
       }
       loadWake.notify_all();
     }
-    // abandon means the process is shutting down (stdin EOF): the Session
-    // that would receive this callback may already be gone.
+    // abandon: the process is shutting down; the caller may already be gone.
     if (!abandon.load() && onDone)
       onDone(outcome);
   });
@@ -292,14 +280,17 @@ void Inference::startBackground(const std::string &model,
 // refuse at once: waiting here would keep the user's next message out.
 void Inference::prepare(const std::atomic_bool &stop) {
   std::unique_lock<std::mutex> lock(guard);
-  if (const MemoryState mem = memoryState(); mem.pressured)
-    throw MemoryRefusal(required.load(), mem.available);
   bool waited = waitForLoad(lock, stop);
-  if (!state) {
-    if (waited)
-      std::rethrow_exception(loadError);
+  if (!state && waited)
+    // The load this call waited for failed: report that, not pressure.
+    std::rethrow_exception(loadError);
+  // required is stale (0, if this is the very first load) until a load
+  // has actually run; waitForLoad above is a no-op when none is in
+  // flight, so this still refuses at once rather than loading into it.
+  if (const MemoryState mem = memoryState(); mem.pressured)
+    throw MemoryRefusal(required, mem.available);
+  if (!state)
     loadLocked();
-  }
   lastUse = std::chrono::steady_clock::now();
 }
 
@@ -313,10 +304,8 @@ void Inference::complete(const std::string &body, const std::atomic_bool &stop,
   bool waited = waitForLoad(lock, stop);
   if (!state) {
     if (waited)
-      // This call waited for someone else's load (the background startup
-      // load), which ended in failure: report that failure in-band, the
-      // same shape a load this call started itself would have thrown,
-      // without starting a second one for it.
+      // Waited for someone else's load, which failed: report that
+      // failure in-band rather than starting a second load for it.
       std::rethrow_exception(loadError);
     loadLocked(); // Idle-unloaded since the last turn; re-check and reload.
   }
