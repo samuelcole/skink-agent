@@ -161,8 +161,7 @@ void Session::pointAtAnswer(Provider &provider,
   note.content =
       "[Skink's note, not the user's: call pages__webpane_point now with "
       "text: a short exact passage, a sentence or less, copied from the page "
-      "you read, that your answer came from. Say nothing else. If the page "
-      "didn't have the answer, say only: none.]";
+      "you read, that your answer came from. Say nothing else.]";
   asked.push_back(note);
   try {
     auto reply = provider.generate(

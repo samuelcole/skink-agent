@@ -399,19 +399,19 @@ def _():
 def _():
     r = run([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])
     read, pointed = (r["seen"][i]["messages"][-1]["content"] for i in (3, 4))
-    assert read.startswith("The Central Library closes") and "place the user named" in read, read
+    assert read.startswith("The Central Library closes") and "exactly that one" in read, read
     assert "couldn't find out" in read and "couldn't find out" in pointed, (read, pointed)
     # A small model needs the question close by, and says whose page it was.
     assert all('The user asked: "when does the library close today?"' in told for told in (read, pointed)), (read, pointed)
-    assert "Begin with who runs that site" in pointed, pointed
+    assert "begin with who runs that site" in pointed, pointed
     # Said to the model only, never shown or kept as the page's own words.
-    assert "place the user named" not in json.dumps(r["updates"]) + json.dumps(r["replay"]) + r["log"]
+    assert "exactly that one" not in json.dumps(r["updates"]) + json.dumps(r["replay"]) + r["log"]
     # A long page is cut to fit. The note isn't part of what's cut.
     r = run([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], page="x" * 20_000)
-    assert "place the user named" in r["seen"][3]["messages"][-1]["content"], "lost on a long page"
+    assert "exactly that one" in r["seen"][3]["messages"][-1]["content"], "lost on a long page"
     # A page that was already open is no search result.
     r = run([READ_IT, ANSWER])
-    assert "place the user named" not in r["seen"][1]["messages"][-1]["content"], "said without a search"
+    assert "exactly that one" not in r["seen"][1]["messages"][-1]["content"], "said without a search"
 
 
 @check("steps read in plain words, live and after a reload")
