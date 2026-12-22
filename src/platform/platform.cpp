@@ -1,4 +1,6 @@
 #include "platform/platform.h"
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -23,6 +25,29 @@
 #include <sys/sysctl.h>
 #elif defined(__linux__)
 #include <string>
+#endif
+
+#ifndef _WIN32
+namespace {
+// Plain fsync only asks the OS to hand the data to the drive; on macOS
+// that call can return before the drive's own cache has actually
+// written it out, so a power loss right after can still lose it.
+// F_FULLFSYNC asks the drive to flush that cache too. Fall back to a
+// plain fsync only when F_FULLFSYNC itself isn't available at all on
+// this filesystem (ENOTSUP, or EINVAL from some that report it that way
+// instead) - never for any other failure, which is this call's own and
+// must be reported as one, not quietly answered with the weaker
+// guarantee instead.
+bool fullSync(int fd) {
+#ifdef __APPLE__
+  if (fcntl(fd, F_FULLFSYNC) == 0)
+    return true;
+  if (errno != ENOTSUP && errno != EINVAL)
+    return false;
+#endif
+  return fsync(fd) == 0;
+}
+} // namespace
 #endif
 
 std::filesystem::path nativePath(std::string_view utf8) {
@@ -78,10 +103,14 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   if (file == INVALID_HANDLE_VALUE)
     throw std::runtime_error("Cannot create chat file");
   DWORD written = 0;
+  // Flushed to disk before the rename below: without it, a power loss
+  // right after rename() can still leave the file it pointed at holding
+  // only whatever the OS had actually written through by then - zero
+  // bytes, on a bad day - even though rename() itself succeeded.
   bool ok = data.size() <= MAXDWORD &&
             WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
                       &written, nullptr) &&
-            written == data.size();
+            written == data.size() && FlushFileBuffers(file);
   if (!CloseHandle(file) || !ok)
     throw std::runtime_error("Cannot save chat");
 #else
@@ -97,10 +126,184 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
       break;
     pos += n;
   }
-  if (close(fd) != 0 || pos != data.size())
+  // See the Windows branch above: flushed before the rename below, not
+  // after, so a power loss can never leave the renamed-to path holding
+  // less than what this call reported as saved. fullSync, not a plain
+  // fsync: on macOS, fsync alone can return before the drive's own
+  // cache has actually written the data out.
+  bool ok = pos == data.size() && fullSync(fd);
+  if (close(fd) != 0 || !ok)
     throw std::runtime_error("Cannot save chat");
 #endif
   std::filesystem::rename(tmp, path);
+#ifndef _WIN32
+  // The rename itself - the directory entry now pointing at this data,
+  // not the data itself - is only durable once the directory holding it
+  // is flushed too: best-effort, since there's nothing left to correct
+  // if this one fails (the file's own content is already flushed above,
+  // so a crash right here can lose at most the rename, not corrupt
+  // anything).
+  if (int dir = open(path.parent_path().c_str(), O_RDONLY); dir >= 0) {
+    fullSync(dir);
+    close(dir);
+  }
+#endif
+}
+
+// A stale temporary file can remain after a forced exit; see saveStore.
+// Unlike saveStore, this appends rather than replacing, so it can't use the
+// same create-new-then-rename trick: the file is opened (and created, with
+// owner-only permissions, if missing) and written to directly.
+void appendStore(const std::filesystem::path &path, const std::string &data) {
+  std::filesystem::create_directories(path.parent_path());
+#ifdef _WIN32
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
+    throw std::runtime_error("Cannot create task log permissions");
+  SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+  HANDLE file =
+      CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_DATA,
+                 FILE_SHARE_READ, &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                 nullptr);
+  LocalFree(descriptor);
+  if (file == INVALID_HANDLE_VALUE)
+    throw std::runtime_error("Cannot open task log");
+  // See the POSIX branch: close off a torn prior line before starting ours.
+  LARGE_INTEGER size{};
+  if (GetFileSizeEx(file, &size) && size.QuadPart > 0) {
+    OVERLAPPED at{};
+    at.Offset = static_cast<DWORD>((size.QuadPart - 1) & 0xFFFFFFFFu);
+    at.OffsetHigh = static_cast<DWORD>((size.QuadPart - 1) >> 32);
+    char last = '\0';
+    DWORD read = 0;
+    // A failed read of that last byte must not be treated the same as
+    // one that succeeded and found a newline already there: either way
+    // this used to silently skip the heal below, risking exactly the
+    // merge it exists to prevent, just never having noticed the read
+    // itself had failed.
+    if (!ReadFile(file, &last, 1, &read, &at) || read != 1) {
+      CloseHandle(file);
+      throw std::runtime_error("Cannot append task log");
+    }
+    if (last != '\n') {
+      DWORD wroteNewline = 0;
+      // A failed heal here must not be treated as success: it would
+      // leave this append's own lines merged onto the torn fragment
+      // instead of starting their own, the very thing this guard exists
+      // to prevent.
+      if (!WriteFile(file, "\n", 1, &wroteNewline, nullptr) ||
+          wroteNewline != 1) {
+        CloseHandle(file);
+        throw std::runtime_error("Cannot append task log");
+      }
+    }
+  }
+  DWORD written = 0;
+  bool ok = data.size() <= MAXDWORD &&
+            WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
+                      &written, nullptr) &&
+            written == data.size();
+  if (!CloseHandle(file) || !ok)
+    throw std::runtime_error("Cannot append task log");
+#else
+  // O_RDWR, not O_WRONLY: the newline guard below reads the file's last
+  // byte back (pread fails with EBADF on a write-only descriptor).
+  int fd = open(path.c_str(),
+               O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0)
+    throw std::runtime_error("Cannot open task log");
+  // A prior append that died mid-write can leave the file not ending in a
+  // newline. Close that line off first, so this new one never merges with
+  // a torn fragment instead of starting its own.
+  struct stat info{};
+  if (fstat(fd, &info) == 0 && info.st_size > 0) {
+    char last = '\0';
+    ssize_t got;
+    do {
+      got = pread(fd, &last, 1, info.st_size - 1);
+    } while (got < 0 && errno == EINTR);
+    // A failed read of that last byte must not be treated the same as
+    // one that succeeded and found a newline already there: either way
+    // this used to silently skip the heal below, risking exactly the
+    // merge it exists to prevent, just never having noticed the read
+    // itself had failed.
+    if (got != 1) {
+      close(fd);
+      throw std::runtime_error("Cannot append task log");
+    }
+    if (last != '\n') {
+      ssize_t n;
+      do {
+        n = write(fd, "\n", 1);
+      } while (n != 1 && errno == EINTR);
+      // A failed heal here must not be treated as success: it would
+      // leave this append's own lines merged onto the torn fragment
+      // instead of starting their own, the very thing this guard exists
+      // to prevent.
+      if (n != 1) {
+        close(fd);
+        throw std::runtime_error("Cannot append task log");
+      }
+    }
+  }
+  size_t pos = 0;
+  while (pos < data.size()) {
+    auto n = write(fd, data.data() + pos, data.size() - pos);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      break;
+    pos += n;
+  }
+  bool ok = pos == data.size();
+  if (close(fd) != 0 || !ok)
+    throw std::runtime_error("Cannot append task log");
+#endif
+}
+
+void withFileLock(const std::filesystem::path &directory,
+                  const std::function<void()> &critical) {
+  std::filesystem::create_directories(directory);
+  auto path = directory / "lock";
+#ifdef _WIN32
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    throw std::runtime_error("Cannot lock preferences");
+  OVERLAPPED ov{};
+  if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+    CloseHandle(file);
+    throw std::runtime_error("Cannot lock preferences");
+  }
+  try {
+    critical();
+  } catch (...) {
+    UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &ov);
+    CloseHandle(file);
+    throw;
+  }
+  UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &ov);
+  CloseHandle(file);
+#else
+  int fd =
+      open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0 || flock(fd, LOCK_EX) != 0) {
+    if (fd >= 0)
+      close(fd);
+    throw std::runtime_error("Cannot lock preferences");
+  }
+  try {
+    critical();
+  } catch (...) {
+    flock(fd, LOCK_UN);
+    close(fd);
+    throw;
+  }
+  flock(fd, LOCK_UN);
+  close(fd);
+#endif
 }
 
 MemoryState memoryState() {
@@ -163,5 +366,22 @@ MemoryState memoryState() {
   return state;
 #else
   return {0, false};
+#endif
+}
+
+void testGate(const char *envVar) {
+  const char *path = std::getenv(envVar);
+  if (!path)
+    return;
+#ifdef _WIN32
+  // Not implemented: the project's own test harnesses run POSIX-only (see
+  // appendStore's own Windows caveat elsewhere); a FIFO has no Windows
+  // equivalent used here. Unset on Windows, so production behavior there
+  // is unaffected either way.
+#else
+  if (FILE *f = fopen(path, "r")) {
+    fgetc(f);
+    fclose(f);
+  }
 #endif
 }

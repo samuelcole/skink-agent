@@ -1,8 +1,148 @@
 #include "providers/chat_payload.h"
 #include "storage/store.h"
+#include "storage/tasks.h"
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <regex>
 #include <stdexcept>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
+static void checkTaskLog() {
+  using json = nlohmann::json;
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto root = std::filesystem::temp_directory_path() /
+             ("skink-task-log-test-" + std::to_string(stamp));
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+
+  TaskLog log;
+  log.create(root.string(), "native-1", "native", "fixture");
+
+  // RFC 9562 UUIDv7, lowercase: version nibble 7, variant bits 10xx.
+  static const std::regex uuid(
+      "[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
+  if (!std::regex_match(log.identifier, uuid))
+    throw std::runtime_error("identifier is not a lowercase UUIDv7: " +
+                             log.identifier);
+
+  auto path = TaskLog::logPath(root.string(), "native-1");
+  {
+    std::ifstream in(path);
+    std::string line;
+    if (!std::getline(in, line))
+      throw std::runtime_error("no header line");
+    auto header = json::parse(line);
+    if (header.at("type") != "task" || header.at("version") != 1 ||
+        header.at("identifier") != log.identifier ||
+        !header.contains("created_at") ||
+        header.at("provenance").at("providerId") != "native" ||
+        header.at("provenance").at("modelId") != "fixture")
+      throw std::runtime_error("malformed task log header");
+  }
+#ifndef _WIN32
+  struct stat info{};
+  if (stat(path.c_str(), &info) != 0 || (info.st_mode & 0077) != 0)
+    throw std::runtime_error("task log is not owner-only");
+#endif
+
+  // Buffered text is coalesced into exactly one event, flushed only when
+  // another event is appended (never one event per chunk).
+  log.turnStart("hello");
+  log.text("one ");
+  log.text("two ");
+  log.text("three");
+  log.toolCall("tool-1", "pages__x_page__y", "other");
+  log.toolStatus("tool-1", "completed");
+  log.turnEnd("end_turn");
+
+  auto events = log.readEvents();
+  std::vector<std::string> types;
+  for (auto &e : events)
+    types.push_back(e.at("type").get<std::string>());
+  std::vector<std::string> expected = {"turn_start", "text",     "tool_call",
+                                       "tool_status", "turn_end"};
+  if (types != expected)
+    throw std::runtime_error("task log did not coalesce streamed text");
+  if (events[1].at("text") != "one two three")
+    throw std::runtime_error("coalesced text lost or reordered a chunk");
+  int seq = 0;
+  for (auto &e : events) {
+    if (e.at("seq").get<int>() != ++seq)
+      throw std::runtime_error("task log events are not in seq order");
+    if (!e.contains("at"))
+      throw std::runtime_error("task log event missing its timestamp");
+  }
+
+  // Reopening continues the sequence rather than restarting it.
+  TaskLog reopened;
+  reopened.open(root.string(), "native-1");
+  if (reopened.identifier != log.identifier)
+    throw std::runtime_error("reopened log lost its identifier");
+  reopened.turnEnd("failed");
+  auto after = reopened.readEvents();
+  if (after.size() != events.size() + 1 ||
+      after.back().at("seq").get<int>() != static_cast<int>(after.size()))
+    throw std::runtime_error("reopened log did not continue its sequence");
+
+  TaskLog::erase(root.string(), "native-1");
+  if (std::filesystem::exists(path))
+    throw std::runtime_error("erase left the task log behind");
+
+  std::filesystem::remove_all(root);
+}
+
+// S2/S3: a tool's title is capped at 256 bytes without splitting a UTF-8
+// code point, and no rawInput (an argument - a typed form value, a
+// password, a tokened URL) is ever logged at all.
+static void checkTitleCapAndNoRawInput() {
+  using json = nlohmann::json;
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto root = std::filesystem::temp_directory_path() /
+             ("skink-title-cap-test-" + std::to_string(stamp));
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+
+  TaskLog log;
+  log.create(root.string(), "native-1", "native", "fixture");
+
+  // 254 ASCII bytes, then a 3-byte UTF-8 code point (U+2603 SNOWMAN)
+  // straddling byte 256: a plain substr(0, 256) would cut it in half.
+  std::string title(254, 'x');
+  title += "\xE2\x98\x83"; // U+2603, 3 bytes
+  title += "tail";
+  log.toolCall("tool-1", title, "other");
+  log.turnEnd("end_turn");
+
+  auto events = log.readEvents();
+  auto &call = events.at(0);
+  if (call.at("type") != "tool_call")
+    throw std::runtime_error("expected the tool_call event second");
+  if (call.contains("rawInput"))
+    throw std::runtime_error("rawInput must never be logged at all");
+  std::string logged = call.at("title").get<std::string>();
+  if (logged.size() > 256)
+    throw std::runtime_error("logged title exceeds the 256-byte cap");
+  // Only 2 of the snowman's 3 bytes fit in the 256-byte cap: the whole
+  // code point is dropped, backing up to the last byte that's whole,
+  // rather than keeping a torn byte sequence.
+  if (logged != std::string(254, 'x'))
+    throw std::runtime_error(
+        "title cap split a UTF-8 code point instead of backing up over it");
+  // Still valid, re-parseable JSON (dumpSafe never throws on it either).
+  auto roundTrip = json::parse(call.dump());
+  if (roundTrip != call)
+    throw std::runtime_error("capped title did not round-trip through JSON");
+
+  TaskLog::erase(root.string(), "native-1");
+  std::filesystem::remove_all(root);
+}
 
 int main() {
+  checkTaskLog();
+  checkTitleCapAndNoRawInput();
   ChatStore store;
   auto key = store.create("native", "/one");
   if (key != "native-1" || !store.turns(key, "/one").empty() ||

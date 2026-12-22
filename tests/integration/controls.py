@@ -20,7 +20,10 @@ def request(method, params, reject=False):
         if reply.get("id") == 1:
             assert ("error" in reply) == reject, reply
             return reply.get("result"), messages
-        assert reply["method"] == "session/update"
+        if reply["method"] != "session/update":
+            # A turn also sends _skink/task notifications now; only
+            # session/update carries chat text.
+            continue
         messages.append(reply["params"]["update"]["content"]["text"])
     raise RuntimeError("disconnected")
 
@@ -44,14 +47,19 @@ with tempfile.TemporaryDirectory() as root:
                     load = dict(base, sessionId=sid, _meta=dict(skinkOffline=[first, action]))
                     for _ in range(2):
                         _, replay = request("session/load", load)
-                        assert replay == ["closer", "Shortcut · zoom in", "further", "Shortcut · zoom out"], replay
+                        # A shortcut or offline receipt is never echoed live
+                        # (only its answer is), and replay now matches that
+                        # exactly: no "closer"/"further" user chunk either.
+                        assert replay == ["Shortcut · zoom in", "Shortcut · zoom out"], replay
                     # With no pages server, even a plausible model reply
                     # must never become a receipt for another control.
                     result, chunks = request("session/prompt", dict(
                         sessionId=sid, prompt=[dict(type="text", text="Zoom in.")],
                         _meta=dict(skinkQuick="zoom_in")))
                     assert result["stopReason"] == "end_turn"
-                    assert chunks == ["I couldn't apply that browser control."], chunks
+                    # Unlike the shortcut-receipt turns above, this is a real
+                    # run() turn, so it also streams its own question live.
+                    assert chunks == ["Zoom in.", "I couldn't apply that browser control."], chunks
                     action["action"] = "delete"
                     request("session/load", load, True)
             finally:
