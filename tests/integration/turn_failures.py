@@ -351,4 +351,5 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             finally:
                 p.stdin.close()
                 p.wait(timeout=6)
+    server.shutdown()
 print("PASS cut-off, failed and unsupported-content turns are recorded and never go silent")

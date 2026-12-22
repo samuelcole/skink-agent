@@ -36,8 +36,8 @@ string timestamp() {
 MemoryService &Session::service(Provider &provider) {
   require(memoryEnabled && provider.id == "native");
   if (!memory) {
-    const char *runtime = getenv("SKINK_MEMORY_RUNTIME");
-    require(runtime && *runtime);
+    const string runtime = environmentVariable("SKINK_MEMORY_RUNTIME");
+    require(!runtime.empty());
     memory = make_unique<MemoryService>(provider, stopped, nativePath(runtime),
                                         nativePath(provider.store) / "memory");
   }

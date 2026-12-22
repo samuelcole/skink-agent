@@ -3,9 +3,13 @@
 #include <filesystem>
 #include <functional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 std::filesystem::path nativePath(std::string_view utf8);
+// An environment variable as UTF-8, or empty. getenv on Windows loses
+// characters outside the system's code page.
+std::string environmentVariable(const char *name);
 void initializePlatform();
 void lockStore(const std::filesystem::path &directory);
 void saveStore(const std::filesystem::path &path, const std::string &data);
