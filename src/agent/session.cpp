@@ -222,12 +222,6 @@ void Session::peekTask(const string &key) {
   }
 }
 
-// The task's status once nothing is currently running in this process: the
-// outcome of its last completed turn, or idle if it never ran one. Reads
-// the log straight from disk, so it works for any session, not just one
-// this process currently has open. Carries the ended turn's own
-// stopReason too, the same way the live turn-end push does, so a later
-// replay's final _skink/task is equal to what a live client already saw.
 pair<string, string> Session::taskState(const string &key) {
   string status = "idle", identifier;
   try {
@@ -249,6 +243,12 @@ pair<string, string> Session::taskState(const string &key) {
   return {status, identifier};
 }
 
+// The task's status once nothing is currently running in this process: the
+// outcome of its last completed turn, or idle if it never ran one. Reads
+// the log straight from disk, so it works for any session, not just one
+// this process currently has open. Carries the ended turn's own
+// stopReason too, the same way the live turn-end push does, so a later
+// replay's final _skink/task is equal to what a live client already saw.
 pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
   auto events = TaskLog::readEventsFor(storeRoot, key);
   if (lastOpenTurnStart(events) >= 0)

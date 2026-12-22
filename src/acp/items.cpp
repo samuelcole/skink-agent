@@ -40,34 +40,40 @@ void Session::itemRequest(const Provider &provider, const json &id,
   }
 }
 
+// Gone only when nothing of it is left. A chat whose log can't be read
+// still exists: forgetting it would leave a transcript nothing points to.
+bool Session::chatExists(const string &key) const {
+  error_code error;
+  auto log = filesystem::status(TaskLog::logPath(storeRoot, key), error);
+  return log.type() != filesystem::file_type::not_found || store.contains(key);
+}
+
 // What the item's chat shows now, read from its task log and never stored
 // in the list. A chat that was deleted on its own leaves no trace here.
 void Session::describeItem(json &item) {
   if (!item.contains("sessionId"))
     return;
   string key = item.at("sessionId");
-  try {
-    auto header = TaskLog::readHeaderFor(storeRoot, key);
-    require(header.is_object());
-    auto [status, identifier] = taskState(key);
-    item["status"] = status;
-    item["taskIdentifier"] = identifier;
-    if (status != "running" && status != "waiting")
-      item["result"] = TaskLog::lastAnswer(storeRoot, key);
-  } catch (...) {
+  if (!chatExists(key)) {
     item.erase("sessionId");
+    return;
   }
+  auto [status, identifier] = taskState(key);
+  item["status"] = status;
+  if (!identifier.empty())
+    item["taskIdentifier"] = identifier;
+  if (status != "running" && status != "waiting")
+    item["result"] = TaskLog::lastAnswer(storeRoot, key);
 }
 
 void Session::removeItem(const Provider &provider, const json &id,
                          const string &target) {
   require(!busy);
   vector<string> sessions;
-  for (auto &item : items.branch(target)) {
-    describeItem(item);
-    if (!item.contains("sessionId"))
+  for (const auto &item : items.branch(target)) {
+    string key = item.value("sessionId", "");
+    if (key.empty() || !chatExists(key))
       continue;
-    string key = item.at("sessionId");
     // Each provider keeps its own chats, and this process can only delete
     // from its own. Deleting the rest and reporting success would leave a
     // transcript behind.

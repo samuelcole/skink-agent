@@ -81,7 +81,7 @@ json Items::load() const {
     // A read cut short by an I/O error leaves JSON that doesn't parse.
     auto doc = json::parse(in);
     require(doc.at("version") == 1 && doc.at("items").is_array());
-    set<string> seen;
+    set<string> seen, sessions;
     for (const auto &item : doc.at("items")) {
       for (auto key : {"identifier", "created_at", "updated_at"})
         require(item.at(key).is_string());
@@ -91,6 +91,11 @@ json Items::load() const {
       require(item.contains("text") || item.contains("url"));
       require(!item.contains("parent") ||
               seen.contains(item.at("parent").get<string>()));
+      if (item.contains("sessionId")) {
+        auto session = item.at("sessionId").get<string>();
+        TaskLog::logPath("", session); // throws on a malformed key
+        require(sessions.insert(session).second);
+      }
       require(seen.insert(item.at("identifier").get<string>()).second);
     }
     return doc;

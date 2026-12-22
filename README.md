@@ -123,7 +123,7 @@ A chat with a first turn already started, but not yet committed to `chats.json` 
 - `{"action": "add", text?, url?, parent?}` and `{"action": "update", id, text?, url?, state?, sessionId?}`: `{item}`. An unknown field is refused.
 - `{"action": "remove", id}`: deletes the item and everything under it, with their chats and task logs. It's refused while a turn runs.
 
-An item with a chat is returned with that chat's `status` (as in `session/list`), its `taskIdentifier` and, when no turn is running, a `result`: the start of the last turn's text, up to 500 bytes. These are read from the task log each time and never stored in the list. If the chat was deleted on its own, the item is returned without a `sessionId`. An item keeps its chat for as long as that chat exists, and a chat belongs to one item.
+An item with a chat is returned with that chat's `status` (as in `session/list`), its `taskIdentifier` and, when no turn is running, a `result`: the start of the last turn's text, up to 500 bytes. These are read from the task log each time and never stored in the list. If the chat was deleted on its own, the item is returned without a `sessionId`; a chat whose log is only damaged or unreadable stays linked, without a `taskIdentifier`. An item keeps its chat for as long as that chat exists, and a chat belongs to one item.
 
 Archiving deletes nothing. An archived item takes the items under it off the list without changing their state, so putting it back (`"state": "open"`) restores them as they were.
 

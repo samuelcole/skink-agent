@@ -220,7 +220,12 @@ with tempfile.TemporaryDirectory() as root:
                json.dumps({**good, "version": 2}).encode(),
                json.dumps({**good, "items": [{"text": "no identifier"}]}).encode(),
                json.dumps({**good, "items": good["items"] * 2}).encode(),
-               json.dumps({**good, "items": [{**good["items"][0], "parent": "gone"}]}).encode()]
+               json.dumps({**good, "items": [{**good["items"][0], "parent": "gone"}]}).encode(),
+               json.dumps({**good, "items": [{**good["items"][0], "sessionId": "../x"}]}).encode(),
+               json.dumps({**good, "items": [
+                   {**good["items"][0], "sessionId": "native-1"},
+                   {**good["items"][0], "sessionId": "native-1", "identifier": "b"},
+               ]}).encode()]
     for raw in damaged:
         path.write_bytes(raw)
         with Agent(store) as agent:
@@ -253,3 +258,29 @@ with tempfile.TemporaryDirectory() as root:
         assert error["data"] == {"reason": "other_provider"}, error
         assert len(agent.items()) == 3 and log.exists()
 print("PASS (f) a run another provider keeps blocks the removal and deletes nothing")
+
+# (g) A chat whose log can't be read still exists: its item keeps the link,
+# and a removal deletes it or refuses, never leaves it behind.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "unreadable"
+    with Agent(store) as agent:
+        ident = agent.item(action="add", text="damaged run")["identifier"]
+        sid, spare = agent.run(store, "hello"), agent.run(store, "spare")
+        agent.item(action="update", id=ident, sessionId=sid)
+        log = store / "tasks" / f"{sid}.jsonl"
+        log.write_text("torn", encoding="utf-8")
+        assert agent.items()[0]["sessionId"] == sid
+        agent.refuse("skink/items", action="update", id=ident, sessionId=spare)
+        agent.call("skink/items", action="remove", id=ident)
+        assert not log.exists()
+        assert sid not in json.loads((store / "chats.json").read_text(encoding="utf-8"))
+
+        away = agent.item(action="add", text="ran elsewhere")["identifier"]
+        foreign = store / "tasks" / "codex-1.jsonl"
+        foreign.write_bytes((store / "tasks" / f"{spare}.jsonl").read_bytes())
+        agent.item(action="update", id=away, sessionId="codex-1")
+        foreign.write_text("torn", encoding="utf-8")
+        error = agent.refuse("skink/items", action="remove", id=away)
+        assert error["data"] == {"reason": "other_provider"}, error
+        assert foreign.exists() and len(agent.items()) == 1
+print("PASS (g) an unreadable chat keeps its item and is never left behind by a removal")
