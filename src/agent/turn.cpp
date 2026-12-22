@@ -83,9 +83,12 @@ std::string Session::hint() const {
         "read it with pages__webpane_read, point at the shortest exact words "
         "that answer with pages__webpane_point, then answer in one or two "
         "sentences from that page, without describing your steps. For hours "
-        "and schedules use only the line for the day asked about. Answer "
-        "greetings and writing directly. To plan something together, suggest "
-        "one specific idea, say why, and ask one question. Asked for a "
+        "and schedules use only the line for the day asked about. Search for "
+        "things to buy right away. Only for event tickets, a table, or a "
+        "person to hire such as a sitter or dentist, first ask which city if "
+        "none was named. Answer greetings directly, and write any message or "
+        "text the user wants help with. To plan an event or a trip together, "
+        "suggest one specific idea, say why, and ask one question. Asked for a "
         "favorite or a suggestion, pick the one most people praise, say why in "
         "a few words, and add that it's a matter of opinion.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
