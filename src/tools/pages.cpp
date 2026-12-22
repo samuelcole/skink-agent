@@ -487,8 +487,9 @@ string Session::execute(const string &name, const json &args) {
             "says\". If that's a different place or branch from the one they "
             "named, add \"I couldn't find that for\" and the place they named. "
             "If the page didn't say what they asked, or lists only other days, "
-            "say you couldn't find out. Listed isn't available: give the "
-            "status now.";
+            "say you couldn't find out. If they asked about several things, "
+            "name each one you couldn't find. Listed isn't available: give "
+            "the status now.";
   if (canLookUp() && name == kSearchTool && !failed)
     searched = true;
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
