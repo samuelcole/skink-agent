@@ -29,7 +29,8 @@ int lastOpenTurnStart(const vector<nlohmann::json> &events) {
 string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "cancelled")
     return "cancelled";
-  if (stopReason == "failed" || stopReason == "memory")
+  if (stopReason == "failed" || stopReason == "memory" ||
+      stopReason == "model_missing")
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens")
     return "idle"; // the agent is free again either way.
@@ -51,6 +52,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool) 
     return "[Cut off before finishing: reached the length limit.]";
   if (stopReason == "memory")
     return "There wasn't enough memory to run the model for this turn.";
+  if (stopReason == "model_missing")
+    return "The local model file is missing, so this turn didn't finish.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
   // treated as if nothing went wrong.
@@ -384,7 +387,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
 
   vector<common_chat_msg> restored;
   bool recalled = false;
-  vector<string> guard;
+  vector<string> guard, recalledTexts;
+  PersonalTerms said;
   const json *offline = nullptr;
   if (load) {
     if (p.contains("_meta") && p.at("_meta").contains("skinkOffline")) {
@@ -397,8 +401,12 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       if (turn.contains("controlId"))
         continue;
       recalled |= turn.value("recalled", false);
-      if (browserClient && recalled)
-        guard.push_back(turn.at("assistant"));
+      if (recalled) {
+        recalledTexts.push_back(turn.at("assistant"));
+        if (browserClient)
+          guard.push_back(turn.at("assistant"));
+      }
+      said.hear(turn.at("user"));
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -411,6 +419,11 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
   sid = key;
+  noteRecalled(recalledTexts);
+  {
+    lock_guard<mutex> guard(userWordsGuard);
+    userWords.try_emplace(key, UserWords{std::move(said), {}});
+  }
   if (load) {
     // No process is running this chat right now (the only live, busy case
     // returned above already): any turn a previous process left open was

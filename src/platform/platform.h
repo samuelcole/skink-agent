@@ -54,3 +54,9 @@ struct MemoryRefusal : std::runtime_error {
       : std::runtime_error("Not enough free memory for the local model"),
         required(required), available(available) {}
 };
+
+// The local model's file is missing. Thrown in place of a generic failure
+// only while SKINK_BACKGROUND_LOAD is active; off, a plain runtime_error.
+struct ModelMissing : std::runtime_error {
+  ModelMissing() : std::runtime_error("Select a local GGUF model") {}
+};

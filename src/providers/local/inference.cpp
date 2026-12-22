@@ -19,6 +19,18 @@ std::chrono::seconds idleTimeout() {
   return std::chrono::minutes(10);
 }
 
+// Test-only: delays the background startup load so a test can land
+// requests while it's still in flight. Interruptible by abandon.
+std::chrono::seconds testLoadDelay() {
+  if (const char *env = std::getenv("SKINK_TEST_LOAD_SECONDS")) {
+    try {
+      return std::chrono::seconds(std::stoll(env));
+    } catch (...) {
+    }
+  }
+  return std::chrono::seconds(0);
+}
+
 // Sum every buffer type: fit.h's helper drops CPU extra buffers on CPU-only
 // machines. Our builds use one pool (unified or system memory), so none double-count.
 std::uint64_t estimateRequiredBytes(common_params &params) {
@@ -73,12 +85,17 @@ struct Inference::State {
 
 Inference::Inference() = default;
 Inference::~Inference() {
+  // Set first: a load in progress (see the progress callback below) must
+  // abort promptly, not run out its full delay first.
+  abandon = true;
   {
     // Under the lock, or the notify can be lost before idleLoop waits.
     std::lock_guard<std::mutex> lock(idleMutex);
     idleStop = true;
   }
   idleWake.notify_all();
+  if (loader.joinable())
+    loader.join();
   if (idler.joinable())
     idler.join();
   if (state) {
@@ -87,12 +104,14 @@ Inference::~Inference() {
   }
 }
 
-// Caller holds `guard`. Builds params from scratch and loads the model,
-// throwing MemoryRefusal rather than allocating into a machine with too
-// little free memory.
-void Inference::loadLocked() {
-  if (!std::filesystem::is_regular_file(nativePath(modelPath)))
+// Never touches `state`, `loading` or `loadError`: safe to call with or
+// without `guard` held (see the header).
+std::unique_ptr<Inference::State> Inference::buildState() {
+  if (!std::filesystem::is_regular_file(nativePath(modelPath))) {
+    if (backgroundLoad)
+      throw ModelMissing();
     throw std::runtime_error("Select a local GGUF model");
+  }
   std::vector<std::string> args = {"skink-agent",
                                    "--no-ui",
                                    "--offline",
@@ -123,13 +142,22 @@ void Inference::loadLocked() {
   if (!common_params_parse(static_cast<int>(args.size()), words.data(), params,
                            LLAMA_EXAMPLE_SERVER))
     throw std::runtime_error("Invalid model parameters");
+  // A false return aborts load_model promptly, instead of finishing a
+  // multi-second load the destructor has already decided to abandon.
+  params.load_progress_callback = [](float, void *data) {
+    return !static_cast<std::atomic_bool *>(data)->load();
+  };
+  params.load_progress_callback_user_data = &abandon;
+  if (abandon)
+    throw std::runtime_error("Abandoned before loading");
   llama_backend_init();
   llama_numa_init(params.numa);
 
-  required = estimateRequiredBytes(params);
+  const std::uint64_t estimate = estimateRequiredBytes(params);
+  required = estimate;
   const MemoryState mem = memoryState();
-  if (mem.available < required)
-    throw MemoryRefusal(required, mem.available);
+  if (mem.available < estimate)
+    throw MemoryRefusal(estimate, mem.available);
 
   next->routes = std::make_unique<server_routes>(params, next->context);
   if (!next->context.load_model(params))
@@ -146,7 +174,34 @@ void Inference::loadLocked() {
   auto result = reader.next([] { return false; });
   if (!result || result->is_error())
     throw std::runtime_error("Local inference queue failed to start");
-  state = std::move(next);
+  return next;
+}
+
+void Inference::loadLocked() { publish(buildState()); }
+
+void Inference::publish(std::unique_ptr<State> built) {
+  state = std::move(built);
+  lastUse = std::chrono::steady_clock::now();
+  if (!idler.joinable()) {
+    try {
+      idler = std::thread([this] { idleLoop(); });
+    } catch (...) {
+      // Idle unload is an optimization: don't fail (or, run from the
+      // loader thread, terminate()) a load that otherwise succeeded.
+    }
+  }
+}
+
+bool Inference::waitForLoad(std::unique_lock<std::mutex> &lock,
+                           const std::atomic_bool &stop) {
+  bool waited = false;
+  while (loading) {
+    waited = true;
+    loadWake.wait_for(lock, std::chrono::milliseconds(100));
+    if (stop.load() && loading)
+      throw std::runtime_error("Cancelled while waiting for the model to load");
+  }
+  return waited;
 }
 
 void Inference::idleLoop() {
@@ -158,7 +213,7 @@ void Inference::idleLoop() {
       return;
     wait.unlock();
     std::lock_guard<std::mutex> lock(guard);
-    if (state &&
+    if (state && !loading &&
         std::chrono::steady_clock::now() - lastUse >= idleTimeout())
       state.reset(); // Free the model; the next complete() reloads it.
   }
@@ -168,14 +223,70 @@ void Inference::start(const std::string &model) {
   modelPath = model;
   std::lock_guard<std::mutex> lock(guard);
   loadLocked();
-  lastUse = std::chrono::steady_clock::now();
-  idler = std::thread([this] { idleLoop(); });
+}
+
+void Inference::startBackground(const std::string &model,
+                                std::function<void(ModelLoadOutcome)> onDone) {
+  modelPath = model;
+  backgroundLoad = true;
+  {
+    std::lock_guard<std::mutex> lock(guard);
+    loading = true;
+  }
+  loader = std::thread([this, onDone = std::move(onDone)] {
+    const auto deadline = std::chrono::steady_clock::now() + testLoadDelay();
+    while (!abandon && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    std::unique_ptr<State> built;
+    std::exception_ptr failure;
+    try {
+      built = buildState();
+    } catch (...) {
+      failure = std::current_exception();
+    }
+
+    ModelLoadOutcome outcome;
+    {
+      std::lock_guard<std::mutex> lock(guard);
+      loading = false;
+      if (failure) {
+        loadError = failure;
+        try {
+          std::rethrow_exception(failure);
+        } catch (const MemoryRefusal &refusal) {
+          outcome.memory = true;
+          outcome.required = refusal.required;
+          outcome.available = refusal.available;
+        } catch (const ModelMissing &) {
+          outcome.missing = true;
+        } catch (...) {
+          // Neither: the generic load_failed/turn_failed case.
+        }
+      } else {
+        publish(std::move(built));
+        loadError = nullptr;
+        outcome.ok = true;
+      }
+      loadWake.notify_all();
+    }
+    // abandon: the process is shutting down; the caller may already be gone.
+    if (!abandon.load() && onDone)
+      onDone(outcome);
+  });
 }
 
 // For background work the client can send again later. Under memory pressure,
 // refuse at once: waiting here would keep the user's next message out.
-void Inference::prepare() {
-  std::lock_guard<std::mutex> lock(guard);
+void Inference::prepare(const std::atomic_bool &stop) {
+  std::unique_lock<std::mutex> lock(guard);
+  bool waited = waitForLoad(lock, stop);
+  if (!state && waited)
+    // The load this call waited for failed: report that, not pressure.
+    std::rethrow_exception(loadError);
+  // required is stale (0, if this is the very first load) until a load
+  // has actually run; waitForLoad above is a no-op when none is in
+  // flight, so this still refuses at once rather than loading into it.
   if (const MemoryState mem = memoryState(); mem.pressured)
     throw MemoryRefusal(required, mem.available);
   if (!state)
@@ -185,13 +296,19 @@ void Inference::prepare() {
 
 void Inference::complete(const std::string &body, const std::atomic_bool &stop,
                          const LineHandler &line) {
-  std::lock_guard<std::mutex> lock(guard);
+  std::unique_lock<std::mutex> lock(guard);
   struct TouchOnExit {
     Inference &self;
     ~TouchOnExit() { self.lastUse = std::chrono::steady_clock::now(); }
   } touch{*this};
-  if (!state)
+  bool waited = waitForLoad(lock, stop);
+  if (!state) {
+    if (waited)
+      // Waited for someone else's load, which failed: report that
+      // failure in-band rather than starting a second load for it.
+      std::rethrow_exception(loadError);
     loadLocked(); // Idle-unloaded since the last turn; re-check and reload.
+  }
 
   // Reuse llama.cpp's chat templates and streaming codec without binding HTTP.
   const auto deadline =

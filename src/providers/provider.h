@@ -1,6 +1,8 @@
 #pragma once
 #include "agent.h"
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <nlohmann/json_fwd.hpp>
 #include <string>
@@ -14,6 +16,15 @@ struct Generation {
 };
 
 struct Truncated {};
+
+// The outcome of a startup background load, reported once to onDone. memory
+// and missing mirror the two in-band failure reasons a later request can
+// hit too; neither flag set means the generic load_failed/turn_failed case.
+struct ModelLoadOutcome {
+  bool ok = false;
+  bool memory = false, missing = false;
+  std::uint64_t required = 0, available = 0;
+};
 
 class Provider {
 protected:
@@ -29,8 +40,14 @@ public:
   // Called once after locking the store. Returns the model ID for this
   // connection.
   virtual std::string start() = 0;
-  // Loads whatever background work needs, or throws MemoryRefusal.
-  virtual void prepare() {}
+  // Only the local provider overrides this: begins the whole startup load
+  // on its own thread and returns at once; onDone runs once, when that
+  // load ends either way.
+  virtual void startBackground(std::function<void(ModelLoadOutcome)>) {}
+  // Loads whatever background work needs, or throws MemoryRefusal or
+  // ModelMissing; waits for a load in progress, polling stop, rather than
+  // starting a second one.
+  virtual void prepare(const std::atomic_bool &stop) { (void)stop; }
   virtual common_chat_msg generate(const Generation &step) = 0;
 };
 

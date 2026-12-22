@@ -6,6 +6,7 @@ the same way fixtures/memory.cpp keeps memory timing exact for its own
 tests, instead of depending on a small real model's own tool-calling.
 SKINK_TEST_MODEL is still required and checked, so CI gates this suite the
 same way as the other model-dependent ones."""
+import errno
 import json
 import os
 import re
@@ -18,6 +19,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+# What the scripted model says before its tool call: over the 200 bytes that
+# are held back (tests/fixtures/tasks.cpp).
+LONG = "." * 200
+SAID = LONG + "Looking that up..."
+
 
 if hasattr(signal, "alarm"):
     signal.alarm(170)
@@ -252,7 +259,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
 
         a = agent.recv()["params"]["update"]
         assert a["sessionUpdate"] == "agent_message_chunk"
-        assert a["content"]["text"] == "Looking that up..."
+        assert a["content"]["text"] == SAID
 
         tool_call = agent.recv()["params"]["update"]
         assert tool_call["sessionUpdate"] == "tool_call"
@@ -283,7 +290,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
         assert r_user["content"]["text"] == "search-please"
         r_agent = agent.recv()["params"]["update"]
         assert r_agent["sessionUpdate"] == "agent_message_chunk"
-        assert r_agent["content"]["text"] == "Looking that up..."
+        assert r_agent["content"]["text"] == SAID
         r_tool = agent.recv()["params"]["update"]
         assert r_tool["sessionUpdate"] == "tool_call" and r_tool["toolCallId"] == tool_call_id
         assert r_tool["status"] == "pending"
@@ -321,7 +328,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
 
         final_chunk = agent.recv()["params"]["update"]
         assert final_chunk["sessionUpdate"] == "agent_message_chunk"
-        expect_text = "Found it." if outcome == "allow" else "Can't search."
+        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Can't search.")
         assert final_chunk["content"]["text"] == expect_text
 
         idle = agent.recv()
@@ -359,7 +366,7 @@ def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome
 
         r_agent = agent.recv()["params"]["update"]
         assert r_agent["sessionUpdate"] == "agent_message_chunk"
-        assert r_agent["content"]["text"] == "Looking that up..."
+        assert r_agent["content"]["text"] == SAID
 
         r_tool = agent.recv()["params"]["update"]
         assert r_tool["sessionUpdate"] == "tool_call" and r_tool["toolCallId"] == tool_call_id
@@ -375,7 +382,7 @@ def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome
 
         r_final = agent.recv()["params"]["update"]
         assert r_final["sessionUpdate"] == "agent_message_chunk"
-        expect_text = "Found it." if outcome == "allow" else "Can't search."
+        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Can't search.")
         assert r_final["content"]["text"] == expect_text
 
         idle = agent.recv()
@@ -814,7 +821,7 @@ with tempfile.TemporaryDirectory() as root:
 
             r_agent = agent.recv()["params"]["update"]
             assert r_agent["sessionUpdate"] == "agent_message_chunk"
-            assert r_agent["content"]["text"] == "Looking that up..."
+            assert r_agent["content"]["text"] == SAID
 
             # The tool_call itself already carries the closed-out status:
             # replay folds to the latest known status, never a separate
@@ -909,7 +916,7 @@ with tempfile.TemporaryDirectory() as root:
 
         final_chunk = agent.recv()["params"]["update"]
         assert final_chunk["sessionUpdate"] == "agent_message_chunk"
-        assert final_chunk["content"]["text"] == "Can't search."
+        assert final_chunk["content"]["text"] == "\n\nCan't search."
 
         idle = agent.recv()
         assert idle["method"] == "_skink/task"
@@ -965,6 +972,18 @@ print("PASS (i) a permission left unanswered closes with outcome expired, live a
 # right after is still delivered live exactly once, never folded into the
 # replay and never dropped.
 # ---------------------------------------------------------------------------
+def reach_gate(path):
+    """Waits until the agent is blocked on the gate, and returns the open gate:
+    one byte written to it lets the agent go on."""
+    for _ in range(1000):
+        try:
+            return os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            assert error.errno == errno.ENXIO, error  # nobody is reading yet
+            time.sleep(0.01)
+    raise AssertionError("the agent never reached the gate")
+
+
 def release_gate(path):
     with open(path, "wb") as f:
         f.write(b"x")
@@ -989,7 +1008,7 @@ if HAS_FIFO:
             agent.recv()  # _skink/task running
 
             first = agent.recv()["params"]["update"]
-            assert first["content"]["text"] == "Looking "
+            assert first["content"]["text"] == LONG + "Looking "
             release_gate(gate)  # let "that " through
 
             second = agent.recv()["params"]["update"]
@@ -1020,7 +1039,7 @@ if HAS_FIFO:
                 if m.get("method") == "session/update"
                 and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
             ]
-            assert "".join(r_agent_texts) == "Looking that ", r_agent_texts
+            assert "".join(r_agent_texts) == LONG + "Looking that ", r_agent_texts
             r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
             assert r_task["params"]["task"]["status"] == "running"
             # Nothing waiting yet either: no tool call has even been placed.
@@ -1044,7 +1063,7 @@ if HAS_FIFO:
             assert tool_update["toolCallId"] == tool_call_id
             assert tool_update["status"] == "completed"
             final_chunk = agent.recv()["params"]["update"]
-            assert final_chunk["content"]["text"] == "Found it."
+            assert final_chunk["content"]["text"] == "\n\nFound it."
             idle = agent.recv()
             assert idle["params"]["task"]["status"] == "idle"
             reply = agent.recv()
@@ -1453,6 +1472,7 @@ if HAS_FIFO:
                           prompt=[{"type": "text", "text": "hi"}])
             agent.recv()  # user_message_chunk
             agent.recv()  # _skink/task running
+            held = reach_gate(gate)
             # The worker is now blocked in the gate: "OK" is already logged
             # under taskStream, but update() hasn't sent it yet, and taskStream
             # itself isn't released until it does.
@@ -1462,7 +1482,8 @@ if HAS_FIFO:
             ready, _, _ = select.select([agent.proc.stdout], [], [], 0.3)
             assert not ready, "a peek must block for the whole gated section"
 
-            release_gate(gate)
+            os.write(held, b"x")
+            os.close(held)
 
             live_chunk = agent.recv()["params"]["update"]
             assert live_chunk["sessionUpdate"] == "agent_message_chunk"
