@@ -69,7 +69,7 @@ class Server(BaseHTTPRequestHandler):
             failed = "dead" in args["url"]
             text = "The page did not load." if failed else json.dumps({"url": args["url"], "title": "Hours"})
         elif name == "webpane_read":
-            text = "The Central Library closes at 8 p.m. on Tuesday."
+            text = s.page
         elif name == "webpane_point":
             failed = "8 p.m." not in args["text"]
             text = "That passage isn't on the page." if failed else "Highlighted."
@@ -80,14 +80,15 @@ class Server(BaseHTTPRequestHandler):
 
 
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
-        recall=None, mode="acp", results=RESULTS, cancel=False):
+        recall=None, mode="acp", results=RESULTS, cancel=False,
+        page="The Central Library closes at 8 p.m. on Tuesday."):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
-    server.results, server.hang = results, cancel
+    server.results, server.hang, server.page = results, cancel, page
     server.searching, server.release = threading.Event(), threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -392,6 +393,22 @@ def _():
     # So does a message the agent writes itself.
     r = run([{"text": told, **DEAD}] + [DEAD] * 5, tools=(OPEN,))
     assert r["said"].startswith(told + "\n\nI couldn't open"), r["said"]
+
+
+@check("after a search, the model is told to check the place and the question before it answers")
+def _():
+    r = run([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])
+    read, pointed = (r["seen"][i]["messages"][-1]["content"] for i in (3, 4))
+    assert read.startswith("The Central Library closes") and "the place the user named" in read, read
+    assert "couldn't find out" in read and "couldn't find out" in pointed, (read, pointed)
+    # Said to the model only, never shown or kept as the page's own words.
+    assert "the place the user named" not in json.dumps(r["updates"]) + json.dumps(r["replay"]) + r["log"]
+    # A long page is cut to fit. The note isn't part of what's cut.
+    r = run([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], page="x" * 20_000)
+    assert "the place the user named" in r["seen"][3]["messages"][-1]["content"], "lost on a long page"
+    # A page that was already open is no search result.
+    r = run([READ_IT, ANSWER])
+    assert "the place the user named" not in r["seen"][1]["messages"][-1]["content"], "said without a search"
 
 
 @check("steps read in plain words, live and after a reload")
