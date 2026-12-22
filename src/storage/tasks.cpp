@@ -298,16 +298,19 @@ void TaskLog::turnStart(const string &question) {
 }
 
 void TaskLog::toolCall(const string &toolCallId, const string &title,
-                       const string &kind) {
+                       const string &kind, const string &site) {
   flushText();
   // No rawInput here at all: a tool's typed-in form values, a password or
   // a tokened URL must never become part of this durable log. The live
   // tool_call update (built separately, in pages.cpp) still carries the
   // real argument; only the log, and so a later replay of it, never does.
-  append({{"type", "tool_call"},
-         {"toolCallId", toolCallId},
-         {"title", utf8SafeTruncate(title, kMaxTitle)},
-         {"kind", kind}});
+  json event = {{"type", "tool_call"},
+                {"toolCallId", toolCallId},
+                {"title", utf8SafeTruncate(title, kMaxTitle)},
+                {"kind", kind}};
+  if (!site.empty())
+    event["site"] = utf8SafeTruncate(site, kMaxTitle);
+  append(std::move(event));
 }
 
 void TaskLog::toolStatus(const string &toolCallId, const string &status) {
