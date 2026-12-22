@@ -45,6 +45,15 @@ bool endsOnPromise(const string &text) {
   if (end - start > 300)
     return false;
   const string last = text.substr(start, end - start + 1);
+  // Building the patterns takes milliseconds on Linux, and few replies need it.
+  string lower = last;
+  for (char &c : lower)
+    c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+  if (lower.find("i will ") == string::npos &&
+      lower.find("ll ") == string::npos &&
+      lower.find(" going to ") == string::npos &&
+      lower.find("let me ") == string::npos)
+    return false;
   static const regex promise(
       R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me) (now |then |first |also |just |go ahead and )?(search|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
       regex::icase);
