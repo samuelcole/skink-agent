@@ -263,6 +263,41 @@ def _():
             assert r["said"] == GAVE_UP and len(r["seen"]) == 5, (r["said"], len(r["seen"]))
 
 
+@check("silence later in a turn, blank text and a bare 'Opened' aren't answers")
+def _():
+    r = run([GOOD, READ_IT, {"text": PROMISE}, FOUND, {"text": ""}, ANSWER])
+    assert r["said"] == GAVE_UP and len(r["seen"]) == 5, r["said"]
+    r = run([GOOD, READ_IT, FOUND, {"text": " \n"}, ANSWER])
+    assert r["said"] == ANSWER["text"], r["said"]
+    r = run([call("web_search", query="library hours"), GOOD, {"text": ""}, ANSWER])
+    assert r["said"] == ANSWER["text"], r["said"]
+    r = run([GOOD, {"text": ""}, ANSWER], question="open library.example")
+    assert r["said"] == "Opened library.example." and len(r["seen"]) == 2, r["said"]
+
+
+@check("a silent model can't act, even if it tries")
+def _():
+    r = run([GOOD, READ_IT, FOUND, {"text": ""}, GOOD, ANSWER])
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], r["calls"]
+    assert r["said"] == GAVE_UP, r["said"]
+
+
+@check("a finished action isn't done twice, and an old draft isn't shown")
+def _():
+    act = tool("site_page__play", id=STR)
+    r = run([call("site_page__play", id="3"), {"text": "Okay, I'll start the book from chapter 3."}, ANSWER],
+            tools=(OPEN, READ, POINT, act), question="play chapter 3", recall="allow")
+    assert len(r["calls"]) == 1, r["calls"]
+    r = run([GOOD, READ_IT, dict(FOUND, text=FILMS), GOOD, READ_IT, {"text": ""}, {"text": ""}, ANSWER])
+    assert r["said"] == GAVE_UP, r["said"]
+
+
+@check("the last allowed step can't start another")
+def _():
+    r = run([GOOD, READ_IT] + [FOUND] * 9 + [{"text": PROMISE}, FOUND, ANSWER])
+    assert r["said"] == GAVE_UP and len(r["seen"]) == 13, (r["said"], len(r["seen"]))
+
+
 @check("offers and plain answers aren't taken for promises")
 def _():
     for text in ("I'll look for more if you like, or tell me what you need them for.", "Let me know which one you like.",
