@@ -334,7 +334,7 @@ def _():
                         ("127.0.0.1/x", "127.0.0.1/x"), ("javascript:alert(1)", "javascript:alert(1)"),
                         ("me@library.example", "me@library.example"), ("library.example\\\\evil.example", "library.example\\\\evil.example"),
                         ("the library page", "the library page"), ("file.example/a b", "file.example/a b"),
-                        ("report.pdf", "report.pdf"), ("docs.rs/regex", "https://docs.rs/regex"), ("Main.CPP", "Main.CPP"), ("printer.local/admin", "printer.local/admin"),
+                        ("report.pdf", "report.pdf"), ("docs.rs/regex", "https://docs.rs/regex"), ("Main.CPP", "Main.CPP"), ("printer.local/admin", "printer.local/admin"), ("router.home.arpa", "router.home.arpa"), ("myapp.test/x", "myapp.test/x"),
                         ("library.example/\x01x", "library.example/\x01x"), ("library.example/" + "a" * 980, "https://library.example/" + "a" * 980),
                         ("library.example/" + "a" * 5000, "library.example/" + "a" * 5000), ("library.example/report.pdf", "https://library.example/report.pdf")):
         r = run([call("webpane_open", url=given), READ_IT, FOUND, ANSWER])
@@ -344,7 +344,7 @@ def _():
             assert r["said"] == ANSWER["text"], r["said"]
     r = run([call("webpane_open", url="library.example/hours"), READ_IT, FOUND, ANSWER], recall="allow")
     asked = [u for u in r["updates"] if u["sessionUpdate"] == "tool_call"][0]
-    assert asked["rawInput"]["url"] == "https://library.example/hours", asked
+    assert asked["rawInput"]["url"] == "https://library.example/hours" and r["asked"][0] == "pages__webpane_open", (asked, r["asked"])
 
 
 @check("a UI with its own search keeps it")

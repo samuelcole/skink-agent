@@ -168,7 +168,7 @@ string fullAddress(const string &url) {
       R"(([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+([a-z]{2,24})(:[0-9]{1,5})?)",
       regex::icase);
   static const regex other(
-      "local|localdomain|localhost|lan|internal|intranet|corp|home|private|"
+      "local|localdomain|localhost|lan|internal|intranet|corp|home|private|arpa|test|"
       "pdf|txt|md|rtf|csv|json|xml|html?|docx?|xlsx?|pptx?|pages|numbers|key|"
       "png|jpe?g|gif|svg|webp|heic|mp3|mp4|mov|wav|zip|tar|gz|dmg|pkg|exe|"
       "py|js|ts|cpp|java",
