@@ -26,7 +26,8 @@ public:
   // archived parent is off the list with it, its own state unchanged.
   json list(bool archived) const;
   json add(const json &request) const;    // text and/or url, parent
-  json update(const json &request) const; // id; text, url, state, sessionId
+  // id; text, url, page, state, sessionId
+  json update(const json &request) const;
   // The item and everything nested under it.
   json branch(const std::string &id) const;
   void remove(const std::string &id) const;
