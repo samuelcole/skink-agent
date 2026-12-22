@@ -252,23 +252,69 @@ with tempfile.TemporaryDirectory() as root:
     assert json.loads(path.read_text(encoding="utf-8"))["items"][0]["later"] == {"a": 1}
 print("PASS (e) an unreadable list is reported and left alone")
 
-# (f) A run kept by another provider can't be deleted from here, so the
-# removal is refused whole rather than claiming to have deleted it.
+# (f) A chat started with another provider stays readable and removable here,
+# and goes on here only once the client says the person agreed to share it.
+def hand_over(store, sid, foreign="codex-1", home="codex"):
+    """Makes a finished chat look like one another provider ran."""
+    chats = json.loads((store / "chats.json").read_text(encoding="utf-8"))
+    (store / home).mkdir(parents=True, exist_ok=True)
+    (store / home / "chats.json").write_text(json.dumps({foreign: chats[sid]}), encoding="utf-8")
+    log = store / "tasks" / f"{foreign}.jsonl"
+    log.write_bytes((store / "tasks" / f"{sid}.jsonl").read_bytes())
+    return store / home / "chats.json", log
+
+
+GATEWAY = "a" * 64
+for foreign, home in (("codex-1", "codex"), (f"gateway-{GATEWAY}-1", f"gateways/{GATEWAY}")):
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "providers"
+        cwd = str(store)
+        with Agent(store) as agent:
+            sid = agent.run(store, "hello")
+        chats, log = hand_over(store, sid, foreign, home)
+        with Agent(store) as agent:
+            ident = agent.item(action="add", text="ran elsewhere")["identifier"]
+            agent.item(action="update", id=ident, sessionId=foreign)
+            before = chats.read_bytes()
+            agent.call("session/load", sessionId=foreign, cwd=cwd, mcpServers=[])
+            assert "hello" in json.dumps(agent.notices), agent.notices
+            words = [{"type": "text", "text": "go on"}]
+            for meta in ({}, {"_meta": {"skinkShare": "yes"}}):
+                error = agent.refuse("session/prompt", sessionId=foreign, prompt=words, **meta)
+                assert error["data"] == {"reason": "other_provider"}, error
+            assert chats.read_bytes() == before, "reading, and a refusal, change nothing"
+            agent.call("session/prompt", sessionId=foreign, prompt=words, _meta={"skinkShare": True})
+            turns = json.loads(chats.read_text(encoding="utf-8"))[foreign]["turns"]
+            assert [t["user"] for t in turns] == ["hello", "go on"], turns
+            assert foreign not in json.loads((store / "chats.json").read_text(encoding="utf-8"))
+        with Agent(store) as agent:
+            agent.call("skink/items", action="remove", id=ident)
+            assert agent.items() == [] and not log.exists()
+            assert json.loads(chats.read_text(encoding="utf-8")) == {}
+            assert sid in json.loads((store / "chats.json").read_text(encoding="utf-8"))
+
+# A store that can't be opened, or a provider this build doesn't know, blocks
+# the whole removal rather than leaving a transcript behind.
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "providers"
     with Agent(store) as agent:
         top = agent.item(action="add", text="mixed")["identifier"]
         mine = agent.item(action="add", text="ran here", parent=top)["identifier"]
+        away = agent.item(action="add", text="ran elsewhere", parent=top)["identifier"]
         sid = agent.run(store, "hello")
         agent.item(action="update", id=mine, sessionId=sid)
-        away = agent.item(action="add", text="ran elsewhere", parent=top)["identifier"]
         log = store / "tasks" / f"{sid}.jsonl"
         (store / "tasks" / "codex-1.jsonl").write_bytes(log.read_bytes())
         agent.item(action="update", id=away, sessionId="codex-1")
-        error = agent.refuse("skink/items", action="remove", id=top)
-        assert error["data"] == {"reason": "other_provider"}, error
-        assert len(agent.items()) == 3 and log.exists()
-print("PASS (f) a run another provider keeps blocks the removal and deletes nothing")
+        (store / "codex").mkdir()
+        (store / "codex" / "chats.json").write_text("torn", encoding="utf-8")
+        assert agent.refuse("skink/items", action="remove", id=top)["data"] == {"reason": "other_provider"}
+        (store / "tasks" / "later-1.jsonl").write_bytes(log.read_bytes())
+        extra = agent.item(action="add", text="from a later build")["identifier"]
+        agent.item(action="update", id=extra, sessionId="later-1")
+        assert agent.refuse("skink/items", action="remove", id=extra)["data"] == {"reason": "other_provider"}
+        assert len(agent.items()) == 4 and log.exists()
+print("PASS (f) another provider's chat can be read and removed, and continues only after a yes")
 
 # (g) A chat whose log can't be read still exists: its item keeps the link,
 # and a removal deletes it or refuses, never leaves it behind.
@@ -291,9 +337,10 @@ with tempfile.TemporaryDirectory() as root:
         foreign.write_bytes((store / "tasks" / f"{spare}.jsonl").read_bytes())
         agent.item(action="update", id=away, sessionId="codex-1")
         foreign.write_text("torn", encoding="utf-8")
-        error = agent.refuse("skink/items", action="remove", id=away)
-        assert error["data"] == {"reason": "other_provider"}, error
-        assert foreign.exists() and len(agent.items()) == 1
+        assert agent.items()[0]["sessionId"] == "codex-1"
+        agent.call("skink/items", action="remove", id=away)
+        assert not foreign.exists() and agent.items() == []
+        agent.item(action="add", text="ran elsewhere")
         # A tasks folder that can't be read costs the results, not the list.
         if os.name == "posix" and os.geteuid() != 0:
             (store / "tasks").chmod(0)
