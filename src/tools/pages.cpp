@@ -354,12 +354,13 @@ string Session::execute(const string &name, const json &args) {
                        name == "pages__webpane_open" ||
                        name == "pages__webpane_close"))
     unpointedRead = false;
-  if (localTurn && failed && terminalReply.empty() &&
-      !live.at(sid).denied) {
-    if (name == "pages__webpane_act") {
+  if (localTurn && failed && terminalReply.empty()) {
+    const bool refused = live.at(sid).denied;
+    if (name == "pages__webpane_act" ||
+        (name == "pages__webpane_open" && refused)) {
       terminalReply = "I couldn't verify that browser action. Check the page "
                       "before trying again.";
-    } else if (name == "pages__webpane_point") {
+    } else if (name == "pages__webpane_point" && !refused) {
       // The answer matters more than the highlight.
       text += "\nNothing is highlighted. Copy a shorter exact passage from "
               "what you read, or answer without pointing.";

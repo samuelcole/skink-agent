@@ -73,8 +73,11 @@ class Server(BaseHTTPRequestHandler):
                          "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
 
 
-def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?"):
-    """One question to a fresh agent. Returns what each side saw."""
+def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
+        recall=None):
+    """One question to a fresh agent. Returns what each side saw. recall sends
+    a remembered detail along, and is the answer to any permission request."""
+    asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
@@ -99,7 +102,10 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 if m.get("method") == "session/update":
                     updates.append(m["params"]["update"])
                 elif m.get("method") == "session/request_permission":
-                    raise AssertionError("asked for permission: " + line)
+                    assert recall, "asked for permission: " + line
+                    asked.append(m["params"]["toolCall"]["title"])
+                    print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
+                        outcome="selected", optionId=recall)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
                     assert "error" not in m, m
                     return m["result"], updates
@@ -109,7 +115,11 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
-        _, updates = rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=question)])
+        prompt = [dict(type="text", text=question)]
+        if recall:
+            prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]), resource=dict(
+                uri="skink-memory://recall/0", mimeType="text/plain", text="a remembered detail")))
+        _, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
         _, replay = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         proc.stdin.close()
         assert proc.wait(20) == 0
@@ -118,7 +128,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
-                steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay)
+                steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked)
 
 
 def steps(updates):
@@ -199,6 +209,21 @@ def _():
     for status in (429, 500):
         r = run([call("web_search", query="library hours"), {"text": "I couldn't search."}], search_status=status)
         assert r["said"] == "I couldn't search." and r["steps"] == ["Couldn't search the web"], (r["said"], r["steps"])
+
+
+@check("a chat that recalled memory asks before a query leaves")
+def _():
+    script = [call("web_search", query="library hours"), GOOD, ANSWER]
+    r = run(script, recall="allow")
+    assert r["asked"][0] == "pages__web_search" and len(r["searches"]) == 1, r["asked"]
+    r = run(script, recall="deny")
+    assert r["asked"] == ["pages__web_search"] and r["searches"] == [] and r["calls"] == [], r["asked"]
+
+
+@check("a refused page ends the turn")
+def _():
+    r = run([GOOD, DEAD, ANSWER], recall="deny")
+    assert r["calls"] == [] and len(r["seen"]) == 1 and r["said"].startswith("I couldn't verify"), r["said"]
 
 
 @check("an empty query is not sent")
