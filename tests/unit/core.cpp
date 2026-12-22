@@ -1,3 +1,4 @@
+#include "platform/platform.h"
 #include "providers/chat_payload.h"
 #include "storage/store.h"
 #include "storage/tasks.h"
@@ -13,13 +14,14 @@
 static void checkTaskLog() {
   using json = nlohmann::json;
   auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  // A folder can hold a character outside Windows' code page (U+6728 here).
   auto root = std::filesystem::temp_directory_path() /
-             ("skink-task-log-test-" + std::to_string(stamp));
+             nativePath("skink-task-log-test-\xE6\x9C\xA8-" + std::to_string(stamp));
   std::filesystem::remove_all(root);
   std::filesystem::create_directories(root);
 
   TaskLog log;
-  log.create(root.string(), "native-1", "native", "fixture");
+  log.create(utf8Path(root), "native-1", "native", "fixture");
 
   // RFC 9562 UUIDv7, lowercase: version nibble 7, variant bits 10xx.
   static const std::regex uuid(
@@ -28,7 +30,7 @@ static void checkTaskLog() {
     throw std::runtime_error("identifier is not a lowercase UUIDv7: " +
                              log.identifier);
 
-  auto path = TaskLog::logPath(root.string(), "native-1");
+  auto path = TaskLog::logPath(utf8Path(root), "native-1");
   {
     std::ifstream in(path);
     std::string line;
@@ -78,7 +80,7 @@ static void checkTaskLog() {
 
   // Reopening continues the sequence rather than restarting it.
   TaskLog reopened;
-  reopened.open(root.string(), "native-1");
+  reopened.open(utf8Path(root), "native-1");
   if (reopened.identifier != log.identifier)
     throw std::runtime_error("reopened log lost its identifier");
   reopened.turnEnd("failed");
@@ -87,7 +89,7 @@ static void checkTaskLog() {
       after.back().at("seq").get<int>() != static_cast<int>(after.size()))
     throw std::runtime_error("reopened log did not continue its sequence");
 
-  TaskLog::erase(root.string(), "native-1");
+  TaskLog::erase(utf8Path(root), "native-1");
   if (std::filesystem::exists(path))
     throw std::runtime_error("erase left the task log behind");
 

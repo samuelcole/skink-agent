@@ -54,6 +54,11 @@ std::filesystem::path nativePath(std::string_view utf8) {
   return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
 
+std::string utf8Path(const std::filesystem::path &path) {
+  auto bytes = path.u8string();
+  return {bytes.begin(), bytes.end()};
+}
+
 std::string environmentVariable(const char *name) {
   size_t size = 32768;
   std::string value(size, '\0');
