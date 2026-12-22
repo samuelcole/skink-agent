@@ -1,5 +1,6 @@
 #include "platform/platform.h"
 #include "providers/chat_payload.h"
+#include "storage/preferences.h"
 #include "storage/store.h"
 #include "storage/tasks.h"
 #include <chrono>
@@ -15,9 +16,10 @@
 static void checkTaskLog() {
   using json = nlohmann::json;
   auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-  // A folder can hold a character outside Windows' code page (U+6728 here).
+  // U+1F98E is outside every Windows code page, as a user's folder can be.
   auto root = std::filesystem::temp_directory_path() /
-             nativePath("skink-task-log-test-\xE6\x9C\xA8-" + std::to_string(stamp));
+             nativePath("skink-task-log-test-\xF0\x9F\xA6\x8E-" +
+                        std::to_string(stamp));
   std::filesystem::remove_all(root);
   std::filesystem::create_directories(root);
 
@@ -89,6 +91,15 @@ static void checkTaskLog() {
   if (after.size() != events.size() + 1 ||
       after.back().at("seq").get<int>() != static_cast<int>(after.size()))
     throw std::runtime_error("reopened log did not continue its sequence");
+  if (TaskLog::readEventsFor(utf8Path(root), "native-1") != after)
+    throw std::runtime_error("a closed log read back differently");
+
+  // Unreadable preferences fall back to the defaults, naming the file.
+  saveStore(root / "preferences" / "preferences.json", "not JSON");
+  Preferences preferences;
+  preferences.open(utf8Path(root));
+  if (preferences.read().at("revision") != 0)
+    throw std::runtime_error("unreadable preferences were not defaulted");
 
   TaskLog::erase(utf8Path(root), "native-1");
   if (std::filesystem::exists(path))
@@ -109,7 +120,7 @@ static void checkTitleCapAndNoRawInput() {
   std::filesystem::create_directories(root);
 
   TaskLog log;
-  log.create(root.string(), "native-1", "native", "fixture");
+  log.create(utf8Path(root), "native-1", "native", "fixture");
 
   // 254 ASCII bytes, then a 3-byte UTF-8 code point (U+2603 SNOWMAN)
   // straddling byte 256: a plain substr(0, 256) would cut it in half.
@@ -139,7 +150,7 @@ static void checkTitleCapAndNoRawInput() {
   if (roundTrip != call)
     throw std::runtime_error("capped title did not round-trip through JSON");
 
-  TaskLog::erase(root.string(), "native-1");
+  TaskLog::erase(utf8Path(root), "native-1");
   std::filesystem::remove_all(root);
 }
 
