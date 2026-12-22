@@ -14,6 +14,8 @@ from pathlib import Path
 
 import psutil
 
+from memory_runtime import make_runtime
+
 binary, model = sys.argv[1:]
 binary = Path(binary).resolve()
 model = Path(model).resolve()
@@ -301,9 +303,8 @@ print("PASS a memory-session generation waits out pressure and then proceeds")
 # 7. A sample triggered by retainTurn from inside an already-running chat turn
 # (the model is already resident) must never wait out memory pressure, unlike
 # work that arrives on its own (scenario 6). A real memory-service child is
-# faked the same way tests/integration/memory.py does: the content of a
-# small fixture script is copied, with a shebang prepended, to the path the
-# agent expects for SKINK_MEMORY_RUNTIME's python. On "retain" it sends its
+# faked the same way tests/integration/memory.py does, with make_runtime.
+# On "retain" it sends its
 # own sampling/createMessage request first, as the real service sometimes
 # does, so the agent's reply really does flow through MemoryService::sample.
 SAMPLING_MEMORY_CHILD = '''
@@ -341,61 +342,53 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
 '''
 
-# The fake memory runtime is a #! script, and memory runs only on Unix (see
-# the `memory` test in tests/CMakeLists.txt).
-if os.name == "nt":
-    print("SKIP an in-turn memory sample never waits out pressure (Unix only)")
-else:
-    with tempfile.TemporaryDirectory() as root:
-        root = Path(root)
-        runtime = root / "runtime"
-        child = runtime / "python/bin/python3.12"
-        child.parent.mkdir(parents=True)
-        child.write_text(f"#!{sys.executable}\n" + SAMPLING_MEMORY_CHILD)
-        child.chmod(0o700)
-        state = memory_state_file(root, 64 * GiB, pressured=True)
-        env = dict(
-            os.environ,
-            SKINK_MEMORY_RUNTIME=str(runtime),
-            SKINK_TEST_MEMORY_STATE=str(state),
-        )
-        with subprocess.Popen(
-            [binary, "gecko", model, root / "store"],
-            stdin=-1,
-            stdout=-1,
-            env=env,
-            text=True,
-        ) as proc:
-            try:
-                assert proc.stdout.readline() == "skink-agent 0.2.0\n"
-                assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
-                assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
-                sid = rpc(proc, 3, "session/new", cwd=str(root / "store"), mcpServers=[])[
-                    "result"
-                ]["sessionId"]
-                start = time.monotonic()
-                result = rpc(
-                    proc,
-                    4,
-                    "session/prompt",
-                    sessionId=sid,
-                    prompt=[
-                        {"type": "text", "text": "Repeat the word marigold and nothing else."}
-                    ],
-                    _meta={"skinkTyped": True},
-                )
-                elapsed = time.monotonic() - start
-                assert result["result"]["stopReason"] == "end_turn", result
-                # Pressure stays on here, so a sample that waited would block for
-                # the full 10-minute pressure timeout. The bound leaves room for a
-                # slow CPU runner's generation (2.6-4.6 s on CI).
-                assert elapsed < 60, elapsed
-                status = rpc(proc, 5, "_skink/memory", action="status")
-                assert status["result"]["enabled"], status
-            finally:
-                proc.stdin.close()
-                assert proc.wait(30) == 0
-    print("PASS an in-turn memory sample never waits out pressure, and memory stays on")
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    runtime = root / "runtime"
+    make_runtime(runtime, SAMPLING_MEMORY_CHILD)
+    state = memory_state_file(root, 64 * GiB, pressured=True)
+    env = dict(
+        os.environ,
+        SKINK_MEMORY_RUNTIME=str(runtime),
+        SKINK_TEST_MEMORY_STATE=str(state),
+    )
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
+            assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
+            sid = rpc(proc, 3, "session/new", cwd=str(root / "store"), mcpServers=[])[
+                "result"
+            ]["sessionId"]
+            start = time.monotonic()
+            result = rpc(
+                proc,
+                4,
+                "session/prompt",
+                sessionId=sid,
+                prompt=[
+                    {"type": "text", "text": "Repeat the word marigold and nothing else."}
+                ],
+                _meta={"skinkTyped": True},
+            )
+            elapsed = time.monotonic() - start
+            assert result["result"]["stopReason"] == "end_turn", result
+            # Pressure stays on here, so a sample that waited would block for
+            # the full 10-minute pressure timeout. The bound leaves room for a
+            # slow CPU runner's generation (2.6-4.6 s on CI).
+            assert elapsed < 60, elapsed
+            status = rpc(proc, 5, "_skink/memory", action="status")
+            assert status["result"]["enabled"], status
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS an in-turn memory sample never waits out pressure, and memory stays on")
 
 # 8. A session/prompt that reloads an idle-unloaded model into too little
 # free memory fails with the same structured memory error as the lazy local
@@ -462,56 +455,50 @@ print("PASS reloading an idle-unloaded model into too little memory fails struct
 # 9. A memory save or forget that needs an idle-unloaded model that no longer
 # fits says so, before the memory service sees the call, so that the client
 # can send the same call again without storing anything twice.
-if os.name == "nt":
-    print("SKIP a refused memory save can be sent again (Unix only)")
-else:
-    with tempfile.TemporaryDirectory() as root:
-        root = Path(root)
-        runtime = root / "runtime"
-        child = runtime / "python/bin/python3.12"
-        child.parent.mkdir(parents=True)
-        child.write_text(f"#!{sys.executable}\n" + SAMPLING_MEMORY_CHILD)
-        child.chmod(0o700)
-        state = memory_state_file(root, 64 * GiB)
-        env = dict(
-            os.environ,
-            SKINK_MEMORY_RUNTIME=str(runtime),
-            SKINK_TEST_MEMORY_STATE=str(state),
-            SKINK_TEST_IDLE_SECONDS="2",
-        )
-        with subprocess.Popen(
-            [binary, "gecko", model, root / "store"],
-            stdin=-1,
-            stdout=-1,
-            env=env,
-            text=True,
-        ) as proc:
-            try:
-                assert proc.stdout.readline() == "skink-agent 0.2.0\n"
-                assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
-                assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
-                calls = root / "store/memory/calls"
-                time.sleep(4)  # past SKINK_TEST_IDLE_SECONDS: the model unloads
-                memory_state_file(root, 1 * GiB)
-                save = dict(action="call", name="retain", arguments={"content": "I like tea."})
-                forget = dict(action="call", name="delete", arguments={"query": "tea"})
-                for index, params in ((3, save), (4, forget)):
-                    reply = rpc(proc, index, "_skink/memory", **params)
-                    data = reply.get("error", {}).get("data")
-                    assert data and data["reason"] == "memory", reply
-                    assert data["available"] == 1 * GiB, data
-                    assert data["required"] > data["available"], data
-                # Under pressure too, at once: waiting would hold up the chat.
-                memory_state_file(root, 64 * GiB, pressured=True)
-                began = time.monotonic()
-                reply = rpc(proc, 6, "_skink/memory", **save)
-                assert reply.get("error", {}).get("data", {}).get("reason") == "memory", reply
-                assert time.monotonic() - began < 10, "a save under pressure waited"
-                assert not calls.exists(), calls.read_text()
-                memory_state_file(root, 64 * GiB)
-                assert "result" in rpc(proc, 5, "_skink/memory", **save)
-                assert calls.read_text() == "retain\n", calls.read_text()
-            finally:
-                proc.stdin.close()
-                assert proc.wait(30) == 0
-    print("PASS a refused memory save says why, stores nothing, and can be sent again")
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    runtime = root / "runtime"
+    make_runtime(runtime, SAMPLING_MEMORY_CHILD)
+    state = memory_state_file(root, 64 * GiB)
+    env = dict(
+        os.environ,
+        SKINK_MEMORY_RUNTIME=str(runtime),
+        SKINK_TEST_MEMORY_STATE=str(state),
+        SKINK_TEST_IDLE_SECONDS="2",
+    )
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
+            assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
+            calls = root / "store/memory/calls"
+            time.sleep(4)  # past SKINK_TEST_IDLE_SECONDS: the model unloads
+            memory_state_file(root, 1 * GiB)
+            save = dict(action="call", name="retain", arguments={"content": "I like tea."})
+            forget = dict(action="call", name="delete", arguments={"query": "tea"})
+            for index, params in ((3, save), (4, forget)):
+                reply = rpc(proc, index, "_skink/memory", **params)
+                data = reply.get("error", {}).get("data")
+                assert data and data["reason"] == "memory", reply
+                assert data["available"] == 1 * GiB, data
+                assert data["required"] > data["available"], data
+            # Under pressure too, at once: waiting would hold up the chat.
+            memory_state_file(root, 64 * GiB, pressured=True)
+            began = time.monotonic()
+            reply = rpc(proc, 6, "_skink/memory", **save)
+            assert reply.get("error", {}).get("data", {}).get("reason") == "memory", reply
+            assert time.monotonic() - began < 10, "a save under pressure waited"
+            assert not calls.exists(), calls.read_text()
+            memory_state_file(root, 64 * GiB)
+            assert "result" in rpc(proc, 5, "_skink/memory", **save)
+            assert calls.read_text() == "retain\n", calls.read_text()
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS a refused memory save says why, stores nothing, and can be sent again")

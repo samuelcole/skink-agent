@@ -1,5 +1,6 @@
 #include "memory/service.h"
 #include "agent/check.h"
+#include "platform/platform.h"
 #include <chrono>
 #include <set>
 using namespace std;
@@ -11,14 +12,42 @@ string utf8(const filesystem::path &path) {
   return {bytes.begin(), bytes.end()};
 }
 
+#ifdef _WIN32
+constexpr auto python = "python/python.exe";
+#else
+constexpr auto python = "python/bin/python3.12";
+#endif
+
+// Everything the service gets; nothing of the agent's own environment.
+vector<string> environment(const filesystem::path &runtime,
+                           const filesystem::path &storage) {
+  return {
+#ifdef _WIN32
+      // Python finds the home folder by USERPROFILE. libuv adds SystemRoot.
+      "USERPROFILE=" + utf8(storage),
+      "PATH=" + environmentVariable("SystemRoot") + "\\System32",
+#else
+      "PATH=/usr/bin:/bin",
+#endif
+      "HOME=" + utf8(storage), "HF_HUB_OFFLINE=1",
+      "HF_HUB_DISABLE_IMPLICIT_TOKEN=1",
+      "HF_HOME=" + utf8(runtime / "hf-cache"),
+      // Otherwise skink-memory looks in the new store's empty models
+      // directory.
+      "SENTENCE_TRANSFORMERS_HOME=" + utf8(runtime / "hf-cache" / "hub")};
+}
+
 vector<string> command(Provider &provider, const filesystem::path &runtime,
                        const filesystem::path &storage) {
   require(provider.id == "native" && runtime.is_absolute() &&
           storage.is_absolute());
   filesystem::create_directories(storage);
-  return {utf8(runtime / "python/bin/python3.12"),
+  return {utf8((runtime / python).make_preferred()),
           "-I",
           "-B",
+          // Windows would otherwise read and write its own code page.
+          "-X",
+          "utf8",
           "-c",
           "from skink_memory.cli import main; main()",
           "--backend",
@@ -37,13 +66,7 @@ MemoryService::MemoryService(Provider &provider, const atomic_bool &stop,
                              const filesystem::path &storage)
     : model(provider), stopped(stop),
       child(command(provider, runtime, storage), utf8(storage),
-            {"HOME=" + utf8(storage), "PATH=/usr/bin:/bin", "HF_HUB_OFFLINE=1",
-             "HF_HUB_DISABLE_IMPLICIT_TOKEN=1",
-             "HF_HOME=" + utf8(runtime / "hf-cache"),
-             // Otherwise skink-memory looks in the new store's empty models
-             // directory.
-             "SENTENCE_TRANSFORMERS_HOME=" +
-                 utf8(runtime / "hf-cache" / "hub")}) {
+            environment(runtime, storage)) {
   request("initialize",
           {{"protocolVersion", "2025-06-18"},
            {"capabilities", {{"sampling", json::object()}}},
