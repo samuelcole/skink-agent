@@ -7,11 +7,16 @@
 #include <string_view>
 
 std::filesystem::path nativePath(std::string_view utf8);
+// The reverse. path::string() on Windows throws for a character outside the
+// system's code page, such as one in the user's name.
+std::string utf8Path(const std::filesystem::path &path);
 // An environment variable as UTF-8, or empty. getenv on Windows loses
 // characters outside the system's code page.
 std::string environmentVariable(const char *name);
 void initializePlatform();
 void lockStore(const std::filesystem::path &directory);
+// Deletes a file if it exists.
+void removeFile(const std::filesystem::path &path);
 void saveStore(const std::filesystem::path &path, const std::string &data);
 
 // Appends one line to a file, creating it with owner-only permissions (like

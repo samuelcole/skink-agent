@@ -1,4 +1,6 @@
+#include "platform/platform.h"
 #include "providers/chat_payload.h"
+#include "storage/preferences.h"
 #include "storage/store.h"
 #include "storage/tasks.h"
 #include <chrono>
@@ -6,6 +8,7 @@
 #include <fstream>
 #include <regex>
 #include <stdexcept>
+#include <thread>
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
@@ -13,13 +16,15 @@
 static void checkTaskLog() {
   using json = nlohmann::json;
   auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  // U+1F98E is outside every Windows code page, as a user's folder can be.
   auto root = std::filesystem::temp_directory_path() /
-             ("skink-task-log-test-" + std::to_string(stamp));
+             nativePath("skink-task-log-test-\xF0\x9F\xA6\x8E-" +
+                        std::to_string(stamp));
   std::filesystem::remove_all(root);
   std::filesystem::create_directories(root);
 
   TaskLog log;
-  log.create(root.string(), "native-1", "native", "fixture");
+  log.create(utf8Path(root), "native-1", "native", "fixture");
 
   // RFC 9562 UUIDv7, lowercase: version nibble 7, variant bits 10xx.
   static const std::regex uuid(
@@ -28,7 +33,7 @@ static void checkTaskLog() {
     throw std::runtime_error("identifier is not a lowercase UUIDv7: " +
                              log.identifier);
 
-  auto path = TaskLog::logPath(root.string(), "native-1");
+  auto path = TaskLog::logPath(utf8Path(root), "native-1");
   {
     std::ifstream in(path);
     std::string line;
@@ -78,7 +83,7 @@ static void checkTaskLog() {
 
   // Reopening continues the sequence rather than restarting it.
   TaskLog reopened;
-  reopened.open(root.string(), "native-1");
+  reopened.open(utf8Path(root), "native-1");
   if (reopened.identifier != log.identifier)
     throw std::runtime_error("reopened log lost its identifier");
   reopened.turnEnd("failed");
@@ -86,8 +91,18 @@ static void checkTaskLog() {
   if (after.size() != events.size() + 1 ||
       after.back().at("seq").get<int>() != static_cast<int>(after.size()))
     throw std::runtime_error("reopened log did not continue its sequence");
+  if (TaskLog::readEventsFor(utf8Path(root), "native-1") != after)
+    throw std::runtime_error("a closed log read back differently");
 
-  TaskLog::erase(root.string(), "native-1");
+  // Unreadable preferences fall back to the defaults, naming the file.
+  std::filesystem::create_directories(root / "preferences");
+  saveStore(root / "preferences" / "preferences.json", "not JSON");
+  Preferences preferences;
+  preferences.open(utf8Path(root));
+  if (preferences.read().at("revision") != 0)
+    throw std::runtime_error("unreadable preferences were not defaulted");
+
+  TaskLog::erase(utf8Path(root), "native-1");
   if (std::filesystem::exists(path))
     throw std::runtime_error("erase left the task log behind");
 
@@ -106,7 +121,7 @@ static void checkTitleCapAndNoRawInput() {
   std::filesystem::create_directories(root);
 
   TaskLog log;
-  log.create(root.string(), "native-1", "native", "fixture");
+  log.create(utf8Path(root), "native-1", "native", "fixture");
 
   // 254 ASCII bytes, then a 3-byte UTF-8 code point (U+2603 SNOWMAN)
   // straddling byte 256: a plain substr(0, 256) would cut it in half.
@@ -136,11 +151,50 @@ static void checkTitleCapAndNoRawInput() {
   if (roundTrip != call)
     throw std::runtime_error("capped title did not round-trip through JSON");
 
-  TaskLog::erase(root.string(), "native-1");
+  TaskLog::erase(utf8Path(root), "native-1");
+  std::filesystem::remove_all(root);
+}
+
+// Windows won't replace or delete a file that another program, such as a virus
+// scanner, is reading. Both wait for it.
+static void checkChangesWhileRead() {
+  auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto root = std::filesystem::temp_directory_path() /
+             ("skink-save-test-" + std::to_string(stamp));
+  std::filesystem::create_directories(root);
+  auto file = root / "chats.json";
+  saveStore(file, "old");
+  auto whileRead = [&](const std::function<void()> &change) {
+    std::ifstream reader(file);
+    if (!reader)
+      throw std::runtime_error("cannot read the saved file");
+    std::thread closer([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      reader.close();
+    });
+    std::exception_ptr failure;
+    try {
+      change();
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    closer.join();
+    if (failure)
+      std::rethrow_exception(failure);
+  };
+  whileRead([&] { saveStore(file, "new"); });
+  std::string saved;
+  std::ifstream(file) >> saved;
+  if (saved != "new")
+    throw std::runtime_error("a save was lost while the file was being read");
+  whileRead([&] { removeFile(file); });
+  if (std::filesystem::exists(file))
+    throw std::runtime_error("a delete was lost while the file was being read");
   std::filesystem::remove_all(root);
 }
 
 int main() {
+  checkChangesWhileRead();
   checkTaskLog();
   checkTitleCapAndNoRawInput();
   ChatStore store;

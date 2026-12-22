@@ -54,6 +54,37 @@ std::filesystem::path nativePath(std::string_view utf8) {
   return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
 }
 
+std::string utf8Path(const std::filesystem::path &path) {
+  auto bytes = path.u8string();
+  return {bytes.begin(), bytes.end()};
+}
+
+namespace {
+// Another program, such as a virus scanner, can be reading a file, and Windows
+// won't replace or delete it until it's closed. Wait up to two seconds.
+void whenClosed(const std::function<void(std::error_code &)> &change) {
+  std::error_code error;
+  change(error);
+#ifdef _WIN32
+  for (int tries = 0;
+       tries < 40 && (error.value() == ERROR_ACCESS_DENIED ||
+                      error.value() == ERROR_SHARING_VIOLATION);
+       ++tries) {
+    Sleep(50);
+    change(error);
+  }
+#endif
+  if (error)
+    throw std::runtime_error("Cannot change a stored file");
+}
+} // namespace
+
+void removeFile(const std::filesystem::path &path) {
+  whenClosed([&](std::error_code &error) {
+    std::filesystem::remove(path, error);
+  });
+}
+
 std::string environmentVariable(const char *name) {
   size_t size = 32768;
   std::string value(size, '\0');
@@ -99,7 +130,7 @@ void lockStore(const std::filesystem::path &directory) {
 void saveStore(const std::filesystem::path &path, const std::string &data) {
   auto tmp = path;
   tmp += ".tmp";
-  std::filesystem::remove(tmp);
+  removeFile(tmp);
 #ifdef _WIN32
   PSECURITY_DESCRIPTOR descriptor = nullptr;
   if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -144,7 +175,9 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   if (close(fd) != 0 || !ok)
     throw std::runtime_error("Cannot save chat");
 #endif
-  std::filesystem::rename(tmp, path);
+  whenClosed([&](std::error_code &error) {
+    std::filesystem::rename(tmp, path, error);
+  });
 #ifndef _WIN32
   // The rename itself - the directory entry now pointing at this data,
   // not the data itself - is only durable once the directory holding it
