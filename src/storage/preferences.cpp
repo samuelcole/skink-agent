@@ -62,7 +62,7 @@ json Preferences::load() const {
     return freshDefaults();
   ifstream in(file, ios::binary);
   if (!in)
-    throw runtime_error("Cannot open preferences file: " + file.string());
+    throw runtime_error("Cannot open preferences file: " + utf8Path(file));
   // istreambuf_iterator stops handing back bytes the same way at a
   // genuine EOF and at a read error partway through - both just stop.
   // tellg() on this same open file, before reading, says how many bytes
@@ -73,15 +73,15 @@ json Preferences::load() const {
   auto expected = in.tellg();
   in.seekg(0, ios::beg);
   if (expected < 0)
-    throw runtime_error("Cannot read preferences file: " + file.string());
+    throw runtime_error("Cannot read preferences file: " + utf8Path(file));
   // Size alone never makes a document disposable: an oversize file may be
   // real data (a newer build's, or one with a larger value cap), so it is
   // an error, never defaulted past, and it's refused before being read.
   if (expected > 128 * 1024)
-    throw runtime_error("preferences file is too large: " + file.string());
+    throw runtime_error("preferences file is too large: " + utf8Path(file));
   string bytes((istreambuf_iterator<char>(in)), istreambuf_iterator<char>());
   if (in.bad() || static_cast<streamoff>(bytes.size()) != expected)
-    throw runtime_error("Cannot read preferences file: " + file.string());
+    throw runtime_error("Cannot read preferences file: " + utf8Path(file));
   json doc;
   try {
     doc = json::parse(bytes);
@@ -90,14 +90,14 @@ json Preferences::load() const {
     // either, so still safe to default past, whatever its size.
     cerr << "skink-agent: preferences file is invalid, treating it as "
             "revision 0: "
-         << file.string() << endl;
+         << utf8Path(file) << endl;
     return freshDefaults();
   }
   if (doc.is_object() && doc.contains("version") &&
       doc.at("version").is_number() && doc.at("version").get<double>() > 1)
     throw runtime_error("preferences file version is newer than this build "
                         "understands: " +
-                        file.string());
+                        utf8Path(file));
   try {
     require(doc.at("version") == 1 && doc.at("revision").is_number_unsigned() &&
             doc.at("identifier").is_string() && doc.at("values").is_object() &&
@@ -106,7 +106,7 @@ json Preferences::load() const {
   } catch (...) {
     cerr << "skink-agent: preferences file is invalid, treating it as "
             "revision 0: "
-         << file.string() << endl;
+         << utf8Path(file) << endl;
     return freshDefaults();
   }
 }
