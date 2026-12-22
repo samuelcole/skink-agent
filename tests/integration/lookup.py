@@ -199,6 +199,8 @@ def _():
     assert "pages__web_search" in prompt, "no lookup guidance"
     assert "Never say a tool's name" in seen["messages"][0]["content"], "no word on tool names"
     assert "matter of opinion" in prompt, "no word on opinions"
+    assert "buy, find, book or cook" in prompt and "To plan something together" in prompt, "no word on chores and plans"
+    assert "own plans directly" not in prompt, "chores are taken for private plans again"
 
 
 @check("without pages there is no search, only the date")
@@ -322,6 +324,20 @@ def _():
                  "It closes at 8 p.m. I will always say go early.", "Should I check Sunday too?", "I'll check again once you pick a day."):
         r = run([GOOD, READ_IT, FOUND, {"text": text}, ANSWER])
         assert r["said"] == text and len(r["seen"]) == 4, (text, r["said"])
+
+
+@check("an address without https:// still opens, and only a site's name gets one")
+def _():
+    for given, sent in (("library.example/hours", "https://library.example/hours"), ("Library.Example", "https://Library.Example"),
+                        ("library.example:8443/a?b=c.d#e", "https://library.example:8443/a?b=c.d#e"),
+                        ("http://library.example/", "http://library.example/"), ("localhost:8000/x", "localhost:8000/x"),
+                        ("127.0.0.1/x", "127.0.0.1/x"), ("javascript:alert(1)", "javascript:alert(1)"),
+                        ("me@library.example", "me@library.example"), ("library.example\\\\evil.example", "library.example\\\\evil.example"),
+                        ("the library page", "the library page"), ("file.example/a b", "file.example/a b")):
+        r = run([call("webpane_open", url=given), READ_IT, FOUND, ANSWER])
+        assert r["calls"][0] == ("webpane_open", {"url": sent}), (given, r["calls"][0])
+        if given == "library.example/hours":
+            assert r["steps"][0] == "Opened library.example", r["steps"]
 
 
 @check("a UI with its own search keeps it")

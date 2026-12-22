@@ -77,13 +77,15 @@ std::string Session::hint() const {
     prefix =
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
-        "news, don't answer from memory, don't guess an address and don't ask "
-        "whether to search: call pages__web_search, open the best result with "
-        "pages__webpane_open, read it with pages__webpane_read, point at the "
-        "shortest exact words that answer with pages__webpane_point, then answer in one "
-        "or two sentences from that page, without describing your steps. For hours and schedules use only "
-        "the line for the day asked about. Answer greetings, "
-        "writing, advice and the user's own plans directly. Asked for a "
+        "news, or for something to buy, find, book or cook, don't answer from "
+        "memory, don't guess an address and don't ask whether to search: call "
+        "pages__web_search, open the best result with pages__webpane_open, "
+        "read it with pages__webpane_read, point at the shortest exact words "
+        "that answer with pages__webpane_point, then answer in one or two "
+        "sentences from that page, without describing your steps. For hours "
+        "and schedules use only the line for the day asked about. Answer "
+        "greetings and writing directly. To plan something together, suggest "
+        "one specific idea, say why, and ask one question. Asked for a "
         "favorite or a suggestion, pick the one most people praise, say why in "
         "a few words, and add that it's a matter of opinion.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool

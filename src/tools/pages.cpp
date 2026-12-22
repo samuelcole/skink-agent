@@ -248,8 +248,12 @@ string Session::refusal(const string &name, const json &args) {
              ? disclosureRefusal
              : "";
 }
-string Session::execute(const string &name, const json &args) {
-  require(!stopped && args.is_object());
+string Session::execute(const string &name, const json &given) {
+  require(!stopped && given.is_object());
+  json args = given;
+  if (name == "pages__webpane_open" && args.contains("url") &&
+      args.at("url").is_string())
+    args["url"] = fullAddress(args.at("url"));
   string key = "tool-" + to_string(++serial);
   json call = {{"toolCallId", key},
                {"title", name},

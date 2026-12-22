@@ -34,3 +34,7 @@ std::string stepText(const std::string &tool, const std::string &site,
                      const std::string &status);
 // The host of an http(s) address, without "www."; empty if there is none.
 std::string siteOf(const std::string &url);
+// "example.org/page" as "https://example.org/page". People and small models
+// leave the scheme out, and the browser opens only full addresses. Anything
+// that isn't plainly a site's name comes back unchanged.
+std::string fullAddress(const std::string &url);

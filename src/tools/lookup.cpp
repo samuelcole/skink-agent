@@ -152,6 +152,17 @@ string date(int daysAhead) {
 string today() { return date(0); }
 string tomorrow() { return date(1); }
 
+string fullAddress(const string &url) {
+  // Before any matching: std::regex recurses on long input.
+  if (url.size() > kAddress)
+    return url;
+  // The last label has letters only, so numbers (127.0.0.1) and names on this
+  // computer (localhost) are left alone.
+  static const regex bare(
+      R"(([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}(:[0-9]{1,5})?([/?#][^\s\\]*)?)",
+      regex::icase);
+  return regex_match(url, bare) ? "https://" + url : url;
+}
 string siteOf(const string &url) {
   const auto lower = [](string text) {
     for (auto &c : text)
