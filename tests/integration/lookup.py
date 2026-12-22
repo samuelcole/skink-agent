@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -137,18 +138,20 @@ ANSWER = {"text": "It closes at 8 p.m."}
 GOOD = call("webpane_open", url="https://library.example/hours")
 DEAD = call("webpane_open", url="https://dead.example/hours")
 FOUND = call("webpane_point", text="closes at 8 p.m.")
-failures = []
+checks = []
 
 
 def check(name):
-    def wrap(test):
-        try:
-            test()
-            print("ok  ", name)
-        except Exception as error:
-            failures.append(name)
-            print("FAIL", name, "-", type(error).__name__, str(error)[:300])
-    return wrap
+    return lambda test: checks.append((name, test))
+
+
+def result(item):
+    name, test = item
+    try:
+        test()
+        return True, f"ok   {name}"
+    except Exception as error:
+        return False, f"FAIL {name} - {type(error).__name__} {str(error)[:300]}"
 
 
 @check("the model is told today's date and to look facts up")
@@ -255,4 +258,9 @@ def _():
     assert "my secret question" not in r["log"] and "/hours" not in r["log"], "the log kept a query or an address"
 
 
-sys.exit(f"{len(failures)} failed" if failures else 0)
+# Each check has its own agents, servers and folders.
+with ThreadPoolExecutor(4) as pool:
+    results = list(pool.map(result, checks))
+print("\n".join(line for _, line in results))
+failed = sum(not ok for ok, _ in results)
+sys.exit(f"{failed} failed" if failed else 0)
