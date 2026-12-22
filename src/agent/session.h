@@ -91,8 +91,17 @@ private:
                   const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
+  bool ownSearch = false;
   std::string terminalReply;
   std::string lastToolName;
+  // This turn's looking up: pages that wouldn't open, and whether the last
+  // page read still has to be pointed at.
+  int failedOpens = 0;
+  bool unpointedRead = false;
+  bool sentBackPoint = false;
+  bool canLookUp() const;
+  void pointAtAnswer(Provider &provider,
+                     const std::vector<common_chat_msg> &messages);
   void record(const std::string &visible, const std::string &note);
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(const std::string &visible, const std::string &stopReason);

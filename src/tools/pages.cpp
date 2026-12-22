@@ -2,12 +2,14 @@
 #include "agent/session.h"
 #include "net/http.h"
 #include "tool_context.h"
+#include "tools/lookup.h"
 #include <algorithm>
 #include <cstdlib>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
+constexpr size_t kLongPassage = 120;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 chrono::seconds permissionTimeout() {
@@ -48,6 +50,7 @@ bool Session::siteTool(const string &name) {
 }
 json Session::tools() {
   json list = json::array();
+  ownSearch = false;
   if (live.at(sid).endpoint.first.empty())
     return list;
   auto available = mcp("tools/list", json::object()).at("tools");
@@ -66,6 +69,16 @@ json Session::tools() {
       t["name"] = name;
       list.push_back(t);
     }
+  }
+  const auto offers = [&](const char *name) {
+    return any_of(list.begin(), list.end(),
+                  [&](const auto &t) { return t.at("name") == name; });
+  };
+  // A UI that can show pages but brings no search gets the agent's own. Other
+  // providers have their own search service, or none the user agreed to.
+  if (localTurn && offers("pages__webpane_open") && !offers(kSearchTool)) {
+    list.push_back(searchTool());
+    ownSearch = true;
   }
   return list;
 }
@@ -196,6 +209,17 @@ string Session::execute(const string &name, const json &args) {
                {"kind", "other"},
                {"status", "pending"},
                {"rawInput", args}};
+  const string site =
+      name == "pages__webpane_open" && args.contains("url") &&
+              args.at("url").is_string()
+          ? siteOf(args.at("url"))
+          : "";
+  // What the person watching reads instead of the tool's name.
+  const auto describe = [&](json &update, const char *status) {
+    if (auto step = stepText(name, site, status); !step.empty())
+      update["_meta"]["skink"]["step"] = step;
+  };
+  describe(call, "pending");
   auto &chat = live.at(sid);
   {
     // Logged before it's sent, both under one lock: see the text-chunk
@@ -204,13 +228,13 @@ string Session::execute(const string &name, const json &args) {
     // them to.
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen()) {
-      chat.task.toolCall(key, name, "other");
+      chat.task.toolCall(key, name, "other", site);
       chat.task.toolStatus(key, "pending");
     }
     update("tool_call", call);
   }
   string text;
-  bool failed = true;
+  bool failed = true, sentBack = false;
   json done = {{"toolCallId", key}};
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
@@ -218,7 +242,10 @@ string Session::execute(const string &name, const json &args) {
   string permissionOutcome;
   try {
     const auto denied = [&] {
-      const bool disclosure = !browserClient && live.at(sid).recalled;
+      // The browser guards what its own tools send. It never sees this search.
+      const bool disclosure =
+          live.at(sid).recalled &&
+          (!browserClient || (ownSearch && name == kSearchTool));
       const auto ask = [&] {
         permissionOutcome = approve(call);
         return permissionOutcome == "allowed";
@@ -239,12 +266,28 @@ string Session::execute(const string &name, const json &args) {
     };
     if (!terminalReply.empty()) {
       text = terminalReply;
+    } else if (!live.at(sid).denied && canLookUp() && !sentBackPoint &&
+               name == "pages__webpane_point" && args.contains("text") &&
+               args.at("text").is_string() &&
+               args.at("text").get<string>().size() > kLongPassage) {
+      // Before asking permission, since this call is never made.
+      // A small model that points at a whole timetable also answers from the
+      // wrong line of it.
+      sentBackPoint = sentBack = true;
+      text = "Too much to point at. Point at only the line that answers the "
+             "question. Say nothing else yet.";
     } else if (live.at(sid).denied || denied()) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
     } else {
-      auto r =
-          mcp("tools/call", {{"name", name.substr(7)}, {"arguments", args}});
+      json r;
+      if (ownSearch && name == kSearchTool) {
+        const auto found = searchWeb(args, stopped);
+        r = {{"isError", found.failed},
+             {"content", {{{"type", "text"}, {"text", found.text}}}}};
+      } else {
+        r = mcp("tools/call", {{"name", name.substr(7)}, {"arguments", args}});
+      }
       failed = r.value("isError", false);
       // The model reads text. Other blocks belong to the page or its frame.
       for (auto &part : r.at("content"))
@@ -274,7 +317,8 @@ string Session::execute(const string &name, const json &args) {
     lastToolName = name;
     json failedUpdate = {{"toolCallId", key}, {"status", "failed"}};
     if (!permissionOutcome.empty())
-      failedUpdate["_meta"] = {{"skink", {{"permission", permissionOutcome}}}};
+      failedUpdate["_meta"]["skink"]["permission"] = permissionOutcome;
+    describe(failedUpdate, "failed");
     {
       lock_guard<mutex> stream(taskStream);
       if (chat.task.isOpen())
@@ -288,6 +332,7 @@ string Session::execute(const string &name, const json &args) {
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
   if (!permissionOutcome.empty())
     done["_meta"]["skink"]["permission"] = permissionOutcome;
+  describe(done, failed ? "failed" : "completed");
   {
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen())
@@ -315,13 +360,41 @@ string Session::execute(const string &name, const json &args) {
   }
   if (localTurn)
     reader.observe(name, failed, text);
-  if (localTurn && failed) {
-    if (name == "pages__webpane_point")
-      terminalReply = "I couldn't highlight that passage on the current page.";
-    else if (name == "pages__webpane_act" || name == "pages__webpane_open")
+  if (!failed && (name == "pages__webpane_read" ||
+                  name == "pages__webpane_snapshot"))
+    unpointedRead = true;
+  else if (!failed && (name == "pages__webpane_point" ||
+                       name == "pages__webpane_open" ||
+                       name == "pages__webpane_close"))
+    unpointedRead = false;
+  if (localTurn && failed && terminalReply.empty()) {
+    const bool refused = live.at(sid).denied;
+    if (name == "pages__webpane_act" ||
+        (name == "pages__webpane_open" && refused)) {
       terminalReply = "I couldn't verify that browser action. Check the page "
                       "before trying again.";
+    } else if (name == "pages__webpane_point" && !refused && !sentBack) {
+      // The answer matters more than the highlight.
+      text += "\nNothing is highlighted. Copy a shorter exact passage from "
+              "what you read, or answer without pointing.";
+    } else if (name == "pages__webpane_open") {
+      if (++failedOpens >= 3 || !canLookUp())
+        terminalReply = failedOpens > 1
+                            ? "I couldn't open any of the pages I tried."
+                            : "I couldn't open that page.";
+      else
+        text += "\nThis page didn't open, and the user can't see it. If you "
+                "are answering a question, open another search result or "
+                "search again. If the user asked for this page itself, say "
+                "it didn't open.";
+    }
   }
+  // Said last, where a small model heeds it. Otherwise it sometimes recounts
+  // its steps to the person instead of answering.
+  if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
+      terminalReply.empty() && !live.at(sid).denied)
+    text += "\nNow reply with only the answer, in one or two sentences. Don't "
+            "mention the question, the page, your tools or your steps.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {

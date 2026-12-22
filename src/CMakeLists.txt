@@ -6,6 +6,7 @@ add_library(skink-core STATIC
   memory/service.cpp
   memory/turns.cpp
   tools/frames.cpp
+  tools/lookup.cpp
   tools/pages.cpp
   storage/store.cpp
   storage/permissions.cpp

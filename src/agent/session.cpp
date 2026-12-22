@@ -1,5 +1,6 @@
 #include "agent/session.h"
 #include "agent/check.h"
+#include "tools/lookup.h"
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
@@ -154,17 +155,25 @@ void Session::replayTaskLocked(const string &key) {
       string status = latestStatus.contains(id) ? latestStatus.at(id) : "pending";
       // No rawInput: the log never held it (live-only; see TaskLog), so
       // replay must not invent an empty one in its place either.
-      update("tool_call", {{"toolCallId", id},
-                          {"title", eventField<string>(e, "title", "")},
-                          {"kind", eventField<string>(e, "kind", "other")},
-                          {"status", status}});
+      const auto title = eventField<string>(e, "title", "");
+      const auto site = eventField<string>(e, "site", "");
+      json call = {{"toolCallId", id},
+                   {"title", title},
+                   {"kind", eventField<string>(e, "kind", "other")},
+                   {"status", status}};
+      const auto step = stepText(title, site, status);
+      if (!step.empty())
+        call["_meta"]["skink"]["step"] = step;
+      update("tool_call", call);
       if (status == "completed" || status == "failed") {
         json upd = {{"toolCallId", id}, {"status", status}};
         if (toolRequest.contains(id)) {
           auto request = toolRequest.at(id);
           if (requestOutcome.contains(request))
-            upd["_meta"] = {{"skink", {{"permission", requestOutcome.at(request)}}}};
+            upd["_meta"]["skink"]["permission"] = requestOutcome.at(request);
         }
+        if (!step.empty())
+          upd["_meta"]["skink"]["step"] = step;
         update("tool_call_update", upd);
       }
     } else if (type == "turn_end") {
