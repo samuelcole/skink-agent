@@ -12,16 +12,22 @@ using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
-// A small model answers from whatever page it landed on.
-constexpr auto kCheckPage =
-    "\n\n[Skink's note, not the page's: check this page before you answer. Is "
-    "it the place the user named? A similar name elsewhere is a different "
-    "place. Does it say what the user asked? Being listed isn't being "
-    "available: go by the line that gives the status now. If either answer is "
-    "no, tell the user you couldn't find out, and what this page is about "
-    "instead. Name anything they asked about that isn't here.]";
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
+// A small model answers from whatever page it landed on, unless the question
+// is right beside the page.
+string checkPage(const string &question) {
+  return "\n\n[Skink's note, not the page's. " + question +
+         "Check two things before you answer. 1. Is this page about the exact "
+         "place the user named? A similar name, or a branch of somewhere else, "
+         "is a different place. 2. Does it say what the user asked? Being "
+         "listed isn't being available: go by the line that gives the status "
+         "now. If either answer is no, don't point at anything. Tell the user "
+         "you couldn't find out, and what this page is instead. Name anything "
+         "they asked about that isn't here. To look further, search again. "
+         "Open only an address you were given, exactly as it was: one with a "
+         "part changed is a guess.]";
+}
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {
@@ -474,8 +480,13 @@ string Session::execute(const string &name, const json &args) {
             "and say it's a matter of opinion. Don't mention the page, your "
             "tools or your steps.";
   if (searched && name == "pages__webpane_point" && !failed)
-    text += " If it was about another place, or didn't say, the answer is "
-            "that you couldn't find out.";
+    text += "\n" + quotedQuestion +
+            "Begin with who runs that site, by the name in the page's title, "
+            "such as \"Oakdale Museum says\". If that's a different "
+            "place or branch from the one they named, add \"I couldn't find "
+            "that for\" and the place they named. If the page didn't say what "
+            "they asked, or lists only other days, say you couldn't find out. "
+            "Listed isn't available: give the status now.";
   if (canLookUp() && name == kSearchTool && !failed)
     searched = true;
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
@@ -491,7 +502,7 @@ string Session::execute(const string &name, const json &args) {
   // Added after a long page is cut to fit, so it's never what's cut.
   if (searched && !failed && name == "pages__webpane_read" &&
       terminalReply.empty())
-    context += kCheckPage;
+    context += checkPage(quotedQuestion);
   return context;
 }
 pair<string, string> Session::endpoint(const json &server) {

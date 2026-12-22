@@ -87,6 +87,8 @@ private:
   bool unpointedRead = false;
   bool sentBackPoint = false;
   bool searched = false;
+  // Repeated beside what a search led to. Empty if it's too long for that.
+  std::string quotedQuestion;
   bool canLookUp() const;
   void pointAtAnswer(Provider &provider,
                      const std::vector<common_chat_msg> &messages);
