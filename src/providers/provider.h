@@ -29,6 +29,8 @@ public:
   // Called once after locking the store. Returns the model ID for this
   // connection.
   virtual std::string start() = 0;
+  // Loads whatever background work needs, or throws MemoryRefusal.
+  virtual void prepare() {}
   virtual common_chat_msg generate(const Generation &step) = 0;
 };
 
