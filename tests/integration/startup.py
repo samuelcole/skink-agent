@@ -135,6 +135,13 @@ with tempfile.TemporaryDirectory() as root:
         sid = new["result"]["sessionId"]
 
         began = time.monotonic()
+        loaded = agent.call(
+            "session/load", sessionId=sid, cwd=str(root / "store"), mcpServers=[]
+        )
+        assert time.monotonic() - began < 1, "session/load waited for the load"
+        assert loaded["result"]["_meta"]["workingDir"] == str(root / "store"), loaded
+
+        began = time.monotonic()
         listed = agent.call("session/list")
         assert time.monotonic() - began < 1, "session/list waited for the load"
         assert listed["result"]["sessions"] == [], listed
