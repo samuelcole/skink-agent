@@ -95,6 +95,7 @@ static void checkTaskLog() {
     throw std::runtime_error("a closed log read back differently");
 
   // Unreadable preferences fall back to the defaults, naming the file.
+  std::filesystem::create_directories(root / "preferences");
   saveStore(root / "preferences" / "preferences.json", "not JSON");
   Preferences preferences;
   preferences.open(utf8Path(root));
