@@ -208,6 +208,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         store.erase(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
+        botChecks.erase(key);
         {
           lock_guard<mutex> guard(userWordsGuard);
           userWords.erase(key);

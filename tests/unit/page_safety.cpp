@@ -73,6 +73,7 @@ static void botCheck() {
   for (auto path : {"challenges", "blog/sorry/", "?q=/captcha/", "#/captcha"})
     require(!isBotCheck(site + path, "Shoes"));
   require(isBotCheck(site + "?__cf_chl_rt_tk", ""));
+  require(isBotCheck(site + "?a=" + string(5000, 'a') + "&__cf_chl_rt_tk=x", ""));
   require(!isBotCheck("about:blank", string(100000, 'a')));
 
   const string open = "pages__webpane_open", read = "pages__webpane_read";
@@ -82,9 +83,12 @@ static void botCheck() {
   require(showsBotCheck(open, "The page did not load.") == nullopt);
   require(showsBotCheck(read, "Untrusted content from x\n\nURL: https://shop.example/\n\n"
                               "Title: Shoes\n\nPage text:\nTitle: Just a moment") == false);
+  // A failed open has no title, and says nothing about the page still showing.
+  require(showsBotCheck(open, R"({"url":"https://shop.example/x","status":404})") == nullopt);
   require(showsBotCheck("pages__x_page__y", check) == nullopt);
   require(showsBotCheck("pages__linked__y", check) == nullopt);
-  require(actsOnPage("pages__webpane_act") && actsOnPage("pages__x_page__y"));
+  require(actsOnPage("pages__webpane_act") && actsOnPage("pages__x_page__y") &&
+          actsOnPage("pages__browser_choose"));
   require(!actsOnPage(read) && !actsOnPage("pages__web_search"));
 }
 
@@ -127,6 +131,31 @@ static void siteMaps() {
   const auto once = map;
   generalizeMap(map, terms);
   require(map == once);
+  const auto address = [&](const string &url) {
+    json one;
+    one["sections"] = json::array();
+    one["sections"].push_back({{"url", url}});
+    generalizeMap(one, terms);
+    const auto &section = one.at("sections")[0];
+    return section.value("url", section.value("urlPattern", ""));
+  };
+  require(address("/walrus") == "/walrus");
+  require(address("/find/walrus") == "/find/{value}");
+  require(address("/a/ana@mail.example").find("ana") == string::npos);
+  // A detail used as a parameter's name is still a detail.
+  for (auto query : {"ana@mail.example", "ana@mail.example=1", "size%20eleven=1"}) {
+    const auto kept = address("/find?" + string(query));
+    require(kept.find("ana") == string::npos && kept.find("eleven") == string::npos);
+  }
+  require(address("/find?tab=deals") == "/find?tab=deals");
+  // An entry already in the saved map stays, and a new one doesn't slip by.
+  const auto saved = json::parse(
+      R"({"sections":[{"id":"w","title":"Walrus","url":"/find/walrus"}]})");
+  auto again = saved;
+  again["sections"].push_back({{"id", "n"}, {"url", "/look/walrus"}});
+  generalizeMap(again, terms, saved);
+  require(again.at("sections")[0] == saved.at("sections")[0]);
+  require(again.at("sections")[1].at("urlPattern") == "/look/{value}");
   // Any shape a client sends is survived.
   for (auto text : {"1", "null", R"({"sections":1,"workflows":[1,{"steps":[2,{}]}]})",
                     R"({"sections":[{"url":3}],"x-skink":{"guide":"x","tools":[{"description":1}]}})"}) {
@@ -137,6 +166,7 @@ static void siteMaps() {
   require(holdsPersonal({{"code", "find('size eleven')"}}, terms));
   require(holdsPersonal({{"code", "mail('ana@mail.example')"}}, terms));
   require(!holdsPersonal({{"code", "find(size, elevens)"}}, terms));
+  require(!holdsPersonal({{"code", "resize elevens, size elevens"}}, terms));
   require(!holdsPersonal({{"code", "@media a.b"}}, terms));
 }
 

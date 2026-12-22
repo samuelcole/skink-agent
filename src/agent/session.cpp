@@ -403,10 +403,9 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       }
     }
   }
-  const bool botCheck = live.contains(key) && live.at(key).botCheck;
   live[key] = {std::move(fresh),  std::move(restored), false,
               recalled,          std::move(guard),     cwd,
-              provider.id,       std::move(task),      {},    botCheck};
+              provider.id,       std::move(task)};
   sid = key;
   noteRecalled(recalledTexts);
   {

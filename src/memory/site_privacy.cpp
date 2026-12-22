@@ -10,7 +10,7 @@ using Text = u32string;
 using View = u32string_view;
 
 namespace {
-constexpr size_t mostSaid = 500, mostTyped = 50;
+constexpr size_t mostSaid = 5000, mostTyped = 500;
 
 bool digit(char32_t c) { return c >= '0' && c <= '9'; }
 bool letter(char32_t c) {
@@ -219,14 +219,21 @@ struct Generalizer {
     for (const auto &param : split(tail.substr(1), U'&')) {
       if (param.empty())
         continue;
-      const auto equals = min(param.find(U'='), param.size());
-      const auto value = View(param).substr(min(equals + 1, param.size()));
+      const auto equals = param.find(U'=');
+      const auto name = equals == Text::npos ? Text() : param.substr(0, equals);
+      const auto value =
+          equals == Text::npos ? View(param) : View(param).substr(equals + 1);
       const auto plain = decoded(value);
       const bool keep = placeholder(value) ||
                         (keepPlain && !looksLikeId(plain) &&
                          !holdsTyped(plain) && saidIn(plain).empty());
       out += out.empty() ? U'?' : U'&';
-      out += keep ? param : param.substr(0, equals) + U"={value}";
+      if (equals != Text::npos) {
+        const auto plainName = decoded(name);
+        out += looksLikeId(plainName) || holdsTyped(plainName) ? U"{value}" : name;
+        out += U'=';
+      }
+      out += keep ? Text(value) : Text(U"{value}");
     }
     return out;
   }
@@ -450,7 +457,31 @@ void PersonalTerms::type(const string &value) {
     typed.pop_front();
 }
 
-void generalizeMap(json &map, const PersonalTerms &terms) {
+void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
+  // Entries that haven't changed are set aside, and put back at the end.
+  vector<pair<json *, json>> aside;
+  const auto setAside = [&](json *entry) {
+    aside.emplace_back(entry, std::move(*entry));
+    *entry = nullptr;
+  };
+  const auto known = [&](const json::json_pointer &place) {
+    auto *list = map.contains(place) ? &map.at(place) : nullptr;
+    const auto *old = stored.contains(place) ? &stored.at(place) : nullptr;
+    if (!list || !old)
+      return;
+    if (!list->is_array()) {
+      if (*list == *old)
+        setAside(list);
+    } else if (old->is_array()) {
+      for (auto &entry : *list)
+        if (find(old->begin(), old->end(), entry) != old->end())
+          setAside(&entry);
+    }
+  };
+  for (auto place : {"/site", "/sections", "/workflows", "/x-skink/tools",
+                     "/x-skink/guide/text", "/x-skink/guide/topics"})
+    known(json::json_pointer(place));
+
   Generalizer g(terms);
   const auto path = [&](View v) { return g.address(v); };
   const auto prose = [&](View v) { return g.prose(v); };
@@ -536,6 +567,8 @@ void generalizeMap(json &map, const PersonalTerms &terms) {
       return placeholder(value) ? Text(value) : Text(U"{value}");
     });
   });
+  for (auto &[entry, content] : aside)
+    *entry = std::move(content);
 }
 
 bool holdsPersonal(const json &value, const PersonalTerms &terms) {

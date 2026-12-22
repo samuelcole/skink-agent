@@ -27,6 +27,7 @@ import json, sys
 from pathlib import Path
 root = Path(sys.argv[sys.argv.index("--storage") + 1])
 facts = root / "facts"
+maps = {}
 for line in sys.stdin:
     req = json.loads(line)
     if "id" not in req:
@@ -38,7 +39,15 @@ for line in sys.stdin:
     elif req["method"] == "tools/call":
         with open(root / "calls", "a", encoding="utf-8") as out:
             out.write(json.dumps(p) + "\\n")
-        result = {"structuredContent": {"memories": json.loads(facts.read_text(encoding="utf-8"))}}
+        args = p.get("arguments", {})
+        if p["name"] == "map_put":
+            maps[args["origin"]] = args["body"]
+        if p["name"] == "map_get":
+            stored = maps.get(args["origin"])
+            content = {"map": stored and {"origin": args["origin"], "body": stored}}
+        else:
+            content = {"memories": json.loads(facts.read_text(encoding="utf-8"))}
+        result = {"structuredContent": content}
     print(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)), flush=True)
 '''
 
@@ -49,7 +58,7 @@ class Pages(BaseHTTPRequestHandler):
         if request["method"] == "tools/list":
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_act", "webpane_point", "web_search",
-                "linked__find", SITE_TOOL)])
+                "browser_choose",                 "linked__find", SITE_TOOL)])
         elif request["method"] == "tools/call":
             name = request["params"]["name"]
             self.server.calls.append((name, request["params"]["arguments"]))
@@ -215,6 +224,17 @@ def a_bot_check_goes_to_the_person():
                 # The person hasn't solved it yet: look, but don't touch.
                 assert a.ask("Try again.", click) == [], "acted on a bot check in the next turn"
                 assert a.ask("Try again.", use) == [], "used a site tool on a bot check"
+                assert a.ask("Try again.", ("browser_choose", dict(target="Continue"))) == [], \
+                    "chose a button on a bot check"
+                # An address that fails to open leaves the check where it was.
+                server.replies = {"webpane_open": (json.dumps(dict(
+                    url=ORIGIN + "/gone", status=404, note="The pane still shows the page it was on")), True)}
+                assert a.ask("Try another.", opening) == [opening]
+                assert a.ask("Go on.", click) == [], "a failed open ended a bot check"
+                # So does closing the chat and coming back to it.
+                assert "result" in a.rpc("session/close", sessionId=a.sid)
+                a.open(a.sid)
+                assert a.ask("Go on.", click) == [], "closing the chat ended a bot check"
                 # They have now, and the page says so.
                 server.replies = {"webpane_read": (json.dumps(dict(url=ORIGIN + "/", title="Shoes")), False)}
                 look = ("webpane_read", {})
@@ -272,6 +292,24 @@ def learned_sites_hold_nothing_personal():
             tool["body"]["code"] = "go(input.size)"
             reply, kept = save("site_tool_put", tool)
             assert "result" in reply and len(kept) == 1, reply
+            # Only the tool itself is judged, not the site's address or the record's field names.
+            a.ask("Look.", ("webpane_act", dict(actions=[
+                dict(do="type", ref="e1", text=word) for word in ("shop", "origin", "body", "code")])))
+            reply, kept = save("site_tool_put", tool)
+            assert "result" in reply and len(kept) == 1, reply
+
+            # What other chats learned isn't worn away by words said in this one.
+            origin = "https://other.example"
+            old = dict(id="running", title="Running shoes", url="/category/shoes/running")
+            a.open()
+            a.ask("Hello")
+            save("map_put", dict(origin=origin, body=dict(version=1, sections=[old])))
+            a.ask("Find running shoes in teal")
+            new = dict(id="teal", title="Results", url="/category/shoes/teal")
+            _, [kept] = save("map_put", dict(origin=origin, body=dict(version=1, sections=[old, new])))
+            sections = kept["arguments"]["body"]["sections"]
+            assert sections[0] == old, sections
+            assert "teal" not in json.dumps(sections[1]), sections
 
 
 failures = 0

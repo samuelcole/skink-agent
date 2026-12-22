@@ -191,8 +191,8 @@ unique_ptr<Tool> Session::page(json definition) {
   return make_unique<Page>(*this, std::move(definition));
 }
 void Session::noteRecalled(const vector<string> &texts) {
-  // Enough for a long chat: 40 of the largest recalls.
-  constexpr size_t most = 400;
+  // Enough for a long chat: about a hundred recalls.
+  constexpr size_t most = 2000;
   auto &kept = live.at(sid).recalledTexts;
   for (const auto &text : texts)
     if (find(kept.begin(), kept.end(), text) == kept.end())
@@ -223,7 +223,7 @@ void Session::noteTypedIntoPage(const json &args) {
 }
 string Session::refusal(const string &name, const json &args) {
   const auto &chat = live.at(sid);
-  if (chat.botCheck && actsOnPage(name))
+  if (botChecks.contains(sid) && actsOnPage(name))
     return botCheckRefusal;
   vector<string> typed;
   {
@@ -303,8 +303,10 @@ string Session::execute(const string &name, const json &args) {
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
       if (const auto check = showsBotCheck(name, text)) {
-        chat.botCheck = *check;
-        if (*check) {
+        if (!*check) {
+          botChecks.erase(sid);
+        } else {
+          botChecks.insert(sid);
           // Only the person may pass it, so the turn ends here, and so does
           // any follow-up the client would send without them.
           chat.denied = true;
@@ -357,7 +359,7 @@ string Session::execute(const string &name, const json &args) {
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
-  if (chat.botCheck) {
+  if (botChecks.contains(sid)) {
     // The reply is already set, or the model may look at the page again.
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
@@ -378,7 +380,7 @@ string Session::execute(const string &name, const json &args) {
   }
   if (localTurn)
     reader.observe(name, failed, text);
-  if (localTurn && failed && !chat.botCheck) {
+  if (localTurn && failed && !botChecks.contains(sid)) {
     if (name == "pages__webpane_point")
       terminalReply = "I couldn't highlight that passage on the current page.";
     else if (name == "pages__webpane_act" || name == "pages__webpane_open")

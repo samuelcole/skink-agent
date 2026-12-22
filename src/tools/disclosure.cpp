@@ -174,6 +174,17 @@ bool disclosesMemory(const json &value, const vector<string> &recalled,
       return text.find(part) != u32string::npos;
     });
   };
+  // Built only once something matches: what the user pasted can be long.
+  optional<unordered_set<u32string_view>> theirRuns;
+  const auto theirRun = [&](u32string_view part) {
+    if (!theirRuns) {
+      theirRuns.emplace();
+      for (const auto &text : allowed)
+        for (size_t i = 0; i + window <= text.size(); ++i)
+          theirRuns->insert(u32string_view(text).substr(i, window));
+    }
+    return theirRuns->contains(part);
+  };
   for (const auto &memory : recalled) {
     const auto text = foldText(memory);
     if (text.size() < shortest)
@@ -188,7 +199,7 @@ bool disclosesMemory(const json &value, const vector<string> &recalled,
     }
     for (size_t i = 0; i + window <= text.size(); ++i) {
       const auto part = u32string_view(text).substr(i, window);
-      if (runs.contains(part) && !theirs(part))
+      if (runs.contains(part) && !theirRun(part))
         return true;
     }
   }

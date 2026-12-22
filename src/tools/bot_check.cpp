@@ -17,9 +17,6 @@ bool isBotCheck(const string &url, const string &title) {
       "(human verification|security check|bot check|captcha|recaptcha)\\b|"
       "ddos-guard)",
       regex::icase);
-  static const regex paths("/(challenge|captcha)(/|$)|"
-                           "/cdn-cgi/challenge-platform/|^/sorry/",
-                           regex::icase);
   // Long input can exhaust the stack in some regex implementations.
   const auto start = min(title.find_first_not_of(" \t\r\n"), title.size());
   const string words = title.substr(start, 200);
@@ -31,12 +28,20 @@ bool isBotCheck(const string &url, const string &title) {
   const auto end = min(url.find('#'), url.size());
   const auto query = min(url.find('?'), end);
   const auto slash = min(url.find('/', scheme + 3), query);
-  const string path = url.substr(slash, min<size_t>(query - slash, 1000));
-  if (regex_search(path, paths))
+  string path = url.substr(slash, query - slash);
+  for (auto &c : path)
+    if (c >= 'A' && c <= 'Z')
+      c += 32;
+  if (path.starts_with("/sorry/"))
     return true;
-  const string params = "&" + (query < end ? url.substr(query + 1, end - query - 1) : "");
-  static const regex token("&__cf_chl_rt_tk(=|&|$)");
-  return regex_search(params.substr(0, 4000), token);
+  path += "/";
+  for (auto part : {"/challenge/", "/captcha/", "/cdn-cgi/challenge-platform/"})
+    if (path.find(part) != string::npos)
+      return true;
+  const string params =
+      "&" + (query < end ? url.substr(query + 1, end - query - 1) : "") + "&";
+  return params.find("&__cf_chl_rt_tk=") != string::npos ||
+         params.find("&__cf_chl_rt_tk&") != string::npos;
 }
 
 optional<bool> showsBotCheck(const string &tool, const string &result) {
@@ -46,10 +51,14 @@ optional<bool> showsBotCheck(const string &tool, const string &result) {
   // Opening a page answers with JSON, and may add the page's text after it.
   for (const auto &part : {result, result.substr(0, result.find("\n\n"))}) {
     const auto page = json::parse(part, nullptr, false);
-    if (page.is_object() && page.contains("url") && page.at("url").is_string())
-      return isBotCheck(page.at("url"), page.contains("title") && page.at("title").is_string()
-                                            ? page.at("title").get<string>()
-                                            : "");
+    if (!page.is_object() || !page.contains("url") || !page.at("url").is_string())
+      continue;
+    const bool titled = page.contains("title") && page.at("title").is_string();
+    const bool check = isBotCheck(
+        page.at("url"), titled ? page.at("title").get<string>() : "");
+    // An address that failed to open is reported without a title, and the
+    // pane still shows whatever it did before.
+    return check || titled ? optional(check) : nullopt;
   }
   // Reading one answers with labelled lines, above anything the page wrote.
   istringstream lines(result);
@@ -65,5 +74,6 @@ optional<bool> showsBotCheck(const string &tool, const string &result) {
 
 bool actsOnPage(const string &tool) {
   return tool == "pages__webpane_act" || tool == "pages__webpane_tool_run" ||
+         tool == "pages__browser_choose" ||
          (tool.starts_with("pages__") && tool.find("_page__") != string::npos);
 }

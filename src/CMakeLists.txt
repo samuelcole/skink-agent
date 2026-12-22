@@ -29,6 +29,9 @@ add_library(skink-core STATIC
   ${engine_SOURCE_DIR}/src/model.cpp
 )
 target_compile_features(skink-core PUBLIC cxx_std_20)
+# The source holds text in several scripts.
+target_compile_options(skink-core PUBLIC
+  $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>)
 target_include_directories(skink-core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR} ${engine_SOURCE_DIR}/src ${llama_dir}/vendor)
 # llama-ext.h lives in llama's private src/, whose unicode.h would shadow common's.

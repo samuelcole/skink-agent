@@ -77,11 +77,20 @@ json Session::memoryControl(Provider &provider, const json &p) {
   if (tool == "retain" || tool == "delete")
     provider.prepare();
   auto meta = p.value("_meta", json::object());
-  auto arguments = siteRecord(tool, p.at("arguments"), meta);
+  json stored;
+  if (tool == "map_put") {
+    const auto current = service(provider).call(
+        "map_get", {{"origin", p.at("arguments").at("origin")}});
+    if (current.is_object() && current.contains("map") &&
+        current.at("map").is_object())
+      stored = current.at("map").value("body", json());
+  }
+  auto arguments = siteRecord(tool, p.at("arguments"), meta, stored);
   return service(provider).call(tool, arguments, meta);
 }
 
-json Session::siteRecord(const string &tool, json arguments, json &meta) {
+json Session::siteRecord(const string &tool, json arguments, json &meta,
+                         const json &stored) {
   if (tool != "map_put" && tool != "site_tool_put")
     return arguments;
   require(meta.is_object());
@@ -111,9 +120,14 @@ json Session::siteRecord(const string &tool, json arguments, json &meta) {
   }
   if (tool == "map_put") {
     require(arguments.at("body").is_object());
-    generalizeMap(arguments.at("body"), terms);
+    generalizeMap(arguments.at("body"), terms, stored);
   } else {
-    require(!holdsPersonal(arguments, terms));
+    // Its own content, not the site's address or the record's field names.
+    require(arguments.at("body").is_object());
+    json content = json::array();
+    for (const auto &part : arguments.at("body"))
+      content.push_back(part);
+    require(!holdsPersonal(content, terms));
   }
   return arguments;
 }

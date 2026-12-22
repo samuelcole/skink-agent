@@ -113,13 +113,14 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
-    // The page was last seen asking for proof of a person.
-    bool botCheck = false;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
   // bind a chat.
   std::map<std::string, LiveChat> live;
+  // Chats whose page was last seen asking for proof of a person. A chat can be
+  // closed and opened again with the page still there. Used like live.
+  std::set<std::string> botChecks;
   void noteRecalled(const std::vector<std::string> &texts);
   // The user's own words in each chat this process has seen, never saved. They
   // outlive a reload, and a site's map can be saved while a turn is running,
@@ -136,7 +137,9 @@ private:
   // Why a call must not run whatever anyone approves, or empty.
   std::string refusal(const std::string &name, const json &args);
   // Strips what's about the user from a site's saved map or tool.
-  json siteRecord(const std::string &tool, json arguments, json &meta);
+  // stored is the site's current map, or null.
+  json siteRecord(const std::string &tool, json arguments, json &meta,
+                  const json &stored);
 
   // The permission currently awaiting an answer, if any, published outside
   // the approval mutex (which approve() releases for up to 90 seconds
