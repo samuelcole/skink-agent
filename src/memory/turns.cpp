@@ -127,7 +127,8 @@ json Session::siteRecord(const string &tool, json arguments, json &meta,
     json content = json::array();
     for (const auto &part : arguments.at("body"))
       content.push_back(part);
-    require(!holdsPersonal(content, terms));
+    if (holdsPersonal(content, terms))
+      throw PersonalRecord();
   }
   return arguments;
 }

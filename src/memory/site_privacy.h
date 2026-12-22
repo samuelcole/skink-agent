@@ -2,6 +2,7 @@
 #include <deque>
 #include <nlohmann/json.hpp>
 #include <set>
+#include <stdexcept>
 #include <string>
 
 // What Skink keeps about a site holds how the site works, and nothing about
@@ -26,10 +27,15 @@ std::set<std::u32string> wordsOf(const std::string &text);
 // /search/site/<word>: a top-level path such as /events is how the site works.
 //
 // A client saves a whole map each time. Entries that are already in stored,
-// the site's current map, passed through here when they were learned. They
-// stay as they are, or every chat would wear away what others learned.
+// the site's current map, keep the words this chat's user happened to say, or
+// every chat would wear away what others learned. Everything else still goes.
 void generalizeMap(nlohmann::json &map, const PersonalTerms &terms,
                    const nlohmann::json &stored = nullptr);
+
+// A record that can't be saved because it holds personal details.
+struct PersonalRecord : std::runtime_error {
+  PersonalRecord() : std::runtime_error("The record holds personal details") {}
+};
 
 // Whether a saved tool holds an email address or something the user typed. Its
 // code can't be generalized without breaking it, so it isn't kept.

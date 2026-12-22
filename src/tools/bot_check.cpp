@@ -56,9 +56,11 @@ optional<bool> showsBotCheck(const string &tool, const string &result) {
     const bool titled = page.contains("title") && page.at("title").is_string();
     const bool check = isBotCheck(
         page.at("url"), titled ? page.at("title").get<string>() : "");
-    // An address that failed to open is reported without a title, and the
-    // pane still shows whatever it did before.
-    return check || titled ? optional(check) : nullopt;
+    // An address that failed to open is reported with a note and no title,
+    // and the pane still shows whatever it did before.
+    if (!titled && (!check || page.contains("note")))
+      return nullopt;
+    return check;
   }
   // Reading one answers with labelled lines, above anything the page wrote.
   istringstream lines(result);

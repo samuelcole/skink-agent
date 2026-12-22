@@ -288,7 +288,7 @@ def learned_sites_hold_nothing_personal():
             # A saved tool can't be generalized, so one that holds typed text isn't kept.
             tool = dict(origin=ORIGIN, name="find", body=dict(code="go('size eleven wide')", inputSchema={}))
             reply, kept = save("site_tool_put", tool)
-            assert "error" in reply and kept == [], (reply, kept)
+            assert reply["error"]["data"]["reason"] == "personal_details" and kept == [], (reply, kept)
             tool["body"]["code"] = "go(input.size)"
             reply, kept = save("site_tool_put", tool)
             assert "result" in reply and len(kept) == 1, reply

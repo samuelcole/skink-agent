@@ -85,6 +85,8 @@ static void botCheck() {
                               "Title: Shoes\n\nPage text:\nTitle: Just a moment") == false);
   // A failed open has no title, and says nothing about the page still showing.
   require(showsBotCheck(open, R"({"url":"https://shop.example/x","status":404})") == nullopt);
+  require(showsBotCheck(open, R"({"url":"https://shop.example/captcha/x","status":404,"note":"n"})") == nullopt);
+  require(showsBotCheck(open, R"({"url":"https://shop.example/captcha/x","status":403})") == true);
   require(showsBotCheck("pages__x_page__y", check) == nullopt);
   require(showsBotCheck("pages__linked__y", check) == nullopt);
   require(actsOnPage("pages__webpane_act") && actsOnPage("pages__x_page__y") &&
@@ -156,6 +158,33 @@ static void siteMaps() {
   generalizeMap(again, terms, saved);
   require(again.at("sections")[0] == saved.at("sections")[0]);
   require(again.at("sections")[1].at("urlPattern") == "/look/{value}");
+  // That spares only what the user said. Details still go.
+  const auto leaked = json::parse(R"({"sections":[
+    {"id":"s","title":"Order notes size eleven for a@b.com","url":"/orders/88123"}]})");
+  auto cleaned = leaked;
+  generalizeMap(cleaned, terms, leaked);
+  require(cleaned.at("sections")[0].at("title") == "Order notes {value} for {email}");
+  require(cleaned.at("sections")[0].at("urlPattern") == "/orders/{id}");
+  // Steps follow a section that was renamed, or one that wasn't.
+  const auto named = json::parse(R"({"sections":[
+    {"id":"walrus","url":"/find/walrus"}]})");
+  auto linked = named;
+  linked["sections"].push_back({{"id", "to-walrus"}, {"url", "/look/walrus"}});
+  linked["workflows"] = json::parse(R"([{"id":"w","steps":[
+    {"section":"walrus"},{"section":"to-walrus"}]}])");
+  generalizeMap(linked, terms, named);
+  const auto &linkedSteps = linked.at("workflows")[0].at("steps");
+  require(linkedSteps[0].at("section") == "walrus");
+  require(linkedSteps[1].at("section") == linked.at("sections")[1].at("id"));
+  require(linked.at("sections")[1].at("id") == "to-value");
+  // A tool's description stays readable.
+  PersonalTerms sea;
+  sea.type("sea");
+  auto tools = json::parse(R"({"x-skink":{"tools":[
+    {"description":"Search the sea by season"}]}})");
+  generalizeMap(tools, sea);
+  require(tools.at("x-skink").at("tools")[0].at("description") ==
+          "Search the {value} by season");
   // Any shape a client sends is survived.
   for (auto text : {"1", "null", R"({"sections":1,"workflows":[1,{"steps":[2,{}]}]})",
                     R"({"sections":[{"url":3}],"x-skink":{"guide":"x","tools":[{"description":1}]}})"}) {
@@ -167,7 +196,12 @@ static void siteMaps() {
   require(holdsPersonal({{"code", "mail('ana@mail.example')"}}, terms));
   require(!holdsPersonal({{"code", "find(size, elevens)"}}, terms));
   require(!holdsPersonal({{"code", "resize elevens, size elevens"}}, terms));
-  require(!holdsPersonal({{"code", "@media a.b"}}, terms));
+  for (auto code : {"@media a.b", "JSON.parse(t)['@type'].name", "data[\"@graph\"].filter(x)",
+                    "evaluate('//div[@class=\"a.price\"]')", "'@media(min-width:1px){a.btn{}}'", "a@", "@"})
+    require(!holdsPersonal({{"code", code}}, terms));
+  PersonalTerms zip;
+  zip.type("94110");
+  require(holdsPersonal(json::parse(R"({"zip":{"default":94110}})"), zip));
 }
 
 int main() {

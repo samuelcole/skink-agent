@@ -1,3 +1,4 @@
+#include "memory/site_privacy.h"
 #include "agent/check.h"
 #include "agent/session.h"
 #include "platform/platform.h"
@@ -151,6 +152,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           } catch (const MemoryRefusal &refusal) {
             busy = false;
             errorReply(id, -32603, memoryErrorData(refusal));
+          } catch (const PersonalRecord &) {
+            busy = false;
+            errorReply(id, -32603, {{"reason", "personal_details"}});
           } catch (...) {
             memory.reset();
             busy = false;

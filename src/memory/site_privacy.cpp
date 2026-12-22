@@ -1,4 +1,5 @@
 #include "site_privacy.h"
+#include <map>
 #include "platform/text.h"
 #include <algorithm>
 #include <functional>
@@ -148,6 +149,50 @@ Text without(Text text, const vector<Text> &values, View by) {
     }
   }
   return out;
+}
+
+// The same, but whole words only: typing "sea" mustn't match "search".
+Text withoutWhole(View text, const deque<string> &values) {
+  Text out(text);
+  for (const auto &value : values) {
+    const auto wanted = lower(codePoints(value));
+    const auto folded = lower(out);
+    Text next;
+    size_t from = 0;
+    for (auto at = folded.find(wanted); at != Text::npos;
+         at = folded.find(wanted, at + 1)) {
+      const auto end = at + wanted.size();
+      if (at < from || (at && isWord(folded[at - 1])) ||
+          (end < folded.size() && isWord(folded[end])))
+        continue;
+      next += View(out).substr(from, at - from);
+      next += U"{value}";
+      from = end;
+    }
+    if (from)
+      out = next.append(View(out).substr(from));
+  }
+  return out;
+}
+
+// Stricter than withoutEmails, which only costs a map some detail. Code is
+// full of "@": JSON-LD's '@type', XPath's @class, CSS's @media.
+bool holdsEmail(View text) {
+  const auto plain = [](char32_t c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+           (c >= 'A' && c <= 'Z') || c == '.' || c == '-';
+  };
+  const auto ascii = [](char32_t c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+  };
+  for (auto at = text.find(U'@'); at != View::npos; at = text.find(U'@', at + 1)) {
+    if (!at || !(plain(text[at - 1]) || among(text[at - 1], U"_%+")))
+      continue;
+    for (size_t i = at + 2; i + 2 < text.size() && plain(text[i - 1]); ++i)
+      if (text[i] == '.' && ascii(text[i + 1]) && ascii(text[i + 2]))
+        return true;
+  }
+  return false;
 }
 
 struct Generalizer {
@@ -399,6 +444,8 @@ string stringAt(const json &object, const char *key) {
 void strings(const json &value, string &out) {
   if (value.is_string())
     out += value.get_ref<const string &>() + "\n";
+  else if (value.is_number())
+    out += value.dump() + "\n";
   else if (value.is_structured())
     for (const auto &[key, item] : value.items()) {
       if (value.is_object())
@@ -457,31 +504,9 @@ void PersonalTerms::type(const string &value) {
     typed.pop_front();
 }
 
-void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
-  // Entries that haven't changed are set aside, and put back at the end.
-  vector<pair<json *, json>> aside;
-  const auto setAside = [&](json *entry) {
-    aside.emplace_back(entry, std::move(*entry));
-    *entry = nullptr;
-  };
-  const auto known = [&](const json::json_pointer &place) {
-    auto *list = map.contains(place) ? &map.at(place) : nullptr;
-    const auto *old = stored.contains(place) ? &stored.at(place) : nullptr;
-    if (!list || !old)
-      return;
-    if (!list->is_array()) {
-      if (*list == *old)
-        setAside(list);
-    } else if (old->is_array()) {
-      for (auto &entry : *list)
-        if (find(old->begin(), old->end(), entry) != old->end())
-          setAside(&entry);
-    }
-  };
-  for (auto place : {"/site", "/sections", "/workflows", "/x-skink/tools",
-                     "/x-skink/guide/text", "/x-skink/guide/topics"})
-    known(json::json_pointer(place));
-
+// Entries in alongside are already saved. They aren't changed here, but what
+// their addresses hold is known to be personal.
+static void strip(json &map, const PersonalTerms &terms, json *alongside) {
   Generalizer g(terms);
   const auto path = [&](View v) { return g.address(v); };
   const auto prose = [&](View v) { return g.prose(v); };
@@ -514,6 +539,10 @@ void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
     }
   });
   eachStep([&](json &, json *action) { change(action, "url", path); });
+  each(member(alongside, "sections"), [&](json &section) {
+    for (auto key : {"url", "urlPattern"})
+      g.address(codePoints(stringAt(section, key)));
+  });
   change(guide, "text", prose);
   each(member(guide, "topics"), [&](json &topic) {
     change(&topic, "text", prose);
@@ -527,7 +556,13 @@ void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
       change(&topic, key, text);
   });
   each(member(extras, "tools"),
-       [&](json &tool) { change(&tool, "description", text); });
+       [&](json &tool) {
+         // The user reads this when asked to allow the tool, so "sea" mustn't
+         // break up "search".
+         change(&tool, "description", [&](View value) {
+           return withoutWhole(withoutEmails(value), terms.typed);
+         });
+       });
   for (auto key : {"name", "description"})
     change(member(&map, "site"), key, text);
   const auto title = [&](json &entry, const function<Text(View)> &fallback) {
@@ -567,27 +602,66 @@ void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
       return placeholder(value) ? Text(value) : Text(U"{value}");
     });
   });
-  for (auto &[entry, content] : aside)
-    *entry = std::move(content);
+}
+
+void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
+  const auto eachSection = [&](const function<void(json &)> &use) {
+    each(member(&map, "sections"), use);
+  };
+  const auto eachStep = [&](const function<void(json &)> &use) {
+    each(member(&map, "workflows"),
+         [&](json &workflow) { each(member(&workflow, "steps"), use); });
+  };
+  vector<string> before, wanted;
+  eachSection([&](json &section) { before.push_back(stringAt(section, "id")); });
+  eachStep([&](json &step) { wanted.push_back(stringAt(step, "section")); });
+
+  // Each entry goes in one of two maps, and leaves null in the other.
+  json kept = map;
+  vector<json::json_pointer> unchanged;
+  const auto sort = [&](const json::json_pointer &at, bool same) {
+    (same ? map : kept)[at] = nullptr;
+    if (same)
+      unchanged.push_back(at);
+  };
+  for (auto name : {"/site", "/sections", "/workflows", "/x-skink/tools",
+                    "/x-skink/guide/text", "/x-skink/guide/topics"}) {
+    const json::json_pointer place(name);
+    if (!map.contains(place))
+      continue;
+    const json old = stored.contains(place) ? stored.at(place) : json();
+    if (!map.at(place).is_array()) {
+      sort(place, map.at(place) == old);
+      continue;
+    }
+    for (size_t i = 0; i < map.at(place).size(); ++i)
+      sort(place / i, old.is_array() && find(old.begin(), old.end(),
+                                             map.at(place)[i]) != old.end());
+  }
+  auto unsaid = terms;
+  unsaid.said.clear();
+  strip(kept, unsaid, nullptr);
+  strip(map, terms, &kept);
+  for (const auto &at : unchanged)
+    map[at] = std::move(kept[at]);
+
+  // A step names its section by id, and either may have been renamed alone.
+  std::map<string, string> renamed;
+  size_t i = 0;
+  eachSection([&](json &section) {
+    renamed.emplace(before[i++], stringAt(section, "id"));
+  });
+  i = 0;
+  eachStep([&](json &step) {
+    if (const auto it = renamed.find(wanted[i++]);
+        it != renamed.end() && !it->second.empty() && step.contains("section"))
+      step["section"] = it->second;
+  });
 }
 
 bool holdsPersonal(const json &value, const PersonalTerms &terms) {
   string all;
   strings(value, all);
   const auto text = codePoints(all);
-  if (withoutEmails(text) != text)
-    return true;
-  const auto folded = lower(text);
-  return any_of(terms.typed.begin(), terms.typed.end(), [&](auto &value) {
-    const auto wanted = lower(codePoints(value));
-    for (auto at = folded.find(wanted); at != Text::npos;
-         at = folded.find(wanted, at + 1)) {
-      // Whole words only: typing "sea" mustn't refuse code that says "search".
-      const auto end = at + wanted.size();
-      if ((at == 0 || !isWord(folded[at - 1])) &&
-          (end == folded.size() || !isWord(folded[end])))
-        return true;
-    }
-    return false;
-  });
+  return holdsEmail(text) || withoutWhole(text, terms.typed) != text;
 }
