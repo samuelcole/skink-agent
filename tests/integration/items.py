@@ -1,0 +1,298 @@
+"""The to-do list the agent keeps: items nobody has run, items that start
+from a page, the session that ran an item, finishing, archiving, putting
+back and removing, and what a restart or a damaged file does to them.
+Uses tasks-agent, the scripted local provider tasks.py also uses."""
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+if hasattr(signal, "alarm"):
+    signal.alarm(120)
+
+# The scripted agent always has a provider, so the settings check needs the
+# real one.
+binary, real = sys.argv[1:]
+UUID7 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+
+class Agent:
+    def __init__(self, store, source="local", binary=binary):
+        self.proc = subprocess.Popen(
+            [binary, "acp", source, str(store)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+        )
+        self.serial = 0
+        self.call("initialize", protocolVersion=1)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=10)
+
+    def reply(self, method, **params):
+        """The reply to one request, past any notifications before it."""
+        self.serial += 1
+        print(json.dumps({"jsonrpc": "2.0", "id": self.serial, "method": method,
+                          "params": params}), file=self.proc.stdin, flush=True)
+        self.notices = []
+        while True:
+            line = self.proc.stdout.readline()
+            assert line, "agent disconnected"
+            message = json.loads(line)
+            if message.get("id") == self.serial and "method" not in message:
+                return message
+            self.notices.append(message)
+
+    def call(self, method, **params):
+        reply = self.reply(method, **params)
+        assert "result" in reply, (method, params, reply)
+        return reply["result"]
+
+    def refuse(self, method, **params):
+        reply = self.reply(method, **params)
+        assert "error" in reply, (method, params, reply)
+        return reply["error"]
+
+    def items(self, **params):
+        return self.call("skink/items", **params)["items"]
+
+    def item(self, **params):
+        return self.call("skink/items", **params)["item"]
+
+    def run(self, store, text):
+        sid = self.call("session/new", cwd=str(store), mcpServers=[])["sessionId"]
+        self.call("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": text}])
+        return sid
+
+
+def texts(items):
+    return [item.get("text") for item in items]
+
+
+# (a) Add, edit, tick off, put back and archive, all across a restart.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "Liste d’été"
+    with Agent(store) as agent:
+        assert agent.items() == []
+        laundry = agent.item(action="add", text="fold the laundry")
+        assert UUID7.fullmatch(laundry["identifier"]), laundry
+        assert STAMP.fullmatch(laundry["created_at"]) and laundry["state"] == "open"
+        assert not {"url", "parent", "sessionId", "status", "finished_at"} & laundry.keys()
+        page = agent.item(action="add", url="https://example.com/walden")
+        assert page["url"] == "https://example.com/walden" and "text" not in page
+        assert texts(agent.items()) == ["fold the laundry", None]
+        ident = laundry["identifier"]
+        shouted = agent.item(action="update", id=page["identifier"], url="HTTPS://Example.com/walden")
+        assert shouted["url"] == "HTTPS://Example.com/walden"
+        edited = agent.item(action="update", id=ident, text="fold the laundry 🧺")
+        assert edited["text"] == "fold the laundry 🧺"
+        assert edited["identifier"] == ident and edited["created_at"] == laundry["created_at"]
+        done = agent.item(action="update", id=ident, state="done")
+        assert STAMP.fullmatch(done["finished_at"])
+    with Agent(store) as agent:
+        # Ticked off but not yet archived: still on the list.
+        assert agent.items()[0] == done
+        archived = agent.item(action="update", id=ident, state="archived")
+        assert archived["finished_at"] == done["finished_at"]
+        assert texts(agent.items()) == [None]
+        assert agent.items(archived=True) == [archived]
+        back = agent.item(action="update", id=ident, state="open")
+        assert "finished_at" not in back
+        assert agent.items(archived=True) == []
+    with Agent(store) as agent:
+        assert [i["state"] for i in agent.items()] == ["open", "open"]
+        assert agent.call("skink/items", action="remove", id=ident) == {}
+        assert texts(agent.items()) == [None]
+        agent.refuse("skink/items", action="update", id=ident, state="open")
+        agent.refuse("skink/items", action="remove", id=ident)
+print("PASS (a) add, edit, tick off, archive, put back and remove survive a restart")
+
+# (b) Bad requests change nothing.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "bad"
+    with Agent(store) as agent:
+        ident = agent.item(action="add", text="keep me")["identifier"]
+        before = (store / "items" / "items.json").read_bytes()
+        for bad in (
+            {"action": "add"},
+            {"action": "add", "text": " \n\t"},
+            {"action": "add", "text": 7},
+            {"action": "add", "text": "x" * 5000},
+            {"action": "add", "text": "nul\0"},
+            {"action": "add", "url": "javascript:alert(1)"},
+            {"action": "add", "url": "file:///etc/passwd"},
+            {"action": "add", "text": "x", "parent": "nobody"},
+            {"action": "add", "text": "x", "state": "done"},
+            {"action": "add", "text": "x", "identifier": ident},
+            {"action": "update", "id": ident},
+            {"action": "update", "id": ident, "state": "paused"},
+            {"action": "update", "id": ident, "text": ""},
+            {"action": "update", "id": ident, "parent": ident},
+            {"action": "update", "id": ident, "sessionId": "native-99"},
+            {"action": "update", "id": ident, "sessionId": "../../chats"},
+            {"action": "update", "id": "nobody", "text": "x"},
+            {"action": "clear"},
+            {"action": None},
+            {"action": "remove"},
+            {"archived": "yes"},
+            {"surprise": 1},
+        ):
+            agent.refuse("skink/items", **bad)
+        assert (store / "items" / "items.json").read_bytes() == before
+        assert texts(agent.items()) == ["keep me"]
+    # A settings process has no chats, so it can't honor a removal.
+    with Agent(store, "--setup", real) as agent:
+        agent.refuse("skink/items")
+print("PASS (b) malformed requests are refused and write nothing")
+
+# (c) An item's run: status and result show on it, archiving keeps the
+# transcript, and removing the item deletes chat and log.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "runs"
+    with Agent(store) as agent:
+        ident = agent.item(action="add", text="hello there")["identifier"]
+        other = agent.item(action="add", text="other")["identifier"]
+        sid = agent.run(store, "hello there")
+        ran = agent.item(action="update", id=ident, sessionId=sid)
+        assert ran["sessionId"] == sid and ran["status"] == "idle" and ran["result"] == "OK"
+        assert UUID7.fullmatch(ran["taskIdentifier"])
+        # One session belongs to one item, and an item keeps its session.
+        agent.refuse("skink/items", action="update", id=other, sessionId=sid)
+        second = agent.run(store, "another")
+        agent.refuse("skink/items", action="update", id=ident, sessionId=second)
+        agent.item(action="update", id=ident, state="archived")
+    with Agent(store) as agent:
+        assert agent.items(archived=True)[0]["result"] == "OK"
+        agent.item(action="update", id=ident, state="open")
+        agent.call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        replayed = [n["params"]["update"]["content"]["text"] for n in agent.notices
+                    if n["method"] == "session/update"]
+        assert replayed == ["hello there", "OK"], replayed
+        log = store / "tasks" / f"{sid}.jsonl"
+        assert log.is_file()
+        agent.call("skink/items", action="remove", id=ident)
+        assert not log.exists()
+        assert sid not in json.loads((store / "chats.json").read_text(encoding="utf-8"))
+        assert second in json.loads((store / "chats.json").read_text(encoding="utf-8"))
+        # A chat deleted on its own leaves the item, with no run to show.
+        agent.item(action="update", id=other, sessionId=second)
+        agent.call("session/delete", sessionId=second)
+        left = agent.items()
+        assert texts(left) == ["other"] and "sessionId" not in left[0], left
+        third = agent.run(store, "again")
+        assert agent.item(action="update", id=other, sessionId=third)["sessionId"] == third
+print("PASS (c) a run shows on its item, is kept by the archive and goes with a removal")
+
+# (d) Nesting: an archived parent takes its children off the list without
+# changing them, and removing it removes them and their runs.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "nested"
+    with Agent(store) as agent:
+        top = agent.item(action="add", text="plan a trip")["identifier"]
+        child = agent.item(action="add", text="find a train", parent=top)
+        assert child["parent"] == top
+        agent.item(action="add", text="compare fares", parent=child["identifier"])
+        agent.item(action="add", text="unrelated")
+        sid = agent.run(store, "hello")
+        agent.item(action="update", id=child["identifier"], sessionId=sid)
+        agent.item(action="update", id=top, state="archived")
+        assert texts(agent.items()) == ["unrelated"]
+        assert [i["state"] for i in agent.items(archived=True)] == ["archived", "open", "open"]
+        agent.item(action="update", id=top, state="open")
+        assert len(agent.items()) == 4
+        agent.call("skink/items", action="remove", id=top)
+        assert texts(agent.items()) == ["unrelated"]
+        assert not (store / "tasks" / f"{sid}.jsonl").exists()
+print("PASS (d) nested items follow their parent off the list, back, and out")
+
+# (e) A list this build can't read is an error, never an empty list, and
+# is never written over.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "damaged"
+    with Agent(store) as agent:
+        agent.item(action="add", text="precious")
+    path = store / "items" / "items.json"
+    good = json.loads(path.read_text(encoding="utf-8"))
+    damaged = [path.read_bytes()[:-9], b"", b"[]",
+               json.dumps({**good, "version": 2}).encode(),
+               json.dumps({**good, "items": [{"text": "no identifier"}]}).encode(),
+               json.dumps({**good, "items": good["items"] * 2}).encode(),
+               json.dumps({**good, "items": [{**good["items"][0], "parent": "gone"}]}).encode(),
+               json.dumps({**good, "items": [{**good["items"][0], "sessionId": "../x"}]}).encode(),
+               json.dumps({**good, "items": [
+                   {**good["items"][0], "sessionId": "native-1"},
+                   {**good["items"][0], "sessionId": "native-1", "identifier": "b"},
+               ]}).encode()]
+    for raw in damaged:
+        path.write_bytes(raw)
+        with Agent(store) as agent:
+            assert agent.refuse("skink/items")["data"] == {"reason": "items_unreadable"}, raw
+            assert agent.refuse("skink/items", action="add", text="x")["data"] == {
+                "reason": "items_unreadable"}
+        assert path.read_bytes() == raw
+    # A field a later build added at this version is kept through an edit.
+    good["items"][0]["later"] = {"a": 1}
+    path.write_text(json.dumps(good), encoding="utf-8")
+    with Agent(store) as agent:
+        agent.item(action="update", id=good["items"][0]["identifier"], text="still here")
+    assert json.loads(path.read_text(encoding="utf-8"))["items"][0]["later"] == {"a": 1}
+print("PASS (e) an unreadable list is reported and left alone")
+
+# (f) A run kept by another provider can't be deleted from here, so the
+# removal is refused whole rather than claiming to have deleted it.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "providers"
+    with Agent(store) as agent:
+        top = agent.item(action="add", text="mixed")["identifier"]
+        mine = agent.item(action="add", text="ran here", parent=top)["identifier"]
+        sid = agent.run(store, "hello")
+        agent.item(action="update", id=mine, sessionId=sid)
+        away = agent.item(action="add", text="ran elsewhere", parent=top)["identifier"]
+        log = store / "tasks" / f"{sid}.jsonl"
+        (store / "tasks" / "codex-1.jsonl").write_bytes(log.read_bytes())
+        agent.item(action="update", id=away, sessionId="codex-1")
+        error = agent.refuse("skink/items", action="remove", id=top)
+        assert error["data"] == {"reason": "other_provider"}, error
+        assert len(agent.items()) == 3 and log.exists()
+print("PASS (f) a run another provider keeps blocks the removal and deletes nothing")
+
+# (g) A chat whose log can't be read still exists: its item keeps the link,
+# and a removal deletes it or refuses, never leaves it behind.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "unreadable"
+    with Agent(store) as agent:
+        ident = agent.item(action="add", text="damaged run")["identifier"]
+        sid, spare = agent.run(store, "hello"), agent.run(store, "spare")
+        agent.item(action="update", id=ident, sessionId=sid)
+        log = store / "tasks" / f"{sid}.jsonl"
+        log.write_text("torn", encoding="utf-8")
+        assert agent.items()[0]["sessionId"] == sid
+        agent.refuse("skink/items", action="update", id=ident, sessionId=spare)
+        agent.call("skink/items", action="remove", id=ident)
+        assert not log.exists()
+        assert sid not in json.loads((store / "chats.json").read_text(encoding="utf-8"))
+
+        away = agent.item(action="add", text="ran elsewhere")["identifier"]
+        foreign = store / "tasks" / "codex-1.jsonl"
+        foreign.write_bytes((store / "tasks" / f"{spare}.jsonl").read_bytes())
+        agent.item(action="update", id=away, sessionId="codex-1")
+        foreign.write_text("torn", encoding="utf-8")
+        error = agent.refuse("skink/items", action="remove", id=away)
+        assert error["data"] == {"reason": "other_provider"}, error
+        assert foreign.exists() and len(agent.items()) == 1
+        # A tasks folder that can't be read costs the results, not the list.
+        if os.name == "posix" and os.geteuid() != 0:
+            (store / "tasks").chmod(0)
+            try:
+                assert texts(agent.items()) == ["ran elsewhere"]
+            finally:
+                (store / "tasks").chmod(0o700)
+print("PASS (g) an unreadable chat keeps its item and is never left behind by a removal")

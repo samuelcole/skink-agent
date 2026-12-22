@@ -1,0 +1,105 @@
+#include "agent/check.h"
+#include "agent/session.h"
+using namespace std;
+using json = nlohmann::json;
+
+// Only an ACP client reaches this. No page tool and no model output can add
+// to the list or change it.
+void Session::itemRequest(const Provider &provider, const json &id,
+                          const json &p) {
+  try {
+    if (!p.contains("action")) {
+      require(p.empty() || (p.size() == 1 && p.at("archived").is_boolean()));
+      auto list = items.list(p.value("archived", false));
+      for (auto &item : list)
+        describeItem(item);
+      result(id, {{"items", std::move(list)}});
+      return;
+    }
+    const auto &action = p.at("action");
+    if (action == "remove") {
+      require(p.size() == 2);
+      removeItem(provider, id, p.at("id"));
+      return;
+    }
+    require(action == "add" || action == "update");
+    if (p.contains("sessionId")) {
+      // The chat must exist, and an item keeps the one it has: its
+      // transcript would otherwise be left with nothing pointing to it.
+      auto session = p.at("sessionId").get<string>();
+      require(TaskLog::readHeaderFor(storeRoot, session).is_object());
+      auto item = items.branch(p.at("id")).front();
+      describeItem(item);
+      require(item.value("sessionId", session) == session);
+    }
+    auto item = action == "add" ? items.add(p) : items.update(p);
+    describeItem(item);
+    result(id, {{"item", std::move(item)}});
+  } catch (const ItemsUnreadable &) {
+    errorReply(id, -32603, {{"reason", "items_unreadable"}});
+  }
+}
+
+// Gone only when nothing of it is left. A chat whose log can't be read
+// still exists: forgetting it would leave a transcript nothing points to.
+bool Session::chatExists(const string &key) const {
+  error_code error;
+  auto log = filesystem::status(TaskLog::logPath(storeRoot, key), error);
+  return log.type() != filesystem::file_type::not_found || store.contains(key);
+}
+
+// What the item's chat shows now, read from its task log and never stored
+// in the list. A chat that was deleted on its own leaves no trace here.
+void Session::describeItem(json &item) {
+  if (!item.contains("sessionId"))
+    return;
+  string key = item.at("sessionId");
+  if (!chatExists(key)) {
+    item.erase("sessionId");
+    return;
+  }
+  auto [status, identifier] = taskState(key);
+  item["status"] = status;
+  if (!identifier.empty())
+    item["taskIdentifier"] = identifier;
+  if (status != "running" && status != "waiting")
+    try {
+      item["result"] = TaskLog::lastAnswer(storeRoot, key);
+    } catch (...) {
+      // One log that can't be read never costs the rest of the list.
+    }
+}
+
+void Session::removeItem(const Provider &provider, const json &id,
+                         const string &target) {
+  require(!busy);
+  vector<string> sessions;
+  for (const auto &item : items.branch(target)) {
+    string key = item.value("sessionId", "");
+    if (key.empty() || !chatExists(key))
+      continue;
+    // Each provider keeps its own chats, and this process can only delete
+    // from its own. Deleting the rest and reporting success would leave a
+    // transcript behind.
+    if (key.substr(0, key.rfind('-')) != provider.id) {
+      errorReply(id, -32603, {{"reason", "other_provider"}});
+      return;
+    }
+    sessions.push_back(std::move(key));
+  }
+  if (preview)
+    discardPreview();
+  // Chats first: stopping part way leaves an item to remove again, never a
+  // transcript with no item.
+  for (const auto &key : sessions)
+    eraseChat(key);
+  items.remove(target);
+  result(id);
+}
+
+void Session::eraseChat(const string &key) {
+  if (store.contains(key))
+    store.erase(key);
+  TaskLog::erase(storeRoot, key);
+  live.erase(key);
+}

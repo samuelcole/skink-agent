@@ -92,6 +92,11 @@ public:
   static std::vector<json> readEventsFor(const std::string &root,
                                          const std::string &session);
 
+  // The text of the last turn, cut to one short passage: what a list of
+  // tasks shows as the result without replaying the whole log.
+  static std::string lastAnswer(const std::string &root,
+                                const std::string &session);
+
   bool isOpen() const { return !path.empty(); }
   // Starts a brand-new log with its header. The file must not already exist.
   void create(const std::string &root, const std::string &session,

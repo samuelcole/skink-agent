@@ -1,0 +1,33 @@
+#pragma once
+#include <filesystem>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// The list exists but can't be read. It's the person's own list, so it's
+// never treated as empty and never written over.
+struct ItemsUnreadable : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+// The person's to-do list, in STORE/items/items.json, in the order they
+// added it. An item is something to get done, whether or not Skink ever
+// runs it; sessionId names the chat that ran it, if one did. Items carry
+// a UUIDv7 identifier and times, so they're portable like a task log.
+class Items {
+  using json = nlohmann::json;
+  std::filesystem::path file;
+  json load() const;
+
+public:
+  void open(const std::string &root);
+  // Items on the list, or, with archived, those off it. An item under an
+  // archived parent is off the list with it, its own state unchanged.
+  json list(bool archived) const;
+  json add(const json &request) const;    // text and/or url, parent
+  json update(const json &request) const; // id; text, url, state, sessionId
+  // The item and everything nested under it.
+  json branch(const std::string &id) const;
+  void remove(const std::string &id) const;
+};

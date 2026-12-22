@@ -2,6 +2,7 @@
 #include "memory/service.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
+#include "storage/items.h"
 #include "storage/permissions.h"
 #include "storage/preferences.h"
 #include "storage/store.h"
@@ -68,6 +69,13 @@ private:
   void retainTurn(Provider &provider, const std::string &text);
   Permissions permissions;
   Preferences preferences;
+  Items items;
+  void itemRequest(const Provider &provider, const json &id, const json &p);
+  bool chatExists(const std::string &key) const;
+  void describeItem(json &item);
+  void removeItem(const Provider &provider, const json &id,
+                  const std::string &target);
+  void eraseChat(const std::string &key);
   bool browserApprovals = false;
   std::string terminalReply;
   std::string lastToolName;
@@ -172,6 +180,9 @@ private:
   // report one from either.
   std::pair<std::string, std::optional<std::string>>
   idleTaskStatus(const std::string &key);
+  // A session's status now, and its task log's identifier (empty if the
+  // log can't be read): what session/list and the item list both report.
+  std::pair<std::string, std::string> taskState(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
   // The note saved in chats.json, and shown on replay, for a turn that
   // didn't finish; empty for end_turn. tool must already be sanitized.

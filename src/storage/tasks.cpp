@@ -161,6 +161,18 @@ vector<json> TaskLog::readEventsFor(const string &root,
   return events;
 }
 
+string TaskLog::lastAnswer(const string &root, const string &session) {
+  string answer;
+  for (const auto &event : readEventsFor(root, session)) {
+    auto type = eventField<string>(event, "type", "");
+    if (type == "turn_start")
+      answer.clear();
+    else if (type == "text")
+      answer += eventField<string>(event, "text", "");
+  }
+  return utf8SafeTruncate(answer, 500);
+}
+
 void TaskLog::create(const string &root, const string &session,
                      const string &providerId, const string &modelId) {
   path = logPath(root, session);
