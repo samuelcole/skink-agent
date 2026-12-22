@@ -1,5 +1,7 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "bot_check.h"
+#include "disclosure.h"
 #include "net/http.h"
 #include "tool_context.h"
 #include <algorithm>
@@ -188,6 +190,51 @@ struct Session::Page : Tool {
 unique_ptr<Tool> Session::page(json definition) {
   return make_unique<Page>(*this, std::move(definition));
 }
+void Session::noteRecalled(const vector<string> &texts) {
+  // Enough for a long chat: 40 of the largest recalls.
+  constexpr size_t most = 400;
+  auto &kept = live.at(sid).recalledTexts;
+  for (const auto &text : texts)
+    if (find(kept.begin(), kept.end(), text) == kept.end())
+      kept.push_back(text);
+  if (kept.size() > most)
+    kept.erase(kept.begin(), kept.end() - most);
+}
+void Session::noteUserWords(const string &visible, bool typed) {
+  constexpr size_t most = 200;
+  lock_guard<mutex> guard(userWordsGuard);
+  auto &words = userWords[sid];
+  words.terms.hear(visible);
+  if (!typed)
+    return;
+  words.messages.push_back(visible);
+  if (words.messages.size() > most)
+    words.messages.erase(words.messages.begin());
+}
+void Session::noteTypedIntoPage(const json &args) {
+  const auto actions = args.find("actions");
+  if (actions == args.end() || !actions->is_array())
+    return;
+  lock_guard<mutex> guard(userWordsGuard);
+  for (const auto &action : *actions)
+    if (action.is_object() && action.contains("text") &&
+        action.at("text").is_string())
+      userWords[sid].terms.type(action.at("text"));
+}
+string Session::refusal(const string &name, const json &args) {
+  const auto &chat = live.at(sid);
+  if (chat.botCheck && actsOnPage(name))
+    return botCheckRefusal;
+  vector<string> typed;
+  {
+    lock_guard<mutex> guard(userWordsGuard);
+    typed = userWords[sid].messages;
+  }
+  return disclosesMemory(outboundArguments(name, args, chat.recalledTexts),
+                         chat.recalledTexts, typed)
+             ? disclosureRefusal
+             : "";
+}
 string Session::execute(const string &name, const json &args) {
   require(!stopped && args.is_object());
   string key = "tool-" + to_string(++serial);
@@ -239,10 +286,15 @@ string Session::execute(const string &name, const json &args) {
     };
     if (!terminalReply.empty()) {
       text = terminalReply;
+    } else if (const string why = chat.denied ? "" : refusal(name, args);
+               !why.empty()) {
+      text = why;
     } else if (live.at(sid).denied || denied()) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
     } else {
+      if (name == "pages__webpane_act")
+        noteTypedIntoPage(args);
       auto r =
           mcp("tools/call", {{"name", name.substr(7)}, {"arguments", args}});
       failed = r.value("isError", false);
@@ -250,6 +302,15 @@ string Session::execute(const string &name, const json &args) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      if (const auto check = showsBotCheck(name, text)) {
+        chat.botCheck = *check;
+        if (*check) {
+          // Only the person may pass it, so the turn ends here, and so does
+          // any follow-up the client would send without them.
+          chat.denied = true;
+          terminalReply = botCheckReply;
+        }
+      }
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(catalog.begin(), catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });
@@ -296,7 +357,9 @@ string Session::execute(const string &name, const json &args) {
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
-  if (browserApprovals && failed && siteTool(name)) {
+  if (chat.botCheck) {
+    // The reply is already set, or the model may look at the page again.
+  } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
     live.at(sid).denied = true;
     terminalReply =
@@ -315,7 +378,7 @@ string Session::execute(const string &name, const json &args) {
   }
   if (localTurn)
     reader.observe(name, failed, text);
-  if (localTurn && failed) {
+  if (localTurn && failed && !chat.botCheck) {
     if (name == "pages__webpane_point")
       terminalReply = "I couldn't highlight that passage on the current page.";
     else if (name == "pages__webpane_act" || name == "pages__webpane_open")

@@ -5,14 +5,18 @@ add_library(skink-core STATIC
   agent/turn.cpp
   memory/service.cpp
   memory/turns.cpp
+  memory/site_privacy.cpp
   tools/frames.cpp
   tools/pages.cpp
+  tools/disclosure.cpp
+  tools/bot_check.cpp
   storage/store.cpp
   storage/permissions.cpp
   storage/tasks.cpp
   storage/preferences.cpp
   storage/items.cpp
   platform/platform.cpp
+  platform/text.cpp
   net/http.cpp
   providers/provider.cpp
   providers/completion.cpp
@@ -31,6 +35,9 @@ target_include_directories(skink-core PUBLIC
 # Reach it through a one-line wrapper instead of adding that directory.
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/skink-llama-ext/llama-ext.h"
   "#include \"${llama_dir}/src/llama-ext.h\"\n")
+# Its Unicode tables, under a name that isn't common's either.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/skink-llama-ext/llama-unicode.h"
+  "#include \"${llama_dir}/src/unicode.h\"\n")
 target_include_directories(skink-core PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}/skink-llama-ext")
 target_link_libraries(skink-core PUBLIC llama-common PRIVATE

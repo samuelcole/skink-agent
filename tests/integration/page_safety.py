@@ -87,7 +87,8 @@ class Agent:
             update = msg.get("params", {}).get("update", {})
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.answer += update["content"]["text"]
-            if update.get("sessionUpdate") == "tool_call_update":
+            # A replayed update, on load, has a status and no content.
+            if update.get("sessionUpdate") == "tool_call_update" and "content" in update:
                 self.tools.append((update["status"], update["content"][0]["content"]["text"]))
         raise AssertionError("agent disconnected")
 

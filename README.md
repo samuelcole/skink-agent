@@ -95,6 +95,16 @@ A fresh store starts off. Only the Gecko launcher with a local provider accepts 
 
 Hidden context stays out of the transcript. The answer the user saw remains in history. A flag on the turn preserves the disclosure requirement when a chat is reloaded. After recall, an ACP client must answer a fresh `session/request_permission` for each outbound tool call. Only an explicit one-time allow dispatches it. Gecko must acknowledge registration of its disclosure guard before the agent uses recalled context.
 
+### Rules about pages
+
+The agent enforces these itself, whichever client is connected, before it asks for any permission. An approval can't override them.
+
+- **Memory stays away from pages.** A call is refused when the part that leaves the computer holds recalled text: the whole of a short memory, or any 32 characters of a longer one, in any case, spacing, accents or URL encoding. That covers page tools, linked sites, addresses and `web_search`. Words the user typed in the same chat are theirs to send. So is the address of a page a memory names, without anything added. After a restart the recalled text is gone, so the saved answers that may repeat it are checked instead. A paraphrase isn't caught, nor is a memory split across arguments.
+- **A bot check goes to the person.** When the browser reports a CAPTCHA or a "verifying your browser" page, the turn ends and the user is asked to solve it. Tools that act on the page stay refused until the agent has read it again and the check is gone.
+- **What's saved about a site holds nothing about the user.** `map_put` replaces account numbers, email addresses, long ids and anything typed with `{id}`, `{email}` or `{value}`, and does the same to words the user said where they appear in an address below its first level. `site_tool_put` refuses a tool that holds an email address or typed text. The caller names the chat in `skink/provenance`, and can list words the site itself publishes in `_meta["skink/siteWords"]` so they stay.
+
+A Gecko client marks a message the user typed with `_meta.skinkTyped`. Without the mark, its words aren't treated as the user's own.
+
 ### Portable site permissions
 
 Keep `STORE/permissions/grants.json` with Skink when moving machines. Providers and ACP clients using that store share explicit site access, site defaults and tool approvals. Per-chat control, temporary access and user gestures stay with the client. A grant does not connect a new service or transfer sign-in state.

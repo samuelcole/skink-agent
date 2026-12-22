@@ -1,5 +1,6 @@
 #pragma once
 #include "memory/service.h"
+#include "memory/site_privacy.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
 #include "storage/items.h"
@@ -109,11 +110,33 @@ private:
     // that loads this session, mid-turn or after a restart. Never consulted
     // for model history.
     TaskLog task;
+    // What this chat was given from memory, and answers that may repeat it.
+    // None of it may reach a page: see tools/disclosure.h.
+    std::vector<std::string> recalledTexts;
+    // The page was last seen asking for proof of a person.
+    bool botCheck = false;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
   // bind a chat.
   std::map<std::string, LiveChat> live;
+  void noteRecalled(const std::vector<std::string> &texts);
+  // The user's own words in each chat this process has seen, never saved. They
+  // outlive a reload, and a site's map can be saved while a turn is running,
+  // so they have their own lock. Nothing else is locked while it's held.
+  struct UserWords {
+    PersonalTerms terms;
+    // Whole messages the user typed, which they may send where they like.
+    std::vector<std::string> messages;
+  };
+  std::mutex userWordsGuard;
+  std::map<std::string, UserWords> userWords;
+  void noteUserWords(const std::string &visible, bool typed);
+  void noteTypedIntoPage(const json &args);
+  // Why a call must not run whatever anyone approves, or empty.
+  std::string refusal(const std::string &name, const json &args);
+  // Strips what's about the user from a site's saved map or tool.
+  json siteRecord(const std::string &tool, json arguments, json &meta);
 
   // The permission currently awaiting an answer, if any, published outside
   // the approval mutex (which approve() releases for up to 90 seconds
@@ -213,7 +236,8 @@ private:
   void openChat(Provider &provider, const json &p, bool load, bool peek,
                json id, const std::string &modelName);
   void run(Provider &provider, json id, std::string question,
-           std::string visible, std::string recall, bool typed);
+           std::string visible, std::string recall, bool typed,
+           bool userTyped);
   void stop();
   void registerRecall(const std::vector<std::string> &contents,
                       const json &receipts = json::array());
