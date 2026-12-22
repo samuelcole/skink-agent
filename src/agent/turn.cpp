@@ -384,7 +384,14 @@ void Session::run(Provider &provider, json id, string question, string visible,
       callbacks.push_back(make_unique<Limit>(left, catalog, stopped));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &tools,
-              const ResponseCallback &chunk) {
+              const ResponseCallback &out) {
+            // Everything said after an earlier text starts a new paragraph.
+            const ResponseCallback chunk = [&](const string &text) {
+              if (!out || text.empty())
+                return;
+              out(spoke ? "\n\n" + text : text);
+              spoke = false;
+            };
             if (!terminalReply.empty()) {
               common_chat_msg reply;
               reply.role = "assistant";
@@ -420,26 +427,20 @@ void Session::run(Provider &provider, json id, string question, string visible,
             const auto held = [&](const auto &sent, size_t limit) {
               string opening;
               bool streaming = false;
-              const auto say = [&](const string &text) {
-                if (!chunk || text.empty())
-                  return;
-                chunk(spoke ? "\n\n" + text : text);
-                spoke = false;
-              };
               auto got = provider.generate(
                   {sid, sent, tools, [&](const string &text) {
                      if (streaming)
-                       return say(text);
+                       return chunk(text);
                      opening += text;
                      if (opening.size() <= limit)
                        return;
                      streaming = true;
-                     say(opening);
+                     chunk(opening);
                    }});
               require(!stopped);
               if (got.tool_calls.empty()) {
                 if (!streaming)
-                  say(got.content);
+                  chunk(got.content);
               } else if (streaming) {
                 spoke = true;
               } else {

@@ -370,6 +370,9 @@ def _():
     r = run([{"text": told, **call("webpane_open", url="https://library.example/hours")}, {"text": "It's open."}],
             tools=(OPEN,))
     assert r["said"] == told + "\n\nIt's open.", r["said"]
+    # So does a message the agent writes itself.
+    r = run([{"text": told, **DEAD}] + [DEAD] * 5, tools=(OPEN,))
+    assert r["said"].startswith(told + "\n\nI couldn't open"), r["said"]
 
 
 @check("steps read in plain words, live and after a reload")
