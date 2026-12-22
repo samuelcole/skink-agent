@@ -17,12 +17,9 @@ struct Generation {
 
 struct Truncated {};
 
-// The outcome of a startup background load (see Provider::startBackground),
-// reported once to that call's onDone. Mirrors the two in-band failure
-// reasons a later request can still hit (memory, model_missing); any other
-// failure carries neither flag, for the generic "load_failed" startup
-// reason, which no later request reports on its own (it falls back to the
-// existing turn_failed there instead).
+// The outcome of a startup background load, reported once to onDone. memory
+// and missing mirror the two in-band failure reasons a later request can
+// hit too; neither flag set means the generic load_failed/turn_failed case.
 struct ModelLoadOutcome {
   bool ok = false;
   bool memory = false, missing = false;
@@ -43,17 +40,13 @@ public:
   // Called once after locking the store. Returns the model ID for this
   // connection.
   virtual std::string start() = 0;
-  // Only the local provider, in gecko mode with SKINK_BACKGROUND_LOAD=1,
-  // overrides this: begins the whole startup load (file check, memory
-  // estimate, load, probe) on a dedicated thread and returns at once,
-  // without loading anything on the caller's thread. onDone runs exactly
-  // once, off the caller's thread, when that load ends either way. Every
-  // other provider's start() already returns once ready, so this default
-  // is never called for them.
+  // Only the local provider overrides this: begins the whole startup load
+  // on its own thread and returns at once; onDone runs once, when that
+  // load ends either way.
   virtual void startBackground(std::function<void(ModelLoadOutcome)>) {}
   // Loads whatever background work needs, or throws MemoryRefusal or
-  // ModelMissing. Waits for a startup load already in progress rather than
-  // starting a second one, polling stop so a cancel returns promptly.
+  // ModelMissing; waits for a load in progress, polling stop, rather than
+  // starting a second one.
   virtual void prepare(const std::atomic_bool &stop) { (void)stop; }
   virtual common_chat_msg generate(const Generation &step) = 0;
 };

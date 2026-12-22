@@ -533,10 +533,8 @@ void Session::start(const string &source, const string &root, bool gecko) {
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);
-  // Opt-in, and only in gecko mode with the local provider: everything
-  // else loads exactly as before, byte-for-byte, including a startup
-  // memory or missing-model refusal that still exits before ever printing
-  // the ready line (see main.cpp).
+  // Opt-in, gecko mode with the local provider only; everything else
+  // loads exactly as before.
   backgroundLoadActive = gecko && provider && provider->id == "native" &&
                         environmentVariable("SKINK_BACKGROUND_LOAD") == "1";
   string model;
@@ -544,9 +542,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
     store.open(provider->store.c_str());
     openMemory(*provider);
     if (backgroundLoadActive) {
-      // Local::start() always returns this fixed model ID regardless of
-      // how its load turns out, so defaults/read and providers/list can
-      // already report it without waiting for that load to even begin.
+      // Local::start() always returns this fixed ID regardless of outcome.
       model = "local";
       modelStatus = {{"state", "loading"}};
     } else {

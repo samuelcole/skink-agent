@@ -55,11 +55,8 @@ struct MemoryRefusal : std::runtime_error {
         required(required), available(available) {}
 };
 
-// The local model's file is missing when a load was attempted. Thrown in
-// place of a generic failure only while the background startup load opt-in
-// (SKINK_BACKGROUND_LOAD) is active, so a request that needs the model can
-// report this specific reason instead of the generic turn_failed one; the
-// opt-in off, this build still throws a plain std::runtime_error, unchanged.
+// The local model's file is missing. Thrown in place of a generic failure
+// only while SKINK_BACKGROUND_LOAD is active; off, a plain runtime_error.
 struct ModelMissing : std::runtime_error {
   ModelMissing() : std::runtime_error("Select a local GGUF model") {}
 };
