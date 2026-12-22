@@ -7,6 +7,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <regex>
 #include <set>
 using namespace std;
 using json = nlohmann::json;
@@ -43,9 +44,10 @@ void setText(json &item, const json &value) {
 }
 
 void setUrl(json &item, const json &value) {
+  static const regex scheme("^https?://", regex::icase);
   const auto &url = value.get_ref<const string &>();
   require(url.size() <= 8192 &&
-          (url.starts_with("https://") || url.starts_with("http://")) &&
+          regex_search(url, scheme) &&
           ranges::none_of(url, [](unsigned char c) { return c <= ' '; }));
   item["url"] = url;
 }

@@ -63,7 +63,11 @@ void Session::describeItem(json &item) {
   if (!identifier.empty())
     item["taskIdentifier"] = identifier;
   if (status != "running" && status != "waiting")
-    item["result"] = TaskLog::lastAnswer(storeRoot, key);
+    try {
+      item["result"] = TaskLog::lastAnswer(storeRoot, key);
+    } catch (...) {
+      // One log that can't be read never costs the rest of the list.
+    }
 }
 
 void Session::removeItem(const Provider &provider, const json &id,

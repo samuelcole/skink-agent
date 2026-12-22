@@ -3,6 +3,7 @@ from a page, the session that ran an item, finishing, archiving, putting
 back and removing, and what a restart or a damaged file does to them.
 Uses tasks-agent, the scripted local provider tasks.py also uses."""
 import json
+import os
 import re
 import signal
 import subprocess
@@ -89,6 +90,8 @@ with tempfile.TemporaryDirectory() as root:
         assert page["url"] == "https://example.com/walden" and "text" not in page
         assert texts(agent.items()) == ["fold the laundry", None]
         ident = laundry["identifier"]
+        shouted = agent.item(action="update", id=page["identifier"], url="HTTPS://Example.com/walden")
+        assert shouted["url"] == "HTTPS://Example.com/walden"
         edited = agent.item(action="update", id=ident, text="fold the laundry 🧺")
         assert edited["text"] == "fold the laundry 🧺"
         assert edited["identifier"] == ident and edited["created_at"] == laundry["created_at"]
@@ -137,6 +140,8 @@ with tempfile.TemporaryDirectory() as root:
             {"action": "update", "id": ident, "sessionId": "../../chats"},
             {"action": "update", "id": "nobody", "text": "x"},
             {"action": "clear"},
+            {"action": None},
+            {"action": "remove"},
             {"archived": "yes"},
             {"surprise": 1},
         ):
@@ -283,4 +288,11 @@ with tempfile.TemporaryDirectory() as root:
         error = agent.refuse("skink/items", action="remove", id=away)
         assert error["data"] == {"reason": "other_provider"}, error
         assert foreign.exists() and len(agent.items()) == 1
+        # A tasks folder that can't be read costs the results, not the list.
+        if os.name == "posix" and os.geteuid() != 0:
+            (store / "tasks").chmod(0)
+            try:
+                assert texts(agent.items()) == ["ran elsewhere"]
+            finally:
+                (store / "tasks").chmod(0o700)
 print("PASS (g) an unreadable chat keeps its item and is never left behind by a removal")
