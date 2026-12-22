@@ -135,7 +135,13 @@ with tempfile.TemporaryDirectory() as root:
                  prompt=[dict(type="text", text="待" * 400),
                          dict(type="text", text="private", annotations=dict(audience=["assistant"]))]))
             receipt = Path(root) / "memory/pending"
-            guard = json.loads(proc.stdout.readline())
+            # A turn now also streams a live user_message_chunk and
+            # _skink/task notifications before the recall guard; skip past
+            # those instead of assuming the guard is the very next line.
+            while True:
+                guard = json.loads(proc.stdout.readline())
+                if guard.get("method") == "_skink/recalled":
+                    break
             assert guard["method"] == "_skink/recalled"
             assert guard["params"]["receipts"] == [record]
             assert private in guard["params"]["contents"]

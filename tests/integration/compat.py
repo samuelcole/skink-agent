@@ -23,14 +23,21 @@ def write(method, params, index=None):
 def rpc(index, method, cancel=False, **params):
     write(method, params, index)
     chunks = []
+    agent_chunks = 0
     for line in proc.stdout:
         message = json.loads(line)
         assert message["jsonrpc"] == "2.0"
         if message.get("method") == "session/update":
             update = message["params"]["update"]
             chunks.append(update["content"]["text"])
-            if cancel and len(chunks) == 1:
-                write("session/cancel", {"sessionId": params["sessionId"]})
+            # A live turn now also streams its own question as a
+            # user_message_chunk (so a client watching the same task from
+            # elsewhere sees it too), so cancel on the first real *agent*
+            # chunk, not just the first update of any kind.
+            if update["sessionUpdate"] == "agent_message_chunk":
+                agent_chunks += 1
+                if cancel and agent_chunks == 1:
+                    write("session/cancel", {"sessionId": params["sessionId"]})
         if message.get("id") == index:
             return message["result"], chunks
     raise RuntimeError("agent disconnected")
@@ -103,11 +110,14 @@ with tempfile.TemporaryDirectory() as store:
                     _, replay = rpc(
                         3, "session/load", cwd=store, sessionId=sid, mcpServers=[]
                     )
-                    # The cancelled turn is now recorded too: its question and
-                    # a short note replay ahead of the later marigold turn.
+                    # The cancelled turn is now recorded too: its question
+                    # and the real text streamed before the cutoff (the
+                    # task log's own record of what happened, not the short
+                    # note chats.json keeps for the model) replay ahead of
+                    # the later marigold turn.
                     assert len(replay) == 4
                     assert "count from 1 to 500" in replay[0].lower()
-                    assert "cancel" in replay[1].lower()
+                    assert replay[1]
                     assert "marigold" in replay[-1].lower()
                 else:
                     sid = rpc(2, "session/new", cwd=store, mcpServers=[])[0][

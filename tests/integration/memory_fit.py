@@ -108,9 +108,8 @@ with tempfile.TemporaryDirectory() as root:
             assert proc.wait(30) == 0
 print("PASS a model that fits loads normally")
 
-# 3b. The 1 GiB headroom is a real boundary, not just a fits-or-doesn't sign
-# check: learn the model's `required` estimate from a refusal, then confirm
-# just under the headroom still refuses and just over it loads.
+# 3b. The estimate itself is the boundary: learn the model's `required` from a
+# refusal, then confirm one byte less refuses and exactly that much loads.
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
     state = memory_state_file(root, 1 * GiB)
@@ -125,7 +124,7 @@ with tempfile.TemporaryDirectory() as root:
     assert probe.returncode == 3, probe
     required = int(probe.stdout.decode().split()[2])
 
-    memory_state_file(root, required + 512 * 1024 * 1024)
+    memory_state_file(root, required - 1)
     run = subprocess.run(
         [binary, "gecko", model, root / "store"],
         input=b"",
@@ -135,7 +134,7 @@ with tempfile.TemporaryDirectory() as root:
     )
     assert run.returncode == 3, run
 
-    memory_state_file(root, required + int(1.5 * GiB))
+    memory_state_file(root, required)
     with subprocess.Popen(
         [binary, "gecko", model, root / "store"],
         stdin=-1,
@@ -148,7 +147,7 @@ with tempfile.TemporaryDirectory() as root:
         finally:
             proc.stdin.close()
             assert proc.wait(30) == 0
-print("PASS the 1 GiB headroom is a real boundary: +512 MiB still refuses, +1.5 GiB loads")
+print("PASS the estimate is the boundary: one byte less refuses, exactly enough loads")
 
 # 4. A request routed to the local model that doesn't fit in free memory fails
 # with a JSON-RPC error carrying structured memory data, not a generic one.
@@ -310,6 +309,7 @@ print("PASS a memory-session generation waits out pressure and then proceeds")
 # does, so the agent's reply really does flow through MemoryService::sample.
 SAMPLING_MEMORY_CHILD = '''
 import json
+import os
 import sys
 
 for line in sys.stdin:
@@ -323,6 +323,8 @@ for line in sys.stdin:
         result = {"tools": [{"name": n} for n in ("retain", "recall", "delete", "consolidate")]}
     else:
         name = req["params"]["name"]
+        with open(os.path.join(os.environ["HOME"], "calls"), "a") as calls:
+            calls.write(name + "\\n")
         if name == "retain":
             sample_id = "sample-1"
             print(json.dumps({
@@ -449,3 +451,60 @@ with tempfile.TemporaryDirectory() as root:
             proc.stdin.close()
             assert proc.wait(30) == 0
 print("PASS reloading an idle-unloaded model into too little memory fails structured, not a hang")
+
+# 9. A memory save or forget that needs an idle-unloaded model that no longer
+# fits says so, before the memory service sees the call, so that the client
+# can send the same call again without storing anything twice.
+if os.name == "nt":
+    print("SKIP a refused memory save can be sent again (Unix only)")
+else:
+    with tempfile.TemporaryDirectory() as root:
+        root = Path(root)
+        runtime = root / "runtime"
+        child = runtime / "python/bin/python3.12"
+        child.parent.mkdir(parents=True)
+        child.write_text(f"#!{sys.executable}\n" + SAMPLING_MEMORY_CHILD)
+        child.chmod(0o700)
+        state = memory_state_file(root, 64 * GiB)
+        env = dict(
+            os.environ,
+            SKINK_MEMORY_RUNTIME=str(runtime),
+            SKINK_TEST_MEMORY_STATE=str(state),
+            SKINK_TEST_IDLE_SECONDS="2",
+        )
+        with subprocess.Popen(
+            [binary, "gecko", model, root / "store"],
+            stdin=-1,
+            stdout=-1,
+            env=env,
+            text=True,
+        ) as proc:
+            try:
+                assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+                assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
+                assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
+                calls = root / "store/memory/calls"
+                time.sleep(4)  # past SKINK_TEST_IDLE_SECONDS: the model unloads
+                memory_state_file(root, 1 * GiB)
+                save = dict(action="call", name="retain", arguments={"content": "I like tea."})
+                forget = dict(action="call", name="delete", arguments={"query": "tea"})
+                for index, params in ((3, save), (4, forget)):
+                    reply = rpc(proc, index, "_skink/memory", **params)
+                    data = reply.get("error", {}).get("data")
+                    assert data and data["reason"] == "memory", reply
+                    assert data["available"] == 1 * GiB, data
+                    assert data["required"] > data["available"], data
+                # Under pressure too, at once: waiting would hold up the chat.
+                memory_state_file(root, 64 * GiB, pressured=True)
+                began = time.monotonic()
+                reply = rpc(proc, 6, "_skink/memory", **save)
+                assert reply.get("error", {}).get("data", {}).get("reason") == "memory", reply
+                assert time.monotonic() - began < 10, "a save under pressure waited"
+                assert not calls.exists(), calls.read_text()
+                memory_state_file(root, 64 * GiB)
+                assert "result" in rpc(proc, 5, "_skink/memory", **save)
+                assert calls.read_text() == "retain\n", calls.read_text()
+            finally:
+                proc.stdin.close()
+                assert proc.wait(30) == 0
+    print("PASS a refused memory save says why, stores nothing, and can be sent again")

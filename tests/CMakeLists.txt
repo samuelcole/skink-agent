@@ -6,6 +6,13 @@ set_target_properties(codex-fixture PROPERTIES OUTPUT_NAME codex
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fixture")
 add_custom_target(agent-tests DEPENDS codex-fixture)
 
+# A scripted "native" provider, so task-log permission timing (allow, deny,
+# cancel) is exact, the same way fixtures/memory.cpp keeps memory timing
+# exact: production session/store/MCP/ACP code, a deterministic model.
+add_executable(tasks-agent ../src/main.cpp fixtures/tasks.cpp)
+target_link_libraries(tasks-agent PRIVATE skink-core CURL::libcurl)
+add_dependencies(agent-tests tasks-agent)
+
 add_executable(core-test unit/core.cpp)
 target_link_libraries(core-test PRIVATE skink-core)
 add_dependencies(agent-tests core-test)
@@ -33,6 +40,10 @@ if(SKINK_TEST_MODEL)
   agent_test(controls controls "${SKINK_TEST_MODEL}")
   agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
   agent_test(memory-fit memory_fit "${SKINK_TEST_MODEL}")
+  add_test(NAME tasks COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/tasks.py"
+    "$<TARGET_FILE:tasks-agent>" "${SKINK_TEST_MODEL}")
+  set_tests_properties(tasks PROPERTIES TIMEOUT 300)
 else()
   message(STATUS "Set SKINK_TEST_MODEL to enable local and lifecycle tests")
 endif()
