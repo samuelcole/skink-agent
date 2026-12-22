@@ -148,10 +148,10 @@ with tempfile.TemporaryDirectory() as root:
             assert record["content"] in guard["params"]["contents"]
             send(id=guard["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             deadline = time.monotonic() + 5
-            while not receipt.exists():
-                assert time.monotonic() < deadline, "retain did not start"
+            # The file exists for a moment before its text is written.
+            while (saved := receipt.read_text(encoding="utf-8") if receipt.exists() else None) != "待" * 400:
+                assert time.monotonic() < deadline, f"retain did not start: {saved!r}"
                 time.sleep(0.01)
-            assert receipt.read_text(encoding="utf-8") == "待" * 400
             started = time.monotonic()
             assert "result" in rpc(control, action="disable")
             assert time.monotonic() - started < 5, "disable waited for hung retention"
