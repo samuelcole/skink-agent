@@ -82,6 +82,15 @@ class Fixture(BaseHTTPRequestHandler):
                             "required": ["text"],
                         },
                     },
+                    {
+                        "name": "webpane_act",
+                        "description": "act on the page",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"text": {"type": "string"}},
+                            "required": ["text"],
+                        },
+                    },
                 ]
             }
         else:
@@ -2455,6 +2464,31 @@ def passage_of(update):
     return update.get("_meta", {}).get("skink", {}).get("passage")
 
 
+def corrupt(path, fix):
+    """Edits every tool_status line's own "passage" in place with fix."""
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+        event = json.loads(line)
+        if event.get("type") == "tool_status" and "passage" in event:
+            fix(event["passage"])
+            line = json.dumps(event) + "\n"
+        lines.append(line)
+    path.write_text("".join(lines), encoding="utf-8", newline="")
+
+
+def load_replay(store, sid, transcript):
+    agent = Agent(store, transcript)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        while agent.recv().get("id") != 2:
+            pass
+        return agent.updates, agent.last_task
+    finally:
+        agent.close()
+
+
 def run_point(store, transcript, trigger, point_response):
     """One webpane_point call, needing no permission (not a "_page__" tool):
     its own final tool_call_update, the raw log, and the live view."""
@@ -2548,6 +2582,101 @@ def chain_response(params):
     return {"content": [{"type": "text", "text": MARKER}]}
 
 
+def chain_response_second(params):
+    if params["name"] == "webpane_point":
+        return point_result(params["arguments"]["text"], "https://example.org/second")
+    return {"content": [{"type": "text", "text": MARKER}]}
+
+
+def run_restart_ids(store, transcript):
+    """A step's own id must stay unique across a restart, since the log
+    outlives the counter that used to make it: one process keeps a
+    passage, a second process (a fresh counter) completes a step with no
+    passage and then one with a different passage, and a third process's
+    replay must still show each passage on only its own step."""
+    # Process 1: a lone point call, kept with its own passage.
+    server1 = pages_server()
+    server1.point_response = echo("https://example.org/first")
+    pages1 = pages_entry(server1)
+    agent1 = Agent(store, transcript)
+    try:
+        agent1.request(1, "initialize", protocolVersion=1)
+        assert agent1.recv()["id"] == 1
+        agent1.request(2, "session/new", cwd=str(store), mcpServers=[pages1])
+        sid = agent1.recv()["result"]["sessionId"]
+        agent1.request(3, "session/prompt", sessionId=sid,
+                       prompt=[{"type": "text", "text": "point-please"}])
+        assert agent1.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent1.recv()["params"]["task"]["status"] == "running"
+        first_call = agent1.recv()["params"]["update"]
+        first_update = agent1.recv()["params"]["update"]
+        agent1.recv()  # agent_message_chunk
+        assert agent1.recv()["params"]["task"]["status"] == "idle"
+        assert agent1.recv()["id"] == 3
+    finally:
+        agent1.close()
+        server1.shutdown()
+    first_id = first_call["toolCallId"]
+    assert passage_of(first_update) == {"text": POINT_TEXT, "site": "example.org",
+                                        "url": "https://example.org/first"}
+
+    # Process 2: a fresh counter, continuing the same session with a step
+    # that completes without a passage (the search, needing permission)
+    # and then one with a different passage.
+    server2 = pages_server()
+    server2.point_response = chain_response_second
+    pages2 = pages_entry(server2)
+    agent2 = Agent(store, transcript)
+    try:
+        agent2.request(1, "initialize", protocolVersion=1)
+        assert agent2.recv()["id"] == 1
+        agent2.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages2])
+        assert agent2.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent2.recv()["params"]["update"]["sessionUpdate"] == "tool_call"
+        assert agent2.recv()["params"]["update"]["sessionUpdate"] == "tool_call_update"
+        assert agent2.recv()["params"]["update"]["sessionUpdate"] == "agent_message_chunk"
+        assert agent2.recv()["params"]["task"]["status"] == "idle"
+        assert agent2.recv()["id"] == 2
+
+        agent2.request(3, "session/prompt", sessionId=sid,
+                       prompt=[{"type": "text", "text": "point-chain-please"}])
+        assert agent2.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent2.recv()["params"]["task"]["status"] == "running"
+        search_call = agent2.recv()["params"]["update"]
+        waiting = agent2.recv()
+        request_id = waiting["params"]["task"]["waiting"]["requestId"]
+        agent2.recv()  # session/request_permission
+        agent2.answer(request_id, "allow")
+        assert agent2.recv()["params"]["task"]["status"] == "running"
+        search_update = agent2.recv()["params"]["update"]
+        point_call = agent2.recv()["params"]["update"]
+        point_update = agent2.recv()["params"]["update"]
+        agent2.recv()  # agent_message_chunk
+        assert agent2.recv()["params"]["task"]["status"] == "idle"
+        assert agent2.recv()["id"] == 3
+    finally:
+        agent2.close()
+        server2.shutdown()
+    search_id, point_id = search_call["toolCallId"], point_call["toolCallId"]
+    assert search_update["_meta"]["skink"]["permission"] == "allowed"
+    assert passage_of(search_update) is None
+    assert passage_of(point_update) == {"text": POINT_TEXT, "site": "example.org",
+                                        "url": "https://example.org/second"}
+    assert len({first_id, search_id, point_id}) == 3, "every id must be its own"
+
+    # Process 3: a third process's replay shows the same three steps, each
+    # passage (and the permission) still only on its own step.
+    replayed, _ = load_replay(store, sid, transcript)
+    by_id = {}
+    for u in replayed:
+        if u["sessionUpdate"] in ("tool_call", "tool_call_update"):
+            by_id.setdefault(u["toolCallId"], {}).update(u)
+    assert passage_of(by_id[first_id]) == passage_of(first_update)
+    assert passage_of(by_id[search_id]) is None
+    assert by_id[search_id]["_meta"]["skink"]["permission"] == "allowed"
+    assert passage_of(by_id[point_id]) == passage_of(point_update)
+
+
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "passages"
     transcript = []
@@ -2575,6 +2704,55 @@ with tempfile.TemporaryDirectory() as root:
         agent.close()
     assert_equivalent("(z) passage", live_updates, live_task, agent.updates, agent.last_task)
     save_transcript("z-passage-restart.txt", transcript)
+
+    # A mid-turn peek lands, by real rendezvous, exactly once the point
+    # call's own tool_call_update is logged and sent live but before this
+    # turn's reply: the replayed passage there must already equal the
+    # live one, not wait for the turn (or a restart) to finish first.
+    if HAS_FIFO:
+        gate = Path(root) / "point-gate"
+        os.mkfifo(gate)
+        server = pages_server()
+        server.point_response = echo("https://example.org/midturn")
+        pages = pages_entry(server)
+        agent = Agent(store, transcript, env={"SKINK_TEST_POINT_GATE": str(gate)})
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+            mid_sid = agent.recv()["result"]["sessionId"]
+            agent.request(3, "session/prompt", sessionId=mid_sid,
+                          prompt=[{"type": "text", "text": "point-please"}])
+            assert agent.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+            assert agent.recv()["params"]["task"]["status"] == "running"
+            assert agent.recv()["params"]["update"]["sessionUpdate"] == "tool_call"
+            mid_update = agent.recv()["params"]["update"]
+            assert mid_update["sessionUpdate"] == "tool_call_update"
+
+            agent.capture = False
+            agent.request(9, "session/load", sessionId=mid_sid, cwd=str(store), mcpServers=[pages])
+            replay = []
+            while True:
+                msg = agent.recv()
+                if msg.get("id") == 9 and "result" in msg:
+                    break
+                replay.append(msg)
+            agent.capture = True
+            r_task = [m for m in replay if m.get("method") == "_skink/task"][-1]
+            assert r_task["params"]["task"]["status"] == "running"
+            r_update = next(
+                m["params"]["update"] for m in replay
+                if m.get("method") == "session/update"
+                and m["params"]["update"].get("sessionUpdate") == "tool_call_update")
+            assert passage_of(r_update) == passage_of(mid_update)
+
+            release_gate(gate)
+            agent.recv()  # agent_message_chunk
+            assert agent.recv()["params"]["task"]["status"] == "idle"
+            assert agent.recv()["id"] == 3
+        finally:
+            agent.close()
+            server.shutdown()
 
     # A site the browser sends is ignored; only the host of url counts.
     _, u, _, *_ = run_point(
@@ -2608,15 +2786,37 @@ with tempfile.TemporaryDirectory() as root:
         assert passage_of(u) == want, (label, passage_of(u))
 
     # A backslash before the path could point the url somewhere else once
-    # reopened, so it's rejected outright; an "@" in the path itself is
-    # ordinary and kept.
+    # reopened, so it's confusable: both the url and the site it would
+    # otherwise give are left out. An "@" in the path itself is ordinary
+    # and kept, url and site both.
     _, u, _, *_ = run_point(store, transcript, "point-please",
                             echo(r"https://good.example\@other.example/"))
-    assert passage_of(u) == {"text": POINT_TEXT, "site": "good.example"}
+    assert passage_of(u) == {"text": POINT_TEXT}
     _, u, _, *_ = run_point(store, transcript, "point-please",
                             echo("https://good.example/seen@other"))
     assert passage_of(u) == {"text": POINT_TEXT, "site": "good.example",
                              "url": "https://good.example/seen@other"}
+
+    # A percent sign or a tab, CR or LF before the path is confusable too:
+    # the site is left out along with the url, the same as a backslash.
+    for label, url in (
+        ("percent-encoded host", "https://ex%61mple.com/seen"),
+        ("tab in host", "https://exa\tmple.com/seen"),
+        ("CR in host", "https://exa\rmple.com/seen"),
+        ("LF in host", "https://exa\nmple.com/seen"),
+    ):
+        _, u, _, *_ = run_point(store, transcript, "point-please", echo(url))
+        assert passage_of(u) == {"text": POINT_TEXT}, (label, passage_of(u))
+
+    # A port, an IPv6 host and an upper-case scheme are all ordinary and
+    # kept; the site is the host alone, with no port or brackets.
+    for label, url, site in (
+        ("port", "https://example.org:8443/seen", "example.org"),
+        ("ipv6", "https://[::1]:8080/seen", "[::1]"),
+        ("upper-case scheme", "HTTPS://example.org/seen", "example.org"),
+    ):
+        _, u, _, *_ = run_point(store, transcript, "point-please", echo(url))
+        assert passage_of(u) == {"text": POINT_TEXT, "site": site, "url": url}, (label, passage_of(u))
 
     # Text that isn't exactly the call's own argument, or is but is too
     # long, or the whole shape is wrong, or the tool itself failed, or the
@@ -2644,35 +2844,13 @@ with tempfile.TemporaryDirectory() as root:
     _, u, _, *_ = run_point(store, transcript, "point-please", None)  # no structuredContent at all
     assert passage_of(u) is None
 
-    # Only exactly pages__webpane_point: a passage from any other tool's
-    # result, such as the one its own site tool here returns, is never kept.
-    server = pages_server()
-    server.point_response = lambda p: point_result(MARKER, "https://example.org/other")
-    pages = pages_entry(server)
-    agent = Agent(store, transcript)
-    try:
-        agent.request(1, "initialize", protocolVersion=1)
-        assert agent.recv()["id"] == 1
-        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
-        other_sid = agent.recv()["result"]["sessionId"]
-        agent.request(3, "session/prompt", sessionId=other_sid,
-                      prompt=[{"type": "text", "text": "search-please"}])
-        agent.recv(); agent.recv(); agent.recv(); agent.recv()
-        other_waiting = agent.recv()
-        other_request_id = other_waiting["params"]["task"]["waiting"]["requestId"]
-        agent.recv()
-        agent.answer(other_request_id, "allow")
-        agent.recv()
-        other_update = agent.recv()["params"]["update"]
-        assert other_update["sessionUpdate"] == "tool_call_update"
-        assert passage_of(other_update) is None
-        agent.recv(); agent.recv()
-        assert agent.recv()["id"] == 3
-        other_log = (store / "tasks" / f"{other_sid}.jsonl").read_text(encoding="utf-8")
-        assert '"passage"' not in other_log
-    finally:
-        agent.close()
-        server.shutdown()
+    # Only exactly pages__webpane_point: a passage from a call to another
+    # tool, even sending and returning the very same text a point call
+    # would, is never kept. Only the tool's own name can reject it.
+    _, other_update, other_log, *_ = run_point(
+        store, transcript, "other-tool-please", echo("https://example.org/other"))
+    assert passage_of(other_update) is None
+    assert '"passage"' not in other_log
 
     # A permission and a passage, each for its own tool call in the same
     # turn, never touch each other; a search denied before the point call
@@ -2689,41 +2867,35 @@ with tempfile.TemporaryDirectory() as root:
     assert search_deny["_meta"]["skink"]["permission"] == "denied"
     assert point_deny["status"] == "failed" and passage_of(point_deny) is None
 
-    # A damaged tool_status line loses only what's damaged: a bad "passage"
-    # drops the whole passage but keeps the status; a bad "site" alone
-    # drops only the site.
-    def corrupt(path, fix):
-        lines = []
-        for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
-            event = json.loads(line)
-            if event.get("type") == "tool_status" and "passage" in event:
-                fix(event["passage"])
-                line = json.dumps(event) + "\n"
-            lines.append(line)
-        path.write_text("".join(lines), encoding="utf-8", newline="")
+    # A step's own id stays unique across a restart, even though the
+    # counter that used to make it starts over with every process.
+    run_restart_ids(store, transcript)
 
-    def load_replay(store, sid):
-        agent = Agent(store, transcript)
-        try:
-            agent.request(1, "initialize", protocolVersion=1)
-            assert agent.recv()["id"] == 1
-            agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
-            while agent.recv().get("id") != 2:
-                pass
-            return agent.updates, agent.last_task
-        finally:
-            agent.close()
+    # A damaged tool_status line loses only what's damaged. A bad "text"
+    # drops the whole passage but keeps the status.
+    sid_c, *_ = run_point(store, transcript, "point-please", echo("https://example.org/seen"))
+    corrupt(store / "tasks" / f"{sid_c}.jsonl", lambda p: p.__setitem__("text", 12345))
+    c_updates, _ = load_replay(store, sid_c, transcript)
+    c_update = next(u for u in c_updates if u.get("sessionUpdate") == "tool_call_update")
+    assert c_update["status"] == "completed" and passage_of(c_update) is None
 
-    for fix, expect in (
-        (lambda p: p.__setitem__("text", 12345), None),
-        (lambda p: p.__setitem__("site", "x" * 300),
-         {"text": POINT_TEXT, "url": "https://example.org/seen"}),
-    ):
-        sid_c, *_ = run_point(store, transcript, "point-please", echo("https://example.org/seen"))
-        corrupt(store / "tasks" / f"{sid_c}.jsonl", fix)
-        c_updates, _ = load_replay(store, sid_c)
-        c_update = next(u for u in c_updates if u.get("sessionUpdate") == "tool_call_update")
-        assert c_update["status"] == "completed" and passage_of(c_update) == expect
+    # A bad "site", with no stored url to work it out from fresh, drops
+    # only the site.
+    sid_s, *_ = run_point(store, transcript, "point-please",
+                          echo(f"https://example.org/seen?t={QUERY_TOKEN}"))
+    corrupt(store / "tasks" / f"{sid_s}.jsonl", lambda p: p.__setitem__("site", "x" * 300))
+    s_updates, _ = load_replay(store, sid_s, transcript)
+    s_update = next(u for u in s_updates if u.get("sessionUpdate") == "tool_call_update")
+    assert s_update["status"] == "completed" and passage_of(s_update) == {"text": POINT_TEXT}
+
+    # A "site" that disagrees with the url stored beside it gives way to
+    # the url's own host, worked out fresh rather than trusted as stored.
+    sid_m, *_ = run_point(store, transcript, "point-please", echo("https://example.org/seen"))
+    corrupt(store / "tasks" / f"{sid_m}.jsonl", lambda p: p.__setitem__("site", "evil.example"))
+    m_updates, _ = load_replay(store, sid_m, transcript)
+    m_update = next(u for u in m_updates if u.get("sessionUpdate") == "tool_call_update")
+    assert passage_of(m_update) == {"text": POINT_TEXT, "site": "example.org",
+                                     "url": "https://example.org/seen"}
 
     # An invalid UTF-8 byte fails the whole line's own JSON parse, not a
     # check of ours, so the status it carried is lost too, not just the
@@ -2733,9 +2905,66 @@ with tempfile.TemporaryDirectory() as root:
     raw = path.read_bytes()
     i = raw.index(POINT_TEXT.encode())
     path.write_bytes(raw[:i] + b"\xff" + raw[i + 1:])
-    u_updates, _ = load_replay(store, sid_u)
+    u_updates, _ = load_replay(store, sid_u, transcript)
     u_call = next(u for u in u_updates if u.get("sessionUpdate") == "tool_call")
     assert u_call["status"] == "pending"
+
+    # A cancelled turn leaves no passage either: cancelling while the
+    # chained search's own permission is still pending, before the point
+    # call ever runs, leaves no trace of it in the log.
+    server_x = pages_server()
+    server_x.point_response = chain_response
+    pages_x = pages_entry(server_x)
+    agent_x = Agent(store, transcript)
+    try:
+        agent_x.request(1, "initialize", protocolVersion=1)
+        assert agent_x.recv()["id"] == 1
+        agent_x.request(2, "session/new", cwd=str(store), mcpServers=[pages_x])
+        cancel_sid = agent_x.recv()["result"]["sessionId"]
+        agent_x.request(3, "session/prompt", sessionId=cancel_sid,
+                        prompt=[{"type": "text", "text": "point-chain-please"}])
+        assert agent_x.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent_x.recv()["params"]["task"]["status"] == "running"
+        assert agent_x.recv()["params"]["update"]["sessionUpdate"] == "tool_call"
+        assert agent_x.recv()["params"]["task"]["status"] == "waiting"
+        assert agent_x.recv()["method"] == "session/request_permission"
+
+        agent_x.request(5, "session/cancel", sessionId=cancel_sid)
+        assert "result" in agent_x.recv()
+        assert agent_x.recv()["params"]["task"]["status"] == "running"
+        cancel_update = agent_x.recv()["params"]["update"]
+        assert cancel_update["sessionUpdate"] == "tool_call_update"
+        assert cancel_update["status"] == "failed"
+        assert agent_x.recv()["params"]["task"]["status"] == "cancelled"
+        assert agent_x.recv()["id"] == 3
+    finally:
+        agent_x.close()
+        server_x.shutdown()
+    cancel_log = (store / "tasks" / f"{cancel_sid}.jsonl").read_text(encoding="utf-8")
+    assert '"passage"' not in cancel_log
+    types = [json.loads(line)["type"] for line in cancel_log.splitlines() if line.strip()]
+    assert types.count("tool_call") == 1  # the point call itself never ran
+
+    # Removing the item and its parent, not only session/delete, takes
+    # the passage's own log down with it too.
+    sid_p, update_p, *_ = run_point(store, transcript, "point-please",
+                                    echo("https://example.org/parent"))
+    assert passage_of(update_p) is not None
+    agent_i = Agent(store, transcript)
+    try:
+        agent_i.request(1, "initialize", protocolVersion=1)
+        assert agent_i.recv()["id"] == 1
+        agent_i.request(2, "skink/items", action="add", text="plan a trip")
+        top = agent_i.recv()["result"]["item"]["identifier"]
+        agent_i.request(3, "skink/items", action="add", text="find a train", parent=top)
+        child = agent_i.recv()["result"]["item"]["identifier"]
+        agent_i.request(4, "skink/items", action="update", id=child, sessionId=sid_p)
+        assert "result" in agent_i.recv()
+        agent_i.request(5, "skink/items", action="remove", id=top)
+        assert "result" in agent_i.recv()
+    finally:
+        agent_i.close()
+    assert not (store / "tasks" / f"{sid_p}.jsonl").exists()
 
     # Removing the task deletes it with the log: nothing under STORE can
     # keep the passage once the chat itself is gone.

@@ -23,16 +23,17 @@ public:
     common_chat_msg reply;
     reply.role = "assistant";
     const auto &last = step.messages.back();
-    // The original request, even once "last" is a later tool result: only
+    // This turn's own request, even once "last" is a later tool result,
+    // and even in a later turn with earlier ones still in history: only
     // "point-chain-please" chains a second tool call onto a search's result.
-    string firstUser;
-    for (auto &m : step.messages)
-      if (m.role == "user") {
-        firstUser = m.content;
+    string thisTurn;
+    for (auto it = step.messages.rbegin(); it != step.messages.rend(); ++it)
+      if (it->role == "user") {
+        thisTurn = it->content;
         break;
       }
     if (last.role == "tool") {
-      if (firstUser.find("point-chain-please") != string::npos &&
+      if (thisTurn.find("point-chain-please") != string::npos &&
           last.tool_name == "pages__test_page__search") {
         // Chains on regardless of the search's own outcome: a denied
         // search must still leave the point call denied too (both share
@@ -43,6 +44,16 @@ public:
         call.arguments = nlohmann::json{{"text", kPointText}}.dump();
         return reply;
       }
+      // A rendezvous (SKINK_TEST_POINT_GATE), not a sleep, so a test can
+      // land a mid-turn session/load exactly once a point call's own
+      // tool_call_update is already logged and sent, but before this
+      // turn's own final reply and idle status.
+      if (last.tool_name == "pages__webpane_point")
+        if (const char *gate = getenv("SKINK_TEST_POINT_GATE"))
+          if (FILE *f = fopen(gate, "r")) {
+            fgetc(f);
+            fclose(f);
+          }
       reply.content =
           last.content == "Denied. Do not retry." ? "Can't search." : "Found it.";
       if (step.chunk)
@@ -70,6 +81,16 @@ public:
       auto &call = reply.tool_calls.emplace_back();
       call.id = "call-1";
       call.name = "pages__webpane_point";
+      call.arguments = nlohmann::json{{"text", kPointText}}.dump();
+      return reply;
+    }
+    if (last.role == "user" && !step.tools.empty() &&
+        last.content.find("other-tool-please") != string::npos) {
+      // Sends the same "text" a webpane_point call would, from a tool
+      // that isn't one, so only the tool's name can reject the passage.
+      auto &call = reply.tool_calls.emplace_back();
+      call.id = "call-1";
+      call.name = "pages__webpane_act";
       call.arguments = nlohmann::json{{"text", kPointText}}.dump();
       return reply;
     }
