@@ -7,9 +7,6 @@
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
-#ifdef __APPLE__
-#include <malloc/malloc.h>
-#endif
 
 namespace {
 // Memory for the prompts of earlier chats, in MiB. llama.cpp's default is 8192.
@@ -225,13 +222,8 @@ void Inference::idleLoop() {
     wait.unlock();
     std::lock_guard<std::mutex> lock(guard);
     if (state && !loading &&
-        std::chrono::steady_clock::now() - lastUse >= idleTimeout()) {
+        std::chrono::steady_clock::now() - lastUse >= idleTimeout())
       state.reset(); // Free the model; the next complete() reloads it.
-#ifdef __APPLE__
-      // macOS keeps freed blocks for the process, 1 GB and more after a load.
-      malloc_zone_pressure_relief(nullptr, 0);
-#endif
-    }
   }
 }
 
