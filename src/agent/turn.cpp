@@ -61,6 +61,27 @@ bool endsOnPromise(const string &text) {
                            regex::icase);
   return regex_match(last, promise) && !regex_match(last, waits);
 }
+// "pages__webpane_open(url='…')" written out instead of called. Nothing ran.
+bool writesCommand(const string &text) {
+  const auto at = text.find("pages__");
+  return at != string::npos &&
+         text.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
+                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+                                at) == text.find('(', at) &&
+         text.find('(', at) != string::npos;
+}
+// Whether the person asked for a page and the reply says it's open. Only for a
+// reply no tool came before: then nothing opened.
+bool claimsOpened(const string &asked, const string &text) {
+  static const regex ask(
+      R"(\b(open|go to|take me to|bring up|pull up|show me|visit|load)\b)",
+      regex::icase);
+  static const regex claim(
+      R"((\bi( have|('|’)ve)?( now| just)? opened\b|^\W*opened\b|\b(is|are) now open\b))",
+      regex::icase);
+  const string start = text.substr(0, 300);
+  return regex_search(asked.substr(0, 300), ask) && regex_search(start, claim);
+}
 // "I can write a toast for you." or "Here is a toast for you." and nothing else:
 // what was asked for never came. After an answer, the same words offer more.
 bool onlyOffers(const string &text) {
@@ -446,6 +467,13 @@ void Session::run(Provider &provider, json id, string question, string visible,
     user.content = hint(visible) + recall + question;
     next.push_back(user);
     bool usedPreview = false;
+    // Opening an address the person typed needs no model to decide it.
+    auto opening = openRequest(visible);
+    if (none_of(catalog.begin(), catalog.end(), [](const auto &t) {
+          return t.at("name") == "pages__webpane_open";
+        }))
+      opening = {};
+    onlyOpening = opening.whole;
     int left = 12;
     terminalReply.clear();
     failedOpens = 0;
@@ -486,6 +514,22 @@ void Session::run(Provider &provider, json id, string question, string visible,
               return reply;
             }
             common_chat_msg reply;
+            if (!opening.url.empty()) {
+              if (plan && plan->generation.valid()) {
+                // The provider answers one request at a time.
+                try {
+                  plan->generation.get();
+                } catch (...) {
+                }
+                require(!stopped);
+              }
+              reply.role = "assistant";
+              auto &call = reply.tool_calls.emplace_back();
+              call.id = "open-address";
+              call.name = "pages__webpane_open";
+              call.arguments = json{{"url", exchange(opening.url, "")}}.dump();
+              return reply;
+            }
             // A run of identical confirmations can teach a small model to
             // echo the last receipt without making another tool call.
             const bool verifyControl = left == 11 && !quickControl.empty();
@@ -495,6 +539,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 auto draft = plan->generation.get();
                 const bool finished = !draft.tool_calls.empty() ||
                                       !(silent(draft.content) ||
+                                        writesCommand(draft.content) ||
+                                        claimsOpened(visible, draft.content) ||
                                         endsOnPromise(draft.content) ||
                                         onlyOffers(draft.content));
                 if (finished && plan->catalog == catalog &&
@@ -551,8 +597,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 // After an action, "I'll start the book" describes what was
                 // done. Asking again could do it twice.
                 const bool denied = live.at(sid).denied;
+                const bool ranNothing =
+                    none_of(sent.begin(), sent.end(),
+                            [](const auto &m) { return m.role == "tool"; });
+                const auto unfinished = [&](const string &said) {
+                  return endsOnPromise(said) || writesCommand(said) ||
+                         (ranNothing && claimsOpened(visible, said));
+                };
                 const bool promised =
-                    (!acted || denied) && endsOnPromise(got.content);
+                    (!acted || denied) && unfinished(got.content);
                 // Once a tool has run, "Here is the email" may be the answer.
                 const bool offered = left == 11 && !acted && !denied &&
                                      !askedToAct && onlyOffers(got.content);
@@ -601,7 +654,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   }
                   rest.role = "assistant";
                   if (rest.tool_calls.empty() &&
-                      (silent(rest.content) || endsOnPromise(rest.content) ||
+                      (silent(rest.content) || unfinished(rest.content) ||
                        onlyOffers(rest.content))) {
                     unpointedRead = false; // nothing to point at
                     rest.content = !draft.empty() ? draft

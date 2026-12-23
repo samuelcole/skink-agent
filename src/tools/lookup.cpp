@@ -178,6 +178,39 @@ string fullAddress(const string &url) {
              ? "https://" + url
              : url;
 }
+OpenRequest openRequest(const string &message) {
+  // Only the start is matched: std::regex recurses on long input.
+  static const regex ask(
+      R"(^\s*((hey|ok|okay|now|please|just|skink|can you|could you|would you|will you|i want you to|i need you to|let('|’)s),? +)*(open|go to|take me to|bring up|pull up|show me|visit|load|navigate to)( up)?( the)?( (page|site|website|link|address)( at)?)?:? +)",
+      regex::icase);
+  const string start = message.substr(0, 160);
+  smatch asked;
+  if (!regex_search(start, asked, ask))
+    return {};
+  const size_t from = asked.length();
+  const size_t to = min(message.find_first_of(" \t\r\n", from), message.size());
+  string word = message.substr(from, to - from);
+  if (const auto open = word.find_first_not_of("<(\"'"); open != string::npos)
+    word.erase(0, open);
+  const size_t before = word.size();
+  while (!word.empty() &&
+         (string_view(".,;:!?>\"'").find(word.back()) != string_view::npos ||
+          (word.back() == ')' && word.find('(') == string::npos)))
+    word.pop_back();
+  const bool paused = word.size() < before;
+  OpenRequest found{fullAddress(word)};
+  if (siteOf(found.url).empty())
+    return {};
+  const string rest = message.substr(to, 160);
+  static const regex nothing(
+      R"((\s|[.,!?]|\b(please|for me|now|thanks|thank you)\b)*)", regex::icase);
+  static const regex more(R"(^\s*(and|then|so|to|but|i|it)\b)", regex::icase);
+  found.whole = message.size() - to <= 60 && regex_match(rest, nothing);
+  // "Show me example.org reviews" asks for something else.
+  if (!found.whole && !paused && !regex_search(rest, more))
+    return {};
+  return found;
+}
 string siteOf(const string &url) {
   const auto lower = [](string text) {
     for (auto &c : text)

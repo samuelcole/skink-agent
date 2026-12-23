@@ -38,3 +38,11 @@ std::string siteOf(const std::string &url);
 // leave the scheme out, and the browser opens only full addresses. Anything
 // that isn't plainly a site's name comes back unchanged.
 std::string fullAddress(const std::string &url);
+
+// A message that begins by asking to open an address, such as "open
+// example.org" or "go to https://example.org/a and tell me what it says".
+struct OpenRequest {
+  std::string url; // empty when the message isn't one
+  bool whole = false; // nothing else was asked
+};
+OpenRequest openRequest(const std::string &message);
