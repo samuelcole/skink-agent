@@ -69,7 +69,7 @@ bool onlyOffers(const string &text) {
       (text.find(" can ") == string::npos && text.find("ere") == string::npos))
     return false;
   static const regex offer(
-      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) ([a-z-]+ ){0,3}(draft|toast|email|note|text|message|letter|speech|card)( (for|to) [^:"“\n]*)?)",
+      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) ([a-z-]+ ){0,3}(draft|toast|email|note|text|message|letter|speech|card)( (for|to)( [^ ,;:"“\n]+){1,6})?)",
       regex::icase);
   static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
                            regex::icase);
@@ -117,10 +117,11 @@ std::string Session::hint(const string &asked) const {
         "things to buy right away. Only for event tickets, a table, or a "
         "person to hire such as a sitter or dentist, first ask which city if "
         "none was named. Answer greetings and feelings directly and kindly. "
-        "Asked to word an email, a toast or a note, write it out. To plan an event or a trip together, "
-        "suggest one specific idea, say why, and ask one question. Asked for a "
-        "favorite or a suggestion, pick the one most people praise, say why in "
-        "a few words, and add that it's a matter of opinion.]\n";
+        "Asked to word an email, a toast or a note, write it out. To plan an "
+        "event or a trip together, suggest one specific idea, say why, "
+        "and ask one question. Asked for a favorite or a suggestion, pick the "
+        "one most people praise, say why in a few words, and add that it's a "
+        "matter of opinion.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
   const auto hasControls = [this] {

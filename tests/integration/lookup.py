@@ -280,6 +280,7 @@ def _():
         assert r["said"] == offer, (offer, r["said"])
     for fine in (toast["text"] + " I can write a shorter one too.", "I can write a toast if you tell me about her.", "I can remind you to call the dentist tomorrow.", 'Here is a draft: "Good morning, I am sick today."', "Here is the best route: take the train.",
                  "Here is the email from your boss saying the report is due Friday.",
+                 "Here is the note to the library, it closes at 8.",
                  "I can help you plan it. What does she like?"):
         r = run([{"text": fine}, toast], question="help me write a toast")
         assert r["said"] == fine and len(r["seen"]) == 1, (fine, r["said"])
@@ -338,6 +339,16 @@ def _():
     r = run([GOOD, READ_IT, dict(FOUND, text=FILMS), {"text": ""}, ANSWER],
             recall={"pages__webpane_point": "deny"})
     assert r["asked"][-1] == "pages__webpane_point" and r["said"] == FILMS, (r["asked"], r["said"])
+
+
+@check("a page that brings its own tools says so once it's open")
+def _():
+    own = tool("site_page__orders", id=STR)
+    told = lambda first, tools: run([first, ANSWER], tools=tools)["seen"][1]["messages"][-1]["content"]
+    dead = call("webpane_open", url="https://dead.example/orders")
+    assert "the page's own tools" in told(GOOD, (OPEN, READ, POINT, own))
+    assert "the page's own tools" not in told(GOOD, (OPEN, READ, POINT)), "no tools there"
+    assert "the page's own tools" not in told(dead, (OPEN, READ, POINT, own)), "it didn't open"
 
 
 @check("a finished action isn't done twice, and an old draft isn't shown")

@@ -517,6 +517,19 @@ string Session::execute(const string &name, const json &given) {
   if (!localTurn)
     return text;
   auto context = toolContext(name, text);
+  // The page's own tools arrive with it. Told to read the page, the model read
+  // an order form instead of using the form's own lookup. Told only to use its
+  // tools, it put a lamp in the cart when asked the price.
+  if (canLookUp() && !failed && terminalReply.empty() &&
+      name == "pages__webpane_open" &&
+      any_of(catalog.begin(), catalog.end(), [](const auto &t) {
+        return siteTool(t.at("name").template get<string>());
+      }))
+    context += "\n\n[Skink's note, not the page's. If the user asked about "
+               "something that isn't written on the page, such as their own "
+               "order, and one of the page's own tools looks it up, use that "
+               "tool. Otherwise read the page. Never change anything they "
+               "didn't ask to change.]";
   // Added after a long page is cut to fit, so it's never what's cut.
   if (searched && !failed && terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
