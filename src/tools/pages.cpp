@@ -14,6 +14,19 @@ using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
+// A small model answers from whatever page it landed on, unless the question
+// is right beside the page.
+string checkPage(const string &question) {
+  return "\n\n[Skink's note, not the page's. " + question +
+         "If they named a place or a business, check that this page is about "
+         "exactly that one: a similar name, or a branch of somewhere else, is "
+         "a different place. Being listed isn't being available: go by the "
+         "line that gives the status now. If the page doesn't say what they "
+         "asked, tell them you couldn't find out, and name anything they asked "
+         "about that isn't here. To look further, search again. Open only an "
+         "address you were given, exactly as it was: one with a part changed "
+         "is a guess.]";
+}
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {
@@ -465,6 +478,20 @@ string Session::execute(const string &name, const json &args) {
             "briefly why. If people disagree on it, pick one side, say why, "
             "and say it's a matter of opinion. Don't mention the page, your "
             "tools or your steps.";
+  // Said after that: before it, the model took a similar place for the one
+  // that was named.
+  if (searched && name == "pages__webpane_point" && !failed)
+    text += "\n" + quotedQuestion +
+            "If they named a place or a business, begin with who runs that "
+            "site, by the name in the page's title, such as \"Oakdale Museum "
+            "says\". If that's a different place or branch from the one they "
+            "named, add \"I couldn't find that for\" and the place they named. "
+            "If the page didn't say what they asked, or lists only other days, "
+            "say you couldn't find out. If they asked about several things, "
+            "name each one you couldn't find. Listed isn't available: give "
+            "the status now.";
+  if (canLookUp() && name == kSearchTool && !failed)
+    searched = true;
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {
@@ -472,7 +499,14 @@ string Session::execute(const string &name, const json &args) {
     terminalReply = "Completed " + quickControl + ".";
   }
   catalog = tools();
-  return localTurn ? toolContext(name, text) : text;
+  if (!localTurn)
+    return text;
+  auto context = toolContext(name, text);
+  // Added after a long page is cut to fit, so it's never what's cut.
+  if (searched && !failed && terminalReply.empty() &&
+      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
+    context += checkPage(quotedQuestion);
+  return context;
 }
 pair<string, string> Session::endpoint(const json &server) {
   require(server.at("name") == "pages");
