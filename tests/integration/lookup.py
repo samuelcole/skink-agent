@@ -1226,6 +1226,8 @@ def _():
     assert last["messages"][-1]["content"] == "Not done: the user is using the page.", last["messages"][-1]
     assert not {"pages__webpane_open", "pages__webpane_point"} & set(last["tools"]), last["tools"]
     assert r["steps"] == ["Left the page to you"], r["steps"]
+    before, after = (seen["messages"][0]["content"] for seen in (r["seen"][0], last))
+    assert "pages can't be opened" not in before and after.endswith("search results as they are."), after[-300:]
 
 
 # Each check has its own agents, servers and folders.

@@ -327,7 +327,12 @@ std::string Session::instructions() const {
                            return t.at("name") == "pages__webpane_read";
                          })
               ? kOnlineOpenPage
-              : "");
+              : "") +
+         // Last, since it overrides what's said above and by the search tool.
+         (pageTaken ? " The user is using the page now, so until they write "
+                      "again, pages can't be opened or pointed at. Answer from "
+                      "what you have, and from search results as they are."
+                    : "");
 }
 // The answer is already said. If it came from a page and nothing there is
 // pointed out, ask once for the passage, so the person sees where it came
