@@ -1,0 +1,187 @@
+"""One memory for every AI: local and online ones save to it, use it and judge for it."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from memory_runtime import make_runtime
+
+agent, scripted = sys.argv[1:]
+CONTROL = "_skink/memory"
+JUDGE = "Is this a memory?"
+
+# Asks its client's model about each message, as skink-memory does, and keeps
+# the message as typed when no model answers.
+SERVICE = '''
+import json, sys
+from pathlib import Path
+records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
+facts = json.loads(records.read_text()) if records.exists() else []
+def send(**message):
+    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    result = {}
+    if req["method"] == "tools/list":
+        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
+    elif req["method"] == "tools/call":
+        p = req["params"]
+        if p["name"] == "retain":
+            text = p["arguments"]["content"]
+            send(id="judge", method="sampling/createMessage", params=dict(
+                systemPrompt="Is this a memory?",
+                messages=[dict(role="user", content=dict(type="text", text=text))]))
+            reply = json.loads(sys.stdin.readline())
+            judged = reply["result"]["content"]["text"] if "result" in reply else "nobody"
+            facts.append(dict(content=text, judged=judged,
+                              provenance=p["_meta"]["skink/provenance"]))
+            records.write_text(json.dumps(facts))
+        result = {"structuredContent": {"memories": [
+            dict(content=f["content"], provenance=f["provenance"]) for f in facts]}}
+    send(id=req["id"], result=result)
+'''
+
+
+class Online(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        name = self.path.split("/")[1]
+        assert self.headers["Authorization"] == "Bearer key-" + name
+        self.server.requests.append((name, request))
+        judging = request["messages"][0]["content"] == JUDGE
+        if judging and self.server.judge_fails:
+            self.send_response(503)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        delta = {"content": name if judging else "OK"}
+        for data in ({"choices": [{"delta": delta, "finish_reason": "stop"}]},):
+            self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
+        ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.requests, server.judge_fails = [], False
+    root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
+    make_runtime(runtime, SERVICE)
+    records = root / "memory/records"
+
+    def route(name):
+        return dict(api=f"http://127.0.0.1:{server.server_port}/{name}/v1",
+                    model="stand-in", key="key-" + name)
+
+    @contextmanager
+    def start(online=None):
+        """The local AI, or the online one named."""
+        env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
+        command = [agent, "gecko", "--gateway"] if online else [scripted, "gecko", "unused"]
+        with subprocess.Popen([*command, str(root)], stdin=-1, stdout=-1,
+                              encoding="utf-8", env=env) as proc:
+            def write(**message):
+                print(json.dumps(dict(jsonrpc="2.0", **message)), file=proc.stdin, flush=True)
+
+            def rpc(method, **params):
+                write(id=1, method=method, params=params)
+                chunks = []
+                for line in proc.stdout:
+                    msg = json.loads(line)
+                    if msg.get("id") == 1:
+                        return msg, "".join(chunks)
+                    if msg.get("method") == "_skink/recalled":
+                        write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+                    update = msg.get("params", {}).get("update", {})
+                    if update.get("sessionUpdate") == "agent_message_chunk":
+                        chunks.append(update["content"]["text"])
+                raise AssertionError("agent disconnected")
+
+            try:
+                if online:
+                    print(json.dumps(route(online)), file=proc.stdin, flush=True)
+                assert proc.stdout.readline().strip() == "skink-agent 0.2.0"
+                yield rpc
+            finally:
+                proc.stdin.close()
+                proc.wait(timeout=15)
+
+    def say(rpc, text, typed=True, sid=None, **params):
+        sid = sid or rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        reply, answer = rpc("_skink/prompt" if "route" in params else "session/prompt",
+                            sessionId=sid, prompt=[dict(type="text", text=text)],
+                            _meta=dict(skinkTyped=typed), **params)
+        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
+        return sid, answer
+
+    def facts():
+        return {f["content"]: f["judged"] for f in json.loads(records.read_text())}
+
+    def received(name, judging=False):
+        """What this server got since the last look, as chat or as judge."""
+        return [r for n, r in server.requests
+                if n == name and (r["messages"][0]["content"] == JUDGE) == judging]
+
+    # A person who has only ever used an online AI.
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        say(rpc, "I like birch spoons.")
+        assert facts() == {"I like birch spoons.": "first"}
+        judged, = received("first", judging=True)
+        assert [m["content"] for m in judged["messages"]] == [JUDGE, "I like birch spoons."]
+        assert not judged.get("tools")
+        # Words nobody typed are neither saved nor looked up.
+        server.requests.clear()
+        say(rpc, "A page said this.", typed=False)
+        assert len(facts()) == 1 and "birch" not in json.dumps(received("first"))
+        assert not received("first", judging=True)
+
+    # After a restart, in another task.
+    with start("first") as rpc:
+        assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
+        server.requests.clear()
+        sid, _ = say(rpc, "What spoons do I like?")
+        assert "I like birch spoons." in json.dumps(received("first"))
+
+        # Another online AI answers one message, and judges it. The next
+        # message goes back to the first, whose provider outlives the other's.
+        server.requests.clear()
+        say(rpc, "I like slate roofs.", route=route("second"))
+        assert "I like birch spoons." in json.dumps(received("second"))
+        assert not received("first")
+        assert facts()["I like slate roofs."] == "second"
+        server.requests.clear()
+        say(rpc, "I like tin cups.")
+        assert "I like slate roofs." in json.dumps(received("first"))
+        assert not received("second") and not received("second", judging=True)
+        assert facts()["I like tin cups."] == "first"
+
+        # No answer from the judge: the service's own rules decide.
+        server.judge_fails = True
+        say(rpc, "I like oat bread.")
+        server.judge_fails = False
+        assert facts()["I like oat bread."] == "nobody"
+
+    # The local AI has the same memory, and what it's told goes in it too.
+    with start() as rpc:
+        server.requests.clear()
+        answer = say(rpc, "What do I like? SHOW")[1]
+        assert "I like birch spoons." in answer and "I like slate roofs." in answer
+        say(rpc, "I like cedar shelves. SHOW")
+        assert not server.requests
+    with start("second") as rpc:
+        say(rpc, "What shelves do I like?")
+        assert "I like cedar shelves." in json.dumps(received("second"))
+    assert not list(root.glob("gateways/*/memory*"))
