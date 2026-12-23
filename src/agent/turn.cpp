@@ -69,7 +69,7 @@ bool onlyOffers(const string &text) {
       (text.find(" can ") == string::npos && text.find("ere") == string::npos))
     return false;
   static const regex offer(
-      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) [^:"“\n]*\b(draft|toast|email|note|text|message|letter|speech|card)\b[^:"“\n]*)",
+      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) ([a-z-]+ ){0,3}(draft|toast|email|note|text|message|letter|speech|card)( (for|to) [^:"“\n]*)?)",
       regex::icase);
   static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
                            regex::icase);
@@ -532,8 +532,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 const bool denied = live.at(sid).denied;
                 const bool promised =
                     (!acted || denied) && endsOnPromise(got.content);
-                const bool offered = !acted && !denied && !askedToAct &&
-                                     onlyOffers(got.content);
+                // Once a tool has run, "Here is the email" may be the answer.
+                const bool offered = left == 11 && !acted && !denied &&
+                                     !askedToAct && onlyOffers(got.content);
                 if (quiet || promised || offered) {
                   bool &asked = quiet ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
@@ -560,8 +561,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                                     "]"
                         : offered
                             ? "[Skink's note, not the user's: you only offered. "
-                              "Write it out in full now, as the user would "
-                              "send or say it.]"
+                              "Do what the user asked now. If it's something "
+                              "to write, write it out in full.]"
                               : "[Skink's note, not the user's: you said what "
                                 "you would do and stopped. Do it now, then "
                                 "give the user the answer.]";

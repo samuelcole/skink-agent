@@ -269,9 +269,21 @@ def _():
         r = run([{"text": offer}, {"text": ""}], question="help me write a toast")
         assert r["said"] == offer, (offer, r["said"])
     for fine in (toast["text"] + " I can write a shorter one too.", "I can write a toast if you tell me about her.", "I can remind you to call the dentist tomorrow.", 'Here is a draft: "Good morning, I am sick today."', "Here is the best route: take the train.",
+                 "Here is the email from your boss saying the report is due Friday.",
                  "I can help you plan it. What does she like?"):
         r = run([{"text": fine}, toast], question="help me write a toast")
         assert r["said"] == fine and len(r["seen"]) == 1, (fine, r["said"])
+    # Once a tool has run, the same words may be the answer.
+    found = "Here is the note for visitors."
+    r = run([GOOD, READ_IT, FOUND, {"text": found}, toast])
+    assert r["said"] == found and len(r["seen"]) == 4, r["said"]
+    # Long enough to be on screen already: kept once, with the rest below it.
+    long = "I can help you write a toast for your sister's wedding, " + "with something warm about her and her partner and the years ahead of them, " * 2 + "and a line for your parents too"
+    assert 200 < len(long) < 300, len(long)
+    r = run([{"text": long + "."}, toast], question="help me write a toast")
+    assert r["said"] == long + ".\n\n" + toast["text"], r["said"]
+    r = run([{"text": long + "."}, {"text": ""}], question="help me write a toast")
+    assert r["said"] == long + ".", r["said"]
 
 
 @check("a second promise or silence ends the turn plainly, without looping")
