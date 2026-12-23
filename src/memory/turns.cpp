@@ -167,8 +167,7 @@ static double moment(const string &at) {
   return seconds;
 }
 
-// Whether two memories name the same person or thing, by a word they share.
-static bool shareSubject(const string &a, const string &b) {
+bool shareSubject(const string &a, const string &b) {
   static const set<string> common{
       "about", "all",  "and",  "are",   "asked", "but",  "for",    "forget",
       "from",  "had",  "has",  "have",  "her",   "him",  "his",    "into",
@@ -286,11 +285,19 @@ string Session::recallTurn(Provider &provider, const string &text) {
   if (userLeads && characters(latest) <= 200 &&
       any_of(records.begin() + 1, records.end(), [&](const auto &older) {
         return shareSubject(latest, older.second.at("content"));
-      }))
-    context += "Answer the question first. If the answer names a person or "
-               "thing that's in the newest memory (" +
-               json(latest).dump() +
-               "), it also mentions that memory, in plain words.\n";
+      })) {
+    const string reminder =
+        "Answer the question first. If the answer names a person or "
+        "thing that's in the newest memory (" +
+        json(latest).dump() +
+        "), it also mentions that memory, in plain words.\n";
+    if (openPageHost.empty()) {
+      context += reminder;
+    } else {
+      heldReminder = reminder;
+      newestMemory = latest;
+    }
+  }
   return context + "\n";
 }
 

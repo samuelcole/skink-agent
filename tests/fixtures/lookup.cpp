@@ -1,9 +1,10 @@
 // Script generation only, like fixtures/tasks.cpp: production session, tool
 // and search code with a model that says exactly what the test wrote.
 // SKINK_TEST_SCRIPT is a JSON list of replies, {"text": …} or {"tool": …,
-// "args": …}, used in order. Each request the model got is appended to
-// SKINK_TEST_REQUESTS, one JSON object per line. SKINK_TEST_ONLINE makes it
-// stand in for an online model.
+// "args": …}, used in order. "pieces" sends the text a few letters at a time,
+// as a real model does, and "fails" breaks off without a reply. Each request
+// the model got is appended to SKINK_TEST_REQUESTS, one JSON object per line.
+// SKINK_TEST_ONLINE makes it stand in for an online model.
 #include "providers/completion.h"
 #include "providers/provider.h"
 #include <cstdlib>
@@ -31,6 +32,8 @@ public:
     seen["speakOnly"] = step.speakOnly;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
     const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};
+    if (turn.contains("fails"))
+      throw runtime_error("Invalid or interrupted response");
     common_chat_msg reply;
     reply.role = "assistant";
     if (turn.contains("tool")) {
@@ -48,8 +51,11 @@ public:
         throw runtime_error("Invalid or interrupted response");
       reply.content = noToolSummaryReply(step.messages.back());
     }
-    if (step.chunk && !reply.content.empty())
-      step.chunk(reply.content);
+    if (step.chunk && !reply.content.empty()) {
+      const size_t piece = turn.contains("pieces") ? 4 : reply.content.size();
+      for (size_t at = 0; at < reply.content.size(); at += piece)
+        step.chunk(reply.content.substr(at, piece));
+    }
     return reply;
   }
 };
