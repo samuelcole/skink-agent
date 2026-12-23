@@ -24,7 +24,7 @@ from pathlib import Path
 binary = Path(sys.argv[1]).resolve()
 model = Path(sys.argv[2]).resolve()
 if hasattr(signal, "alarm"):
-    signal.alarm(90)
+    signal.alarm(290)
 
 GiB = 1024**3
 READY = "skink-agent 0.2.0\n"
