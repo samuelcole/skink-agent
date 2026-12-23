@@ -61,14 +61,22 @@ bool endsOnPromise(const string &text) {
                            regex::icase);
   return regex_match(last, promise) && !regex_match(last, waits);
 }
-// "pages__webpane_open(url='…')" written out instead of called. Nothing ran.
+// "pages__webpane_open(url='…')" written out instead of called, or just the
+// bare name with nothing else after it ("pages__webpane_read" as the whole
+// reply): either way nothing ran, and a person must never see either one.
 bool writesCommand(const string &text) {
   const auto at = text.find("pages__");
-  return at != string::npos &&
-         text.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
-                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
-                                at) == text.find('(', at) &&
-         text.find('(', at) != string::npos;
+  if (at == string::npos)
+    return false;
+  const auto nameEnd = text.find_first_not_of(
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", at);
+  if (nameEnd == at)
+    return false; // "pages__" alone, not a real tool name
+  if (nameEnd == string::npos)
+    return true; // the name runs to the end of the text
+  if (text[nameEnd] == '(')
+    return true;
+  return text.find_first_not_of(" \t\r\n", nameEnd) == string::npos;
 }
 // Whether the person asked for a page and the reply says it's open. Only for a
 // reply no tool came before: then nothing opened. "The library is now open
