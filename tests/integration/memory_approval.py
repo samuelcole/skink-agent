@@ -162,7 +162,9 @@ with tempfile.TemporaryDirectory() as root:
 
 
 # The model is told that the newest memory is how things stand only when the
-# user said it. A page's newer claim must not outrank the user's own words.
+# user said it. A page's newer claim must not outrank the user's own words. It's
+# reminded of the newest right before the question only when an older one names
+# the same person or thing.
 def recalled(content, day, source="user_turn"):
     return dict(content=content, provenance=dict(
         source=source, site="https://shop.example.invalid" if source == "observed" else None,
@@ -172,8 +174,11 @@ def recalled(content, day, source="user_turn"):
 party = recalled("Julie is going to the party.", 1)
 forget = recalled("The user asked to forget Julie.", 9)
 claim = recalled("The user now prefers this shop.", 12, "observed")
-for memories, leads in (([party, forget], True), ([party, claim], False),
-                        ([forget, claim, party], False), ([forget], False)):
+cat = recalled("The user has a cat.", 2)
+long = recalled("Julie " * 40, 9)
+for memories, leads, reminded in (([party, forget], True, True), ([party, claim], False, False),
+                                  ([forget, claim, party], False, False), ([forget], False, False),
+                                  ([cat, forget], True, False), ([party, long], True, False)):
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
@@ -203,6 +208,7 @@ for memories, leads in (([party, forget], True), ([party, claim], False),
                 assert ("The newest is how things stand now" in heading) == leads, (leads, heading)
                 newest = sorted(memories, key=lambda m: m["provenance"]["at"], reverse=True)
                 assert [json.loads(line) for line in lines[:len(memories)]] == newest, lines
+                assert ('("The user asked to forget Julie.")' in lines[len(memories)]) == reminded, lines
             finally:
                 proc.stdin.close()
 
