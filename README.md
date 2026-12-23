@@ -167,6 +167,16 @@ A chat stays in the store of the provider that started it, which its `sessionId`
 
 Only an ACP client can call `skink/items`. No page tool or model output reaches it, and the list is never sent to a model.
 
+### Suggestions
+
+`STORE/items/suggestions.json` holds what Skink offers that isn't on the list yet. A store nobody has used starts with three. `skink/suggestions` works in a process with a provider, with or without a model file:
+
+- No params: `{suggestions}`, the newest three. Each has an `identifier`, a `source`, `created_at`, `text` or `url`, and sometimes a `reason`.
+- `{"action": "accept", id}`: `{item}`. It's an ordinary item from then on.
+- `{"action": "dismiss", id}`: gone for good. The idea isn't offered again.
+
+No action adds one, so neither a client, a page nor a model can. `suggestions_unreadable` is the counterpart of `items_unreadable`.
+
 ### Preferences
 
 Agent-held UI preferences live in `STORE/preferences/preferences.json`, keyed like a memory record so they are portable the same way (Open Memory Protocol, see `skink-memory`'s `CONTRACT.md`): a `version`, a `revision`, an `identifier` (UUIDv7, minted once and kept across every later revision), `updated_at` and the `values` object itself. There is no `rev`/hash field here: an OMP export mints its own, over whatever it exports, in its own canonical form. Keys match `^[a-z][a-zA-Z0-9.]{0,63}$`; a value is any JSON; the serialized `values` are capped at 64 KB.

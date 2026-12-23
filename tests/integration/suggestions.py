@@ -152,6 +152,23 @@ with tempfile.TemporaryDirectory() as root:
     assert {"source": "first_day", "key": "recipe"} not in saved["dismissed"], saved
 print("PASS (b) accepting a suggestion adds it to the list, once, across a restart")
 
+# (b2) If it can't be taken off the suggestions, it isn't added either, so
+# trying again never makes a second item.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "half"
+    with Agent(store) as agent:
+        first = agent.call("skink/suggestions")["suggestions"][0]["identifier"]
+        # Where the new file would be written, so saving it fails.
+        blocked = store / "items" / "suggestions.json.tmp"
+        (blocked / "x").mkdir(parents=True)
+        agent.refuse("skink/suggestions", action="accept", id=first)
+        assert agent.call("skink/items")["items"] == []
+        (blocked / "x").rmdir()
+        blocked.rmdir()
+        agent.call("skink/suggestions", action="accept", id=first)
+        assert len(agent.call("skink/items")["items"]) == 1
+print("PASS (b2) an accept that fails half way adds nothing")
+
 # (c) Dismissing one removes it, and it stays gone across a restart with the
 # rest untouched. The dismissal itself is written down.
 with tempfile.TemporaryDirectory() as root:

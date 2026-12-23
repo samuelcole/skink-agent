@@ -30,10 +30,16 @@ void Session::suggestionRequest(const json &id, const json &p) {
     auto target = p.at("id").get<string>();
     if (action == "accept") {
       // The suggestion stays listed until its item is on the list, so a
-      // failure before the last step loses nothing.
+      // failure loses nothing. If it can't then be taken off, the item goes
+      // again, or another try would add a second one.
       auto fields = suggestions.fields(target);
       auto item = items.add(fields);
-      suggestions.remove(target);
+      try {
+        suggestions.remove(target);
+      } catch (...) {
+        items.remove(item.at("identifier"));
+        throw;
+      }
       describeItem(item);
       result(id, {{"item", std::move(item)}});
       return;

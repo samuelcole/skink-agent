@@ -293,6 +293,26 @@ for foreign, home in (("codex-1", "codex"), (f"gateway-{GATEWAY}-1", f"gateways/
             assert json.loads(chats.read_text(encoding="utf-8")) == {}
             assert sid in json.loads((store / "chats.json").read_text(encoding="utf-8"))
 
+# A chat that another process may still be running isn't touched, not even to
+# close the turn it left open.
+if os.name == "posix":
+    import fcntl
+
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "providers"
+        with Agent(store) as agent:
+            sid = agent.run(store, "hello")
+        chats, log = hand_over(store, sid)
+        lines = log.read_bytes().splitlines(keepends=True)
+        assert json.loads(lines[-1])["type"] == "turn_end", lines[-1]
+        log.write_bytes(b"".join(lines[:-1]))
+        with open(store / "codex" / "chats.json.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with Agent(store) as agent:
+                before = log.read_bytes()
+                agent.refuse("session/load", sessionId="codex-1", cwd=str(store), mcpServers=[])
+                assert log.read_bytes() == before, "a refused load wrote to the log"
+
 # A store that can't be opened, or a provider this build doesn't know, blocks
 # the whole removal rather than leaving a transcript behind.
 with tempfile.TemporaryDirectory() as root:

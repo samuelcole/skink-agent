@@ -395,6 +395,9 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   // no task log ever able to back it.
   TaskLog task;
   if (load) {
+    // First: it takes the store's lock, so nothing below touches the log of
+    // a chat another process has.
+    storeFor(key);
     task.open(storeRoot, key);
     // Closes out any turn a previous process left open, before live[key]
     // or sid is ever touched: this can throw (a real disk error writing

@@ -64,8 +64,7 @@ json without(const json &rows, const string &id) {
 }
 
 // A new suggestion row, its text or url checked by the caller.
-json newRow(const string &source, const string &key, const json &fields,
-            const optional<string> &reason) {
+json newRow(const string &source, const string &key, const json &fields) {
   json row = {{"identifier", TaskLog::mintIdentifier()},
               {"source", source},
               {"key", key},
@@ -74,8 +73,6 @@ json newRow(const string &source, const string &key, const json &fields,
     row["text"] = fields.at("text");
   else
     row["url"] = fields.at("url");
-  if (reason)
-    row["reason"] = *reason;
   return row;
 }
 } // namespace
@@ -146,28 +143,6 @@ json Suggestions::list(size_t limit) const {
   return chosen;
 }
 
-bool Suggestions::propose(const string &source, const string &key,
-                          const json &fields, const optional<string> &reason) {
-  require(!source.empty() && !key.empty());
-  checkFields(fields);
-  bool added = false;
-  withFileLock(file.parent_path(), [&] {
-    auto doc = load();
-    json idea = {{"source", source}, {"key", key}};
-    for (const auto &entry : doc.at("dismissed"))
-      if (sameIdea(entry, idea))
-        return;
-    auto &rows = doc.at("suggestions");
-    for (const auto &row : rows)
-      if (sameIdea(row, idea))
-        return;
-    rows.push_back(newRow(source, key, fields, reason));
-    saveStore(file, doc.dump());
-    added = true;
-  });
-  return added;
-}
-
 bool Suggestions::seed(
     const string &source,
     const vector<pair<string, string>> &seeds) {
@@ -185,7 +160,7 @@ bool Suggestions::seed(
     auto doc = load();
     auto &rows = doc.at("suggestions");
     for (const auto &[key, text] : seeds)
-      rows.push_back(newRow(source, key, json{{"text", text}}, nullopt));
+      rows.push_back(newRow(source, key, json{{"text", text}}));
     saveStore(file, doc.dump());
     written = true;
   });
