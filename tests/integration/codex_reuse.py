@@ -54,6 +54,17 @@ def rpc(proc, index, method, **params):
     raise RuntimeError("agent disconnected")
 
 
+def environment(root):
+    return {
+        **{k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP") if k in os.environ},
+        "PATH": str(fixture),
+        "HOME": str(root),
+        "USERPROFILE": str(root),
+        "ACCOUNT": "chatgpt",
+        "CONFIG": json.dumps({"mcp_servers": {}}),
+    }
+
+
 server = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 pages = {
@@ -65,14 +76,7 @@ pages = {
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     store = root / "store"
-    env = {
-        **{k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP") if k in os.environ},
-        "PATH": str(fixture),
-        "HOME": str(root),
-        "USERPROFILE": str(root),
-        "ACCOUNT": "chatgpt",
-        "CONFIG": json.dumps({"mcp_servers": {}}),
-    }
+    env = environment(root)
     with subprocess.Popen(
         [binary, "acp", "--codex", store], stdin=-1, stdout=-1, text=True, env=env
     ) as proc:
@@ -90,7 +94,6 @@ with tempfile.TemporaryDirectory() as directory:
         finally:
             proc.stdin.close()
             assert proc.wait(10) == 0
-    server.shutdown()
 
     workspace = store / "codex" / "workspace"
     calls = (workspace / "calls").read_text().splitlines()
@@ -107,7 +110,31 @@ with tempfile.TemporaryDirectory() as directory:
     assert tools(inputs[0]) == ["pages__webpane_read"], inputs[0]
     assert "tools" not in inputs[1], "an unchanged tool list is sent once"
     assert second == [{"role": "user", "content": "second"}], second
+    # Outside the new UI there is no rule about searching.
+    assert "from memory" not in json.dumps(inputs), inputs[0]
     # A changed tool list is sent again, still on the same thread.
     assert tools(inputs[2]) == ["pages__webpane_read", "pages__web_search"], inputs[2]
     assert third == [{"role": "user", "content": "third"}], third
+
+# In the new UI, ChatGPT gets the agent's search and the rule about using it.
+Pages.names = ["webpane_open", "webpane_read", "webpane_point"]
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    store = root / "store"
+    with subprocess.Popen(
+        [binary, "gecko", "--codex", store], stdin=-1, stdout=-1, text=True, env=environment(root)
+    ) as proc:
+        try:
+            assert proc.stdout.readline().startswith("skink-agent ")
+            rpc(proc, 1, "initialize", protocolVersion=1)
+            sid = rpc(proc, 2, "session/new", cwd=str(store), mcpServers=[pages])["sessionId"]
+            rpc(proc, 3, "session/prompt", sessionId=sid, prompt=[{"type": "text", "text": "hours?"}])
+        finally:
+            proc.stdin.close()
+            assert proc.wait(10) == 0
+    server.shutdown()
+    sent = json.loads((store / "codex" / "workspace" / "inputs").read_text().splitlines()[0])
+    assert "pages__web_search" in [t["function"]["name"] for t in sent["tools"]], sent["tools"]
+    assert "don't answer them from memory" in sent["messages"][0]["content"]
+    assert sent["messages"][-1] == {"role": "user", "content": "hours?"}, sent["messages"][-1]
 print("PASS consecutive Codex turns reuse one thread and send only new messages")
