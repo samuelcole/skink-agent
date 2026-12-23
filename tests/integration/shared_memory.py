@@ -44,7 +44,7 @@ for line in sys.stdin:
                               provenance=p["_meta"]["skink/provenance"]))
             records.write_text(json.dumps(facts))
         result = {"structuredContent": {"memories": [
-            dict(content=f["content"], provenance=f["provenance"]) for f in facts]}}
+            dict(content=f["content"], provenance=f["provenance"]) for f in reversed(facts)]}}
     send(id=req["id"], result=result)
 '''
 

@@ -131,7 +131,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           result(id, body);
         }
       } else if (m == "_skink/memory") {
-        require(browserClient && localTools);
+        require(browserClient && provider && remembers(*provider));
         // A page tool can need the site's saved guide while generation is
         // waiting for that very tool. These operations never sample the model.
         auto tool = p.value("name", "");
@@ -368,10 +368,6 @@ void Session::serve(Provider *provider, const string &modelName) {
           continue;
         }
 
-        bool typed =
-            !routed && localTools && !visible.empty() &&
-            (!browserClient ||
-             p.value("_meta", json::object()).value("skinkTyped", false));
         // The browser says which messages the user typed. Others can carry
         // words that came from a page.
         const bool userTyped =
@@ -417,6 +413,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
         }
         localTurn = target->id == "native";
+        const bool typed = userTyped && remembers(*target);
         quickControl.clear();
         if (!routed && localTurn && visible == prompt && !visible.empty() &&
             p.contains("_meta"))

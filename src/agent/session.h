@@ -73,7 +73,9 @@ private:
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false, memoryEnabled = false;
   std::unique_ptr<MemoryService> memory;
-  MemoryService &service(Provider &provider);
+  // One memory for every provider, at STORE/memory.
+  MemoryService &service();
+  static bool remembers(const Provider &provider);
   void openMemory(const Provider &provider);
   json memoryControl(Provider &provider, const json &params);
   std::string recallTurn(Provider &provider, const std::string &text);
