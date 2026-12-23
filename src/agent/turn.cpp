@@ -61,6 +61,21 @@ bool endsOnPromise(const string &text) {
                            regex::icase);
   return regex_match(last, promise) && !regex_match(last, waits);
 }
+// "I can write a toast for you." or "Here is a toast for you." and nothing else:
+// what was asked for never came. After an answer, the same words offer more.
+bool onlyOffers(const string &text) {
+  const auto end = text.find_last_not_of(" \t\r\n.!:*");
+  if (end == string::npos || end > 300 || lastSentence(text, end) != 0 ||
+      (text.find(" can ") == string::npos && text.find("ere") == string::npos))
+    return false;
+  static const regex offer(
+      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) ([a-z-]+ ){0,3}(draft|toast|email|note|text|message|letter|speech|card)( (for|to)( [^ ,;:"“\n]+){1,6})?)",
+      regex::icase);
+  static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
+                           regex::icase);
+  const string only = text.substr(0, end + 1);
+  return regex_match(only, offer) && !regex_match(only, waits);
+}
 } // namespace
 bool Session::canLookUp() const {
   const auto offers = [this](const char *name) {
@@ -69,23 +84,44 @@ bool Session::canLookUp() const {
   };
   return localTurn && offers(kSearchTool) && offers("pages__webpane_open");
 }
-std::string Session::hint() const {
+std::string Session::hint(const string &asked) const {
   std::string prefix;
   // The date is in the instructions too. A small model needs it close by to
   // pick the right line of an hours table.
-  if (canLookUp())
+  // A page's own tools are offered only once it's open. Asked for one by the
+  // page's address, the model saw no such tool and refused to open the page.
+  static const regex address(R"(\bhttps?://)", regex::icase);
+  static const regex named(R"(\btools?\b)", regex::icase);
+  if (canLookUp() && regex_search(asked, address) &&
+      regex_search(asked, named))
+    prefix =
+        "[Today is " + today() + ". Tomorrow is " + tomorrow() +
+        ". The page to open is the address they gave: call "
+        "pages__webpane_open with it first. If they asked for one of the "
+        "page's own tools, it's offered once the page is open: call it then. "
+        "Otherwise read it with pages__webpane_read, point at the shortest "
+        "exact words that answer with pages__webpane_point, then answer in "
+        "one or two sentences from that page, without describing your "
+        "steps.]\n";
+  else if (canLookUp())
     prefix =
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
-        "news, don't answer from memory, don't guess an address and don't ask "
-        "whether to search: call pages__web_search, open the best result with "
-        "pages__webpane_open, read it with pages__webpane_read, point at the "
-        "shortest exact words that answer with pages__webpane_point, then answer in one "
-        "or two sentences from that page, without describing your steps. For hours and schedules use only "
-        "the line for the day asked about. Answer greetings, "
-        "writing, advice and the user's own plans directly. Asked for a "
-        "favorite or a suggestion, pick the one most people praise, say why in "
-        "a few words, and add that it's a matter of opinion.]\n";
+        "news, or for something to buy, find, book or cook, don't answer from "
+        "memory, don't guess an address and don't ask whether to search: call "
+        "pages__web_search, open the best result with pages__webpane_open, "
+        "read it with pages__webpane_read, point at the shortest exact words "
+        "that answer with pages__webpane_point, then answer in one or two "
+        "sentences from that page, without describing your steps. For hours "
+        "and schedules use only the line for the day asked about. Search for "
+        "things to buy right away. Only for event tickets, a table, or a "
+        "person to hire such as a sitter or dentist, first ask which city if "
+        "none was named. Answer greetings and feelings directly and kindly. "
+        "Asked to word an email, a toast or a note, write it out. To plan an "
+        "event or a trip together, suggest one specific idea, say why, "
+        "and ask one question. Asked for a favorite or a suggestion, pick the "
+        "one most people praise, say why in a few words, and add that it's a "
+        "matter of opinion.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
   const auto hasControls = [this] {
@@ -228,7 +264,7 @@ void Session::anticipate(Provider &provider, const json &p) {
   system.role = "system";
   system.content = instructions();
   user.role = "user";
-  user.content = hint() + words;
+  user.content = hint(words) + words;
   messages.insert(messages.begin(), system);
   messages.push_back(user);
   vector<common_chat_tool> definitions;
@@ -407,7 +443,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     if (!recall.empty())
       live.at(sid).recalled = true;
     catalogSession = sid;
-    user.content = hint() + recall + question;
+    user.content = hint(visible) + recall + question;
     next.push_back(user);
     bool usedPreview = false;
     int left = 12;
@@ -459,7 +495,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 auto draft = plan->generation.get();
                 const bool finished = !draft.tool_calls.empty() ||
                                       !(silent(draft.content) ||
-                                        endsOnPromise(draft.content));
+                                        endsOnPromise(draft.content) ||
+                                        onlyOffers(draft.content));
                 if (finished && plan->catalog == catalog &&
                     plan->messages == messages) {
                   reply = std::move(draft);
@@ -516,14 +553,17 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 const bool denied = live.at(sid).denied;
                 const bool promised =
                     (!acted || denied) && endsOnPromise(got.content);
-                if (quiet || promised) {
+                // Once a tool has run, "Here is the email" may be the answer.
+                const bool offered = left == 11 && !acted && !denied &&
+                                     !askedToAct && onlyOffers(got.content);
+                if (quiet || promised || offered) {
                   bool &asked = quiet ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
                   if (!asked && !denied) {
                     // Ask for the rest. After silence it can only speak, so
                     // no action is repeated just to get a last message.
                     asked = true;
-                    const bool canAct = !quiet && left > 0;
+                    const bool canAct = promised && left > 0;
                     auto again = sent;
                     if (!quiet)
                       again.push_back(got);
@@ -540,6 +580,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                                                    : " Your unseen draft: " +
                                                          draft) +
                                     "]"
+                        : offered
+                            ? "[Skink's note, not the user's: you only offered. "
+                              "Do what the user asked now. If it's something "
+                              "to write, write it out in full.]"
                               : "[Skink's note, not the user's: you said what "
                                 "you would do and stopped. Do it now, then "
                                 "give the user the answer.]";
@@ -557,11 +601,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   }
                   rest.role = "assistant";
                   if (rest.tool_calls.empty() &&
-                      (silent(rest.content) || endsOnPromise(rest.content))) {
+                      (silent(rest.content) || endsOnPromise(rest.content) ||
+                       onlyOffers(rest.content))) {
                     unpointedRead = false; // nothing to point at
                     rest.content = !draft.empty() ? draft
                                    : denied ? "Okay, I stopped there."
                                    : acted ? kNothingToAdd
+                                   // Still only an offer: better than an error.
+                                   : offered ? (streaming ? string{}
+                                                          : got.content)
                                            : "I couldn't finish that. Try "
                                              "asking again.";
                   }

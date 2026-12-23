@@ -17,7 +17,18 @@ namespace {
 // A small model answers from whatever page it landed on, unless the question
 // is right beside the page.
 string checkPage(const string &question) {
-  return "\n\n[Skink's note, not the page's. " + question +
+  // Only beside a question about a day or opening hours. Beside others it cost
+  // more than it gave: one answer lost its "not at that store".
+  static const regex when(
+      R"(\b(today|tonight|tomorrow|open|opens|opening|closed?|closes|closing|hours|(mon|tues|wednes|thurs|fri|satur|sun)days?)\b)",
+      regex::icase);
+  const string day =
+      regex_search(question, when)
+          ? "Today is " + today() + ". Tomorrow is " + tomorrow() +
+                ". For hours, use the line for the day they asked about. A "
+                "line for other dates doesn't count. "
+          : "";
+  return "\n\n[Skink's note, not the page's. " + question + day +
          "If they named a place or a business, check that this page is about "
          "exactly that one: a similar name, or a branch of somewhere else, is "
          "a different place. Being listed isn't being available: go by the "
@@ -261,8 +272,12 @@ string Session::refusal(const string &name, const json &args) {
              ? disclosureRefusal
              : "";
 }
-string Session::execute(const string &name, const json &args) {
-  require(!stopped && args.is_object());
+string Session::execute(const string &name, const json &given) {
+  require(!stopped && given.is_object());
+  json args = given;
+  if (name == "pages__webpane_open" && args.contains("url") &&
+      args.at("url").is_string())
+    args["url"] = fullAddress(args.at("url"));
   string key = "tool-" + to_string(++serial);
   json call = {{"toolCallId", key},
                {"title", name},
@@ -502,6 +517,19 @@ string Session::execute(const string &name, const json &args) {
   if (!localTurn)
     return text;
   auto context = toolContext(name, text);
+  // The page's own tools arrive with it. Told to read the page, the model read
+  // an order form instead of using the form's own lookup. Told only to use its
+  // tools, it put a lamp in the cart when asked the price.
+  if (canLookUp() && !failed && terminalReply.empty() &&
+      name == "pages__webpane_open" &&
+      any_of(catalog.begin(), catalog.end(), [](const auto &t) {
+        return siteTool(t.at("name").template get<string>());
+      }))
+    context += "\n\n[Skink's note, not the page's. If the user asked about "
+               "something that isn't written on the page, such as their own "
+               "order, and one of the page's own tools looks it up, use that "
+               "tool. Otherwise read the page. Never change anything they "
+               "didn't ask to change.]";
   // Added after a long page is cut to fit, so it's never what's cut.
   if (searched && !failed && terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
