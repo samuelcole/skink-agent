@@ -461,9 +461,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
              {"expect", step.target}}}}}});
       require(r.is_object());
     } catch (...) {
-      if (stopped)
-        throw;
-      r = json::object(); // no answer: it may or may not have happened
+      // No answer, or stopped while waiting for one: it may or may not have
+      // happened, and the steps before it did.
+      r = json::object();
     }
     string said;
     const json content = r.value("content", json::array());
@@ -476,8 +476,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     // turned out to be a bot check, go through as they are.
     const auto check = showsBotCheck("pages__webpane_act", said);
     if ((facts.is_object() && facts.contains("skink")) || (check && *check)) {
-      // First, so what the page is can still be told from them.
-      out.text = said;
+      out.text = out.seen = said;
       if (!report.empty()) {
         out.text += "\n\nBefore that:" + report;
         out.reply = partly;
@@ -496,7 +495,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (i > 0)
       out.reply = partly;
     // Later steps were planned for a page where this one worked.
-    ended = "an earlier step didn't happen";
+    ended = stopped ? "the user stopped it" : "an earlier step didn't happen";
   }
   out.failed = !ended.empty();
   out.text = (ended.empty() ? "Finished." : "Stopped partway.") + report +
@@ -652,8 +651,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
     };
-    const auto noteCheck = [&] {
-      if (const auto check = showsBotCheck(name, text)) {
+    const auto noteCheck = [&](const string &seen) {
+      if (const auto check = showsBotCheck(name, seen)) {
         if (!*check) {
           botChecks.erase(turn.sid);
         } else {
@@ -701,7 +700,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         done["_meta"]["skink"]["level"] = {
             {"origin", result.level->first},
             {"level", levelName(result.level->second)}};
-      noteCheck();
+      noteCheck(result.seen);
     } else if (live.at(turn.sid).denied || denied()) {
       live.at(turn.sid).denied = true;
       text = "Denied. Do not retry.";
@@ -726,7 +725,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
-      noteCheck();
+      noteCheck(text);
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });

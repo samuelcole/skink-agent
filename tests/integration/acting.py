@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 faulthandler.dump_traceback_later(100, exit=True)
 ORIGIN = "https://library.example"
@@ -91,7 +92,7 @@ class Chat:
         assert "result" in reply, reply
         self.sid = sid or reply["result"]["sessionId"]
 
-    def do(self, *calls, answer="allow", on_ask=None):
+    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn"):
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
@@ -99,7 +100,7 @@ class Chat:
         self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
-        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
+        assert reply.get("result", {}).get("stopReason") == ended, reply
         return [args["actions"][0] for name, args, _ in self.window.calls if name == "webpane_act"]
 
     def act(self, *actions, **how):
@@ -349,6 +350,23 @@ def stops_when_something_changes():
             assert c.said[0][0] == "failed" and "1. Done" in c.said[0][1], (broken, c.said)
             assert c.said[0][1].startswith("They are using it." if broken else "Stopped partway."), c.said
             assert c.reply == "I did part of that, then stopped. Look at the page before going on.", c.reply
+    # A bot check partway still hands the page to the person.
+    with chat(OWN) as c:
+        check = json.dumps(dict(url=ORIGIN + "/captcha/", title="Just a moment..."), indent=1).replace("{\n", "{\n\n", 1)
+        c.window.results = [dict(structuredContent=dict(ok=True)), dict(isError=True, content=[dict(type="text", text=check)])]
+        assert len(c.act(*three)) == 2 and "person" in c.reply, c.reply
+        assert c.act(NEXT) == [], "acted on a bot check"
+    # Stopped partway: what was done is still reported.
+    with chat(OWN) as c:
+        def stop():
+            if len(c.window.calls) == 2:
+                c.send(method="session/cancel", params=dict(sessionId=c.sid))
+                time.sleep(1)
+        c.window.during = stop
+        assert len(c.act(*three, ended="cancelled")) == 2, c.said
+        assert c.said and "1. Done" in c.said[0][1] and "3. Not done: the user stopped it" in c.said[0][1], c.said
+        c.window.during = None
+        assert c.act(NEXT) == [SENT_NEXT], c.said
     # After a no, it says so, and the next message starts afresh.
     with chat() as c:
         c.act(NEXT, answer="deny")

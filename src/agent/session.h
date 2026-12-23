@@ -341,6 +341,7 @@ private:
     std::string text;
     bool failed = true;
     bool unmade = false; // sent back before anything was done or asked
+    std::string seen; // the window's own words, if they ended it
     // What a small model is spared from putting in its own words.
     std::string reply;
     std::optional<std::pair<std::string, ActingLevel>> level;
