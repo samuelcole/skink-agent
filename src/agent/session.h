@@ -111,7 +111,6 @@ private:
   // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
   // never shown to the model and never length-capped.
   std::string excerptQuestion;
-  std::string priorVisible;
   bool canLookUp() const;
   void pointAtAnswer(Provider &provider,
                      const std::vector<common_chat_msg> &messages);
@@ -156,6 +155,11 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    // This task's own last question, raw and uncapped, for picking which
+    // part of a long page answers a short follow-up ("does he mean more or
+    // fewer?"). Per task: a Session serves many at once, and one task's
+    // words must never pick another's excerpt.
+    std::string priorVisible;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can

@@ -502,7 +502,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
             : "The user asked: \"" + visible + "\" ";
     // A short follow-up ("does he mean more things or fewer?") reads from
     // the turn before it too, so there's enough of the question's own words
-    // to pick which part of a long page answers it.
+    // to pick which part of a long page answers it. Kept per task (live.at
+    // (sid)), not on the Session itself: one Session serves many tasks, and
+    // one task's words must never pick another's excerpt.
+    auto &priorVisible = live.at(sid).priorVisible;
     constexpr size_t kFewWords = 8;
     excerptQuestion = priorVisible.empty() ||
                               excerpt_detail::words(visible).size() >= kFewWords
