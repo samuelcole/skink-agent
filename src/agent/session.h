@@ -101,6 +101,12 @@ private:
   bool searched = false;
   // Repeated beside what a search led to. Empty if it's too long for that.
   std::string quotedQuestion;
+  // Whether this turn's model may be given the web search: the local model
+  // anywhere, an online one only in the new UI. The old UI, which approves
+  // actions itself, has its own search and its own rule for online models.
+  bool searches() const {
+    return localTurn || (browserClient && !browserApprovals);
+  }
   bool canLookUp() const;
   void pointAtAnswer(Provider &provider,
                      const std::vector<common_chat_msg> &messages);
