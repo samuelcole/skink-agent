@@ -12,10 +12,10 @@
 #endif
 
 namespace {
-// Memory for the prompts of earlier chats, in MiB. llama.cpp's own limit is
-// 8192. That saved no reading over this one in our chats, because a returning
-// chat's prompt no longer holds the pages it read. One short chat takes about
-// 200, and one that doesn't fit isn't kept.
+// Memory for the prompts of earlier chats, in MiB. llama.cpp's default is 8192.
+// Measured with the shipped model over 29 turns in 15 chats, that default made
+// the model read exactly as many tokens as this limit does. A short chat takes
+// 100 to 225 MiB. One that doesn't fit isn't kept.
 constexpr std::int32_t kEarlierChatsMiB = 256;
 
 std::chrono::seconds idleTimeout() {

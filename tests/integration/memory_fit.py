@@ -283,7 +283,8 @@ with tempfile.TemporaryDirectory() as root:
 print("PASS an idle local model unloads and reloads transparently")
 
 # 5b. Going from chat to chat doesn't keep every earlier one in memory: with
-# llama.cpp's own limit (8 GB), each of these would add about 200 MB.
+# llama.cpp's default limit (8 GB), each of these adds about 98 MB with the
+# shipped model. With a much smaller model this passes either way.
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
     state = memory_state_file(root, 64 * GiB)
