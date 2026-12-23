@@ -8,6 +8,7 @@
 #include "tools/lookup.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -41,18 +42,27 @@ string checkPage(const string &question) {
          "is a guess.]";
 }
 // A page's host or title, written by the site. Strip the hint's own "["/"]"
-// delimiters and line breaks so it can never look like a second bracketed
-// note, collapse whitespace, and cap the length so a long one can't crowd
-// the rest of the hint out. Never treated as instructions: hint() only
-// names it as a fact beside the page, inside the "site's own words" note.
+// delimiters, straight and curly quotes (so a title can't close the quote
+// hint() puts around it early and have the rest read as our own words),
+// and every control character, collapse whitespace, and cap the length so
+// a long one can't crowd the rest of the hint out. Never treated as
+// instructions: hint() only names it as a fact beside the page, inside the
+// "site's own words" note.
 string siteText(const string &text, size_t limit) {
+  static const char *curlyQuotes[] = {"\xE2\x80\x98", "\xE2\x80\x99",
+                                       "\xE2\x80\x9C", "\xE2\x80\x9D"};
+  string withoutCurly = text;
+  for (const char *quote : curlyQuotes) {
+    for (size_t pos; (pos = withoutCurly.find(quote)) != string::npos;)
+      withoutCurly.erase(pos, strlen(quote));
+  }
   string stripped;
-  stripped.reserve(min(text.size(), limit));
+  stripped.reserve(min(withoutCurly.size(), limit));
   bool space = true;
-  for (char c : text) {
-    if (c == '[' || c == ']')
+  for (unsigned char c : withoutCurly) {
+    if (c == '[' || c == ']' || c == '"')
       continue;
-    char out = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    char out = (c < 0x20 || c == 0x7F) ? ' ' : static_cast<char>(c);
     if (out == ' ') {
       if (space)
         continue;
@@ -120,9 +130,17 @@ json Session::tools() {
                ? obj.at(key).get<string>()
                : string{};
   };
-  const json openPage = reply.value("_meta", json::object())
-                             .value("skink", json::object())
-                             .value("openPage", json::object());
+  // A malformed _meta means no page is open, not a failed turn: the
+  // browser sends this, but a stand-in or a future build could send
+  // something odd.
+  const auto asObject = [](const json &obj, const char *key) -> json {
+    if (!obj.is_object())
+      return json::object();
+    json val = obj.value(key, json::object());
+    return val.is_object() ? val : json::object();
+  };
+  const json openPage =
+      asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
   if (const string host = asString(openPage, "host"); !host.empty()) {
     openPageHost = siteText(host, kOpenPageTextLimit);
     openPageTitle = siteText(asString(openPage, "title"), kOpenPageTextLimit);
