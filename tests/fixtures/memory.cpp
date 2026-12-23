@@ -1,6 +1,7 @@
 // Script generation only. Use the production session, store, MCP and ACP code.
 // A user message ending in "CALL [{"name":…,"arguments":{…}},…]" makes exactly
-// those calls, one model step each. Any other message opens a page twice.
+// those calls, one model step each. One ending in "SHOW" gets back the text the
+// model was sent. Any other message opens a page twice.
 #include "providers/provider.h"
 using namespace std;
 class Scripted final : public Provider {
@@ -30,6 +31,10 @@ public:
         if (step.chunk)
           step.chunk(reply.content);
       }
+    } else if (words.ends_with("SHOW")) {
+      reply.content = words;
+      if (step.chunk)
+        step.chunk(reply.content);
     } else if (step.messages.back().role == "user" && !step.tools.empty()) {
       for (auto id : {"first", "second"}) {
         auto &call = reply.tool_calls.emplace_back();
