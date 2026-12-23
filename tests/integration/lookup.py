@@ -116,6 +116,8 @@ class Server(BaseHTTPRequestHandler):
         elif name == "web_search":
             text = "the UI's own search"
         # The browser's own words once the person has used the page.
+        if name == s.freed_by:
+            s.taken = None
         if s.taken is not None and name != "webpane_read" and len(s.calls) > s.taken:
             text, failed, more = "Not done: the user is using the page.", True, {"structuredContent": {"skink": "page_in_use"}}
         self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
@@ -126,7 +128,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None, taken=None):
+        other=None, memories=None, taken=None,
+        then_free=False, freed_by=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -141,12 +144,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
     testing a malformed reply the real browser would never send.
     memories are what the memory service recalls, newest last.
-    taken is how many tool calls ran before the person used the page."""
+    taken is how many tool calls ran before the person used the page. It's
+    free again for the then question with then_free, or once the tool freed_by runs."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
-    server.later, server.taken = later, taken
+    server.later, server.taken, server.freed_by = later, taken, freed_by
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
@@ -227,6 +231,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("session/prompt", sessionId=second, prompt=[dict(type="text", text=other)])
             rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         if then:
+            if then_free:
+                server.taken = None
             rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
         if moved:
             asked.clear()
@@ -1178,6 +1184,28 @@ def _():
     assert "another search result" not in last and "didn't open" not in last, last
     again = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
     assert again == r["said"], again
+
+
+@check("looking things up goes on, and the next message opens pages again")
+def _():
+    r = run([GOOD, OAK, call("web_search", query="oak hill hours"), ANSWER, GOOD, READ_IT, FOUND, ANSWER], taken=1, then_free=True,
+            question="which closes latest on tuesdays, the central library or oak hill?", then="ok, now check the central library")
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_open", "webpane_open", "webpane_read", "webpane_point"], r["calls"]
+    assert len(r["searches"]) == 1, r["searches"]
+    held, after = r["seen"][2], r["seen"][4]
+    assert not {"pages__webpane_open", "pages__webpane_point"} & set(held["tools"]), held["tools"]
+    assert {"pages__web_search", "pages__webpane_read"} <= set(held["tools"]), held["tools"]
+    assert "For other questions answer directly" not in json.dumps(held), "it was told not to look things up"
+    assert {"pages__webpane_open", "pages__webpane_point"} <= set(after["tools"]), after["tools"]
+
+
+@check("a yes hands the page back")
+def _():
+    act = tool("shop_example_page__buy")
+    r = run([call("web_search", query="hours"), OAK, call("shop_example_page__buy"), GOOD, ANSWER], tools=(OPEN, READ, POINT, act),
+            taken=0, freed_by="shop_example_page__buy", recall="allow", question="check oak hill's hours, then buy the lamp")
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "shop_example_page__buy", "webpane_open"], r["calls"]
+    assert r["said"] == ANSWER["text"], r["said"]
 
 
 @check("asked only to open a page, it says the person is using this one")

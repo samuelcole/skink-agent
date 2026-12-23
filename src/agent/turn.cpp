@@ -171,7 +171,9 @@ bool Session::canLookUp() const {
     return any_of(catalog.begin(), catalog.end(),
                   [&](const auto &t) { return t.at("name") == name; });
   };
-  return searches() && offers(kSearchTool) && offers("pages__webpane_open");
+  // Someone using the page takes away opening one, not looking things up.
+  return searches() && offers(kSearchTool) &&
+         (pageTaken || offers("pages__webpane_open"));
 }
 std::string Session::hint(const string &asked) const {
   std::string prefix;
@@ -542,6 +544,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
       registerRecall(guard);
       guard.clear();
     }
+    pageTaken = false; // before tools(), which leaves some out while it's set
+    leftNote.clear();
     catalog = tools();
     heldReminder.clear();
     if (typed && memoryEnabled) {
@@ -571,8 +575,6 @@ void Session::run(Provider &provider, json id, string question, string visible,
     int left = 12;
     terminalReply.clear();
     failedOpens = 0;
-    pageTaken = false;
-    leftNote.clear();
     unpointedRead = false;
     sentBackPoint = false;
     searched = false;

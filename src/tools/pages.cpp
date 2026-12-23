@@ -173,12 +173,14 @@ json Session::tools() {
   }
   // The page is the person's for the rest of this turn. Offered these, a model
   // tries again, or says that pages wouldn't open.
-  if (pageTaken)
-    erase_if(list, [](const auto &t) {
-      return t.at("name") == "pages__webpane_open" ||
-             t.at("name") == "pages__webpane_point";
-    });
-  return list;
+  if (!pageTaken)
+    return list;
+  json rest = json::array();
+  for (auto &t : list)
+    if (t.at("name") != "pages__webpane_open" &&
+        t.at("name") != "pages__webpane_point")
+      rest.push_back(std::move(t));
+  return rest;
 }
 string Session::approve(json tool) {
   unique_lock lock(approval);
@@ -459,7 +461,8 @@ string Session::execute(const string &name, const json &given) {
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
       // Said by the browser beside the text, where a page can't put it.
-      left = failed && (name == "pages__webpane_open" ||
+      left = failed && !browserApprovals &&
+             (name == "pages__webpane_open" ||
                         name == "pages__webpane_point" || siteTool(name)) &&
              r.value("structuredContent", json()) == json{{"skink", "page_in_use"}};
       if (left) {
