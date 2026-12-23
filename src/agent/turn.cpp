@@ -573,7 +573,6 @@ void Session::run(Provider &provider, json id, string question, string visible,
     failedOpens = 0;
     unpointedRead = false;
     sentBackPoint = false;
-    searched = false;
     quotedQuestion =
         visible.empty() || visible.size() > 600
             ? ""

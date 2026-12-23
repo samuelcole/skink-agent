@@ -566,8 +566,10 @@ string Session::execute(const string &name, const json &given) {
             "and say it's a matter of opinion. Don't mention the page, your "
             "tools or your steps.";
   // Said after that: before it, the model took a similar place for the one
-  // that was named.
-  if (searched && name == "pages__webpane_point" && !failed)
+  // that was named. Said whenever the model points to answer, not only
+  // after a search: a guide, or any other navigation Skink chose itself
+  // without the user watching, is just as able to land on the wrong item.
+  if (name == "pages__webpane_point" && !failed)
     text += "\n" + quotedQuestion +
             "If they named a place or a business, begin with who runs that "
             "site, by the name in the page's title, such as \"Oakdale Museum "
@@ -577,8 +579,6 @@ string Session::execute(const string &name, const json &given) {
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
             "the status now.";
-  if (localTurn && canLookUp() && name == kSearchTool && !failed)
-    searched = true;
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {
@@ -627,8 +627,10 @@ string Session::execute(const string &name, const json &given) {
                "order, and one of the page's own tools looks it up, use that "
                "tool. Otherwise read the page. Never change anything they "
                "didn't ask to change.]";
-  // Added after a long page is cut to fit, so it's never what's cut.
-  if (searched && !failed && terminalReply.empty() &&
+  // Added after a long page is cut to fit, so it's never what's cut. Added
+  // whenever the model reads to answer, not only after a search: see the
+  // note by the matching check after webpane_point, above.
+  if (!failed && terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     context += checkPage(quotedQuestion);
   return context;

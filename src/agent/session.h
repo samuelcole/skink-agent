@@ -104,13 +104,13 @@ private:
   std::string openPageHost, openPageTitle;
   std::string terminalReply;
   std::string lastToolName;
-  // This turn's looking up: pages that wouldn't open, whether the last page
-  // read still has to be pointed at, and whether a search has run.
+  // This turn's looking up: pages that wouldn't open, and whether the last
+  // page read still has to be pointed at.
   int failedOpens = 0;
   bool unpointedRead = false;
   bool sentBackPoint = false;
-  bool searched = false;
-  // Repeated beside what a search led to. Empty if it's too long for that.
+  // Repeated beside the question whenever Skink reads or points at a page to
+  // answer it. Empty if it's too long for that.
   std::string quotedQuestion;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
