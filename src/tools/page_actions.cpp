@@ -191,6 +191,12 @@ bool alwaysAsks(const PageStep &step) {
   return step.effect != "none" || !step.alwaysAsks.empty();
 }
 
+bool neverTypes(const PageStep &step) {
+  // A field the window doesn't vouch for counts as one.
+  const auto it = step.target.find("secret");
+  return step.act == "type" && (it == step.target.end() || *it != false);
+}
+
 json question(const LivePage &page, const vector<PageStep> &steps) {
   json shown = json::array();
   for (const auto &step : steps) {

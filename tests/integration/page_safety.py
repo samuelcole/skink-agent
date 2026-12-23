@@ -65,7 +65,8 @@ class Pages(BaseHTTPRequestHandler):
                 refs = request["params"]["arguments"]["refs"]
                 return self.answer(request, dict(content=[], structuredContent=dict(
                     origin=ORIGIN, document="doc-1", targets=[dict(
-                        role="textbox", name="Search", clickAlwaysAsks=False, enterAlwaysAsks=False) for _ in refs])))
+                        role="textbox", name="Search", clickAlwaysAsks=False, enterAlwaysAsks=False,
+                        secret=False) for _ in refs])))
             self.server.calls.append((name, request["params"]["arguments"]))
             if self.server.during:
                 self.server.during()

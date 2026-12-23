@@ -413,6 +413,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   }
   if (const string wrong = describeSteps(found, steps); !wrong.empty())
     return unmade(wrong);
+  if (any_of(steps.begin(), steps.end(), neverTypes))
+    return unmade("You never type into password or card fields. Leave that "
+                  "action out, and ask the user to fill in the field "
+                  "themselves.");
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
   const auto lookAgain = [&](const PageStep &step) -> optional<PageStep> {

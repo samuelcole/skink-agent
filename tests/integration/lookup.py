@@ -99,7 +99,7 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         name, args = m["params"]["name"], m["params"]["arguments"]
         if name == "webpane_targets":  # the browser's word on what's there, for the agent only
-            plain = {"role": "button", "name": "Next", "clickAlwaysAsks": False, "enterAlwaysAsks": False}
+            plain = {"role": "button", "name": "Next", "clickAlwaysAsks": False, "enterAlwaysAsks": False, "secret": False}
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
                 "origin": "https://library.example", "document": "1", "targets": [plain for _ in args["refs"]]}}})
         s.calls.append((name, args))

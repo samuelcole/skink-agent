@@ -16,7 +16,8 @@ import time
 
 faulthandler.dump_traceback_later(100, exit=True)
 ORIGIN = "https://library.example"
-PLAIN = dict(role="button", name="Next", under="Your visit", clickAlwaysAsks=False, enterAlwaysAsks=False)
+PLAIN = dict(role="button", name="Next", under="Your visit", secret=False,
+             clickAlwaysAsks=False, enterAlwaysAsks=False)
 WHY = dict(why="To carry on", effect="none")
 NEXT = dict(ref="e1", do="click", **WHY)
 SENT_NEXT = dict(ref="e1", do="click")
@@ -127,7 +128,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
         window.page = dict(origin=ORIGIN, document="doc-1")
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
-                              card=dict(PLAIN, role="textbox", clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
+                              card=dict(PLAIN, role="textbox", secret=True, clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
                               odd=dict(PLAIN, clickAlwaysAsks="unheard of"),
                               bare=dict(role="button", name="Next"))
         threading.Thread(target=window.serve_forever, daemon=True).start()
@@ -268,6 +269,26 @@ def what_matters_never_shares_a_yes():
         # Another page under the same address isn't the page they saw.
         c.window.during = None
         assert c.act(pay, on_ask=lambda: c.window.page.update(document="doc-2")) == [], c.said
+
+
+def never_types_a_password_or_a_card():
+    into = lambda ref, text="4111 1111": dict(ref=ref, do="type", text=text, **WHY)
+    for acting in (None, OWN):
+        with chat(acting) as c:
+            c.window.targets.update(vague=dict(PLAIN, secret="no"), silent={k: v for k, v in PLAIN.items() if k != "secret"})
+            for ref in ("card", "vague", "silent"):
+                for batch in ([into(ref)], [NEXT, into(ref)], [into(ref, "")]):
+                    # Refused, not asked, and nothing beside it runs.
+                    assert c.act(*batch) == [] and c.asked == [], (acting, ref, c.said)
+                    assert c.said[0][0] == "failed" and "password or card" in c.said[0][1], c.said
+                    assert c.reply == "OK", "the model gets to say so"
+            assert "4111" not in json.dumps(c.window.described), "the window was sent it anyway"
+            # One that becomes a password field after the look.
+            c.window.during = lambda: c.window.targets.update(e2=dict(PLAIN, role="textbox", name="Search", secret=True))
+            assert c.act(NEXT, into("e2")) == [SENT_NEXT], c.said
+            c.window.during = None
+            # The person filled it in. Pressing the button beside it still asks alone.
+            assert len(c.act(dict(ref="card", do="click", **WHY))) == 1 and len(c.asked) == 1, c.said
 
 
 def only_the_person_can_allow_more():
@@ -468,7 +489,8 @@ def other_clients_keep_their_own_gate():
 
 failures = 0
 for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what, guiding_never_acts,
-              on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes, only_the_person_can_allow_more,
+              on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
+              never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
               stops_when_something_changes, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:

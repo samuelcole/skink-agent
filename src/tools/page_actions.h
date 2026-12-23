@@ -40,6 +40,10 @@ std::optional<LivePage> livePage(const nlohmann::json &result);
 std::string describeSteps(const nlohmann::json &result,
                           std::vector<PageStep> &steps);
 bool alwaysAsks(const PageStep &step);
+// Skink never types into a password or card field, whatever the person allows.
+// That's for now: signing in and paying as someone isn't designed yet. This is
+// the only place that decides it.
+bool neverTypes(const PageStep &step);
 
 // What the person is asked. The page's words, the agent's and the browser's
 // are kept apart, so the window can say whose each is.
