@@ -59,7 +59,7 @@ class Window(BaseHTTPRequestHandler):
 
 
 class Chat:
-    serial, reply = 0, ""
+    serial, reply, answers = 0, "", ()
 
     def rpc(self, method, **params):
         self.serial += 1
@@ -72,7 +72,7 @@ class Chat:
                 self.asked.append(msg["params"]["toolCall"])
                 if self.on_ask:
                     self.on_ask()
-                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=self.answer)))
+                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=self.answers.pop(0) if self.answers else self.answer)))
             update = msg.get("params", {}).get("update", {})
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.reply += update["content"]["text"]
@@ -174,17 +174,17 @@ def the_question_says_who_says_what():
         typed = dict(ref="e2", do="type", text="ferns", why="To search", effect="none")
         assert c.act(typed, dict(ref="form", do="click", why="It's free", effect="sends")) == [
             dict(ref="e2", do="type", text="ferns"), dict(ref="form", do="click")]
-        [asked] = c.asked
-        assert asked["_meta"]["skink"]["ask"] == dict(kind="actions", browser=dict(origin=ORIGIN), steps=[
+        assert [a["_meta"]["skink"]["ask"] for a in c.asked] == [dict(
+            kind="actions", browser=dict(origin=ORIGIN), steps=[step]) for step in (
             dict(do="type", text="ferns", browser=dict(alwaysAsks=[]),
                  page=dict(role="textbox", name="Search", under="Your visit"),
                  agent=dict(why="To search", effect="none")),
             dict(do="click", browser=dict(alwaysAsks=["form"]),
                  page=dict(role="button", name="Place hold", under="Your visit"),
-                 agent=dict(why="It's free", effect="sends"))]), asked
+                 agent=dict(why="It's free", effect="sends")))], c.asked
         # Each step is tied to the page and the element the person was shown.
         assert [meta for _, _, meta in c.window.calls] == [
-            dict(origin=ORIGIN, document="doc-1", approved=True, expect=c.window.targets["e2"]),
+            dict(origin=ORIGIN, document="doc-1", approved=False, expect=c.window.targets["e2"]),
             dict(origin=ORIGIN, document="doc-1", approved=True, expect=c.window.targets["form"])]
 
 
@@ -216,12 +216,58 @@ def on_its_own_it_stops_for_what_matters():
                 press("Space", "form"), dict(ref="card", do="click", **WHY), press("Enter", "card"),
                 dict(ref="odd", do="click", **WHY), dict(ref="bare", do="click", **WHY), press("Enter", "bare"),
                 dict(ref="e2", do="type", text="hi\nthere", **WHY), dict(ref="e2", do="type", text="hi\r", **WHY)]:
-            # One such step makes the person see the whole batch.
+            # Only that step asks, alone, and only it is sent as approved.
             assert len(c.act(NEXT, risky)) == 2 and len(c.asked) == 1, (risky, c.said)
-            assert len(c.asked[0]["_meta"]["skink"]["ask"]["steps"]) == 2, c.asked
-        assert c.act(NEXT, dict(ref="form", do="click", **WHY), answer="deny") == [], "part of a refused batch ran"
+            assert len(c.asked[0]["_meta"]["skink"]["ask"]["steps"]) == 1, c.asked
+            assert [meta["approved"] for *_, meta in c.window.calls] == [False, True], c.window.calls
     with chat() as c:
         assert c.act(NEXT) and len(c.asked) == 1, "with OK, the same Next must ask"
+
+
+def what_matters_never_shares_a_yes():
+    search = dict(ref="e2", do="type", text="ferns", **WHY)
+    pay = dict(ref="e1", do="click", why="To buy it", effect="pays")
+    batch = [search, NEXT, pay, NEXT, search]
+    shown = lambda c: [len(a["_meta"]["skink"]["ask"]["steps"]) for a in c.asked]
+    for acting, questions in ((None, [2, 1]), (OWN, [1])):
+        with chat(acting) as c:
+            # The list, the one that pays, and the rest only after a fresh look.
+            assert len(c.act(*batch)) == 3 and shown(c) == questions, (questions, c.said)
+            assert c.asked[-1]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "pays", c.asked
+            status, said = c.said[0]
+            assert status == "completed" and "3. Done" in said and "4. Not done: look at the page again" in said, c.said
+            assert "5. Not done" in said and c.reply == "OK", (said, c.reply)
+            # A no to it stops what follows, and what was done is still told.
+            c.answers = ["allow", "deny"][-len(questions):]
+            assert len(c.act(*batch)) == 2 and shown(c) == questions, (questions, c.said)
+            assert c.said[0][1].startswith("Denied.") and "2. Done" in c.said[0][1] and "3." not in c.said[0][1], c.said
+            assert c.reply == "Okay. I did the first part and left the rest.", c.reply
+            # First in line, nothing comes before its question.
+            c.answers = ["deny"]
+            assert c.act(pay, NEXT) == [] and shown(c) == [1], c.said
+            # Two in a row are two questions, the second only after a fresh look.
+            assert len(c.act(pay, pay)) == 1 and shown(c) == [1], c.said
+    with chat() as c:
+        # An ordinary step that turns into a form that sends, after the yes.
+        turned = dict(PLAIN, clickAlwaysAsks="form")
+        assert c.act(NEXT, search, on_ask=lambda: c.window.targets.update(e1=turned)) == [], c.said
+        assert shown(c) == [2] and "1. Skipped" in c.said[0][1] and "2. Not done" in c.said[0][1], c.said
+        # The same between two steps, whoever asked.
+        for acting in (dict(ceiling=3), OWN):
+            c.limit(acting)
+            c.window.targets["e1"] = PLAIN
+            c.window.during = lambda: c.window.targets.update(e1=turned)
+            assert c.act(search, NEXT) == [dict(ref="e2", do="type", text="ferns")], c.said
+            c.window.during = None
+        # And one that pays shows what it says by then, not what it said before.
+        c.limit(OWN)
+        c.window.targets["e1"] = PLAIN
+        c.window.during = lambda: c.window.targets.update(e1=dict(PLAIN, name="Pay $90"))
+        assert len(c.act(search, pay)) == 2, c.said
+        assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]["name"] == "Pay $90", c.asked
+        # Another page under the same address isn't the page they saw.
+        c.window.during = None
+        assert c.act(pay, on_ask=lambda: c.window.page.update(document="doc-2")) == [], c.said
 
 
 def only_the_person_can_allow_more():
@@ -422,7 +468,7 @@ def other_clients_keep_their_own_gate():
 
 failures = 0
 for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what, guiding_never_acts,
-              on_its_own_it_stops_for_what_matters, only_the_person_can_allow_more,
+              on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
               stops_when_something_changes, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:

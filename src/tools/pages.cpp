@@ -369,17 +369,21 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   vector<PageStep> steps;
   if (const string wrong = parseSteps(args, steps); !wrong.empty())
     return unmade(wrong);
-  json refs = json::array(), found;
+  // Asked of the window, not of the model, which never sees this tool.
+  const auto look = [&](const json &refs) -> json {
+    try {
+      return mcp(turn, "tools/call",
+                 {{"name", "webpane_targets"},
+                  {"arguments", {{"refs", refs}}}});
+    } catch (...) {
+      return nullptr;
+    }
+  };
+  json refs = json::array();
   for (const auto &step : steps)
     refs.push_back(step.ref);
-  // Asked of the window, not of the model, which never sees this tool.
-  try {
-    found = mcp(turn, "tools/call",
-                {{"name", "webpane_targets"}, {"arguments", {{"refs", refs}}}});
-  } catch (...) {
-    if (stopped)
-      throw;
-  }
+  const json found = look(refs);
+  require(!stopped);
   const auto page = livePage(found);
   if (!page)
     return unmade("The page beside the chat couldn't be checked, or no page is "
@@ -409,31 +413,40 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   }
   if (const string wrong = describeSteps(found, steps); !wrong.empty())
     return unmade(wrong);
-  // One step that has to ask puts the whole batch in front of the person.
-  const bool asked = *level < ActingLevel::OnOwn ||
-                     any_of(steps.begin(), steps.end(), alwaysAsks);
-  if (asked) {
+  // The step as the page has it now, or nothing if the page is another one or
+  // the element is gone.
+  const auto lookAgain = [&](const PageStep &step) -> optional<PageStep> {
+    const json now = look(json::array({step.ref}));
+    const auto still = livePage(now);
+    if (!still || still->origin != page->origin ||
+        still->document != page->document)
+      return nullopt;
+    vector<PageStep> one = {step};
+    one[0].alwaysAsks.clear();
+    if (!describeSteps(now, one).empty())
+      return nullopt;
+    return one[0];
+  };
+  const auto ask = [&](const vector<PageStep> &shown) {
     json request = call;
-    request["_meta"]["skink"]["ask"] = question(*page, steps);
+    request["_meta"]["skink"]["ask"] = question(*page, shown);
     permission = approve(turn, request);
-    if (permission != "allowed") {
-      out.text = "Denied. Do not retry.";
-      out.reply = permission == "expired"
-                      ? "I didn't get an answer, so I haven't done that."
-                      : "Okay, I haven't done that.";
-      return out;
-    }
-  }
-  noteTypedIntoPage(turn, args);
+    return permission == "allowed";
+  };
   constexpr const char *partly =
       "I did part of that, then stopped. Look at the page before going on.";
+  // A step that always asks never shares a yes: a list ends before it, it gets
+  // a question of its own, and nothing after it was planned for the page it
+  // leaves behind.
+  size_t listEnd = 0;
+  bool listAsked = false, lookFirst = false;
   string report, ended;
   for (size_t i = 0; i < steps.size(); ++i) {
-    const auto &step = steps[i];
+    auto &step = steps[i];
     const string n = "\n" + to_string(i + 1) + ". ";
-    if (ended.empty()) {
-      // The person can change their mind while the question is up, or between
-      // steps.
+    const bool alone = alwaysAsks(step);
+    // The person can change their mind between steps, or while a question is up.
+    const auto lowered = [&](bool asked) {
       const auto now = levelNow();
       if (stopped)
         ended = "the user stopped it";
@@ -442,11 +455,63 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         ended = "the user lowered how far you may act on this site";
       if (!ended.empty() && i > 0)
         out.reply = partly;
+      return !ended.empty();
+    };
+    const auto changed = [&] {
+      report += n + "Skipped: " + step.words() + ". Why: " + skipped("stale") +
+                ".";
+      ended = stopped ? "the user stopped it" : "an earlier step didn't happen";
+      if (i > 0)
+        out.reply = partly;
+    };
+    if (ended.empty()) {
+      const bool starts = alone || i >= listEnd;
+      const auto level = levelNow();
+      if (starts && !lowered(true)) {
+        vector<PageStep> shown;
+        if (alone) {
+          // Earlier steps may have changed what it says or does.
+          if (i > 0) {
+            const auto now = lookAgain(step);
+            if (!now) {
+              changed();
+              continue;
+            }
+            step = *now;
+          }
+          shown = {step};
+        } else {
+          for (listEnd = i; listEnd < steps.size() && !alwaysAsks(steps[listEnd]);)
+            shown.push_back(steps[listEnd++]);
+          listAsked = !level || *level < ActingLevel::OnOwn;
+        }
+        if ((alone || listAsked) && !ask(shown)) {
+          const bool expired = permission == "expired";
+          out.text = "Denied. Do not retry.";
+          out.reply = expired ? "I didn't get an answer, so I haven't done that."
+                              : "Okay, I haven't done that.";
+          if (!report.empty()) {
+            out.text += "\n\nBefore that:" + report;
+            out.reply = expired ? "I did the first part. I didn't get an answer "
+                                  "about the rest, so I left it."
+                                : "Okay. I did the first part and left the rest.";
+          }
+          return out;
+        }
+      }
+      if (ended.empty())
+        lowered(alone || listAsked);
     }
     if (!ended.empty()) {
       report += n + "Not done: " + ended + ".";
       continue;
     }
+    // Exactly what they were shown, or nothing.
+    if (const auto now = lookAgain(step); !now || now->target != step.target) {
+      changed();
+      continue;
+    }
+    noteTypedIntoPage(turn, {{"actions", json::array({step.request()})}});
     json r;
     try {
       r = mcp(
@@ -457,7 +522,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           {{"skink",
             {{"origin", page->origin},
              {"document", page->document},
-             {"approved", asked},
+             // Only for a step that had a question of its own. A yes to a
+             // list never covers one that turns out to need that.
+             {"approved", alone},
              {"expect", step.target}}}}}});
       require(r.is_object());
     } catch (...) {
@@ -486,6 +553,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (r.value("isError", json(false)) == false && facts.is_object() &&
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
+      if (alone && i + 1 < steps.size()) {
+        lookFirst = true;
+        ended = "look at the page again first, then propose it anew";
+      }
       continue;
     }
     const json reason =
@@ -497,7 +568,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     // Later steps were planned for a page where this one worked.
     ended = stopped ? "the user stopped it" : "an earlier step didn't happen";
   }
-  out.failed = !ended.empty();
+  out.failed = !ended.empty() && !lookFirst;
   out.text = (ended.empty() ? "Finished." : "Stopped partway.") + report +
              "\nThe page may have changed. Take a fresh webpane_snapshot before "
              "acting again.";
