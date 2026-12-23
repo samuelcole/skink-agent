@@ -12,6 +12,14 @@ static void require(bool ok) {
   if (!ok)
     throw runtime_error("Invalid or interrupted response");
 }
+// Otari's API moved from otari.ai, which now answers 404, to api.otari.ai. The
+// address in the configuration stays the server's identity, because chats are
+// filed under it. Only the requests move.
+string gatewayRequestApi(const string &api) {
+  return api == "https://otari.ai/api/v1" || api == "https://otari.ai/v1"
+             ? "https://api.otari.ai/api/v1"
+             : api;
+}
 class Gateway final : public Provider {
   const string api, model, key;
 
@@ -20,7 +28,7 @@ public:
           const string &model, const string &key, const string &identity)
       : Provider("gateway-" + identity, "Gateway",
                  root + "/gateways/" + identity, stop),
-        api(endpoint), model(model), key(key) {}
+        api(gatewayRequestApi(endpoint)), model(model), key(key) {}
   string start() override { return model; }
   common_chat_msg generate(const Generation &step) override {
     return chatCompletion(step, stopped, api + "/chat/completions", model, key,
