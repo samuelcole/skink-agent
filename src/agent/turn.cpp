@@ -571,6 +571,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
     int left = 12;
     terminalReply.clear();
     failedOpens = 0;
+    pageTaken = false;
+    leftNote.clear();
     unpointedRead = false;
     sentBackPoint = false;
     searched = false;
@@ -981,6 +983,16 @@ void Session::run(Provider &provider, json id, string question, string visible,
       }
       pointAtAnswer(provider, next);
       next.erase(next.begin());
+      // Said by the agent: a small model blamed pages that "did not load". An
+      // online one is told why, and says it itself.
+      if (localTurn && !leftNote.empty()) {
+        const string note = "\n\n" + leftNote;
+        next.back().content += note;
+        lock_guard<mutex> stream(taskStream);
+        chat.task.text(note);
+        update("agent_message_chunk",
+               {{"content", {{"type", "text"}, {"text", note}}}});
+      }
       break;
     }
     unique_lock lock(approval);

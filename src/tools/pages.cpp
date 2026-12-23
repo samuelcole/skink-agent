@@ -171,6 +171,13 @@ json Session::tools() {
     list.push_back(searchTool());
     ownSearch = true;
   }
+  // The page is the person's for the rest of this turn. Offered these, a model
+  // tries again, or says that pages wouldn't open.
+  if (pageTaken)
+    erase_if(list, [](const auto &t) {
+      return t.at("name") == "pages__webpane_open" ||
+             t.at("name") == "pages__webpane_point";
+    });
   return list;
 }
 string Session::approve(json tool) {
@@ -374,7 +381,7 @@ string Session::execute(const string &name, const json &given) {
     update("tool_call", call);
   }
   string text;
-  bool failed = true, sentBack = false;
+  bool failed = true, sentBack = false, left = false;
   json done = {{"toolCallId", key}};
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
@@ -390,7 +397,11 @@ string Session::execute(const string &name, const json &given) {
            (name == kSearchTool && (ownSearch || !browserApprovals)));
       const auto ask = [&] {
         permissionOutcome = approve(call);
-        return permissionOutcome == "allowed";
+        if (permissionOutcome != "allowed")
+          return false;
+        pageTaken = false; // a yes hands the page back
+        leftNote.clear();
+        return true;
       };
       if (browserApprovals || !siteTool(name))
         return disclosure && !ask();
@@ -447,6 +458,25 @@ string Session::execute(const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      // Said by the browser beside the text, where a page can't put it.
+      left = failed && (name == "pages__webpane_open" ||
+                        name == "pages__webpane_point" || siteTool(name)) &&
+             r.value("structuredContent", json()) == json{{"skink", "page_in_use"}};
+      if (left) {
+        pageTaken = true;
+        if (name != "pages__webpane_point")
+          leftNote = name == "pages__webpane_open"
+                         ? "You're using this page, so I stopped opening "
+                           "others. Tell me to go on if you'd like more."
+                         : "You're using this page, so I left it alone. Tell "
+                           "me to go on when you're ready.";
+        if (localTurn)
+          text = "Not done: the user is using the page now, so it was left to "
+                 "them. Nothing is wrong with any page. Answer now from what "
+                 "you already have. If they asked about several things, name "
+                 "each one you haven't checked yet. Don't give a reason: they "
+                 "are told it after your answer.";
+      }
       if (const auto check = showsBotCheck(name, text)) {
         if (!*check) {
           botChecks.erase(sid);
@@ -497,17 +527,22 @@ string Session::execute(const string &name, const json &given) {
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
   if (!permissionOutcome.empty())
     done["_meta"]["skink"]["permission"] = permissionOutcome;
-  describe(done, failed ? "failed" : "completed");
+  describe(done, left ? "left" : failed ? "failed" : "completed");
   {
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen())
-      chat.task.toolStatus(key, failed ? "failed" : "completed");
+      chat.task.toolStatus(key, failed ? "failed" : "completed", left);
     update("tool_call_update", done);
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
   if (botChecks.contains(sid)) {
     // The reply is already set, or the model may look at the page again.
+  } else if (left) {
+    // Nothing failed, so there's nothing to try another way.
+    if (onlyOpening && localTurn)
+      terminalReply = exchange(leftNote, "");
+    onlyOpening = false;
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
     live.at(sid).denied = true;
@@ -534,7 +569,7 @@ string Session::execute(const string &name, const json &given) {
                        name == "pages__webpane_open" ||
                        name == "pages__webpane_close"))
     unpointedRead = false;
-  if (localTurn && failed && terminalReply.empty()) {
+  if (localTurn && failed && !left && terminalReply.empty()) {
     const bool refused = live.at(sid).denied;
     if ((name == "pages__webpane_act" && !botChecks.contains(sid)) ||
         (name == "pages__webpane_open" && refused)) {
@@ -559,7 +594,7 @@ string Session::execute(const string &name, const json &given) {
   // Said last, where a small model heeds it. Otherwise it sometimes recounts
   // its steps to the person instead of answering.
   if (localTurn && canLookUp() && name == "pages__webpane_point" && !sentBack &&
-      !botChecks.contains(sid) && terminalReply.empty() &&
+      !left && !botChecks.contains(sid) && terminalReply.empty() &&
       !live.at(sid).denied)
     text += "\nNow reply to the user in one or two sentences: the answer, and "
             "briefly why. If people disagree on it, pick one side, say why, "

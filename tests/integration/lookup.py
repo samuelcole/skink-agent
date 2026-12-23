@@ -99,7 +99,7 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         name, args = m["params"]["name"], m["params"]["arguments"]
         s.calls.append((name, args))
-        text, failed = "ok", False
+        text, failed, more = "ok", False, {}
         if name == "webpane_open":
             failed = "dead" in args["url"]
             shown = {"url": args["url"], "title": "Hours"}
@@ -115,15 +115,18 @@ class Server(BaseHTTPRequestHandler):
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
+        # The browser's own words once the person has used the page.
+        if s.taken is not None and name != "webpane_read" and len(s.calls) > s.taken:
+            text, failed, more = "Not done: the user is using the page.", True, {"structuredContent": {"skink": "page_in_use"}}
         self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
-                         "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
+                         "result": {"content": [{"type": "text", "text": text}], "isError": failed, **more}})
 
 
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None):
+        other=None, memories=None, taken=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -137,12 +140,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     back on every tools/list as the page server would when a page is open.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
     testing a malformed reply the real browser would never send.
-    memories are what the memory service recalls, newest last."""
+    memories are what the memory service recalls, newest last.
+    taken is how many tool calls ran before the person used the page."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
-    server.later = later
+    server.later, server.taken = later, taken
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
@@ -1151,6 +1155,53 @@ def _():
     assert opening == ["Searching the web", "Opening dead.example", "Opening library.example", "Reading the page",
                        "Finding the passage"], opening
     assert "my secret question" not in r["log"] and "/hours" not in r["log"], "the log kept a query or an address"
+
+
+OAK = call("webpane_open", url="https://oak.example/hours")
+LEFT = "You're using this page, so I stopped opening others. Tell me to go on if you'd like more."
+
+
+def offered(seen):
+    return {t["function"]["name"] if "function" in t else t["name"] for t in seen.get("tools", [])}
+
+
+@check("a page the person is using is left to them, and they're told")
+def _():
+    some = {"text": "The library closes at 8 p.m. I haven't checked Oak Hill yet."}
+    r = run([call("web_search", query="hours"), GOOD, READ_IT, OAK, some], taken=2,
+            question="which closes latest on tuesdays, the central library or oak hill?")
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_open"], r["calls"]
+    assert r["said"] == some["text"] + "\n\n" + LEFT, r["said"]
+    want = ["Searched the web", "Opened library.example", "Read the page", "Left the page to you"]
+    assert r["steps"] == r["replayed"] == want, (r["steps"], r["replayed"])
+    last = json.dumps(r["seen"][-1])
+    assert "another search result" not in last and "didn't open" not in last, last
+    again = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
+    assert again == r["said"], again
+
+
+@check("asked only to open a page, it says the person is using this one")
+def _():
+    r = run([ANSWER], question="open https://oak.example/hours", taken=0)
+    assert len(r["calls"]) == 1 and r["said"] == LEFT, (r["calls"], r["said"])
+
+
+@check("only a highlight was left out, so the answer stands alone")
+def _():
+    r = run([call("web_search", query="hours"), GOOD, READ_IT, FOUND, ANSWER], taken=2)
+    assert r["said"] == ANSWER["text"], r["said"]
+    assert r["steps"][-1] == "Left the page to you" and r["steps"].count("Left the page to you") == 1, r["steps"]
+
+
+@check("an online model hears it from the browser, once")
+def _():
+    r = run([ANSWER], taken=0, moved=[
+        {"tool": "pages__webpane_open", "args": {"url": "https://oak.example/hours"}}, {"text": "You're using the page."}])
+    assert r["said"] == "You're using the page.", r["said"]
+    last = r["online"][-1]
+    assert "the user is using the page" in json.dumps(last["messages"][-1]), last["messages"][-1]
+    assert not {"pages__webpane_open", "pages__webpane_point"} & offered(last), offered(last)
+    assert r["steps"] == ["Left the page to you"], r["steps"]
 
 
 # Each check has its own agents, servers and folders.

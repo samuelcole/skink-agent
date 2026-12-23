@@ -107,6 +107,7 @@ void Session::replayTaskLocked(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
+  set<string> leftSteps; // not taken: the person was using the page
   // Each event here already parsed as a well-formed object with a
   // string "type" (see parseLine), but a field beyond that can still be
   // the wrong JSON type or missing - a hand-edited or partly-written
@@ -125,6 +126,8 @@ void Session::replayTaskLocked(const string &key) {
       if (!toolCallId || toolCallId->empty() || !status)
         continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
+      if (eventField<bool>(e, "left", false))
+        leftSteps.insert(*toolCallId);
     } else if (type == "permission_open") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto requestId = requiredField<string>(e, "requestId");
@@ -200,7 +203,8 @@ void Session::replayTaskLocked(const string &key) {
                    {"title", title},
                    {"kind", eventField<string>(e, "kind", "other")},
                    {"status", status}};
-      const auto step = stepText(title, site, status);
+      const auto step =
+          stepText(title, site, leftSteps.contains(id) ? "left" : status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
       update("tool_call", call);

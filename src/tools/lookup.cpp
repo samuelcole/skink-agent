@@ -254,6 +254,8 @@ string siteOf(const string &url) {
 }
 
 string stepText(const string &tool, const string &site, const string &status) {
+  if (status == "left")
+    return "Left the page to you";
   const bool done = status == "completed", failed = status == "failed";
   const auto pick = [&](const char *doing, const char *did, const char *not_) {
     return string(failed ? not_ : done ? did : doing);

@@ -29,7 +29,8 @@ std::string tomorrow();
 
 // What a step is called for the person watching, such as "Opening
 // example.org" or "Couldn't open that page". Empty for a tool with no wording
-// here. site may be empty.
+// here. site may be empty. The status "left" is a step not taken because the
+// person was using the page.
 std::string stepText(const std::string &tool, const std::string &site,
                      const std::string &status);
 // The host of an http(s) address, without "www."; empty if there is none.

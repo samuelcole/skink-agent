@@ -114,7 +114,9 @@ public:
   // site is the host a step opens, never its full address.
   void toolCall(const std::string &toolCallId, const std::string &title,
                const std::string &kind, const std::string &site = "");
-  void toolStatus(const std::string &toolCallId, const std::string &status);
+  // left: it wasn't done because the person was using the page.
+  void toolStatus(const std::string &toolCallId, const std::string &status,
+                  bool left = false);
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
