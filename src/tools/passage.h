@@ -6,7 +6,7 @@
 // The exact passage Skink pointed at on a page, kept beside its completed
 // pages__webpane_point tool call: see README's Task records.
 namespace passage {
-constexpr size_t kMaxText = 2000; // bytes
+constexpr size_t kMaxText = 8000; // bytes: the browser allows 2,000 characters, in any script
 constexpr size_t kMaxUrl = 2048;  // bytes
 constexpr size_t kMaxSite = 256;  // bytes: tool_call's own site cap.
 

@@ -4,8 +4,12 @@ using namespace std;
 using json = nlohmann::json;
 
 static void text() {
-  require(passage::sanitize({{"text", string(2000, 'a')}}).has_value());
-  require(!passage::sanitize({{"text", string(2001, 'a')}}).has_value());
+  string japanese;
+  for (int i = 0; i < 2000; i++)
+    japanese += "\u8a9e";
+  require(passage::sanitize({{"text", japanese}}).has_value());
+  require(passage::sanitize({{"text", string(8000, 'a')}}).has_value());
+  require(!passage::sanitize({{"text", string(8001, 'a')}}).has_value());
   require(!passage::sanitize({{"text", ""}}).has_value());
   require(!passage::sanitize(json::object()).has_value());
   require(!passage::sanitize({{"text", 1}}).has_value());
