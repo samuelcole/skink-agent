@@ -48,7 +48,11 @@ EVIDENCE.mkdir(parents=True, exist_ok=True)
 
 class Fixture(BaseHTTPRequestHandler):
     """A per-chat pages MCP whose one site tool needs approval: it carries
-    no _meta.skink identity, so Permissions.decide() always asks."""
+    no _meta.skink identity, so Permissions.decide() always asks. A second
+    tool, webpane_point, answers through server.point_response when set
+    (a callable taking the call's params and returning its "result"), for
+    the passage scenarios below; any other tool call still gets the plain
+    default when point_response is left unset."""
 
     def log_message(self, *args):
         pass
@@ -68,14 +72,26 @@ class Fixture(BaseHTTPRequestHandler):
                             "properties": {"q": {"type": "string"}},
                             "required": ["q"],
                         },
-                    }
+                    },
+                    {
+                        "name": "webpane_point",
+                        "description": "point at a passage",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"text": {"type": "string"}},
+                            "required": ["text"],
+                        },
+                    },
                 ]
             }
         else:
             assert request["method"] == "tools/call"
             self.server.tool_calls += 1
-            # Never repeated anywhere in STORE/tasks/: see scenario (e).
-            result = {"content": [{"type": "text", "text": MARKER}]}
+            if self.server.point_response is not None:
+                result = self.server.point_response(request["params"])
+            else:
+                # Never repeated anywhere in STORE/tasks/: see scenario (e).
+                result = {"content": [{"type": "text", "text": MARKER}]}
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -88,6 +104,7 @@ def pages_server():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.calls = []
     server.tool_calls = 0
+    server.point_response = None
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -2403,3 +2420,335 @@ with tempfile.TemporaryDirectory() as root:
 print("PASS (y): a corrupt preferences.json reads as defaults and a replace at "
      "revision 0 writes a clean document over it, but an unreadable, newer-version, "
      "or oversize file errors instead of being silently overwritten")
+
+
+# ---------------------------------------------------------------------------
+# (z) The passage kept beside a completed webpane_point call: see Task
+# records. Equality to the call's own argument, length, UTF-8 and url/site
+# rules; never from another tool or a refused/denied/failed call; live
+# equals replay, mid-turn and after a restart; a damaged line loses only
+# what's damaged.
+# ---------------------------------------------------------------------------
+POINT_TEXT = "The exact line that answers the question."
+QUERY_TOKEN = "deadquerytoken99"
+CRED_TOKEN = "deadcredtoken88"
+FRAG_TOKEN = "deadfragtoken77"
+
+
+def point_result(text, url=None, is_error=False, structured=True):
+    out = {"content": [{"type": "text", "text": text}]}
+    if structured:
+        passage = {"text": text}
+        if url is not None:
+            passage["url"] = url
+        out["structuredContent"] = {"passage": passage}
+    if is_error:
+        out["isError"] = True
+    return out
+
+
+def echo(url=None, is_error=False, structured=True):
+    return lambda params: point_result(params["arguments"]["text"], url, is_error, structured)
+
+
+def passage_of(update):
+    return update.get("_meta", {}).get("skink", {}).get("passage")
+
+
+def run_point(store, transcript, trigger, point_response):
+    """One webpane_point call, needing no permission (not a "_page__" tool):
+    its own final tool_call_update, the raw log, and the live view."""
+    server = pages_server()
+    server.point_response = point_response
+    pages = pages_entry(server)
+    agent = Agent(store, transcript)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": trigger}])
+        assert agent.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent.recv()["params"]["task"]["status"] == "running"
+        tool_call = agent.recv()["params"]["update"]
+        assert tool_call["sessionUpdate"] == "tool_call"
+        update = agent.recv()["params"]["update"]
+        assert update["sessionUpdate"] == "tool_call_update"
+        assert update["toolCallId"] == tool_call["toolCallId"]
+        agent.recv()  # agent_message_chunk: "Found it." or "Can't search."
+        idle = agent.recv()
+        assert idle["params"]["task"]["status"] == "idle"
+        reply = agent.recv()
+        assert reply["id"] == 3
+        log = (store / "tasks" / f"{sid}.jsonl").read_text(encoding="utf-8")
+        return sid, update, log, agent.updates, agent.last_task
+    finally:
+        agent.close()
+        server.shutdown()
+
+
+def run_point_chain(store, transcript, outcome, point_response):
+    """point-chain-please: a search needing permission, then (either way)
+    a webpane_point call in the same turn, so a passage and an unrelated
+    permission are shown never to touch each other's own tool call."""
+    server = pages_server()
+    server.point_response = point_response
+    pages = pages_entry(server)
+    agent = Agent(store, transcript)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "point-chain-please"}])
+        assert agent.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent.recv()["params"]["task"]["status"] == "running"
+        search_call = agent.recv()["params"]["update"]
+        assert search_call["sessionUpdate"] == "tool_call"
+        waiting = agent.recv()
+        request_id = waiting["params"]["task"]["waiting"]["requestId"]
+        agent.recv()  # session/request_permission
+        # A mid-turn peek, same mechanism as (a)/(b), landing in the one
+        # deterministic window this turn blocks in: before point has run.
+        agent.capture = False
+        agent.request(9, "session/load", sessionId=sid, cwd=str(store), mcpServers=[pages])
+        assert agent.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent.recv()["params"]["update"]["sessionUpdate"] == "tool_call"
+        r_waiting = agent.recv()
+        assert r_waiting["params"]["task"]["waiting"]["requestId"] == request_id
+        r_permission = agent.recv()
+        assert r_permission["id"] == request_id
+        load_reply = agent.recv()
+        assert load_reply["id"] == 9 and "result" in load_reply
+        agent.capture = True
+        agent.answer(request_id, outcome)
+        assert agent.recv()["params"]["task"]["status"] == "running"
+        search_update = agent.recv()["params"]["update"]
+        assert search_update["sessionUpdate"] == "tool_call_update"
+        point_call = agent.recv()["params"]["update"]
+        assert point_call["sessionUpdate"] == "tool_call"
+        point_update = agent.recv()["params"]["update"]
+        assert point_update["sessionUpdate"] == "tool_call_update"
+        agent.recv()  # agent_message_chunk
+        idle = agent.recv()
+        assert idle["params"]["task"]["status"] == "idle"
+        reply = agent.recv()
+        assert reply["id"] == 3
+        return search_update, point_update
+    finally:
+        agent.close()
+        server.shutdown()
+
+
+def chain_response(params):
+    if params["name"] == "webpane_point":
+        return point_result(params["arguments"]["text"], "https://example.org/chain")
+    return {"content": [{"type": "text", "text": MARKER}]}
+
+
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "passages"
+    transcript = []
+
+    # Success: a kept url with its fragment dropped, and the site worked out
+    # from it; a mid-turn peek sees the same passage; a restart's replay is
+    # equal to what the live client already saw.
+    sid, update, log, live_updates, live_task = run_point(
+        store, transcript, "point-please",
+        echo("https://example.org/seen#" + FRAG_TOKEN),
+    )
+    assert passage_of(update) == {"text": POINT_TEXT, "site": "example.org",
+                                  "url": "https://example.org/seen"}, passage_of(update)
+    assert "step" in update["_meta"]["skink"]  # beside it, not replaced
+    assert FRAG_TOKEN not in log
+
+    agent = Agent(store, transcript)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        while agent.recv().get("id") != 2:
+            pass
+    finally:
+        agent.close()
+    assert_equivalent("(z) passage", live_updates, live_task, agent.updates, agent.last_task)
+    save_transcript("z-passage-restart.txt", transcript)
+
+    # A site the browser sends is ignored; only the host of url counts.
+    _, u, _, *_ = run_point(
+        store, transcript, "point-please",
+        lambda p: {"content": [{"type": "text", "text": p["arguments"]["text"]}],
+                   "structuredContent": {"passage": {"text": p["arguments"]["text"],
+                                                      "url": "https://good.example/seen",
+                                                      "site": "evil.example"}}},
+    )
+    assert passage_of(u) == {"text": POINT_TEXT, "site": "good.example",
+                             "url": "https://good.example/seen"}
+
+    # The query string and credentials themselves never reach STORE, but the
+    # site worked out from that same url does.
+    for label, url, token in (
+        ("query", f"https://example.org/seen?t={QUERY_TOKEN}", QUERY_TOKEN),
+        ("credentials", f"https://user:{CRED_TOKEN}@example.org/seen", CRED_TOKEN),
+    ):
+        _, u, lg, *_ = run_point(store, transcript, "point-please", echo(url))
+        assert passage_of(u) == {"text": POINT_TEXT, "site": "example.org"}, (label, passage_of(u))
+        assert token not in lg, label
+
+    # Not http(s), or too long to keep: the url is left out either way, but
+    # the site is kept when the address at least parses.
+    for label, url, keeps_site in (
+        ("non-http", "ftp://example.org/seen", False),
+        ("overlong", "https://example.org/" + "p" * 2100, True),
+    ):
+        _, u, _, *_ = run_point(store, transcript, "point-please", echo(url))
+        want = {"text": POINT_TEXT, "site": "example.org"} if keeps_site else {"text": POINT_TEXT}
+        assert passage_of(u) == want, (label, passage_of(u))
+
+    # A backslash before the path could point the url somewhere else once
+    # reopened, so it's rejected outright; an "@" in the path itself is
+    # ordinary and kept.
+    _, u, _, *_ = run_point(store, transcript, "point-please",
+                            echo(r"https://good.example\@other.example/"))
+    assert passage_of(u) == {"text": POINT_TEXT, "site": "good.example"}
+    _, u, _, *_ = run_point(store, transcript, "point-please",
+                            echo("https://good.example/seen@other"))
+    assert passage_of(u) == {"text": POINT_TEXT, "site": "good.example",
+                             "url": "https://good.example/seen@other"}
+
+    # Text that isn't exactly the call's own argument, or is but is too
+    # long, or the whole shape is wrong, or the tool itself failed, or the
+    # browser sent nothing: the whole passage is left out, never guessed at.
+    _, u, _, *_ = run_point(store, transcript, "point-please",
+                            lambda p: point_result("not what was asked", "https://example.org/seen"))
+    assert passage_of(u) is None
+    _, u, _, *_ = run_point(store, transcript, "point-long-please", echo())
+    assert passage_of(u) is None
+    for label, result in (
+        ("passage-not-object", {"content": [{"type": "text", "text": POINT_TEXT}],
+                                "structuredContent": {"passage": "oops"}}),
+        ("text-not-string", {"content": [{"type": "text", "text": POINT_TEXT}],
+                             "structuredContent": {"passage": {"text": 1}}}),
+        ("no-text-field", {"content": [{"type": "text", "text": POINT_TEXT}],
+                           "structuredContent": {"passage": {}}}),
+        ("structuredContent-not-object", {"content": [{"type": "text", "text": POINT_TEXT}],
+                                         "structuredContent": "oops"}),
+    ):
+        _, u, _, *_ = run_point(store, transcript, "point-please", lambda p, r=result: r)
+        assert passage_of(u) is None, label
+    _, u, _, *_ = run_point(store, transcript, "point-please",
+                            echo("https://example.org/seen", is_error=True))
+    assert u["status"] == "failed" and passage_of(u) is None
+    _, u, _, *_ = run_point(store, transcript, "point-please", None)  # no structuredContent at all
+    assert passage_of(u) is None
+
+    # Only exactly pages__webpane_point: a passage from any other tool's
+    # result, such as the one its own site tool here returns, is never kept.
+    server = pages_server()
+    server.point_response = lambda p: point_result(MARKER, "https://example.org/other")
+    pages = pages_entry(server)
+    agent = Agent(store, transcript)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[pages])
+        other_sid = agent.recv()["result"]["sessionId"]
+        agent.request(3, "session/prompt", sessionId=other_sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        agent.recv(); agent.recv(); agent.recv(); agent.recv()
+        other_waiting = agent.recv()
+        other_request_id = other_waiting["params"]["task"]["waiting"]["requestId"]
+        agent.recv()
+        agent.answer(other_request_id, "allow")
+        agent.recv()
+        other_update = agent.recv()["params"]["update"]
+        assert other_update["sessionUpdate"] == "tool_call_update"
+        assert passage_of(other_update) is None
+        agent.recv(); agent.recv()
+        assert agent.recv()["id"] == 3
+        other_log = (store / "tasks" / f"{other_sid}.jsonl").read_text(encoding="utf-8")
+        assert '"passage"' not in other_log
+    finally:
+        agent.close()
+        server.shutdown()
+
+    # A permission and a passage, each for its own tool call in the same
+    # turn, never touch each other; a search denied before the point call
+    # leaves that call denied too, with no passage either.
+    search_allow, point_allow = run_point_chain(store, transcript, "allow", chain_response)
+    assert search_allow["_meta"]["skink"]["permission"] == "allowed"
+    assert "passage" not in search_allow["_meta"]["skink"]
+    assert point_allow["status"] == "completed"
+    assert passage_of(point_allow) == {"text": POINT_TEXT, "site": "example.org",
+                                       "url": "https://example.org/chain"}
+    assert "permission" not in point_allow.get("_meta", {}).get("skink", {})
+
+    search_deny, point_deny = run_point_chain(store, transcript, "deny", chain_response)
+    assert search_deny["_meta"]["skink"]["permission"] == "denied"
+    assert point_deny["status"] == "failed" and passage_of(point_deny) is None
+
+    # A damaged tool_status line loses only what's damaged: a bad "passage"
+    # drops the whole passage but keeps the status; a bad "site" alone
+    # drops only the site.
+    def corrupt(path, fix):
+        lines = []
+        for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+            event = json.loads(line)
+            if event.get("type") == "tool_status" and "passage" in event:
+                fix(event["passage"])
+                line = json.dumps(event) + "\n"
+            lines.append(line)
+        path.write_text("".join(lines), encoding="utf-8", newline="")
+
+    def load_replay(store, sid):
+        agent = Agent(store, transcript)
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+            while agent.recv().get("id") != 2:
+                pass
+            return agent.updates, agent.last_task
+        finally:
+            agent.close()
+
+    for fix, expect in (
+        (lambda p: p.__setitem__("text", 12345), None),
+        (lambda p: p.__setitem__("site", "x" * 300),
+         {"text": POINT_TEXT, "url": "https://example.org/seen"}),
+    ):
+        sid_c, *_ = run_point(store, transcript, "point-please", echo("https://example.org/seen"))
+        corrupt(store / "tasks" / f"{sid_c}.jsonl", fix)
+        c_updates, _ = load_replay(store, sid_c)
+        c_update = next(u for u in c_updates if u.get("sessionUpdate") == "tool_call_update")
+        assert c_update["status"] == "completed" and passage_of(c_update) == expect
+
+    # An invalid UTF-8 byte fails the whole line's own JSON parse, not a
+    # check of ours, so the status it carried is lost too, not just the
+    # passage.
+    sid_u, *_ = run_point(store, transcript, "point-please", echo("https://example.org/seen"))
+    path = store / "tasks" / f"{sid_u}.jsonl"
+    raw = path.read_bytes()
+    i = raw.index(POINT_TEXT.encode())
+    path.write_bytes(raw[:i] + b"\xff" + raw[i + 1:])
+    u_updates, _ = load_replay(store, sid_u)
+    u_call = next(u for u in u_updates if u.get("sessionUpdate") == "tool_call")
+    assert u_call["status"] == "pending"
+
+    # Removing the task deletes it with the log: nothing under STORE can
+    # keep the passage once the chat itself is gone.
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/delete", sessionId=sid)
+        assert "result" in agent.recv()
+    finally:
+        agent.close()
+    assert not (store / "tasks" / f"{sid}.jsonl").exists()
+print("PASS (z) the passage kept beside a completed webpane_point call: equality, "
+     "length, UTF-8, url and site rules, live equals replay (mid-turn and restart), "
+     "no leak to another tool or a failed/denied call, and a damaged line losing "
+     "only what's damaged")
