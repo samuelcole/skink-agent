@@ -559,6 +559,8 @@ def _():
     assert "couldn't find out" in read and "couldn't find out" in pointed, (read, pointed)
     # A small model needs the question close by, and says whose page it was.
     assert all('The user asked: "when does the library close today?"' in told for told in (read, pointed)), (read, pointed)
+    # The date sits beside the page, so tomorrow's hours come from the right line.
+    assert "Today is " in read and "Tomorrow is " in read and "line for other dates doesn't count" in read, read
     assert "begin with who runs that site" in pointed, pointed
     # Said to the model only, never shown or kept as the page's own words.
     assert "exactly that one" not in json.dumps(r["updates"]) + json.dumps(r["replay"]) + r["log"]

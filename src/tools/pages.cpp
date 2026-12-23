@@ -17,8 +17,10 @@ namespace {
 // A small model answers from whatever page it landed on, unless the question
 // is right beside the page.
 string checkPage(const string &question) {
-  return "\n\n[Skink's note, not the page's. " + question +
-         "If they named a place or a business, check that this page is about "
+  return "\n\n[Skink's note, not the page's. " + question + "Today is " +
+         today() + ". Tomorrow is " + tomorrow() +
+         ". For hours, use the line for the day they asked about. A line for "
+         "other dates doesn't count. If they named a place or a business, check that this page is about "
          "exactly that one: a similar name, or a branch of somewhere else, is "
          "a different place. Being listed isn't being available: go by the "
          "line that gives the status now. If the page doesn't say what they "
