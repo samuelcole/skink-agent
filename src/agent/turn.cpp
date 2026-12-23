@@ -129,6 +129,13 @@ const char *const kOnlineLookUp =
     "before paying. Don't describe your steps, or end on a promise to do "
     "something: do it. Answer greetings, feelings, opinions and requests to "
     "write something directly.";
+// An online model learns only that a page is open: never its address, site,
+// title or words, unless it reads the page or an earlier answer in the chat
+// repeats them. A fixed sentence, so nothing about the page can get into it.
+const char *const kOnlineOpenPage =
+    " A page is open beside this chat; you aren't told which. If the question "
+    "could be about that page, call pages__webpane_read before you search. "
+    "Otherwise the rules above apply.";
 } // namespace
 bool Session::canLookUp() const {
   const auto offers = [this](const char *name) {
@@ -282,7 +289,14 @@ std::string Session::instructions() const {
          (!canLookUp() ? "For other questions answer directly."
           : localTurn  ? "Look up facts on the web. Answer other requests "
                          "directly."
-                       : kOnlineLookUp);
+                       : kOnlineLookUp) +
+         (!localTurn && canLookUp() && !openPageHost.empty() &&
+                  any_of(catalog.begin(), catalog.end(),
+                         [](const auto &t) {
+                           return t.at("name") == "pages__webpane_read";
+                         })
+              ? kOnlineOpenPage
+              : "");
 }
 // The answer is already said. If it came from a page and nothing there is
 // pointed out, ask once for the passage, so the person sees where it came

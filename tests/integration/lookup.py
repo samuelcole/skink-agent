@@ -740,19 +740,40 @@ def _():
     assert r["said"] == ANSWER["text"] and len(r["searches"]) == 1 and len(r["online"]) == 5, (r["said"], len(r["online"]))
 
 
-@check("an online model is never told which page is open, nor after a chat moves online")
+# All an online model may learn about a page it hasn't read.
+PAGE_IS_OPEN = (" A page is open beside this chat; you aren't told which. If the question could be about that page, "
+                "call pages__webpane_read before you search. Otherwise the rules above apply.")
+
+
+@check("an online model learns only that a page is open, also after a chat moves online")
 def _():
     page = {"host": "private.example", "title": "My test results"}
-    r = run([ANSWER], open_page=page, **ONLINE)
-    assert "pages__web_search" in r["seen"][0]["tools"], r["seen"][0]["tools"]
-    told = json.dumps(r["seen"])
-    assert page["host"] not in told and page["title"] not in told, told
-    # The local model was told, and that turn is in the chat the online one gets.
+    # The browser sends only the first two. The rest must not get through either.
+    meta = {"skink": {"openPage": {**page, "url": "https://private.example/r/8841", "text": "Your result is positive."}}}
+    secrets = [*meta["skink"]["openPage"].values(), "/r/8841"]
+    for where in (ONLINE, dict(mode="gecko", moved=[ANSWER])):
+        asked = lambda r: r["online"] if "moved" in where else r["seen"]
+        told, without = asked(run([ANSWER], raw_meta=meta, **where)), asked(run([ANSWER], **where))
+        assert len(told) == len(without) == 1, (len(told), len(without))
+        for secret in secrets:
+            assert secret not in json.dumps(told), secret + " reached an online model"
+        rules = told[0]["messages"][0]["content"]
+        assert rules.count(PAGE_IS_OPEN) == 1, rules[-400:]
+        # Take that sentence away, and it's the request sent with no page open.
+        told[0]["messages"][0]["content"] = rules.replace(PAGE_IS_OPEN, "")
+        assert told == without, "an online model was told something else"
+    # The local model is still told which, in the chat the online one then gets.
     r = run([ANSWER], mode="gecko", open_page=page, moved=[ANSWER])
     assert page["title"] in r["seen"][0]["messages"][-1]["content"], "the local model wasn't told"
-    told = json.dumps(r["online"])
-    assert len(r["online"]) == 1 and ANSWER["text"] in told, told
-    assert page["host"] not in told and page["title"] not in told, told
+    assert PAGE_IS_OPEN not in json.dumps(r["seen"]), "the local model got the online sentence"
+
+
+@check("an online model isn't told a page is open when it can't read one, or in the old UI")
+def _():
+    page = {"host": "private.example", "title": "My test results"}
+    for where in (dict(ONLINE, tools=(OPEN, POINT)), dict(online=True, mode="gecko", old_ui=True), dict(online=True)):
+        seen = json.dumps(run([ANSWER], open_page=page, **where)["seen"])
+        assert "A page is open" not in seen and "private.example" not in seen, where
 
 
 @check("a refused page ends the turn")
