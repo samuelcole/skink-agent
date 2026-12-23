@@ -105,7 +105,7 @@ private:
   std::optional<Preview> preview;
   std::string catalogSession;
   std::string quickControl;
-  std::string hint() const;
+  std::string hint(const std::string &asked) const;
   std::string instructions() const;
   void anticipate(Provider &, const json &);
   void discardPreview();

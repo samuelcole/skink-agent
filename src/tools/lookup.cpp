@@ -152,6 +152,32 @@ string date(int daysAhead) {
 string today() { return date(0); }
 string tomorrow() { return date(1); }
 
+string fullAddress(const string &url) {
+  const string host = url.substr(0, url.find_first_of("/?#"));
+  // Before any matching: std::regex recurses on long input. 253 is the
+  // longest a site's name can be, and 6 more fit a port.
+  if (url.size() > kAddress || host.size() > 259 ||
+      any_of(url.begin(), url.end(), [](unsigned char c) {
+        return c <= ' ' || c == 0x7f || c == '\\';
+      }))
+    return url;
+  // The last part has letters only, so numbers (127.0.0.1) and names on this
+  // computer (localhost) are left alone. So are names on a home or office
+  // network, and what is more likely a file (report.pdf).
+  static const regex site(
+      R"(([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+([a-z]{2,24})(:[0-9]{1,5})?)",
+      regex::icase);
+  static const regex other(
+      "local|localdomain|localhost|lan|internal|intranet|corp|home|private|arpa|test|"
+      "pdf|txt|md|rtf|csv|json|xml|html?|docx?|xlsx?|pptx?|pages|numbers|key|"
+      "png|jpe?g|gif|svg|webp|heic|mp3|mp4|mov|wav|zip|tar|gz|dmg|pkg|exe|"
+      "py|js|ts|cpp|java",
+      regex::icase);
+  smatch parts;
+  return regex_match(host, parts, site) && !regex_match(parts[3].str(), other)
+             ? "https://" + url
+             : url;
+}
 string siteOf(const string &url) {
   const auto lower = [](string text) {
     for (auto &c : text)

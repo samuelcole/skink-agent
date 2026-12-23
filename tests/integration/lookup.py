@@ -203,6 +203,14 @@ def _():
     assert "pages__web_search" in prompt, "no lookup guidance"
     assert "Never say a tool's name" in seen["messages"][0]["content"], "no word on tool names"
     assert "matter of opinion" in prompt, "no word on opinions"
+    assert "buy, find, book or cook" in prompt and "To plan an event or a trip" in prompt and "ask which city" in prompt, "no word on chores and plans"
+    # A page's own tools appear only once it's open, so it's told to open the page.
+    ask = lambda q: run([ANSWER], question=q)["seen"][0]["messages"][-1]["content"]
+    told = ask("Open http://127.0.0.1:9/tool.html and use its own lookup tool")
+    assert "offered once the page is open" in told and "pages__web_search" not in told, told
+    for other in ("what's a good tool for cutting tile?", "summarize https://example.org/story"):
+        assert "pages__web_search" in ask(other) and "offered once" not in ask(other), other
+    assert "own plans directly" not in prompt, "chores are taken for private plans again"
 
 
 @check("without pages there is no search, only the date")
@@ -260,6 +268,35 @@ def _():
     assert replayed == r["said"], replayed
 
 
+@check("an offer to write or plan isn't left as the whole answer")
+def _():
+    toast = {"text": "To my sister: may every day be as happy as this one."}
+    for offer in ("I can help you write a toast for your sister's wedding.", "We can plan a trip for next summer.", "Sure, I can draft a text for you.", "Here is a toast for your sister's wedding.", "Here's a draft for your email:"):
+        r = run([{"text": offer}, toast], question="help me write a toast")
+        assert r["said"] == toast["text"] and len(r["seen"]) == 2, (offer, r["said"])
+        r = run([{"text": offer}, {"text": offer}], question="help me write a toast")
+        assert r["said"] == offer and len(r["seen"]) == 2, (offer, r["said"])
+        r = run([{"text": offer}, {"text": ""}], question="help me write a toast")
+        assert r["said"] == offer, (offer, r["said"])
+    for fine in (toast["text"] + " I can write a shorter one too.", "I can write a toast if you tell me about her.", "I can remind you to call the dentist tomorrow.", 'Here is a draft: "Good morning, I am sick today."', "Here is the best route: take the train.",
+                 "Here is the email from your boss saying the report is due Friday.",
+                 "Here is the note to the library, it closes at 8.",
+                 "I can help you plan it. What does she like?"):
+        r = run([{"text": fine}, toast], question="help me write a toast")
+        assert r["said"] == fine and len(r["seen"]) == 1, (fine, r["said"])
+    # Once a tool has run, the same words may be the answer.
+    found = "Here is the note for visitors."
+    r = run([GOOD, READ_IT, FOUND, {"text": found}, toast])
+    assert r["said"] == found and len(r["seen"]) == 4, r["said"]
+    # Long enough to be on screen already: kept once, with the rest below it.
+    long = "I can help you write a toast for your sister's wedding, " + "with something warm about her and her partner and the years ahead of them, " * 2 + "and a line for your parents too"
+    assert 200 < len(long) < 300, len(long)
+    r = run([{"text": long + "."}, toast], question="help me write a toast")
+    assert r["said"] == long + ".\n\n" + toast["text"], r["said"]
+    r = run([{"text": long + "."}, {"text": ""}], question="help me write a toast")
+    assert r["said"] == long + ".", r["said"]
+
+
 @check("a second promise or silence ends the turn plainly, without looping")
 def _():
     for last in ({"text": PROMISE}, {"text": ""}):
@@ -304,6 +341,16 @@ def _():
     assert r["asked"][-1] == "pages__webpane_point" and r["said"] == FILMS, (r["asked"], r["said"])
 
 
+@check("a page that brings its own tools says so once it's open")
+def _():
+    own = tool("site_page__orders", id=STR)
+    told = lambda first, tools: run([first, ANSWER], tools=tools)["seen"][1]["messages"][-1]["content"]
+    dead = call("webpane_open", url="https://dead.example/orders")
+    assert "the page's own tools" in told(GOOD, (OPEN, READ, POINT, own))
+    assert "the page's own tools" not in told(GOOD, (OPEN, READ, POINT)), "no tools there"
+    assert "the page's own tools" not in told(dead, (OPEN, READ, POINT, own)), "it didn't open"
+
+
 @check("a finished action isn't done twice, and an old draft isn't shown")
 def _():
     act = tool("site_page__play", id=STR)
@@ -326,6 +373,27 @@ def _():
                  "It closes at 8 p.m. I will always say go early.", "Should I check Sunday too?", "I'll check again once you pick a day."):
         r = run([GOOD, READ_IT, FOUND, {"text": text}, ANSWER])
         assert r["said"] == text and len(r["seen"]) == 4, (text, r["said"])
+
+
+@check("an address without https:// still opens, and only a site's name gets one")
+def _():
+    for given, sent in (("library.example/hours", "https://library.example/hours"), ("Library.Example", "https://Library.Example"),
+                        ("library.example:8443/a?b=c.d#e", "https://library.example:8443/a?b=c.d#e"),
+                        ("http://library.example/", "http://library.example/"), ("localhost:8000/x", "localhost:8000/x"),
+                        ("127.0.0.1/x", "127.0.0.1/x"), ("javascript:alert(1)", "javascript:alert(1)"),
+                        ("me@library.example", "me@library.example"), ("library.example\\\\evil.example", "library.example\\\\evil.example"),
+                        ("the library page", "the library page"), ("file.example/a b", "file.example/a b"),
+                        ("report.pdf", "report.pdf"), ("docs.rs/regex", "https://docs.rs/regex"), ("Main.CPP", "Main.CPP"), ("printer.local/admin", "printer.local/admin"), ("router.home.arpa", "router.home.arpa"), ("myapp.test/x", "myapp.test/x"),
+                        ("library.example/\x01x", "library.example/\x01x"), ("library.example/" + "a" * 980, "https://library.example/" + "a" * 980),
+                        ("library.example/" + "a" * 5000, "library.example/" + "a" * 5000), ("library.example/report.pdf", "https://library.example/report.pdf")):
+        r = run([call("webpane_open", url=given), READ_IT, FOUND, ANSWER])
+        assert r["calls"][0] == ("webpane_open", {"url": sent}), (given, r["calls"][0])
+        if given == "library.example/hours":
+            assert r["steps"][0] == "Opened library.example" == r["replayed"][0], (r["steps"], r["replayed"])
+            assert r["said"] == ANSWER["text"], r["said"]
+    r = run([call("webpane_open", url="library.example/hours"), READ_IT, FOUND, ANSWER], recall="allow")
+    asked = [u for u in r["updates"] if u["sessionUpdate"] == "tool_call"][0]
+    assert asked["rawInput"]["url"] == "https://library.example/hours" and r["asked"][0] == "pages__webpane_open", (asked, r["asked"])
 
 
 @check("a UI with its own search keeps it")
@@ -508,6 +576,11 @@ def _():
     assert "couldn't find out" in read and "couldn't find out" in pointed, (read, pointed)
     # A small model needs the question close by, and says whose page it was.
     assert all('The user asked: "when does the library close today?"' in told for told in (read, pointed)), (read, pointed)
+    # The date sits beside the page, so tomorrow's hours come from the right line.
+    assert "Today is " in read and "Tomorrow is " in read and "line for other dates doesn't count" in read, read
+    r = run([call("web_search", query="drill"), GOOD, READ_IT, FOUND, ANSWER], question="is the drill in stock at the fairview store?")
+    other = r["seen"][3]["messages"][-1]["content"]
+    assert "exactly that one" in other and "Tomorrow is " not in other, other
     assert "begin with who runs that site" in pointed, pointed
     # Said to the model only, never shown or kept as the page's own words.
     assert "exactly that one" not in json.dumps(r["updates"]) + json.dumps(r["replay"]) + r["log"]
