@@ -1,5 +1,6 @@
 #include "passage.h"
 #include "tools/lookup.h"
+#include "tools/tool_context.h"
 using namespace std;
 using json = nlohmann::json;
 
@@ -46,6 +47,11 @@ optional<json> passage::sanitize(const json &raw) {
     return nullopt;
   const string text = raw.at("text").get<string>();
   if (text.empty() || text.size() > kMaxText)
+    return nullopt;
+  // A model can copy Skink's mark for a part it left out. That isn't the page's.
+  static const string gap =
+      string(excerpt_detail::kGapMarker.substr(excerpt_detail::kGapMarker.find('[')));
+  if (text.find(gap) != string::npos)
     return nullopt;
   json out = {{"text", text}};
 

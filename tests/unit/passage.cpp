@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "tools/passage.h"
+#include "tools/tool_context.h"
 using namespace std;
 using json = nlohmann::json;
 
@@ -11,6 +12,10 @@ static void text() {
   require(passage::sanitize({{"text", string(8000, 'a')}}).has_value());
   require(!passage::sanitize({{"text", string(8001, 'a')}}).has_value());
   require(!passage::sanitize({{"text", ""}}).has_value());
+  // Skink's own mark for a part it left out, copied by a model: not the page's words.
+  require(!passage::sanitize({{"text", "Open daily" + string(excerpt_detail::kGapMarker) + "\nClosed Monday"}}).has_value());
+  require(!passage::sanitize({{"text", "Open daily [part of the page left out] Closed Monday"}}).has_value());
+  require(passage::sanitize({{"text", "part of the page left out"}}).has_value());
   require(!passage::sanitize(json::object()).has_value());
   require(!passage::sanitize({{"text", 1}}).has_value());
   require(!passage::sanitize(json("not an object")).has_value());

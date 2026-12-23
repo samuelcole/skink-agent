@@ -10,7 +10,8 @@ constexpr size_t kMaxText = 8000; // bytes: the browser allows 2,000 characters,
 constexpr size_t kMaxUrl = 2048;  // bytes
 constexpr size_t kMaxSite = 256;  // bytes: tool_call's own site cap.
 
-// text: non-empty, at most kMaxText bytes, or the whole passage is unusable.
+// text: non-empty, at most kMaxText bytes and without the mark for a part left
+// out of a long page, or the whole passage is unusable.
 // site is url's own host, winning over a stored site that disagrees; a
 // confusable url leaves out both. url: kept only through sanitizeUrl.
 std::optional<nlohmann::json> sanitize(const nlohmann::json &raw);
