@@ -13,6 +13,9 @@ struct Generation {
   const std::vector<common_chat_msg> &messages;
   const std::vector<common_chat_tool> &tools;
   const agent_cpp::ResponseCallback &chunk;
+  // The tools are listed, because some servers refuse a chat that used tools
+  // without them, but none may be called.
+  bool speakOnly = false;
 };
 
 struct Truncated {};

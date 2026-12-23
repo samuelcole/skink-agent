@@ -28,6 +28,7 @@ public:
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
     for (const auto &t : step.tools)
       seen["tools"].push_back(t.name);
+    seen["speakOnly"] = step.speakOnly;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
     const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};
     common_chat_msg reply;

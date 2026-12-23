@@ -787,7 +787,9 @@ def _():
         r = run(looking + [found, ANSWER], **where)
         assert r["said"] == found["text"] and r["stop"] == "end_turn", (where, r["said"])
         assert len(r["seen"]) == 12 and len(r["steps"]) == 11, (where, len(r["seen"]))
-        assert all(s["tools"] for s in r["seen"][:11]) and r["seen"][11]["tools"] == [], where
+        # The local model has no tools left. An online one is told not to use them.
+        assert all(s["tools"] and not s["speakOnly"] for s in r["seen"][:11]), where
+        assert r["seen"][11]["speakOnly"] if where else r["seen"][11]["tools"] == [], where
         # The answer is kept, and nothing Skink said to the model is.
         assert found["text"] in json.dumps(r["replay"]) and "last step" not in json.dumps(r["replay"]) + json.dumps(r["updates"]) + r["log"], where
     # Asked only on the last request, from what it read, and without claims.
@@ -807,7 +809,7 @@ def _():
     for last in (call("webpane_act", id="3"), {"text": "Let me look once more.", **GOOD}, {"text": "I will search again."},
                  {"text": ""}, {"text": 'pages__web_search{"query": "hours"}'}):
         r = run(looking + [last, GOOD], tools=(OPEN, READ, POINT, act), **ONLINE)
-        assert r["said"] == "I couldn't find that out." and len(r["seen"]) == 12, (last, r["said"], len(r["seen"]))
+        assert r["said"] == GAVE_UP and len(r["seen"]) == 12, (last, r["said"], len(r["seen"]))
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["calls"])
     # After an action it doesn't suggest asking again, which could do it twice.
     r = run([call("webpane_act", id="3")] + looking[:10] + [{"text": ""}],
@@ -818,13 +820,18 @@ def _():
     assert r["said"] == "Okay, I stopped there." and r["searches"] == [], (r["said"], len(r["searches"]))
     # Empty over the wire too, where a real online reply without words is an error.
     r = run([ANSWER], moved=looking + [{"text": ""}], recall="allow", mode="gecko")
-    assert r["said"] == "I couldn't find that out." and "tools" not in r["online"][11] and len(r["online"]) == 12, r["said"]
+    assert r["said"] == GAVE_UP and len(r["online"]) == 12, r["said"]
+    assert [s.get("tool_choice") for s in r["online"]] == [None] * 11 + ["none"], "free to act on the last request"
+    assert r["online"][11]["tools"] == r["online"][10]["tools"], "some servers refuse a chat that used tools without them"
     # What it did find stays when only the end is a plan.
     r = run(looking + [{"text": "The site lists Tuesday only. I will search again."}], **ONLINE)
     assert r["said"].strip() == "The site lists Tuesday only.", r["said"]
     # The local model, which is asked once more to speak, can't act either.
-    r = run(looking + [GOOD, {"text": ""}])
-    assert len(r["calls"]) == 2 and r["stop"] == "end_turn" and r["said"], (r["calls"], r["said"])
+    for last in (GOOD, {"text": ""}, {"text": PROMISE}, {"text": BROKEN_CALL}):
+        r = run(looking + [last, {"text": ""}])
+        assert r["said"] == GAVE_UP and [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["said"], r["calls"])
+        asked = r["seen"][12]
+        assert asked["tools"] == [] and "Give it now" in asked["messages"][-1]["content"], (last, asked["messages"][-1])
 
 
 @check("a refused page ends the turn")

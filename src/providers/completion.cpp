@@ -157,8 +157,11 @@ common_chat_msg chatCompletion(const Generation &step,
                   {"temperature", 0},
                   {"stream", true},
                   {"max_tokens", 1024}};
-  if (!payload.tools.empty())
+  if (!payload.tools.empty()) {
     request["tools"] = std::move(payload.tools);
+    if (step.speakOnly)
+      request["tool_choice"] = "none";
+  }
   auto line = [&](string part) { stream.line(std::move(part)); };
   if (local)
     local->complete(request.dump(), stopped, line);

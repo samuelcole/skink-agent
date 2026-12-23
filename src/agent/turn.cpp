@@ -604,8 +604,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
           [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
             // A tool called on the last request would leave none to answer
-            // with, so that one can only speak.
-            const auto tools = left > 0 ? offered : decay_t<decltype(offered)>{};
+            // with, so that one can only speak. The local model gets no tools
+            // then. An online one is told, and asked, not to use them.
+            const bool lastRequest = left == 0;
+            const auto tools = lastRequest && localTurn
+                                   ? decay_t<decltype(offered)>{}
+                                   : offered;
             // Everything said after an earlier text starts a new paragraph.
             const ResponseCallback chunk = [&](const string &text) {
               if (!out || text.empty())
@@ -691,8 +695,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                      chunk(opening);
                    }});
               require(!stopped);
-              if (tools.empty())
-                got.tool_calls.clear(); // none was offered
+              if (lastRequest)
+                got.tool_calls.clear();
               if (got.tool_calls.empty()) {
                 // Only this turn's tool results are in the messages.
                 bool usedSearch = false, acted = false;
@@ -728,7 +732,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 const bool offered = left == 11 && !acted && !denied &&
                                      !askedToAct && onlyOffers(got.content);
                 if (quiet || promised || offered || wroteCall) {
-                  const bool speakOnly = quiet || (wroteCall && !promised);
+                  const bool speakOnly =
+                      quiet || lastRequest || (wroteCall && !promised);
                   bool &asked = speakOnly ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
                   if (!asked && !denied) {
@@ -831,7 +836,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 if (reader.remoteOnly) {
                   reply = provider.generate({sid, bounded, tools, {}});
                   reply.content.clear();
-                  if (tools.empty())
+                  if (lastRequest)
                     reply.tool_calls.clear();
                   if (reply.tool_calls.empty()) {
                     reply.content = "I found the book remotely, but I couldn't "
@@ -849,12 +854,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 reply = provider.generate({sid, messages, tools, {}});
               } else if (localTurn) {
                 reply = held(messages, kOpening);
-              } else if (left == 0) {
+              } else if (lastRequest) {
                 auto last = messages;
                 last.back().content += kLastStep;
                 try {
                   // Not streamed: it's checked before anyone sees it.
-                  reply = provider.generate({sid, last, tools, {}});
+                  reply = provider.generate({sid, last, tools, {}, true});
                 } catch (const EmptyReply &) {
                   reply.role = "assistant";
                 }
@@ -867,7 +872,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                       : actedSince(messages)
                           ? "I couldn't finish that. Check the page before "
                             "trying again."
-                          : "I couldn't find that out.";
+                          : "I couldn't finish that. Try asking again.";
                 chunk(reply.content);
               } else {
                 reply = provider.generate({sid, messages, tools, chunk});
