@@ -80,6 +80,13 @@ target_link_libraries(tool-context-test PRIVATE skink-core)
 add_dependencies(agent-tests tool-context-test)
 add_test(NAME tool-context COMMAND tool-context-test)
 
+# writesCommand() has no header; this links turn.cpp's own anonymous
+# namespace straight into the test rather than duplicating its logic.
+add_executable(turn-text-test unit/turn_text.cpp)
+target_link_libraries(turn-text-test PRIVATE skink-core)
+add_dependencies(agent-tests turn-text-test)
+add_test(NAME turn-text COMMAND turn-text-test)
+
 add_executable(completion-test unit/completion.cpp)
 target_link_libraries(completion-test PRIVATE skink-core)
 add_dependencies(agent-tests completion-test)
@@ -90,7 +97,7 @@ target_link_libraries(memory-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests memory-agent)
 add_test(NAME memory-approval COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_approval.py" "$<TARGET_FILE:memory-agent>")
-# Five process starts and two loopback servers share this integration budget.
+# Every process start and two loopback servers share this integration budget.
 set_tests_properties(memory-approval PROPERTIES TIMEOUT 120)
 add_test(NAME page-safety COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>")
