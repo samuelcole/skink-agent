@@ -25,6 +25,26 @@ int lastOpenTurnStart(const vector<nlohmann::json> &events) {
       return -1;
   return turnStartIdx;
 }
+
+// What the browser's old window counts as reading the page, and as leaving
+// nothing on it to point at.
+bool readsPage(const string &tool) {
+  return tool == "pages__webpane_read" || tool == "pages__webpane_snapshot" ||
+         tool == "pages__webpane_tool_run" ||
+         tool == "pages__webpane_tool_result" ||
+         tool == "pages__webpane_guide_read";
+}
+bool settlesPage(const string &tool) {
+  return tool == "pages__webpane_point" || tool == "pages__webpane_open" ||
+         tool == "pages__webpane_close";
+}
+
+string trimmed(const string &text) {
+  const auto first = text.find_first_not_of(" \t\r\n");
+  if (first == string::npos)
+    return "";
+  return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+}
 } // namespace
 
 string Session::taskStatusForStopReason(const string &stopReason) {
@@ -121,6 +141,14 @@ void Session::replayTaskLocked(const string &key) {
   }
   // Whether the current turn has shown a question, and any reply text.
   bool asked = false, replied = false;
+  // When an answer came from a page and nothing on it was pointed at, the old
+  // window asks for that in one more turn, with no question. It keeps that
+  // turn's words off the screen, unless pointing failed and they add
+  // something. The log has them all, so the same choice is made here.
+  bool unpointed = false, pointing = false;
+  string answer;               // what the turn before it said
+  optional<string> directions; // said since pointing failed
+  map<string, string> toolNames;
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
     if (type == "turn_start") {
@@ -138,13 +166,22 @@ void Session::replayTaskLocked(const string &key) {
         echo = requiredField<bool>(e, "echo").value_or(false);
       asked = question && !question->empty() && echo;
       replied = false;
+      pointing = unpointed && question && question->empty();
+      unpointed = false;
+      directions.reset();
+      if (!pointing)
+        answer.clear();
       if (asked)
         update("user_message_chunk",
               {{"content", {{"type", "text"}, {"text", *question}}}});
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
-      if (text) {
+      if (text && pointing) {
+        if (directions)
+          *directions += *text;
+      } else if (text) {
         replied = true;
+        answer += *text;
         update("agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *text}}}});
       }
@@ -157,6 +194,7 @@ void Session::replayTaskLocked(const string &key) {
       // No rawInput: the log never held it (live-only; see TaskLog), so
       // replay must not invent an empty one in its place either.
       const auto title = eventField<string>(e, "title", "");
+      toolNames[id] = title;
       const auto site = eventField<string>(e, "site", "");
       json call = {{"toolCallId", id},
                    {"title", title},
@@ -177,6 +215,19 @@ void Session::replayTaskLocked(const string &key) {
           upd["_meta"]["skink"]["step"] = step;
         update("tool_call_update", upd);
       }
+    } else if (type == "tool_status") {
+      const auto name = toolNames.find(eventField<string>(e, "toolCallId", ""));
+      const auto status = eventField<string>(e, "status", "");
+      if (name == toolNames.end() ||
+          (status != "completed" && status != "failed"))
+        continue;
+      const bool failed = status == "failed";
+      if (pointing && name->second == "pages__webpane_point")
+        directions = failed ? optional<string>("") : nullopt;
+      else if (!failed && readsPage(name->second))
+        unpointed = true;
+      else if (!failed && settlesPage(name->second))
+        unpointed = false;
     } else if (type == "turn_end") {
       // Live never streams this note: that client learns the outcome from
       // the prompt's reply. An unreadable stopReason counts as failed, the
@@ -189,7 +240,15 @@ void Session::replayTaskLocked(const string &key) {
         note = "\n\n" + note;
       if (asked && !note.empty())
         update("agent_message_chunk", {{"content", {{"type", "text"}, {"text", note}}}});
-      asked = false;
+      const bool finished = stopReason == "end_turn";
+      if (finished && directions && !trimmed(*directions).empty() &&
+          trimmed(*directions) != trimmed(answer))
+        update("agent_message_chunk",
+              {{"content", {{"type", "text"}, {"text", *directions}}}});
+      // Only a finished question is followed by that extra turn.
+      unpointed = unpointed && asked && finished;
+      asked = pointing = false;
+      directions.reset();
     }
     // tool_status, permission_open and permission_close have no ACP
     // update of their own: they're already folded into the tool_call and
