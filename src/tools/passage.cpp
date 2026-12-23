@@ -49,20 +49,17 @@ optional<json> passage::sanitize(const json &raw) {
     return nullopt;
   json out = {{"text", text}};
 
-  bool confusableUrl = false;
   optional<string> hostFromUrl;
   if (raw.contains("url") && raw.at("url").is_string()) {
     const string url = raw.at("url").get<string>();
-    if (confusable(authorityOf(url))) {
-      confusableUrl = true;
-    } else if (const string site = siteOf(url);
-               !site.empty() && site.size() <= kMaxSite) {
-      hostFromUrl = site;
-    }
+    if (!confusable(authorityOf(url)))
+      if (const string site = siteOf(url);
+          !site.empty() && site.size() <= kMaxSite)
+        hostFromUrl = site;
   }
   if (hostFromUrl) {
     out["site"] = *hostFromUrl; // url's own host wins over a stored one
-  } else if (!confusableUrl && raw.contains("site") && raw.at("site").is_string()) {
+  } else if (!raw.contains("url") && raw.contains("site") && raw.at("site").is_string()) {
     if (const string site = raw.at("site").get<string>();
         !site.empty() && site.size() <= kMaxSite)
       out["site"] = site;
