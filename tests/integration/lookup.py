@@ -1167,10 +1167,6 @@ OAK = call("webpane_open", url="https://oak.example/hours")
 LEFT = "You're using this page, so I stopped opening others. Tell me to go on if you'd like more."
 
 
-def offered(seen):
-    return {t["function"]["name"] if "function" in t else t["name"] for t in seen.get("tools", [])}
-
-
 @check("a page the person is using is left to them, and they're told")
 def _():
     some = {"text": "The library closes at 8 p.m. I haven't checked Oak Hill yet."}
@@ -1223,12 +1219,12 @@ def _():
 
 @check("an online model hears it from the browser, once")
 def _():
-    r = run([ANSWER], taken=0, moved=[
-        {"tool": "pages__webpane_open", "args": {"url": "https://oak.example/hours"}}, {"text": "You're using the page."}])
-    assert r["said"] == "You're using the page.", r["said"]
-    last = r["online"][-1]
-    assert "the user is using the page" in json.dumps(last["messages"][-1]), last["messages"][-1]
-    assert not {"pages__webpane_open", "pages__webpane_point"} & offered(last), offered(last)
+    said = {"text": "You're using the page. Shall I go on?"}
+    r = run([OAK, said], online=True, taken=0)
+    assert r["said"] == said["text"], r["said"]
+    last = r["seen"][-1]
+    assert last["messages"][-1]["content"] == "Not done: the user is using the page.", last["messages"][-1]
+    assert not {"pages__webpane_open", "pages__webpane_point"} & set(last["tools"]), last["tools"]
     assert r["steps"] == ["Left the page to you"], r["steps"]
 
 
