@@ -2,6 +2,7 @@
 #include "agent/session.h"
 #include "platform/platform.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
@@ -144,6 +145,28 @@ void Session::openMemory(const Provider &provider) {
   }
 }
 
+// The moment a memory's date names. Compared as text, 14:00+02:00 would follow
+// 13:00Z. Takes only what recallTurn's date pattern matched.
+static double moment(const string &at) {
+  const auto number = [&](size_t from, size_t size) {
+    return stoi(at.substr(from, size));
+  };
+  const chrono::sys_days day =
+      chrono::year(number(0, 4)) / number(5, 2) / number(8, 2);
+  double seconds = chrono::duration<double>(day.time_since_epoch()).count() +
+                   number(11, 2) * 3600 + number(14, 2) * 60;
+  const size_t zone = at.find_first_of("Z+-", 19);
+  // Whole and fractional seconds apart: stod reads the user's locale.
+  seconds += number(17, 2);
+  double place = 0.1;
+  for (size_t i = 20; i < zone; ++i, place /= 10)
+    seconds += (at[i] - '0') * place;
+  if (at[zone] != 'Z')
+    seconds -= (at[zone] == '+' ? 1 : -1) *
+               (number(zone + 1, 2) * 3600 + number(zone + 4, 2) * 60);
+  return seconds;
+}
+
 // Whether two memories name the same person or thing, by a word they share.
 static bool shareSubject(const string &a, const string &b) {
   static const set<string> common{
@@ -151,11 +174,16 @@ static bool shareSubject(const string &a, const string &b) {
       "from",  "had",  "has",  "have",  "her",   "him",  "his",    "into",
       "its",   "like", "likes", "might", "new",  "not",  "now",    "one",
       "our",   "she",  "that", "the",   "their", "them", "they",   "this",
-      "user",  "wants", "was", "were",  "who",   "will", "with",   "you"};
+      "user",  "wants", "was", "were",  "what",  "who",  "will",   "with",
+      "would", "you",  "your"};
   const auto words = [](const string &text) {
     set<string> found;
     string word;
-    for (const unsigned char c : text + " ") {
+    // A curly apostrophe or dash (E2 80 xx) ends a word too: Julie’s.
+    string plain = text + " ";
+    for (size_t at = 0; (at = plain.find("\xE2\x80", at)) != string::npos;)
+      plain.replace(at, 3, " ");
+    for (const unsigned char c : plain) {
       if (c >= 0x80 || isalnum(c)) {
         word += c < 0x80 ? static_cast<char>(tolower(c)) : static_cast<char>(c);
         continue;
@@ -228,7 +256,10 @@ string Session::recallTurn(Provider &provider, const string &text) {
   }
   if (records.empty())
     return {};
-  sort(records.rbegin(), records.rend());
+  // Two of the same moment stay in recall's order, where the newer one leads.
+  stable_sort(records.begin(), records.end(), [](const auto &a, const auto &b) {
+    return moment(a.first) > moment(b.first);
+  });
   // Only the user's own words say how things stand. A page's newer claim
   // must not outrank what they said before.
   const auto &newest = records.front().second;
