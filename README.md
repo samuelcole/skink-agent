@@ -35,7 +35,7 @@ Use `--setup` in place of MODEL to serve empty provider defaults for onboarding.
 
 Use `--codex` to send prompts, tool definitions and tool results to OpenAI via an installed Codex CLI signed in with ChatGPT. Use a trusted PATH with absolute directories and the signed-in user’s home directory. Windows needs a native `codex.exe` on PATH. Command shell wrappers are not launched. The agent opens a persistent app-server and requests ephemeral threads with the default model. It disables CLI integrations including shell, web search and MCP, checks the effective MCP settings, and accepts only text or a proposed action from the current Skink tool list. Skink handles execution and approvals. A cancelled generation closes the connection. The next turn reconnects. Completed chats live separately in STORE/codex/chats.json.
 
-When the browser offers a page snapshot, form actions and site-level changes, all providers receive those tools through the same catalog. The browser owns the references, approvals and user takeover checks. No general script tool is exposed.
+When the browser offers a page snapshot, form actions and site-level changes, all providers receive those tools through the same catalog. The browser owns the references and user takeover checks, and in the old window the approvals too (see [Clicking and typing on pages](#clicking-and-typing-on-pages)). No general script tool is exposed.
 
 ## Looking things up
 
@@ -138,6 +138,20 @@ A Gecko client marks a message the user typed with `_meta.skinkTyped`. Without t
 Keep `STORE/permissions/grants.json` with Skink when moving machines. Providers and ACP clients using that store share explicit site access, site defaults and tool approvals. Per-chat control, temporary access and user gestures stay with the client. A grant does not connect a new service or transfer sign-in state.
 
 Settings clients use a short-lived `skink-agent acp --setup STORE` process. Send one JSON-RPC `skink/permissions` request with empty params to read the version, revision, access list, acting preferences and tool grants. To save a user decision, send the latest revision and the changed sections in a new process. Stale revisions fail. Never expose the settings channel as a model tool.
+
+### Clicking and typing on pages
+
+In Gecko's new window the agent decides whether `webpane_act` and `set_site_level` run. The old window (`SKINK_BROWSER_APPROVALS=1`) and plain ACP clients ask for themselves, and nothing here applies to them.
+
+How far Skink may go on a site has three names: `guide` (it shows people where, and never acts), `act_with_ok` (every batch asks) and `act_on_own` (it acts, and each step is reported). The person's limit is `ceiling` in `grants.json`, overall or per origin. A site starts at `act_with_ok`, or lower if the limit is; `useAsDefault: true` on a site starts it at its limit. A setting that's missing or makes no sense counts as `act_with_ok`, and settings that can't be read stop every action. `set_site_level` moves within the limit for one chat and one site. Moving up asks first unless `askBeforeRaising` is `false` or the site starts at `act_on_own`. When the person changes a site's settings, the new ones replace whatever level a chat had there. Nothing a page or a model says can raise the limit.
+
+Even at `act_on_own` a batch asks if any action in it: isn't declared harmless (`effect` is anything but `none`), would send a `POST` form, is in a form or on a page with password, card or payment fields, types a line break, or couldn't be checked.
+
+These checks can miss something. A button that acts only through a page's script looks like any other, so if the model also calls it harmless, at `act_on_own` it runs without a question. That's an accepted risk of that choice, and `tests/integration/acting.py` records it. At `act_with_ok` the same button asks.
+
+The window supplies the facts. Before deciding, the agent calls `webpane_targets` with the batch's `refs`; it's never offered to a model. The answer's `structuredContent` has the live page's `origin`, a `document` ID that changes whenever the page does, and `targets`, one for each ref: `role`, `name`, `under`, and `clickAlwaysAsks` and `enterAlwaysAsks` (`false`, `"form"` or `"sensitive"`), or `null` if the ref names nothing now. Without a usable answer nothing is done. The question's `toolCall._meta.skink.ask` keeps apart what the `browser` found, the `page`'s own words and what the `agent` says.
+
+Steps then go to `webpane_act` one at a time, with `_meta.skink` holding `origin`, `document`, `approved` and the `expect`ed role and name. The window must refuse a step that no longer matches, and one that now has to ask when `approved` is `false`. It answers with `structuredContent`: `{"ok": true}`, or `{"ok": false, "reason": …}`. The limit is read again before each step, and the first step that doesn't happen ends the batch. An answer with `structuredContent.skink` goes to the model unchanged.
 
 ### Task records
 

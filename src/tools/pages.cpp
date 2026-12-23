@@ -6,6 +6,7 @@
 #include "tool_context.h"
 #include "providers/completion.h"
 #include "tools/lookup.h"
+#include "tools/page_actions.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -345,6 +346,212 @@ string Session::refusal(Turn &turn, const string &name, const json &args) {
              ? disclosureRefusal
              : "";
 }
+ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
+  const auto allowed = permissions.acting(origin);
+  const auto &levels = live.at(turn.sid).levels;
+  const auto it = levels.find(origin);
+  return it != levels.end() && it->second.second == allowed
+             ? min(it->second.first, allowed.limit)
+             : allowed.start;
+}
+Session::PageResult Session::actOnPage(Turn &turn, const json &call,
+                                       const json &args) {
+  constexpr const char *nothing = " Nothing was done.";
+  PageResult out;
+  const auto unmade = [&](const string &why) {
+    out.unmade = true;
+    out.text = why + nothing;
+    return out;
+  };
+  vector<PageStep> steps;
+  if (const string wrong = parseSteps(args, steps); !wrong.empty())
+    return unmade(wrong);
+  json refs = json::array(), found;
+  for (const auto &step : steps)
+    refs.push_back(step.ref);
+  // Asked of the window, not of the model, which never sees this tool.
+  try {
+    found = mcp(turn, "tools/call",
+                {{"name", "webpane_targets"}, {"arguments", {{"refs", refs}}}});
+  } catch (...) {
+    if (stopped)
+      throw;
+  }
+  const auto page = livePage(found);
+  if (!page)
+    return unmade("The page beside the chat couldn't be checked, or no page is "
+                  "open.");
+  const auto levelNow = [&]() -> optional<ActingLevel> {
+    try {
+      return actingLevel(turn, page->origin);
+    } catch (...) {
+      return nullopt; // settings that can't be read might have said no
+    }
+  };
+  const auto level = levelNow();
+  if (!level)
+    return unmade("How far you may act couldn't be read from the user's "
+                  "settings.");
+  if (*level < ActingLevel::WithOk) {
+    const auto limit = permissions.acting(page->origin).limit;
+    return unmade(
+        "Clicking and typing on " + page->origin + " needs " +
+        levelWords(ActingLevel::WithOk) + ". You're set to " +
+        levelWords(*level) + " there. " +
+        (limit < ActingLevel::WithOk
+             ? "That's the most the user allows, and only they can change it: "
+               "tell them what you'd do, or point them to it."
+             : "You can ask for more with set_site_level, as far as " +
+                   levelWords(limit) + "."));
+  }
+  if (const string wrong = describeSteps(found, steps); !wrong.empty())
+    return unmade(wrong);
+  // One step that has to ask puts the whole batch in front of the person.
+  const bool asked = *level < ActingLevel::OnOwn ||
+                     any_of(steps.begin(), steps.end(), alwaysAsks);
+  if (asked) {
+    json request = call;
+    request["_meta"]["skink"]["ask"] = question(*page, steps);
+    out.permission = approve(turn, request);
+    if (out.permission != "allowed") {
+      out.text = "Denied. Do not retry.";
+      return out;
+    }
+  }
+  noteTypedIntoPage(turn, args);
+  string report, ended;
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const auto &step = steps[i];
+    const string n = "\n" + to_string(i + 1) + ". ";
+    if (ended.empty()) {
+      // The person can change their mind while the question is up, or between
+      // steps.
+      const auto now = levelNow();
+      if (stopped)
+        ended = "the user stopped it";
+      else if (!now || *now < ActingLevel::WithOk ||
+               (!asked && *now < ActingLevel::OnOwn))
+        ended = "the user lowered how far you may act on this site";
+    }
+    if (!ended.empty()) {
+      report += n + "Not done: " + ended + ".";
+      continue;
+    }
+    const auto r = mcp(
+        turn, "tools/call",
+        {{"name", "webpane_act"},
+         {"arguments", {{"actions", json::array({step.request()})}}},
+         {"_meta",
+          {{"skink",
+            {{"origin", page->origin},
+             {"document", page->document},
+             {"approved", asked},
+             {"expect", {{"role", step.role}, {"name", step.name}}}}}}}});
+    string said;
+    for (const auto &part : r.value("content", json::array()))
+      if (part.is_object() && part.value("type", json()) == "text" &&
+          part.contains("text") && part.at("text").is_string())
+        said += part.at("text").get<string>();
+    const json facts = r.value("structuredContent", json::object());
+    // The window's own words, when it kept Skink off the page or the page
+    // turned out to be a bot check, go through as they are.
+    const auto check = showsBotCheck("pages__webpane_act", said);
+    if ((facts.is_object() && facts.contains("skink")) || (check && *check)) {
+      out.text = said;
+      return out;
+    }
+    if (!r.value("isError", false) && facts.is_object() &&
+        facts.value("ok", json()) == true) {
+      report += n + "Done: " + step.words() + ".";
+      continue;
+    }
+    const json reason =
+        facts.is_object() ? facts.value("reason", json()) : json();
+    report += n + "Skipped: " + step.words() + ". Why: " +
+              skipped(reason.is_string() ? reason.get<string>() : "") + ".";
+    // Later steps were planned for a page where this one worked.
+    ended = "an earlier step didn't happen";
+  }
+  out.failed = !ended.empty();
+  out.text = (ended.empty() ? "Finished." : "Stopped partway.") + report +
+             "\nThe page may have changed. Take a fresh webpane_snapshot before "
+             "acting again.";
+  return out;
+}
+Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
+                                          const json &args) {
+  PageResult out;
+  const auto unmade = [&](const string &why) {
+    out.unmade = true;
+    out.text = why;
+    return out;
+  };
+  const auto to = levelFromName(args.value("level", json()));
+  if (!to)
+    return unmade("level must be guide, act_with_ok or act_on_own.");
+  const json reason = args.value("reason", json());
+  if (!reason.is_string() || reason.get<string>().find_first_not_of(
+                                 " \t\r\n") == string::npos)
+    return unmade("Give a short reason; the user sees it.");
+  json found;
+  try {
+    found = mcp(turn, "tools/call",
+                {{"name", "webpane_targets"},
+                 {"arguments", {{"refs", json::array()}}}});
+  } catch (...) {
+    if (stopped)
+      throw;
+  }
+  const auto page = livePage(found);
+  if (!page)
+    return unmade("Open the site first. Nothing changed.");
+  const json named = args.value("origin", json());
+  if (!named.is_null() && named != "" && named != page->origin &&
+      named != page->origin + "/")
+    return unmade("You can only change this for the site that's open, " +
+                  page->origin + ". Nothing changed.");
+  const auto tooFar = [&](ActingLevel limit) {
+    return unmade("The most the user allows on " + page->origin + " is " +
+                  levelWords(limit) +
+                  ". Only they can allow more, so ask them. Nothing changed.");
+  };
+  Permissions::Acting allowed;
+  ActingLevel from;
+  try {
+    allowed = permissions.acting(page->origin);
+    from = actingLevel(turn, page->origin);
+  } catch (...) {
+    return unmade("How far you may act couldn't be read from the user's "
+                  "settings. Nothing changed.");
+  }
+  if (*to > allowed.limit)
+    return tooFar(allowed.limit);
+  if (*to > from && allowed.askBeforeRaising) {
+    json request = call;
+    request["_meta"]["skink"]["ask"] = {
+        {"kind", "level"},
+        {"browser",
+         {{"origin", page->origin},
+          {"from", levelName(from)},
+          {"to", levelName(*to)}}},
+        {"agent", {{"why", shorten(reason, 300)}}}};
+    out.permission = approve(turn, request);
+    if (out.permission != "allowed") {
+      out.text = "Denied. Do not retry.";
+      return out;
+    }
+    // They may have lowered the limit while the question was up.
+    allowed = permissions.acting(page->origin);
+    if (*to > allowed.limit)
+      return tooFar(allowed.limit);
+  }
+  live.at(turn.sid).levels[page->origin] = {*to, allowed};
+  out.failed = false;
+  out.level = {page->origin, *to};
+  out.text = "Now set to " + levelWords(*to) + " on " + page->origin +
+             ". Tell the user in plain words, not these names.";
+  return out;
+}
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!stopped && given.is_object());
   json args = given;
@@ -382,7 +589,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     update(turn.sid, "tool_call", call);
   }
   string text;
-  bool failed = true, sentBack = false;
+  bool failed = true, sentBack = false, unmade = false;
   json done = {{"toolCallId", key}};
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
@@ -414,6 +621,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
     };
+    const auto noteCheck = [&] {
+      if (const auto check = showsBotCheck(name, text)) {
+        if (!*check) {
+          botChecks.erase(turn.sid);
+        } else {
+          botChecks.insert(turn.sid);
+          // Only the person may pass it, so the turn ends here, and so does
+          // any follow-up the client would send without them.
+          chat.denied = true;
+          turn.terminalReply = botCheckReply;
+        }
+      }
+    };
     if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
@@ -432,6 +652,23 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.sentBackPoint = sentBack = true;
       text = "Too much to point at. Point at only the line that answers the "
              "question. Say nothing else yet.";
+    } else if (!chat.denied && browserClient && !browserApprovals &&
+               (name == "pages__webpane_act" ||
+                name == "pages__set_site_level")) {
+      const auto result = name == "pages__webpane_act"
+                              ? actOnPage(turn, call, args)
+                              : setSiteLevel(turn, call, args);
+      text = result.text;
+      failed = result.failed;
+      unmade = result.unmade;
+      permissionOutcome = result.permission;
+      if (!permissionOutcome.empty() && permissionOutcome != "allowed")
+        chat.denied = true;
+      if (result.level)
+        done["_meta"]["skink"]["level"] = {
+            {"origin", result.level->first},
+            {"level", levelName(result.level->second)}};
+      noteCheck();
     } else if (live.at(turn.sid).denied || denied()) {
       live.at(turn.sid).denied = true;
       text = "Denied. Do not retry.";
@@ -456,17 +693,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
-      if (const auto check = showsBotCheck(name, text)) {
-        if (!*check) {
-          botChecks.erase(turn.sid);
-        } else {
-          botChecks.insert(turn.sid);
-          // Only the person may pass it, so the turn ends here, and so does
-          // any follow-up the client would send without them.
-          chat.denied = true;
-          turn.terminalReply = botCheckReply;
-        }
-      }
+      noteCheck();
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });
@@ -545,7 +772,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     turn.unpointedRead = false;
   if (turn.localTurn && failed && turn.terminalReply.empty()) {
     const bool refused = live.at(turn.sid).denied;
-    if ((name == "pages__webpane_act" && !botChecks.contains(turn.sid)) ||
+    if ((name == "pages__webpane_act" && !unmade &&
+         !botChecks.contains(turn.sid)) ||
         (name == "pages__webpane_open" && refused)) {
       turn.terminalReply = "I couldn't verify that browser action. Check the "
                            "page before trying again.";

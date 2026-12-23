@@ -509,9 +509,14 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       }
     }
   }
+  // A reload is the same chat: what the person agreed to in it still holds.
+  decltype(LiveChat::levels) levels;
+  if (const auto open = live.find(key); open != live.end())
+    levels = std::move(open->second.levels);
   live[key] = {std::move(fresh),  std::move(restored), false,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
+  live[key].levels = std::move(levels);
   sid = key;
   noteRecalled(key, recalledTexts);
   {

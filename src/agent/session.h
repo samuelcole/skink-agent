@@ -227,6 +227,10 @@ private:
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // How far Skink set itself to go in this chat, by the site's origin, for
+    // and what the person's settings for that site were then. Once they choose
+    // something else, their choice counts and this doesn't: see actingLevel().
+    std::map<std::string, std::pair<ActingLevel, Permissions::Acting>> levels;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
@@ -331,6 +335,18 @@ private:
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
   std::string execute(Turn &turn, const std::string &name, const json &args);
+  // Clicking and typing, and how far to go on a site. Used where the agent
+  // does the asking; the old window and other clients keep their own gate.
+  struct PageResult {
+    std::string text;
+    bool failed = true;
+    bool unmade = false; // sent back before anything was done or asked
+    std::string permission;
+    std::optional<std::pair<std::string, ActingLevel>> level;
+  };
+  ActingLevel actingLevel(const Turn &turn, const std::string &origin) const;
+  PageResult actOnPage(Turn &turn, const json &call, const json &args);
+  PageResult setSiteLevel(Turn &turn, const json &call, const json &args);
   struct FrameRoute {
     std::string extension, resourceUri;
   };

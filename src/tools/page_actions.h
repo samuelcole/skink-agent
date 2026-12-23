@@ -1,0 +1,52 @@
+#pragma once
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <string>
+#include <vector>
+
+// Clicking, typing and pressing keys on a page: what a model may ask for, and
+// when the person is asked first. The model's words never decide that alone.
+// The window says what each element is, from the live page.
+
+// How far Skink may go on a site. The numbers are the ones saved in
+// grants.json; people and models only ever see the names.
+enum class ActingLevel { Guide = 1, WithOk = 3, OnOwn = 4 };
+const char *levelName(ActingLevel level);
+std::string levelWords(ActingLevel level);
+std::optional<ActingLevel> levelFromName(const nlohmann::json &name);
+
+struct PageStep {
+  std::string ref, act, text, key, why, effect;
+  // From the window, never the model. Empty until describeSteps().
+  std::string role, name, under;
+  std::vector<std::string> alwaysAsks;
+
+  // What the page is sent: nothing that's only for the person.
+  nlohmann::json request() const;
+  std::string words() const;
+};
+
+// Returns what's wrong with the model's arguments, or nothing.
+std::string parseSteps(const nlohmann::json &args, std::vector<PageStep> &steps);
+
+struct LivePage {
+  std::string origin, document;
+};
+// The window's answer to webpane_targets, or nothing if it doesn't name a page.
+std::optional<LivePage> livePage(const nlohmann::json &result);
+// Adds what the window says each element is and why it always asks. Returns
+// what's wrong, or nothing.
+std::string describeSteps(const nlohmann::json &result,
+                          std::vector<PageStep> &steps);
+bool alwaysAsks(const PageStep &step);
+
+// What the person is asked. The page's words, the agent's and the browser's
+// are kept apart, so the window can say whose each is.
+nlohmann::json question(const LivePage &page,
+                        const std::vector<PageStep> &steps);
+
+// At most this many bytes, never cutting a character in half.
+std::string shorten(std::string text, size_t most);
+
+// Why the window didn't take a step, in words for the model.
+std::string skipped(const std::string &reason);

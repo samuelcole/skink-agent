@@ -10,6 +10,7 @@ add_library(skink-core STATIC
   tools/frames.cpp
   tools/lookup.cpp
   tools/pages.cpp
+  tools/page_actions.cpp
   tools/disclosure.cpp
   tools/bot_check.cpp
   storage/store.cpp

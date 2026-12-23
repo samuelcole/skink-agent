@@ -61,13 +61,22 @@ class Pages(BaseHTTPRequestHandler):
                 "browser_choose",                 "linked__find", SITE_TOOL)])
         elif request["method"] == "tools/call":
             name = request["params"]["name"]
+            if name == "webpane_targets":  # what the window says is on the page
+                refs = request["params"]["arguments"]["refs"]
+                return self.answer(request, dict(content=[], structuredContent=dict(
+                    origin=ORIGIN, document="doc-1", targets=[dict(
+                        role="textbox", name="Search", clickAlwaysAsks=False, enterAlwaysAsks=False) for _ in refs])))
             self.server.calls.append((name, request["params"]["arguments"]))
             if self.server.during:
                 self.server.during()
             text, failed = self.server.replies.get(name, ("ok", False))
-            result = dict(content=[dict(type="text", text=text)], isError=failed)
+            result = dict(content=[dict(type="text", text=text)], isError=failed,
+                          structuredContent=dict(ok=not failed))
         else:
             result = {}
+        self.answer(request, result)
+
+    def answer(self, request, result):
         body = json.dumps(dict(id=request.get("id"), result=result, jsonrpc="2.0")).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -112,7 +121,10 @@ class Agent:
     def ask(self, words, *calls, typed=True):
         """One turn that makes exactly these calls. Returns what reached the pages server."""
         self.server.calls.clear()
-        script = [dict(name="pages__" + name, arguments=args) for name, args in calls]
+        # Each action says why and what it does. That's for the person, so the page isn't sent it.
+        script = [dict(name="pages__" + name, arguments=args if name != "webpane_act" else dict(
+            args, actions=[dict(dict(why="To help", effect="none"), **a) for a in args["actions"]]))
+            for name, args in calls]
         prompt = [dict(type="text", text=words)]
         prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                            annotations=dict(audience=["assistant"])))
@@ -186,9 +198,10 @@ def memory_stays_away_from_pages():
                 assert "from your memory" in a.tools[0][1], a.tools
             # What the agent keeps to itself, and calls with nothing recalled in them, still run.
             a.open()
-            fine = [("webpane_act", dict(actions=[dict(do="click", ref="e1")], reason=MEMORY)),
-                    ("web_search", dict(query="ferns"))]
-            assert a.ask("What do you know?", *fine) == fine
+            search = ("web_search", dict(query="ferns"))
+            assert a.ask("What do you know?", ("webpane_act", dict(actions=[
+                dict(do="click", ref="e1", why=MEMORY)])), search) == [
+                ("webpane_act", dict(actions=[dict(do="click", ref="e1")])), search]
             # Words the user typed in this chat are theirs to send. Words that
             # only came through the client, such as a page's, are not.
             search = ("web_search", dict(query=MEMORY))

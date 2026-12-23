@@ -1,0 +1,225 @@
+#include "page_actions.h"
+#include <algorithm>
+#include <array>
+#include <regex>
+#include <string_view>
+using namespace std;
+using json = nlohmann::json;
+
+namespace {
+constexpr size_t kMostSteps = 50, kMostTyped = 1000, kMostWhy = 300;
+
+string stringAt(const json &object, const char *key) {
+  const auto it = object.find(key);
+  return it != object.end() && it->is_string() ? it->get<string>() : "";
+}
+// Models fill in every argument, so a blank one counts as not sent.
+bool sent(const json &object, const char *key) {
+  const auto it = object.find(key);
+  return it != object.end() && !it->is_null() && *it != "";
+}
+bool blank(const string &text) {
+  return text.find_first_not_of(" \t\r\n") == string::npos;
+}
+size_t characters(const string &text) {
+  return count_if(text.begin(), text.end(),
+                  [](char c) { return (c & 0xC0) != 0x80; });
+}
+template <size_t N>
+bool oneOf(const string &value, const array<string_view, N> &values) {
+  return find(values.begin(), values.end(), value) != values.end();
+}
+constexpr array<string_view, 10> kKeys = {
+    "Enter",     "Escape",     "Tab",   "ArrowUp",   "ArrowDown",
+    "ArrowLeft", "ArrowRight", "Space", "Backspace", "Delete"};
+constexpr array<string_view, 6> kEffects = {"none",  "pays",    "publishes",
+                                            "sends", "deletes", "unsure"};
+} // namespace
+
+string shorten(string text, size_t most) {
+  if (text.size() <= most)
+    return text;
+  while (most > 0 && (text[most] & 0xC0) == 0x80) // mid UTF-8 sequence
+    --most;
+  return text.substr(0, most) + "…";
+}
+
+const char *levelName(ActingLevel level) {
+  return level == ActingLevel::Guide    ? "guide"
+         : level == ActingLevel::WithOk ? "act_with_ok"
+                                        : "act_on_own";
+}
+string levelWords(ActingLevel level) {
+  const string words = level == ActingLevel::Guide
+                           ? "guide the user and point at things"
+                       : level == ActingLevel::WithOk
+                           ? "act with the user's OK"
+                           : "act on its own";
+  return "\"" + words + "\" (" + levelName(level) + ")";
+}
+optional<ActingLevel> levelFromName(const json &name) {
+  for (auto level :
+       {ActingLevel::Guide, ActingLevel::WithOk, ActingLevel::OnOwn})
+    if (name == levelName(level))
+      return level;
+  return nullopt;
+}
+
+json PageStep::request() const {
+  json out = {{"ref", ref}, {"do", act}};
+  if (act == "type")
+    out["text"] = text;
+  if (act == "press")
+    out["key"] = key;
+  return out;
+}
+string PageStep::words() const {
+  const string on = name.empty() ? role : role + " " + json(name).dump();
+  return act == "click"   ? "click " + on
+         : act == "press" ? "press " + key + " on " + on
+                          : "type into " + on;
+}
+
+string parseSteps(const json &args, vector<PageStep> &steps) {
+  const auto actions = args.find("actions");
+  if (actions == args.end() || !actions->is_array() || actions->empty())
+    return "Give at least one action.";
+  if (actions->size() > kMostSteps)
+    return "Send at most " + to_string(kMostSteps) + " actions at a time.";
+  for (const auto &given : *actions) {
+    const string n = "Action " + to_string(steps.size() + 1);
+    if (!given.is_object())
+      return n + " must be an object.";
+    PageStep step;
+    step.ref = stringAt(given, "ref");
+    step.act = stringAt(given, "do");
+    step.why = stringAt(given, "why");
+    if (step.ref.empty() || step.ref.size() > 64)
+      return n + " needs a ref.";
+    if (step.act != "click" && step.act != "type" && step.act != "press")
+      return n + ": do is click, type or press.";
+    if (step.act == "type") {
+      if (!given.contains("text") || !given.at("text").is_string())
+        return n + " needs text to type.";
+      step.text = given.at("text");
+      if (characters(step.text) > kMostTyped)
+        return n + ": type at most " + to_string(kMostTyped) +
+               " characters at a time, so the user can read it all.";
+    } else if (sent(given, "text")) {
+      return n + ": text is only for type.";
+    }
+    if (step.act == "press") {
+      step.key = stringAt(given, "key");
+      if (!oneOf(step.key, kKeys))
+        return n + ": that key can't be pressed. Use Enter, Escape, Tab, "
+                   "Space, Backspace, Delete or an arrow key.";
+    } else if (sent(given, "key")) {
+      return n + ": key is only for press. To press a key after typing, add a "
+                 "press action on the same ref.";
+    }
+    if (blank(step.why))
+      return n + " needs a short why; the user sees it.";
+    step.why = shorten(step.why, kMostWhy);
+    // Anything that isn't plainly called harmless asks, no answer included.
+    step.effect = stringAt(given, "effect");
+    if (!oneOf(step.effect, kEffects))
+      step.effect = "unsure";
+    steps.push_back(std::move(step));
+  }
+  return "";
+}
+
+optional<LivePage> livePage(const json &result) {
+  static const regex origins(R"(https?://[a-z0-9.-]{1,253}(:[0-9]{1,5})?)");
+  if (!result.is_object() || result.value("isError", json(false)) != false)
+    return nullopt;
+  const auto found = result.find("structuredContent");
+  if (found == result.end() || !found->is_object())
+    return nullopt;
+  LivePage page{stringAt(*found, "origin"), stringAt(*found, "document")};
+  if (page.origin.size() > 300 || !regex_match(page.origin, origins) ||
+      page.document.empty() || page.document.size() > 128)
+    return nullopt;
+  return page;
+}
+
+string describeSteps(const json &result, vector<PageStep> &steps) {
+  const auto &found = result.at("structuredContent");
+  const auto targets = found.find("targets");
+  if (targets == found.end() || !targets->is_array() ||
+      targets->size() != steps.size())
+    return "The page couldn't be checked.";
+  string missing;
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const auto &target = (*targets)[i];
+    auto &step = steps[i];
+    if (!target.is_object() || stringAt(target, "role").empty()) {
+      missing += (missing.empty() ? "" : ", ") + step.ref;
+      continue;
+    }
+    step.role = shorten(stringAt(target, "role"), 64);
+    step.name = shorten(stringAt(target, "name"), 256);
+    step.under = shorten(stringAt(target, "under"), 160);
+    // The window reads these from the page's structure. What it doesn't say,
+    // or says in a way this doesn't know, asks.
+    const auto structural = [&](const char *key) {
+      const auto it = target.find(key);
+      if (it != target.end() && *it == false)
+        return;
+      const bool known =
+          it != target.end() && (*it == "form" || *it == "sensitive");
+      step.alwaysAsks.push_back(known ? it->get<string>() : "unchecked");
+    };
+    // Space on a button clicks it, and Enter in a form's field sends the form.
+    if (step.act == "click" || step.key == "Space")
+      structural("clickAlwaysAsks");
+    if (step.key == "Enter")
+      structural("enterAlwaysAsks");
+    // A line break can send in a chat box or a rich editor.
+    if (step.text.find_first_of("\r\n") != string::npos)
+      step.alwaysAsks.push_back("lineBreak");
+  }
+  return missing.empty()
+             ? ""
+             : "Nothing on the page now matches: " + missing +
+                   ". Take a fresh webpane_snapshot and use refs from it.";
+}
+bool alwaysAsks(const PageStep &step) {
+  return step.effect != "none" || !step.alwaysAsks.empty();
+}
+
+json question(const LivePage &page, const vector<PageStep> &steps) {
+  json shown = json::array();
+  for (const auto &step : steps) {
+    json one = step.request();
+    one.erase("ref");
+    one["browser"] = {{"alwaysAsks", step.alwaysAsks}};
+    one["page"] = {
+        {"role", step.role}, {"name", step.name}, {"under", step.under}};
+    one["agent"] = {{"why", step.why}, {"effect", step.effect}};
+    shown.push_back(std::move(one));
+  }
+  return {{"kind", "actions"},
+          {"browser", {{"origin", page.origin}}},
+          {"steps", std::move(shown)}};
+}
+
+string skipped(const string &reason) {
+  static const array<pair<string_view, const char *>, 8> known = {{
+      {"covered", "something else on the page, like a banner, dialog or menu, "
+                  "is on top of it"},
+      {"unfocused", "the page moved the typing focus somewhere else"},
+      {"unfocusable", "the page doesn't let it take the keyboard"},
+      {"stale", "the page changed, or the element is gone"},
+      {"changed", "the element there is no longer the one it was"},
+      {"disabled", "it is disabled"},
+      {"not_text", "it isn't a text field"},
+      {"now_asks", "the page changed the form around it, so it now needs the "
+                   "user's OK"},
+  }};
+  for (const auto &[key, words] : known)
+    if (key == reason)
+      return words;
+  return "it couldn't be confirmed, so it may or may not have happened; tell "
+         "the user rather than trying another way";
+}
