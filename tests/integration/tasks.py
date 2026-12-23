@@ -2797,26 +2797,12 @@ with tempfile.TemporaryDirectory() as root:
     assert passage_of(u) == {"text": POINT_TEXT, "site": "good.example",
                              "url": "https://good.example/seen@other"}
 
-    # A percent sign or a tab, CR or LF before the path is confusable too:
-    # the site is left out along with the url, the same as a backslash.
-    for label, url in (
-        ("percent-encoded host", "https://ex%61mple.com/seen"),
-        ("tab in host", "https://exa\tmple.com/seen"),
-        ("CR in host", "https://exa\rmple.com/seen"),
-        ("LF in host", "https://exa\nmple.com/seen"),
-    ):
-        _, u, _, *_ = run_point(store, transcript, "point-please", echo(url))
-        assert passage_of(u) == {"text": POINT_TEXT}, (label, passage_of(u))
-
-    # A port, an IPv6 host and an upper-case scheme are all ordinary and
-    # kept; the site is the host alone, with no port or brackets.
-    for label, url, site in (
-        ("port", "https://example.org:8443/seen", "example.org"),
-        ("ipv6", "https://[::1]:8080/seen", "[::1]"),
-        ("upper-case scheme", "HTTPS://example.org/seen", "example.org"),
-    ):
-        _, u, _, *_ = run_point(store, transcript, "point-please", echo(url))
-        assert passage_of(u) == {"text": POINT_TEXT, "site": site, "url": url}, (label, passage_of(u))
+    # A percent-encoded host is confusable too, the same as a backslash:
+    # site is left out along with url. Every other confusable character,
+    # and a port, IPv6 or upper-case scheme kept whole, are in the unit
+    # tests (tests/unit/passage.cpp); this just proves the round trip.
+    _, u, _, *_ = run_point(store, transcript, "point-please", echo("https://ex%61mple.com/seen"))
+    assert passage_of(u) == {"text": POINT_TEXT}
 
     # Text that isn't exactly the call's own argument, or is but is too
     # long, or the whole shape is wrong, or the tool itself failed, or the
@@ -2944,6 +2930,39 @@ with tempfile.TemporaryDirectory() as root:
     assert '"passage"' not in cancel_log
     types = [json.loads(line)["type"] for line in cancel_log.splitlines() if line.strip()]
     assert types.count("tool_call") == 1  # the point call itself never ran
+
+    # Cancelling right after the point call completes still logs the
+    # turn cancelled, but keeps that call's own passage: an existing
+    # stopped check closes the turn before asking the model again at
+    # all, so SKINK_TEST_POINT_GATE (confirmed by hand) is never reached.
+    server_y = pages_server()
+    server_y.point_response = echo("https://example.org/cancelled")
+    pages_y = pages_entry(server_y)
+    agent_y = Agent(store, transcript)
+    try:
+        agent_y.request(1, "initialize", protocolVersion=1)
+        assert agent_y.recv()["id"] == 1
+        agent_y.request(2, "session/new", cwd=str(store), mcpServers=[pages_y])
+        cancel2_sid = agent_y.recv()["result"]["sessionId"]
+        agent_y.request(3, "session/prompt", sessionId=cancel2_sid,
+                        prompt=[{"type": "text", "text": "point-please"}])
+        assert agent_y.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+        assert agent_y.recv()["params"]["task"]["status"] == "running"
+        assert agent_y.recv()["params"]["update"]["sessionUpdate"] == "tool_call"
+        point_live = agent_y.recv()["params"]["update"]
+        assert point_live["sessionUpdate"] == "tool_call_update"
+        live_passage = passage_of(point_live)
+        assert live_passage is not None
+        agent_y.request(5, "session/cancel", sessionId=cancel2_sid)
+        assert "result" in agent_y.recv()
+        assert agent_y.recv()["params"]["task"]["status"] == "cancelled"
+        assert agent_y.recv()["id"] == 3
+    finally:
+        agent_y.close()
+        server_y.shutdown()
+    replayed_y, _ = load_replay(store, cancel2_sid, transcript)
+    replayed_update = next(u for u in replayed_y if u.get("sessionUpdate") == "tool_call_update")
+    assert passage_of(replayed_update) == live_passage
 
     # Removing the item and its parent, not only session/delete, takes
     # the passage's own log down with it too.

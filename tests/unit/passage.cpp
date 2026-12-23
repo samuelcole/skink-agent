@@ -42,14 +42,20 @@ static void site() {
   require(at && *at == json{{"text", "t"}, {"site", "good.example"},
                             {"url", "https://good.example/seen@other"}});
 
-  // A stored site wins only when there's no url to work one out from.
+  // A stored site is trusted only when there's no "url" key at all.
   auto kept = passage::sanitize({{"text", "t"}, {"site", "example.org"}});
   require(kept && *kept == json{{"text", "t"}, {"site", "example.org"}});
-  // Otherwise url's own host wins, matching or not.
+  // A usable url's own host wins over it, matching or not.
   auto wrong = passage::sanitize(
       {{"text", "t"}, {"site", "evil.example"}, {"url", "https://good.example/seen"}});
   require(wrong && *wrong == json{{"text", "t"}, {"site", "good.example"},
                                   {"url", "https://good.example/seen"}});
+  // Any other url present rules it out too: a url key means never trust
+  // a stored site, even one not http(s) at all or not even a string.
+  for (json badUrl : {json("ftp://evil.example/x"), json(7)}) {
+    auto out = passage::sanitize({{"text", "t"}, {"site", "bank.example"}, {"url", badUrl}});
+    require(out && *out == json{{"text", "t"}});
+  }
 }
 
 static void url() {
