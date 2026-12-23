@@ -257,7 +257,7 @@ def _():
     long_title = "x" * 500
     r = run([READ_IT, FOUND, ANSWER], open_page={"host": "library.example", "title": long_title})
     told = r["seen"][0]["messages"][-1]["content"]
-    assert "x" * 81 not in told and "x" * 80 + "…" in told and "pages__web_search" in told, told
+    assert "x" * 101 not in told and "x" * 100 + "…" in told and "pages__web_search" in told, told
 
 
 @check("without pages there is no search, only the date")

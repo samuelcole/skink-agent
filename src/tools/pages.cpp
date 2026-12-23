@@ -13,6 +13,7 @@ using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
+constexpr size_t kOpenPageTextLimit = 100;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 // A small model answers from whatever page it landed on, unless the question
@@ -123,8 +124,8 @@ json Session::tools() {
                              .value("skink", json::object())
                              .value("openPage", json::object());
   if (const string host = asString(openPage, "host"); !host.empty()) {
-    openPageHost = siteText(host, 80);
-    openPageTitle = siteText(asString(openPage, "title"), 80);
+    openPageHost = siteText(host, kOpenPageTextLimit);
+    openPageTitle = siteText(asString(openPage, "title"), kOpenPageTextLimit);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
