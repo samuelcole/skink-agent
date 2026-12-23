@@ -14,6 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from memory_runtime import make_runtime
+
 if hasattr(signal, "alarm"):
     signal.alarm(110)
 binary = sys.argv[1]
@@ -121,7 +123,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None):
+        other=None, memories=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -134,7 +136,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     open_page is {"host": …} or {"host": …, "title": …}, sent
     back on every tools/list as the page server would when a page is open.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
-    testing a malformed reply the real browser would never send."""
+    testing a malformed reply the real browser would never send.
+    memories are what the memory service recalls, newest last."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
@@ -157,6 +160,16 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             env.pop(name, None)
             if on:
                 env[name] = "1"
+        meta = {}
+        if memories:
+            make_runtime(Path(root, "runtime"), Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
+            Path(root, "store/memory").mkdir(parents=True)
+            Path(root, "store/memory-enabled").write_bytes(b"1\n")  # exactly this, on Windows too
+            Path(root, "store/memory/records").write_text(json.dumps([dict(content=words, provenance=dict(
+                source="user_turn", site=None, at=f"2026-01-{day:02d}T13:00:00Z", fragment=None,
+                chat_id="another-chat")) for day, words in enumerate(memories, 1)]))
+            env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
+            meta = dict(_meta=dict(skinkTyped=True))
         proc = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                 text=True, encoding="utf-8", env=env)
         if mode == "gecko":
@@ -203,7 +216,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))),
                       file=proc.stdin, flush=True)
             threading.Thread(target=stop, daemon=True).start()
-        ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
+        ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt, **meta)
         server.release.set()
         if other:
             second = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
@@ -886,6 +899,54 @@ def _():
     # The local model's words before such a call aren't its answer either.
     r = run(looking + [plan, found])
     assert r["said"] == found["text"] and len(r["seen"]) == 13, (r["said"], len(r["seen"]))
+
+
+PARTY = {"host": "party.example", "title": "Upcoming events"}
+FORGET = ["Julie is going to Tom's party.", "The user asked to forget Julie."]
+REMINDER = 'Answer the question first. If the answer names a person or thing that\'s in the newest memory ("The user asked to forget Julie.")'
+FROM_MEMORY = {"text": "Julie is going to Tom's party."}
+REMINDED = {"text": "Julie is going, but you asked to forget Julie."}
+
+
+@check("with a page open, the reminder of the newest memory waits until an answer comes from memory")
+def _():
+    ask = dict(mode="gecko", memories=FORGET, question="When do doors open for Tom's party?",
+               page="Doors open at 7:30 p.m. Julie Smith plays at 8.")
+    asked = lambda r: [m["messages"][-1]["content"] for m in r["seen"]]
+    # The page answers it, so the model is never reminded, even if the page has the same name on it.
+    r = run([READ_IT, call("webpane_point", text="Doors open at 7:30 p.m."), {"text": "At 7:30, before Julie Smith plays."}],
+            open_page=PARTY, **ask)
+    assert r["said"] == "At 7:30, before Julie Smith plays.", r["said"]
+    assert "forget Julie" in asked(r)[0] and REMINDER not in json.dumps(r["seen"]).replace('\\"', '"'), asked(r)[0][-500:]
+    # Neither is an answer about something else.
+    r = run([{"text": "I don't know."}], open_page=PARTY, **ask)
+    assert r["said"] == "I don't know." and len(r["seen"]) == 1, r["said"]
+    # It answered from memory and named Julie: that's never shown. It's asked again, reminded.
+    late = {"text": "It should be a lovely evening. " * 20 + FROM_MEMORY["text"], "pieces": True}
+    for first in (FROM_MEMORY, dict(FROM_MEMORY, pieces=True), late):
+        r = run([first, REMINDED], open_page=PARTY, **ask)
+        assert r["said"] == REMINDED["text"], r["said"]
+        before, after = asked(r)
+        assert REMINDER not in before and after.count(REMINDER) == 1, after[-500:]
+        assert after.endswith("in plain words.\n\n" + ask["question"]), after[-300:]
+        assert FROM_MEMORY["text"] not in json.dumps(r["replay"]), r["replay"]
+    # Only once, whatever it then says.
+    r = run([FROM_MEMORY, FROM_MEMORY], open_page=PARTY, **ask)
+    assert r["said"] == FROM_MEMORY["text"] and len(r["seen"]) == 2, r["said"]
+    # A second request that fails doesn't cost the answer there was.
+    r = run([FROM_MEMORY, {"fails": True}], open_page=PARTY, **ask)
+    assert r["said"] == FROM_MEMORY["text"] and r["stop"] == "end_turn", r["said"]
+    # Asked again after an empty reply, it's still reminded.
+    r = run([FROM_MEMORY, {"text": " "}, REMINDED], open_page=PARTY, **ask)
+    assert r["said"].strip() == REMINDED["text"], r["said"]
+    assert [REMINDER in json.dumps(m["messages"]).replace('\\"', '"') for m in r["seen"]] == [False, True, True], r["seen"]
+    # A blank reply is followed by a request without tools. It can't read the page then, so it's reminded.
+    r = run([{"text": " "}, REMINDED], open_page=PARTY, **ask)
+    assert r["said"].strip() == REMINDED["text"] and r["seen"][1]["tools"] == [], r["said"]
+    assert [REMINDER in json.dumps(m["messages"]).replace('\\"', '"') for m in r["seen"]] == [False, True], r["seen"]
+    # With no page open it's reminded from the start, as before.
+    r = run([REMINDED], **ask)
+    assert r["said"] == REMINDED["text"] and len(r["seen"]) == 1 and REMINDER in asked(r)[0], asked(r)[0][-500:]
 
 
 @check("a refused page ends the turn")

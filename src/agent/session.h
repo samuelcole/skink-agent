@@ -77,6 +77,12 @@ private:
   void openMemory(const Provider &provider);
   json memoryControl(Provider &provider, const json &params);
   std::string recallTurn(Provider &provider, const std::string &text);
+  // With a page open, recallTurn() keeps its reminder of the newest memory
+  // here instead of sending it: beside the question, it makes a small model
+  // answer from memory and never read the page. run() adds it only if the
+  // model answers without a tool and shares a word with the newest memory.
+  // Empty when there's none to add.
+  std::string heldReminder, newestMemory;
   void retainTurn(Provider &provider, const std::string &text);
   Permissions permissions;
   Preferences preferences;
@@ -323,3 +329,6 @@ private:
   void stopFrames();
   static std::pair<std::string, std::string> endpoint(const json &server);
 };
+
+// Whether two texts name the same person or thing, by a word they share.
+bool shareSubject(const std::string &a, const std::string &b);

@@ -543,6 +543,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       guard.clear();
     }
     catalog = tools();
+    heldReminder.clear();
     if (typed && memoryEnabled) {
       lock_guard access(memoryAccess);
       try {
@@ -673,7 +674,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
             // A small model says what it's about to do, then does it. Hold its
             // opening words until it's clear no tool call follows. A longer
             // text is an answer in itself and streams once it's past that.
-            const auto held = [&](const auto &sent, size_t limit) {
+            const auto held = [&](auto sent, size_t limit) {
               string opening;
               bool streaming = false;
               const bool ranNothing =
@@ -684,17 +685,49 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 return writesCommand(said) ||
                        (ranNothing && claimsOpened(visible, said));
               };
-              auto got = provider.generate(
-                  {sid, sent, tools, [&](const string &text) {
-                     if (streaming)
-                       return chunk(text);
-                     opening += text;
-                     if (opening.size() <= limit || untrue(opening))
-                       return;
-                     streaming = true;
-                     chunk(opening);
-                   }});
-              require(!stopped);
+              // While a reminder waits, nothing is shown until the whole
+              // answer is here: what the newest memory is about can come up
+              // late in it.
+              bool reminderWaits = ranNothing && !heldReminder.empty();
+              const auto ask = [&] {
+                auto said = provider.generate(
+                    {sid, sent, tools, [&](const string &text) {
+                       if (streaming)
+                         return chunk(text);
+                       opening += text;
+                       if (reminderWaits || opening.size() <= limit ||
+                           untrue(opening))
+                         return;
+                       streaming = true;
+                       chunk(opening);
+                     }});
+                require(!stopped);
+                return said;
+              };
+              // Right before the question, where a small model heeds it.
+              const auto remind = [&] {
+                auto &asked = sent.back().content;
+                require(asked.ends_with("\n" + question));
+                asked.insert(asked.size() - question.size() - 1, heldReminder);
+                heldReminder.clear();
+                reminderWaits = false;
+              };
+              auto got = ask();
+              // Answered without a tool, so not from the open page, and it
+              // shares a word with the newest memory. Ask again, reminded.
+              if (reminderWaits && got.tool_calls.empty() &&
+                  shareSubject(got.content, newestMemory)) {
+                remind();
+                opening.clear();
+                try {
+                  got = ask();
+                } catch (...) {
+                  // The first answer is better than none, unless the person
+                  // stopped it or part of a second one is on screen.
+                  if (stopped || streaming)
+                    throw;
+                }
+              }
               if (lastRequest && !got.tool_calls.empty()) {
                 // Words before a call that won't run are a plan.
                 got.tool_calls.clear();
@@ -745,6 +778,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     // no action is repeated just to get a last message.
                     asked = true;
                     const bool canAct = promised && left > 0;
+                    // Without tools it can't read the open page either.
+                    if (reminderWaits && !canAct)
+                      remind();
                     auto again = sent;
                     if (!speakOnly && !wroteCall)
                       again.push_back(got);
