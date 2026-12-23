@@ -372,15 +372,27 @@ def _():
 
 @check("asked for more than opening, the model goes on from the open page")
 def _():
-    for ask in ("open library.example/hours and tell me when it closes", "go to https://library.example/hours, when does it close?"):
+    for ask in ("open library.example/hours and tell me when it closes", "go to https://library.example/hours, when does it close?",
+                "Open https://library.example/hours with webpane_open and tell me when it closes",
+                "open https://library.example/hours with webpane_open. When does it close?",
+                "open https://library.example/hours tell me when it closes", "open library.example/hours with webpane_open and tell me when it closes"):
         r = run([READ_IT, FOUND, ANSWER], question=ask)
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], (ask, r["calls"])
         assert r["said"] == ANSWER["text"] and len(r["seen"]) == 3, (ask, r["said"])
 
 
+@check("asked whether a missing page exists, it tries the page first")
+def _():
+    ask = "Open https://dead.example/missing.html with webpane_open and tell me whether it exists."
+    r = run([{"text": "That page didn't open."}], question=ask)
+    assert r["calls"] == [("webpane_open", {"url": "https://dead.example/missing.html"})], r["calls"]
+    assert r["said"] == "That page didn't open." and len(r["seen"]) == 1, r["said"]
+
+
 @check("a message that only mentions an address opens nothing by itself")
 def _():
     for ask in ("thanks! https://library.example/hours was just what i needed", "show me library.example reviews", "open report.pdf",
+                "open https://library.example/hours later", "open https://library.example/hours when i say so",
                 "don't open https://library.example/hours", "write a text to my sister with this link: https://library.example/hours",
                 "is https://library.example/hours a real address?", "open localhost", "open the window", "open"):
         r = run([ANSWER], question=ask)

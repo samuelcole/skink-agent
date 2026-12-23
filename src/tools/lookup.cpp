@@ -206,10 +206,17 @@ OpenRequest openRequest(const string &message) {
   const string rest = message.substr(to, 160);
   static const regex nothing(
       R"((\s|[.,!?]|\b(please|for me|now|thanks|thank you)\b)*)", regex::icase);
-  static const regex more(R"(^\s*(and|then|so|to|but|i|it)\b)", regex::icase);
+  static const regex more(R"(^\s*(and|then|so|to|but|i|it|with|using)\b)",
+                          regex::icase);
+  static const regex notNow(
+      R"(^\s*(later|tomorrow|tonight|next|when|whenever|if|unless|once|after|before|every|on|at|in)\b)",
+      regex::icase);
   found.whole = message.size() - to <= 60 && regex_match(rest, nothing);
-  // "Show me example.org reviews" asks for something else.
-  if (!found.whole && !paused && !regex_search(rest, more))
+  // "Show me example.org reviews" asks for something else. A full address can
+  // only be the page, unless it's to be opened another time.
+  const bool full = word.find("://") != string::npos;
+  if (!found.whole && !paused &&
+      !(full ? !regex_search(rest, notNow) : regex_search(rest, more)))
     return {};
   return found;
 }
