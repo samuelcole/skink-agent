@@ -1,6 +1,7 @@
 add_library(skink-core STATIC
   acp/server.cpp
   acp/items.cpp
+  acp/suggestions.cpp
   agent/session.cpp
   agent/turn.cpp
   memory/service.cpp
@@ -16,6 +17,7 @@ add_library(skink-core STATIC
   storage/tasks.cpp
   storage/preferences.cpp
   storage/items.cpp
+  storage/suggestions.cpp
   platform/platform.cpp
   platform/text.cpp
   net/http.cpp

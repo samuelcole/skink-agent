@@ -183,7 +183,10 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id, p.empty() ? preferences.read() : preferences.replace(p));
       } else if (m == "skink/items") {
         require(provider);
-        itemRequest(*provider, id, p);
+        itemRequest(id, p);
+      } else if (m == "skink/suggestions") {
+        require(provider);
+        suggestionRequest(id, p);
       } else if (m == "session/list") {
         lock_guard lock(approval);
         auto sessions = store.list(p, defaults);
@@ -239,6 +242,14 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(!busy && (!routed || browserClient));
         string key = p.at("sessionId");
         require(provider && live.contains(key));
+        // This would send another provider's conversation to this one. A
+        // routed prompt names its destination, which the client asked about.
+        if (!routed && startedWith(key) != homeId &&
+            p.value("_meta", json::object()).value("skinkShare", json()) !=
+                true) {
+          errorReply(id, -32603, {{"reason", "other_provider"}});
+          continue;
+        }
         string prompt, visible, recall;
         bool unsupported = false;
         for (auto &part : p.at("prompt")) {
@@ -327,7 +338,7 @@ void Session::serve(Provider *provider, const string &modelName) {
                   visible.size() <= 512);
           string controlId = p.at("_meta").at("skinkControlId");
           auto answer = ChatStore::receipt(p.at("_meta").at("skinkControl"));
-          store.importControls(
+          storeFor(key).importControls(
               key,
               json::array({{{"id", controlId},
                             {"words", visible},
@@ -347,7 +358,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             bool already = chat.task.isOpen() && chat.task.hasReceipt(controlId);
             if (chat.task.isOpen() && !already) {
               chat.task.receiptTurn(controlId, visible, answer);
-              store.markStarted(key);
+              storeFor(key).markStarted(key);
             }
             if (!already)
               update("agent_message_chunk",
@@ -548,6 +559,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   permissions.open(root);
   preferences.open(root);
   items.open(root);
+  suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
   auto provider = selectProvider(source, root, stopped);
@@ -557,6 +569,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
                         environmentVariable("SKINK_BACKGROUND_LOAD") == "1";
   string model;
   if (provider) {
+    homeId = provider->id;
     store.open(provider->store.c_str());
     openMemory(*provider);
     if (backgroundLoadActive) {

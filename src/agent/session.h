@@ -7,6 +7,7 @@
 #include "storage/permissions.h"
 #include "storage/preferences.h"
 #include "storage/store.h"
+#include "storage/suggestions.h"
 #include "storage/tasks.h"
 #include "tools/tool_context.h"
 #include <chrono>
@@ -80,11 +81,13 @@ private:
   Permissions permissions;
   Preferences preferences;
   Items items;
-  void itemRequest(const Provider &provider, const json &id, const json &p);
+  void itemRequest(const json &id, const json &p);
+  Suggestions suggestions;
+  void suggestionRequest(const json &id, const json &p);
+  void seedFirstDaySuggestions();
   bool chatExists(const std::string &key) const;
   void describeItem(json &item);
-  void removeItem(const Provider &provider, const json &id,
-                  const std::string &target);
+  void removeItem(const json &id, const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
   bool ownSearch = false;
@@ -120,6 +123,13 @@ private:
   void discardPreview();
   static bool siteTool(const std::string &name);
   ChatStore store;
+  // The provider this process runs, and the stores of chats that others
+  // started, opened when one is first needed. A chat stays in the store of
+  // the provider that started it, which its key names.
+  std::string homeId;
+  std::map<std::string, ChatStore> otherStores;
+  static std::string startedWith(const std::string &key);
+  ChatStore &storeFor(const std::string &key);
   struct LiveChat {
     std::pair<std::string, std::string> endpoint;
     std::vector<common_chat_msg> history;

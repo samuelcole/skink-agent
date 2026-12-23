@@ -1,6 +1,7 @@
 #include "agent/session.h"
 #include "agent/check.h"
 #include "tools/lookup.h"
+#include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
@@ -331,6 +332,34 @@ void Session::closeInterruptedTurn(TaskLog &task) {
   task.turnEnd("failed");
 }
 
+string Session::startedWith(const string &key) {
+  auto dash = key.rfind('-');
+  require(dash != string::npos);
+  return key.substr(0, dash);
+}
+
+// Throws for a provider this build doesn't know, or a store that can't be
+// opened.
+ChatStore &Session::storeFor(const string &key) {
+  auto id = startedWith(key);
+  if (id == homeId)
+    return store;
+  if (auto found = otherStores.find(id); found != otherStores.end())
+    return found->second;
+  static const regex gateway("gateway-([0-9a-f]{64})");
+  smatch match;
+  string directory = storeRoot;
+  if (regex_match(id, match, gateway))
+    directory += "/gateways/" + match[1].str();
+  else if (id == "codex")
+    directory += "/codex";
+  else
+    require(id == "native");
+  ChatStore other;
+  other.open(directory.c_str());
+  return otherStores.emplace(id, std::move(other)).first->second;
+}
+
 void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
                        json id, const string &modelName) {
   string cwd = p.at("cwd");
@@ -366,6 +395,9 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   // no task log ever able to back it.
   TaskLog task;
   if (load) {
+    // First: it takes the store's lock, so nothing below touches the log of
+    // a chat another process has.
+    storeFor(key);
     task.open(storeRoot, key);
     // Closes out any turn a previous process left open, before live[key]
     // or sid is ever touched: this can throw (a real disk error writing
@@ -394,9 +426,9 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     if (p.contains("_meta") && p.at("_meta").contains("skinkOffline")) {
       require(localTools);
       offline = &p.at("_meta").at("skinkOffline");
-      store.importControls(key, *offline);
+      storeFor(key).importControls(key, *offline);
     }
-    for (auto &turn : store.turns(key, cwd)) {
+    for (auto &turn : storeFor(key).turns(key, cwd)) {
       // Replay receipts in the UI without teaching the model to imitate them.
       if (turn.contains("controlId"))
         continue;
@@ -445,7 +477,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         string words = item.at("words");
         string answer = ChatStore::receipt(item.at("action"));
         live[key].task.receiptTurn(controlId, words, answer);
-        store.markStarted(key);
+        storeFor(key).markStarted(key);
       }
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);

@@ -163,9 +163,21 @@ An item with a chat is returned with that chat's `status` (as in `session/list`)
 
 Archiving deletes nothing. An archived item takes the items under it off the list without changing their state, so putting it back (`"state": "open"`) restores them as they were.
 
-Two failures carry a `reason`. `items_unreadable` means the file exists but is damaged, unreadable or from a newer build: it is never treated as an empty list and never written over. `other_provider` means a removal covers a chat another provider keeps. This process can't delete that chat, so nothing is removed.
+Two failures carry a `reason`. `items_unreadable` means the file exists but is damaged, unreadable or from a newer build: it is never treated as an empty list and never written over. `other_provider` means a removal covers a chat whose store can't be opened here, or that a provider this build doesn't know started. Nothing is removed.
+
+A chat stays in the store of the provider that started it, which its `sessionId` names. After a change of provider it can still be loaded and removed. A `session/prompt` in one is refused with the reason `other_provider` unless it carries `_meta.skinkShare: true`, which a client sends only once the person has agreed to share that conversation with the new provider. Its new turns are kept in the same store.
 
 Only an ACP client can call `skink/items`. No page tool or model output reaches it, and the list is never sent to a model.
+
+### Suggestions
+
+`STORE/items/suggestions.json` holds what Skink offers that isn't on the list yet. A store nobody has used starts with three. `skink/suggestions` works in a process with a provider, with or without a model file:
+
+- No params: `{suggestions}`, the newest three. Each has an `identifier`, a `source`, `created_at`, `text` or `url`, and sometimes a `reason`.
+- `{"action": "accept", id}`: `{item}`. It's an ordinary item from then on.
+- `{"action": "dismiss", id}`: gone for good. The idea isn't offered again.
+
+No action adds one, so neither a client, a page nor a model can. `suggestions_unreadable` is the counterpart of `items_unreadable`.
 
 ### Preferences
 
