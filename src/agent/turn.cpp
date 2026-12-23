@@ -109,6 +109,35 @@ bool onlyOffers(const string &text) {
   const string only = text.substr(0, end + 1);
   return regex_match(only, offer) && !regex_match(only, waits);
 }
+// Added to the last result when a turn has no steps left. Not a message of its
+// own: some models refuse one right after a tool's.
+const char *const kLastStep =
+    "\n\n[Skink's note, not the page's. This was the last step. Don't call a "
+    "tool or say you will. Answer the user now, briefly, only from what the "
+    "results above say. If they don't settle it, say plainly that you couldn't "
+    "find out, and what you did find. Say something was done only if a result "
+    "above shows it.]";
+// What a last reply is worth to the person: never a call, or a plan that
+// nothing will carry out. Empty when nothing is left.
+string lastWords(string said) {
+  if (silent(said) || writesCommand(said))
+    return {};
+  while (endsOnPromise(said))
+    said.erase(lastSentence(said, said.find_last_not_of(" \t\r\n.!:*")));
+  return silent(said) ? string{} : said;
+}
+// Whether this turn used a tool that does more than look something up.
+bool actedSince(const vector<common_chat_msg> &messages) {
+  for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
+       ++m)
+    if (m->role == "tool" && m->tool_name != kSearchTool &&
+        m->tool_name != "pages__webpane_open" &&
+        m->tool_name != "pages__webpane_read" &&
+        m->tool_name != "pages__webpane_snapshot" &&
+        m->tool_name != "pages__webpane_point")
+      return true;
+  return false;
+}
 } // namespace
 namespace {
 // What an online model is told about looking things up. The local model's
@@ -572,8 +601,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(left, catalog, stopped));
       auto agent = Agent::with_generator(
-          [&](const auto &messages, const auto &tools,
+          [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
+            // A tool called on the last request would leave none to answer
+            // with, so that one can only speak.
+            const auto tools = left > 0 ? offered : decay_t<decltype(offered)>{};
             // Everything said after an earlier text starts a new paragraph.
             const ResponseCallback chunk = [&](const string &text) {
               if (!out || text.empty())
@@ -659,6 +691,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                      chunk(opening);
                    }});
               require(!stopped);
+              if (tools.empty())
+                got.tool_calls.clear(); // none was offered
               if (got.tool_calls.empty()) {
                 // Only this turn's tool results are in the messages.
                 bool usedSearch = false, acted = false;
@@ -797,6 +831,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 if (reader.remoteOnly) {
                   reply = provider.generate({sid, bounded, tools, {}});
                   reply.content.clear();
+                  if (tools.empty())
+                    reply.tool_calls.clear();
                   if (reply.tool_calls.empty()) {
                     reply.content = "I found the book remotely, but I couldn't "
                                     "confirm it opened in the pane.";
@@ -813,6 +849,26 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 reply = provider.generate({sid, messages, tools, {}});
               } else if (localTurn) {
                 reply = held(messages, kOpening);
+              } else if (left == 0) {
+                auto last = messages;
+                last.back().content += kLastStep;
+                try {
+                  // Not streamed: it's checked before anyone sees it.
+                  reply = provider.generate({sid, last, tools, {}});
+                } catch (const EmptyReply &) {
+                  reply.role = "assistant";
+                }
+                require(!stopped);
+                reply.tool_calls.clear();
+                reply.content = lastWords(reply.content);
+                if (reply.content.empty())
+                  reply.content =
+                      live.at(sid).denied ? "Okay, I stopped there."
+                      : actedSince(messages)
+                          ? "I couldn't finish that. Check the page before "
+                            "trying again."
+                          : "I couldn't find that out.";
+                chunk(reply.content);
               } else {
                 reply = provider.generate({sid, messages, tools, chunk});
               }

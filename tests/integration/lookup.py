@@ -233,6 +233,7 @@ READ_IT = call("webpane_read")
 FOUND = call("webpane_point", text="closes at 8 p.m.")
 # A tool call the local model wrote badly, so it came back as text.
 BROKEN_CALL = 'pages__webpane_point{text:<|"|>fewer<|"|>}<tool_call|>'
+LAST = "This was the last step."
 checks = []
 
 
@@ -774,6 +775,56 @@ def _():
     for where in (dict(ONLINE, tools=(OPEN, POINT)), dict(online=True, mode="gecko", old_ui=True), dict(online=True)):
         seen = json.dumps(run([ANSWER], open_page=page, **where)["seen"])
         assert "A page is open" not in seen and "private.example" not in seen, where
+
+
+@check("a turn that keeps looking ends in an answer, not a failure")
+def _():
+    search = call("web_search", query="library hours")
+    looking = [GOOD, READ_IT, FOUND] + [search] * 8
+    found = {"text": "The library's site doesn't say. I couldn't find out."}
+    # An online model in either window, and the local one.
+    for where in (ONLINE, dict(ONLINE, old_ui=True, tools=(OPEN, READ, POINT, SEARCH)), {}):
+        r = run(looking + [found, ANSWER], **where)
+        assert r["said"] == found["text"] and r["stop"] == "end_turn", (where, r["said"])
+        assert len(r["seen"]) == 12 and len(r["steps"]) == 11, (where, len(r["seen"]))
+        assert all(s["tools"] for s in r["seen"][:11]) and r["seen"][11]["tools"] == [], where
+        # The answer is kept, and nothing Skink said to the model is.
+        assert found["text"] in json.dumps(r["replay"]) and "last step" not in json.dumps(r["replay"]) + json.dumps(r["updates"]) + r["log"], where
+    # Asked only on the last request, from what it read, and without claims.
+    r = run(looking + [found], **ONLINE)
+    asked = [LAST in s["messages"][-1]["content"] for s in r["seen"]]
+    assert asked == [False] * 11 + [True], asked
+    assert r["seen"][11]["messages"][-1]["role"] == "tool", "some models refuse a user message right after a tool's"
+    # The next question starts with its tools back and without the note.
+    r = run(looking + [found, ANSWER], then="and tomorrow?", **ONLINE)
+    assert r["seen"][12]["tools"] and LAST not in json.dumps(r["seen"][12]), "the note stayed in the chat"
+
+
+@check("on its last request a model can't act, and never ends on a plan or a call")
+def _():
+    looking = [GOOD, READ_IT] + [call("web_search", query="library hours")] * 9
+    act = tool("webpane_act", id=STR)
+    for last in (call("webpane_act", id="3"), {"text": "Let me look once more.", **GOOD}, {"text": "I will search again."},
+                 {"text": ""}, {"text": 'pages__web_search{"query": "hours"}'}):
+        r = run(looking + [last, GOOD], tools=(OPEN, READ, POINT, act), **ONLINE)
+        assert r["said"] == "I couldn't find that out." and len(r["seen"]) == 12, (last, r["said"], len(r["seen"]))
+        assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["calls"])
+    # After an action it doesn't suggest asking again, which could do it twice.
+    r = run([call("webpane_act", id="3")] + looking[:10] + [{"text": ""}],
+            tools=(OPEN, READ, POINT, act), recall="allow", **ONLINE)
+    assert r["said"] == "I couldn't finish that. Check the page before trying again.", r["said"]
+    # After a no, it stays stopped.
+    r = run([ANSWER], moved=looking + [{"text": ""}], recall="deny", mode="gecko")
+    assert r["said"] == "Okay, I stopped there." and r["searches"] == [], (r["said"], len(r["searches"]))
+    # Empty over the wire too, where a real online reply without words is an error.
+    r = run([ANSWER], moved=looking + [{"text": ""}], recall="allow", mode="gecko")
+    assert r["said"] == "I couldn't find that out." and "tools" not in r["online"][11] and len(r["online"]) == 12, r["said"]
+    # What it did find stays when only the end is a plan.
+    r = run(looking + [{"text": "The site lists Tuesday only. I will search again."}], **ONLINE)
+    assert r["said"].strip() == "The site lists Tuesday only.", r["said"]
+    # The local model, which is asked once more to speak, can't act either.
+    r = run(looking + [GOOD, {"text": ""}])
+    assert len(r["calls"]) == 2 and r["stop"] == "end_turn" and r["said"], (r["calls"], r["said"])
 
 
 @check("a refused page ends the turn")

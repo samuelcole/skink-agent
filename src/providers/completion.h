@@ -1,6 +1,11 @@
 #pragma once
 #include "provider.h"
+#include <stdexcept>
 class Inference;
+// An online model that finished without a word or a tool call.
+struct EmptyReply : std::runtime_error {
+  EmptyReply() : runtime_error("Invalid or interrupted response") {}
+};
 common_chat_msg chatCompletion(const Generation &step,
                                const std::atomic_bool &stopped,
                                const std::string &url, const std::string &model,
