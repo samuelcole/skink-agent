@@ -106,6 +106,12 @@ private:
   bool searched = false;
   // Repeated beside what a search led to. Empty if it's too long for that.
   std::string quotedQuestion;
+  // For picking which part of a long page answers the question: this turn's
+  // own words, plus the turn before it when this one has few of its own (a
+  // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
+  // never shown to the model and never length-capped.
+  std::string excerptQuestion;
+  std::string priorVisible;
   bool canLookUp() const;
   void pointAtAnswer(Provider &provider,
                      const std::vector<common_chat_msg> &messages);

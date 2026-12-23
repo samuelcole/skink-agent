@@ -500,6 +500,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
         visible.empty() || visible.size() > 600
             ? ""
             : "The user asked: \"" + visible + "\" ";
+    // A short follow-up ("does he mean more things or fewer?") reads from
+    // the turn before it too, so there's enough of the question's own words
+    // to pick which part of a long page answers it.
+    constexpr size_t kFewWords = 8;
+    excerptQuestion = priorVisible.empty() ||
+                              excerpt_detail::words(visible).size() >= kFewWords
+                          ? visible
+                          : priorVisible + " " + visible;
+    priorVisible = visible;
     reader = {};
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
