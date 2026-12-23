@@ -17,10 +17,19 @@ namespace {
 // A small model answers from whatever page it landed on, unless the question
 // is right beside the page.
 string checkPage(const string &question) {
-  return "\n\n[Skink's note, not the page's. " + question + "Today is " +
-         today() + ". Tomorrow is " + tomorrow() +
-         ". For hours, use the line for the day they asked about. A line for "
-         "other dates doesn't count. If they named a place or a business, check that this page is about "
+  // Only beside a question about a day or opening hours. Beside others it cost
+  // more than it gave: one answer lost its "not at that store".
+  static const regex when(
+      R"(\b(today|tonight|tomorrow|open|opens|opening|closed?|closes|closing|hours|(mon|tues|wednes|thurs|fri|satur|sun)days?)\b)",
+      regex::icase);
+  const string day =
+      regex_search(question, when)
+          ? "Today is " + today() + ". Tomorrow is " + tomorrow() +
+                ". For hours, use the line for the day they asked about. A "
+                "line for other dates doesn't count. "
+          : "";
+  return "\n\n[Skink's note, not the page's. " + question + day +
+         "If they named a place or a business, check that this page is about "
          "exactly that one: a similar name, or a branch of somewhere else, is "
          "a different place. Being listed isn't being available: go by the "
          "line that gives the status now. If the page doesn't say what they "
