@@ -181,7 +181,11 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
                         outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
-                    assert "error" not in m, m
+                    if "error" in m:
+                        # Windows can't clear the folder away while the agent runs.
+                        proc.kill()
+                        proc.wait(20)
+                        raise AssertionError(m)
                     return m["result"], updates
             raise AssertionError("agent disconnected")
 
