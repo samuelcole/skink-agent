@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "storage/search.h"
 using namespace std;
 using json = nlohmann::json;
 
@@ -8,8 +9,14 @@ using json = nlohmann::json;
 void Session::itemRequest(const json &id, const json &p) {
   try {
     if (!p.contains("action")) {
-      require(p.empty() || (p.size() == 1 && p.at("archived").is_boolean()));
+      const bool search = p.contains("query");
+      require(p.empty() ||
+              (p.size() == (search ? 2 : 1) && p.at("archived").is_boolean()));
       auto list = items.list(p.value("archived", false));
+      if (search) {
+        require(p.at("archived") == true);
+        list = findItems(list, p.at("query").get<string>(), storeRoot);
+      }
       for (auto &item : list)
         describeItem(item);
       result(id, {{"items", std::move(list)}});

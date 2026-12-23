@@ -164,6 +164,7 @@ A chat with a first turn already started, but not yet committed to `chats.json` 
 `skink/items` reads and changes it, in a process with a provider (not `--setup`):
 
 - No params: `{items}`, everything on the list, ticked-off items included. `{"archived": true}`: everything off it.
+- `{"archived": true, "query": "marrow"}`: what's off it and holds every word of the query, in its name or its chat, the last finished first, at most 20. Words match from their start, whatever their case or accents, and common ones ("what did skink say about") are passed over. If the item's name doesn't hold them all, it has a `match`: the `role` that said the words, `user` or `assistant`, and a `text` of up to four words from there. It finds chats of every provider.
 - `{"action": "add", text?, url?, parent?}` and `{"action": "update", id, text?, url?, page?, state?, sessionId?}`: `{item}`. An unknown field is refused.
 - `{"action": "remove", id}`: deletes the item and everything under it, with their chats and task logs. It's refused while a turn runs.
 

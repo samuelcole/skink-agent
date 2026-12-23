@@ -411,3 +411,70 @@ with tempfile.TemporaryDirectory() as root:
         agent.call("skink/items", action="remove", id=other)
     assert "@sam" not in (store / "items" / "items.json").read_text(encoding="utf-8")
 print("PASS (h) an item's page survives a kill, stays closed, and goes with the item")
+
+# (i) Finding a task that's off the list by what was said in it, whichever
+# provider ran it, with the words that matched.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "find"
+
+    def say(sid, question, answer):
+        """Gives a finished chat other words, as another turn would log them."""
+        log = store / "tasks" / f"{sid}.jsonl"
+        lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        for event in lines[1:]:
+            if event["type"] == "turn_start":
+                event["question"] = question
+            if event["type"] == "text":
+                event["text"] = answer
+        log.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+    def ran(text, answer, state="archived", foreign=None):
+        ident = agent.item(action="add", text=text)["identifier"]
+        sid = agent.run(store, text)
+        if foreign:
+            hand_over(store, sid, foreign)
+            sid = foreign
+        say(sid, text, answer)
+        agent.item(action="update", id=ident, sessionId=sid)
+        agent.item(action="update", id=ident, state=state)
+        return ident
+
+    def find(query):
+        return [(i["text"], i.get("match")) for i in agent.items(archived=True, query=query)]
+
+    with Agent(store) as agent:
+        ran("What’s Walden about?", "He went to\nsuck out all the **marrow** of life, he says.")
+        ran("Hold two places in Saturday’s pottery class", "Both places are held.")
+        ran("Plan a trip", "Le café près de la gare. 東京駅の近くです。", foreign="codex-1")
+        ran("Still open, about marrow", "marrow", state="open")
+        agent.item(action="update", state="archived", id=agent.item(
+            action="add", url="https://example.com/gardening")["identifier"])
+        walden = "What’s Walden about?"
+        said = {"role": "assistant", "text": "marrow of life, he"}
+        assert find("marrow") == [(walden, said)], find("marrow")
+        assert find("MARR") == [(walden, said)], "found while it's still being typed"
+        assert find("what did skink say about marrow in walden?") == [(walden, said)]
+        assert find("walden") == [(walden, None)], "its own name says why"
+        assert find("saturdays pottery") == [] and len(find("saturday's pottery")) == 1
+        assert find("arrow") == [], "a word is matched from its start"
+        assert find("marrow pottery") == [], "every word has to be in one task"
+        assert find("cafe")[0] == ("Plan a trip", {"role": "assistant", "text": "café près de la"})
+        assert find("京駅")[0][0] == "Plan a trip"
+        assert agent.items(archived=True, query="gardening")[0]["url"].endswith("/gardening")
+        assert find("") == [] and find(" ?! ") == []
+        assert len(find("what about")) == 1, "words this common still count on their own"
+        assert "match" not in (store / "items" / "items.json").read_text(encoding="utf-8")
+        for bad in ({"query": "x"}, {"archived": False, "query": "x"},
+                    {"archived": True, "query": 7}, {"archived": True, "query": "x" * 5000},
+                    {"archived": True, "query": "x", "limit": 3}):
+            agent.refuse("skink/items", **bad)
+        # One log that can't be read costs only what was said in it.
+        for log in (store / "tasks").glob("*.jsonl"):
+            log.write_text("torn", encoding="utf-8")
+        assert find("marrow") == [] and find("walden") == [(walden, None)]
+        # The newest first, and no more than a screenful.
+        for n in range(25):
+            ident = agent.item(action="add", text=f"note {n}")["identifier"]
+            agent.item(action="update", id=ident, state="archived")
+        assert len(find("note")) == 20 and find("note")[0][0] == "note 24"
+print("PASS (i) a task off the list is found by what was said in it")
