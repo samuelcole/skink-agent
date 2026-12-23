@@ -240,7 +240,9 @@ with tempfile.TemporaryDirectory() as root:
     for raw in damaged:
         path.write_bytes(raw)
         with Agent(store) as agent:
-            assert agent.refuse("skink/items")["data"] == {"reason": "items_unreadable"}, raw
+            for asked in ({}, {"archived": True, "query": "precious"}):
+                assert agent.refuse("skink/items", **asked)["data"] == {"reason": "items_unreadable"}, raw
+            assert "data" not in agent.refuse("skink/items", archived=False, query="x")
             assert agent.refuse("skink/items", action="add", text="x")["data"] == {
                 "reason": "items_unreadable"}
         assert path.read_bytes() == raw
@@ -460,6 +462,23 @@ with tempfile.TemporaryDirectory() as root:
         assert find("marrow pottery") == [], "every word has to be in one task"
         assert find("cafe")[0] == ("Plan a trip", {"role": "assistant", "text": "café près de la"})
         assert find("京駅")[0][0] == "Plan a trip"
+        ran("Letters", "Ame\u0301lie sent a para\u00adphrase, the shop\u2018s own.", foreign="codex-2")
+        assert find("amélie")[0] == ("Letters", {"role": "assistant", "text": "Ame\u0301lie sent a para\u00adphrase"})
+        assert len(find("paraphrase")) == len(find("shop")) == 1
+        ran("Notes", "あ" * 50 + "大阪城へ行くWalden")
+        assert find("大阪")[0][1]["text"].startswith("大阪城"), find("大阪")
+        assert [name for name, _ in find("walden")] == ["Notes", walden], "a word beside Japanese"
+        # The words come from the message that holds most of them.
+        ran("Two parts", "a heron", state="open")
+        both = agent.items()[-1]
+        log = store / "tasks" / f"{both['sessionId']}.jsonl"
+        lines = log.read_text(encoding="utf-8").splitlines()
+        lines += [json.dumps({"type": "turn_start", "question": "and?"}),
+                  json.dumps({"type": "text", "text": "The bittern and the heron"}),
+                  json.dumps({"type": "turn_end", "stopReason": "end_turn"})]
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        agent.item(action="update", id=both["identifier"], state="archived")
+        assert find("heron bittern")[0][1]["text"] == "bittern and the heron"
         assert agent.items(archived=True, query="gardening")[0]["url"].endswith("/gardening")
         assert find("") == [] and find(" ?! ") == []
         assert len(find("what about")) == 1, "words this common still count on their own"

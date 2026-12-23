@@ -19,7 +19,32 @@ struct Word {
   u32string folded;
 };
 
-bool apostrophe(char32_t c) { return c == U'\'' || c == U'’'; }
+bool apostrophe(char32_t c) { return c == U'\'' || c == U'’' || c == U'‘'; }
+
+// Accents written apart from their letter, and characters nobody sees: part
+// of the word they're in.
+bool joins(char32_t c) {
+  return (c >= 0x300 && c <= 0x36f) || c == 0x3099 || c == 0x309a ||
+         c == 0xad || (c >= 0x200b && c <= 0x200f) || c == 0x2060;
+}
+
+// Chinese and Japanese don't put spaces between words.
+bool unspaced(char32_t c) { return c >= 0x2e80; }
+
+u32string folded(u32string_view word) {
+  u32string out;
+  if (ranges::all_of(word, [](char32_t c) { return c < 0x80; })) {
+    out = word;
+    for (auto &c : out)
+      c = lower(c);
+  } else {
+    out = foldText(utf8(word));
+    ranges::replace_if(out, apostrophe, U'\'');
+  }
+  if (out.ends_with(U"'s"))
+    out.resize(out.size() - 2);
+  return out;
+}
 
 vector<Word> wordsOf(const u32string &text) {
   vector<Word> words;
@@ -28,23 +53,20 @@ vector<Word> wordsOf(const u32string &text) {
       ++i;
       continue;
     }
-    size_t start = i;
-    while (i < text.size() &&
-           (isWord(text[i]) || (apostrophe(text[i]) && i + 1 < text.size() &&
-                                isWord(text[i + 1]))))
+    const size_t start = i;
+    const auto same = [&](size_t at) {
+      return at < text.size() && isWord(text[at]) &&
+             unspaced(text[at]) == unspaced(text[start]);
+    };
+    while (same(i) || (i < text.size() && (joins(text[i]) ||
+                                           (apostrophe(text[i]) && same(i + 1)))))
       ++i;
-    auto folded = foldText(utf8(u32string_view(text).substr(start, i - start)));
-    ranges::replace(folded, U'’', U'\'');
-    if (folded.ends_with(U"'s"))
-      folded.resize(folded.size() - 2);
-    if (!folded.empty())
-      words.push_back({start, i, std::move(folded)});
+    auto word = folded(u32string_view(text).substr(start, i - start));
+    if (!word.empty())
+      words.push_back({start, i, std::move(word)});
   }
   return words;
 }
-
-// Chinese and Japanese don't put spaces between words.
-bool unspaced(char32_t c) { return c >= 0x2e80; }
 
 bool holds(const Word &word, const u32string &term) {
   return unspaced(term.front()) ? word.folded.find(term) != u32string::npos
@@ -77,8 +99,11 @@ void strike(set<u32string> &terms, const vector<Word> &words) {
 }
 
 // From the word found, within its own line and without its Markdown.
-string excerpt(const u32string &text, const vector<Word> &words, size_t at) {
-  const auto start = words[at].start;
+string excerpt(const u32string &text, const vector<Word> &words, size_t at,
+               const u32string &term) {
+  auto start = words[at].start;
+  if (unspaced(term.front()))
+    start += min(words[at].folded.find(term), words[at].end - start - 1);
   auto end = words[at].end;
   for (size_t i = at + 1; i < words.size() && i < at + kExcerptWords; ++i) {
     if (words[i].end - start > kExcerptLength ||
@@ -126,13 +151,29 @@ optional<json> found(json item, const set<u32string> &terms,
   if (unnamed.empty())
     return item;
   auto missing = unnamed;
+  size_t most = 0;
   for (const auto &[role, text] : transcript(root, item)) {
     const auto points = codePoints(text);
     const auto words = wordsOf(points);
-    for (size_t i = 0; i < words.size() && !item.contains("match"); ++i)
-      if (ranges::any_of(unnamed,
-                         [&](const auto &term) { return holds(words[i], term); }))
-        item["match"] = {{"role", role}, {"text", excerpt(points, words, i)}};
+    // Quoted from the message that holds the most of them.
+    size_t held = 0, first = words.size();
+    const u32string *found = nullptr;
+    for (const auto &term : unnamed) {
+      auto at = ranges::find_if(
+          words, [&](const auto &word) { return holds(word, term); });
+      if (at == words.end())
+        continue;
+      ++held;
+      if (size_t i = at - words.begin(); i < first) {
+        first = i;
+        found = &term;
+      }
+    }
+    if (held > most) {
+      most = held;
+      item["match"] = {{"role", role},
+                       {"text", excerpt(points, words, first, *found)}};
+    }
     strike(missing, words);
     if (missing.empty())
       return item;

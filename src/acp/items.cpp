@@ -12,11 +12,10 @@ void Session::itemRequest(const json &id, const json &p) {
       const bool search = p.contains("query");
       require(p.empty() ||
               (p.size() == (search ? 2 : 1) && p.at("archived").is_boolean()));
+      require(!search || (p.at("archived") == true && p.at("query").is_string()));
       auto list = items.list(p.value("archived", false));
-      if (search) {
-        require(p.at("archived") == true);
+      if (search)
         list = findItems(list, p.at("query").get<string>(), storeRoot);
-      }
       for (auto &item : list)
         describeItem(item);
       result(id, {{"items", std::move(list)}});
