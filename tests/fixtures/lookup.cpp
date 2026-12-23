@@ -2,7 +2,8 @@
 // and search code with a model that says exactly what the test wrote.
 // SKINK_TEST_SCRIPT is a JSON list of replies, {"text": …} or {"tool": …,
 // "args": …}, used in order. Each request the model got is appended to
-// SKINK_TEST_REQUESTS, one JSON object per line.
+// SKINK_TEST_REQUESTS, one JSON object per line. SKINK_TEST_ONLINE makes it
+// stand in for an online model.
 #include "providers/completion.h"
 #include "providers/provider.h"
 #include <cstdlib>
@@ -16,7 +17,8 @@ class Scripted final : public Provider {
 
 public:
   Scripted(const string &root, const atomic_bool &stop)
-      : Provider("native", "fixture", root, stop) {
+      : Provider(getenv("SKINK_TEST_ONLINE") ? "gateway-fixture" : "native",
+                 "fixture", root, stop) {
     ifstream(getenv("SKINK_TEST_SCRIPT")) >> script;
   }
   string start() override { return "fixture"; }

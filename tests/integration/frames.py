@@ -1,6 +1,7 @@
 """MCP App frames from a linked site: routing, app RPCs and shutdown."""
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -100,7 +101,8 @@ class Fixture(BaseHTTPRequestHandler):
                      "_meta": {"ui": {"prefersBorder": False}}}]})
             return self.reply(request, error={"code": -32601, "message": "nope"})
         assert self.headers.get("Authorization") == "Bearer " + KEY
-        # The UI brings no search here, and only the local model gets the agent's.
+        # The UI brings no search here, and the old one never gets the agent's
+        # for an online model.
         assert "web_search" not in json.dumps(request.get("tools", [])), request["tools"]
         last = request["messages"][-1]
         self.send_response(200)
@@ -122,8 +124,10 @@ class Fixture(BaseHTTPRequestHandler):
 
 class Agent:
     def __init__(self, base, store, mode="gecko"):
+        # Only the old window has these frames, and it approves actions itself.
         self.p = subprocess.Popen([sys.argv[1], mode, "--gateway", store],
-                                  stdin=-1, stdout=-1, stderr=-1, text=True)
+                                  stdin=-1, stdout=-1, stderr=-1, text=True,
+                                  env={**os.environ, "SKINK_BROWSER_APPROVALS": "1"})
         self.write({"api": base + "/v1", "model": "test-model", "key": KEY})
         if mode == "gecko":
             assert self.p.stdout.readline() == "skink-agent 0.2.0\n"

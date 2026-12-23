@@ -166,9 +166,8 @@ json Session::tools() {
     return any_of(list.begin(), list.end(),
                   [&](const auto &t) { return t.at("name") == name; });
   };
-  // A UI that can show pages but brings no search gets the agent's own. Other
-  // providers have their own search service, or none the user agreed to.
-  if (localTurn && offers("pages__webpane_open") && !offers(kSearchTool)) {
+  // A UI that can show pages but brings no search gets the agent's own.
+  if (searches() && offers("pages__webpane_open") && !offers(kSearchTool)) {
     list.push_back(searchTool());
     ownSearch = true;
   }
@@ -383,10 +382,12 @@ string Session::execute(const string &name, const json &given) {
   string permissionOutcome;
   try {
     const auto denied = [&] {
-      // The browser guards what its own tools send. It never sees this search.
+      // The old UI guards what its own tools send. It never sees the agent's
+      // search. The new one leaves asking to the agent, whoever searches.
       const bool disclosure =
           live.at(sid).recalled &&
-          (!browserClient || (ownSearch && name == kSearchTool));
+          (!browserClient ||
+           (name == kSearchTool && (ownSearch || !browserApprovals)));
       const auto ask = [&] {
         permissionOutcome = approve(call);
         return permissionOutcome == "allowed";
@@ -412,7 +413,8 @@ string Session::execute(const string &name, const json &given) {
       // Nor is this one made, and no hint should suggest a way around it.
       sentBack = true;
       text = why;
-    } else if (!live.at(sid).denied && canLookUp() && !sentBackPoint &&
+    } else if (!live.at(sid).denied && localTurn && canLookUp() &&
+               !sentBackPoint &&
                name == "pages__webpane_point" && args.contains("text") &&
                args.at("text").is_string() &&
                args.at("text").get<string>().size() > kLongPassage) {
@@ -429,6 +431,10 @@ string Session::execute(const string &name, const json &given) {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(args);
       json r;
+      // The person may have set up a search in the UI since the last list.
+      // It wins, so the query mustn't go anywhere else.
+      if (ownSearch && name == kSearchTool)
+        catalog = tools();
       if (ownSearch && name == kSearchTool) {
         const auto found = searchWeb(args, stopped);
         r = {{"isError", found.failed},
@@ -552,7 +558,7 @@ string Session::execute(const string &name, const json &given) {
   }
   // Said last, where a small model heeds it. Otherwise it sometimes recounts
   // its steps to the person instead of answering.
-  if (canLookUp() && name == "pages__webpane_point" && !sentBack &&
+  if (localTurn && canLookUp() && name == "pages__webpane_point" && !sentBack &&
       !botChecks.contains(sid) && terminalReply.empty() &&
       !live.at(sid).denied)
     text += "\nNow reply to the user in one or two sentences: the answer, and "
@@ -571,7 +577,7 @@ string Session::execute(const string &name, const json &given) {
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
             "the status now.";
-  if (canLookUp() && name == kSearchTool && !failed)
+  if (localTurn && canLookUp() && name == kSearchTool && !failed)
     searched = true;
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
