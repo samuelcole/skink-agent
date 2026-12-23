@@ -231,6 +231,8 @@ GOOD = call("webpane_open", url="https://library.example/hours")
 DEAD = call("webpane_open", url="https://dead.example/hours")
 READ_IT = call("webpane_read")
 FOUND = call("webpane_point", text="closes at 8 p.m.")
+# A tool call the local model wrote badly, so it came back as text.
+BROKEN_CALL = 'pages__webpane_point{text:<|"|>fewer<|"|>}<tool_call|>'
 checks = []
 
 
@@ -529,11 +531,19 @@ def _():
     ask = "open the central library's page"
     for wrong in ("I have opened the page.", "Opened library.example.", "The page is now open.",
                   "Successfully opened the page.", "Successfully opened https://library.example/hours on the right.",
-                  "pages__webpane_open(url='https://library.example/hours')"):
+                  "pages__webpane_open(url='https://library.example/hours')", "pages__webpane_read", BROKEN_CALL):
         r = run([{"text": wrong}, GOOD, {"text": "Here it is."}], question=ask)
         assert [c[0] for c in r["calls"]] == ["webpane_open"] and r["said"] == "Here it is.", (wrong, r["calls"], r["said"])
+        if "pages__" in wrong:  # shown its own broken call, the model writes it again
+            assert wrong not in [m["content"] for m in r["seen"][1]["messages"]], "handed back: " + wrong
         r = run([{"text": wrong}, {"text": wrong}], question=ask)
         assert r["said"] == GAVE_UP, (wrong, r["said"])
+    # Also after a page's own tool has run, when it may only speak, not act again.
+    for wrong in ("pages__webpane_read", BROKEN_CALL):
+        r = run([call("site_page__play", id="3"), {"text": wrong}, {"text": "Chapter 3 is playing."}],
+                tools=(OPEN, READ, POINT, tool("site_page__play", id=STR)), question="play chapter 3", recall="allow")
+        assert len(r["calls"]) == 1 and r["said"] == "Chapter 3 is playing.", (wrong, r["calls"], r["said"])
+        assert not r["seen"][-1]["tools"], "could act again"
     long = "I have opened the page. " + "The library's hours are on it, and it says when each branch closes. " * 5
     r = run([{"text": long}, GOOD, {"text": "Here it is."}], question=ask)
     assert r["said"] == "Here it is.", ("shown while it streamed", r["said"])

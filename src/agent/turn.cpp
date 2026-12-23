@@ -61,14 +61,25 @@ bool endsOnPromise(const string &text) {
                            regex::icase);
   return regex_match(last, promise) && !regex_match(last, waits);
 }
-// "pages__webpane_open(url='…')" written out instead of called. Nothing ran.
+// A tool call written out as text instead of made: "pages__webpane_open(url='…')",
+// "pages__webpane_point{…}", or a tool's name with nothing after it. Nothing
+// ran, and a person must never see it. A sentence that mentions a tool is fine.
 bool writesCommand(const string &text) {
-  const auto at = text.find("pages__");
-  return at != string::npos &&
-         text.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
-                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
-                                at) == text.find('(', at) &&
-         text.find('(', at) != string::npos;
+  static const string prefix = "pages__";
+  for (auto at = text.find(prefix); at != string::npos;
+       at = text.find(prefix, at + 1)) {
+    const auto name = at + prefix.size();
+    const auto end = text.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
+        name);
+    if (end == name || name == text.size())
+      continue; // the prefix alone
+    const auto next =
+        end == string::npos ? end : text.find_first_not_of(" \t\r\n", end);
+    if (next == string::npos || text[next] == '(' || text[next] == '{')
+      return true;
+  }
+  return false;
 }
 // Whether the person asked for a page and the reply says it's open. Only for a
 // reply no tool came before: then nothing opened. "The library is now open
@@ -653,6 +664,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     silent(got.content) ||
                     (usedSearch && sent.back().role == "tool" &&
                      got.content == noToolSummaryReply(sent.back()));
+                // Never handed back: shown its broken call, the model writes it
+                // again. After an action, it's asked as after silence and can
+                // only speak, so nothing is done twice.
+                const bool wroteCall = writesCommand(got.content);
                 // After an action, "I'll start the book" describes what was
                 // done. Asking again could do it twice.
                 const bool denied = live.at(sid).denied;
@@ -664,8 +679,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 // Once a tool has run, "Here is the email" may be the answer.
                 const bool offered = left == 11 && !acted && !denied &&
                                      !askedToAct && onlyOffers(got.content);
-                if (quiet || promised || offered) {
-                  bool &asked = quiet ? askedToSpeak : askedToAct;
+                if (quiet || promised || offered || wroteCall) {
+                  const bool speakOnly = quiet || (wroteCall && !promised);
+                  bool &asked = speakOnly ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
                   if (!asked && !denied) {
                     // Ask for the rest. After silence it can only speak, so
@@ -673,12 +689,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     asked = true;
                     const bool canAct = promised && left > 0;
                     auto again = sent;
-                    if (!quiet)
+                    if (!speakOnly && !wroteCall)
                       again.push_back(got);
                     common_chat_msg note;
                     note.role = "user";
                     note.content =
-                        quiet ? "[Skink's note, not the user's: the user has "
+                        speakOnly ? "[Skink's note, not the user's: the user has "
                                 "seen no answer yet. Give it now, in one or "
                                 "two sentences, from " +
                                     string(acted ? "what the tools returned."
@@ -692,6 +708,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                             ? "[Skink's note, not the user's: you only offered. "
                               "Do what the user asked now. If it's something "
                               "to write, write it out in full.]"
+                        : wroteCall
+                            ? "[Skink's note, not the user's: the user has "
+                              "seen no answer yet. Use a tool if you need one, "
+                              "then answer the user in plain words.]"
                               : "[Skink's note, not the user's: you said what "
                                 "you would do and stopped. Do it now, then "
                                 "give the user the answer.]";
