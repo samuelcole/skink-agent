@@ -468,6 +468,10 @@ with tempfile.TemporaryDirectory() as root:
         ran("Notes", "あ" * 50 + "大阪城へ行くWalden")
         assert find("大阪")[0][1]["text"].startswith("大阪城"), find("大阪")
         assert [name for name, _ in find("walden")] == ["Notes", walden], "a word beside Japanese"
+        # Letters stored in pieces: the quote still starts at the match.
+        ran("Pieces", "\u1100\u1161\u11ab\u1103\u1161 か\u3099大仏")
+        assert find("다")[0][1]["text"] == "\u1103\u1161 か\u3099大仏", find("다")
+        assert find("大仏")[0][1]["text"] == "大仏", find("大仏")
         # The words come from the message that holds most of them.
         ran("Two parts", "a heron", state="open")
         both = agent.items()[-1]

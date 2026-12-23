@@ -28,7 +28,8 @@ bool joins(char32_t c) {
          c == 0xad || (c >= 0x200b && c <= 0x200f) || c == 0x2060;
 }
 
-// Chinese and Japanese don't put spaces between words.
+// Chinese and Japanese don't put spaces between words. Korean does, but
+// joins endings and other nouns to them.
 bool unspaced(char32_t c) { return c >= 0x2e80; }
 
 u32string folded(u32string_view word) {
@@ -103,7 +104,12 @@ string excerpt(const u32string &text, const vector<Word> &words, size_t at,
                const u32string &term) {
   auto start = words[at].start;
   if (unspaced(term.front()))
-    start += min(words[at].folded.find(term), words[at].end - start - 1);
+    // Folding can join letters, so count in the text as it was written.
+    while (start + 1 < words[at].end &&
+           foldText(utf8(u32string_view(text).substr(
+                        words[at].start, start + 1 - words[at].start)))
+                   .size() <= words[at].folded.find(term))
+      ++start;
   auto end = words[at].end;
   for (size_t i = at + 1; i < words.size() && i < at + kExcerptWords; ++i) {
     if (words[i].end - start > kExcerptLength ||
@@ -157,7 +163,7 @@ optional<json> found(json item, const set<u32string> &terms,
     const auto words = wordsOf(points);
     // Quoted from the message that holds the most of them.
     size_t held = 0, first = words.size();
-    const u32string *found = nullptr;
+    const u32string *quoted = nullptr;
     for (const auto &term : unnamed) {
       auto at = ranges::find_if(
           words, [&](const auto &word) { return holds(word, term); });
@@ -166,13 +172,13 @@ optional<json> found(json item, const set<u32string> &terms,
       ++held;
       if (size_t i = at - words.begin(); i < first) {
         first = i;
-        found = &term;
+        quoted = &term;
       }
     }
     if (held > most) {
       most = held;
       item["match"] = {{"role", role},
-                       {"text", excerpt(points, words, first, *found)}};
+                       {"text", excerpt(points, words, first, *quoted)}};
     }
     strike(missing, words);
     if (missing.empty())
