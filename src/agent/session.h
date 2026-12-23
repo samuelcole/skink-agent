@@ -106,6 +106,17 @@ private:
   bool searched = false;
   // Repeated beside what a search led to. Empty if it's too long for that.
   std::string quotedQuestion;
+  // Whether this turn's model may be given the web search: the local model
+  // anywhere, an online one only in the new UI. The old UI, which approves
+  // actions itself, has its own search and its own rule for online models.
+  bool searches() const {
+    return localTurn || (browserClient && !browserApprovals);
+  }
+  // For picking which part of a long page answers the question: this turn's
+  // own words, plus the turn before it when this one has few of its own (a
+  // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
+  // never shown to the model and never length-capped.
+  std::string excerptQuestion;
   bool canLookUp() const;
   void pointAtAnswer(Provider &provider,
                      const std::vector<common_chat_msg> &messages);
@@ -150,6 +161,11 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    // This task's own last question, raw and uncapped, for picking which
+    // part of a long page answers a short follow-up ("does he mean more or
+    // fewer?"). Per task: a Session serves many at once, and one task's
+    // words must never pick another's excerpt.
+    std::string priorVisible;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
