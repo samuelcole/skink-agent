@@ -164,7 +164,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if memories:
             make_runtime(Path(root, "runtime"), Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
             Path(root, "store/memory").mkdir(parents=True)
-            Path(root, "store/memory-enabled").write_text("1\n")
+            Path(root, "store/memory-enabled").write_bytes(b"1\n")  # exactly this, on Windows too
             Path(root, "store/memory/records").write_text(json.dumps([dict(content=words, provenance=dict(
                 source="user_turn", site=None, at=f"2026-01-{day:02d}T13:00:00Z", fragment=None,
                 chat_id="another-chat")) for day, words in enumerate(memories, 1)]))
