@@ -48,11 +48,11 @@ optional<json> passage::sanitize(const json &raw) {
   const string text = raw.at("text").get<string>();
   if (text.empty() || text.size() > kMaxText)
     return nullopt;
-  // A model can copy Skink's mark for a part it left out. That isn't the page's.
-  static const string gap =
-      string(excerpt_detail::kGapMarker.substr(excerpt_detail::kGapMarker.find('[')));
-  if (text.find(gap) != string::npos)
-    return nullopt;
+  // A model can copy Skink's marks for what it left out. They aren't the page's.
+  for (const string_view mark :
+       {excerpt_detail::kGapMarker, excerpt_detail::kOmittedMarker})
+    if (text.find(mark.substr(mark.find('['))) != string::npos)
+      return nullopt;
   json out = {{"text", text}};
 
   optional<string> hostFromUrl;

@@ -15,6 +15,7 @@ static void text() {
   // Skink's own mark for a part it left out, copied by a model: not the page's words.
   require(!passage::sanitize({{"text", "Open daily" + string(excerpt_detail::kGapMarker) + "\nClosed Monday"}}).has_value());
   require(!passage::sanitize({{"text", "Open daily [part of the page left out] Closed Monday"}}).has_value());
+  require(!passage::sanitize({{"text", "Open daily" + string(excerpt_detail::kOmittedMarker)}}).has_value());
   require(passage::sanitize({{"text", "part of the page left out"}}).has_value());
   require(!passage::sanitize(json::object()).has_value());
   require(!passage::sanitize({{"text", 1}}).has_value());

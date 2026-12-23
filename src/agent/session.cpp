@@ -180,7 +180,8 @@ void Session::replayTaskLocked(const string &key) {
         }
         if (!step.empty())
           upd["_meta"]["skink"]["step"] = step;
-        if (status == "completed" && latestPassage.contains(id))
+        if (status == "completed" && title == "pages__webpane_point" &&
+            latestPassage.contains(id))
           upd["_meta"]["skink"]["passage"] = latestPassage.at(id);
         update("tool_call_update", upd);
       }

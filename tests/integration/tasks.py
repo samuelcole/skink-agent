@@ -2883,6 +2883,17 @@ with tempfile.TemporaryDirectory() as root:
     assert passage_of(m_update) == {"text": POINT_TEXT, "site": "example.org",
                                      "url": "https://example.org/seen"}
 
+    # Beside any other tool's call, a passage isn't one.
+    sid_o, *_ = run_point(store, transcript, "point-please", echo("https://example.org/seen"))
+    path = store / "tasks" / f"{sid_o}.jsonl"
+    before = path.read_text(encoding="utf-8")
+    after = before.replace('"title":"pages__webpane_point"', '"title":"pages__webpane_read"')
+    assert after != before
+    path.write_text(after, encoding="utf-8", newline="")
+    o_updates, _ = load_replay(store, sid_o, transcript)
+    o_update = next(u for u in o_updates if u.get("sessionUpdate") == "tool_call_update")
+    assert o_update["status"] == "completed" and passage_of(o_update) is None
+
     # An invalid UTF-8 byte fails the whole line's own JSON parse, not a
     # check of ours, so the status it carried is lost too, not just the
     # passage.
