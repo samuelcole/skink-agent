@@ -2442,7 +2442,15 @@ REOPENED = [
     ("missed, then highlighted", ANSWERED + saved_turn("", MISSED, "Look below.", POINTED, "Done."), "Open today."),
     ("never tried", ANSWERED + saved_turn("", "Open today."), "Open today."),
     ("stopped", ANSWERED + saved_turn("", MISSED, "Look below.", stop="cancelled"), "Open today."),
+    # After a cut-off answer too, which has its closing note first.
+    ("cut off", saved_turn("When?", READ, "Open today.", stop="max_tokens")
+     + saved_turn("", POINTED, "Open today."),
+     "Open today.\n\n[Cut off before finishing: reached the length limit.]"),
     # Other hidden turns stream their words like any answer.
+    ("read failed", saved_turn("When?", ("pages__webpane_read", "failed"), "I can't tell.")
+     + saved_turn("", "Learned."), "I can't tell.Learned."),
+    ("opened another page", saved_turn("When?", READ, ("pages__webpane_open", "completed"), "Open today.")
+     + saved_turn("", "Learned."), "Open today.Learned."),
     ("already highlighted", saved_turn("When?", READ, POINTED, "Open today.") + saved_turn("", "Learned."),
      "Open today.Learned."),
     ("no page read", saved_turn("Hi", "Hello.") + saved_turn("", "Learned."), "Hello.Learned."),

@@ -240,7 +240,9 @@ void Session::replayTaskLocked(const string &key) {
         note = "\n\n" + note;
       if (asked && !note.empty())
         update("agent_message_chunk", {{"content", {{"type", "text"}, {"text", note}}}});
-      const bool finished = stopReason == "end_turn";
+      // An answer cut off at the length limit is still an answer there.
+      const bool finished =
+          stopReason == "end_turn" || stopReason == "max_tokens";
       if (finished && directions && !trimmed(*directions).empty() &&
           trimmed(*directions) != trimmed(answer))
         update("agent_message_chunk",
