@@ -362,7 +362,8 @@ def _():
 @check("it says what the browser reported, not that it worked")
 def _():
     for site, said in (("dead.example", "I couldn't open that page."), ("unseen.example", "I couldn't open that page."),
-                       ("broken.example", "That page opened, but the site answered with an error.")):
+                       ("broken.example", "That page opened, but the site answered with an error."),
+                       ("https://under_score.example/a", "Opened that page.")):
         r = run([{"text": "I have opened the page."}], question=f"open {site}")
         assert r["said"] == said and not r["seen"], (site, r["said"])
     r = run([ANSWER], question="open library.example/hours", recall="deny")
@@ -397,6 +398,12 @@ def _():
         assert [c[0] for c in r["calls"]] == ["webpane_open"] and r["said"] == "Here it is.", (wrong, r["calls"], r["said"])
         r = run([{"text": wrong}, {"text": wrong}], question=ask)
         assert r["said"] == GAVE_UP, (wrong, r["said"])
+    long = "I have opened the page. " + "The library's hours are on it, and it says when each branch closes. " * 5
+    r = run([{"text": long}, GOOD, {"text": "Here it is."}], question=ask)
+    assert r["said"] == "Here it is.", ("shown while it streamed", r["said"])
+    for fine in ("The library is now open until 5 p.m.", "Opened at 9 a.m., and it closes at 5 p.m."):
+        r = run([{"text": fine}], question="when does the library open?")
+        assert r["said"] == fine and len(r["seen"]) == 1, (fine, r["said"])
     r = run([{"text": "Yes, I opened it earlier."}], question="did that work?")
     assert r["said"] == "Yes, I opened it earlier." and len(r["seen"]) == 1, r["said"]
     r = run([GOOD, {"text": "I have opened the page."}], question=ask)

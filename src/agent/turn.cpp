@@ -71,13 +71,14 @@ bool writesCommand(const string &text) {
          text.find('(', at) != string::npos;
 }
 // Whether the person asked for a page and the reply says it's open. Only for a
-// reply no tool came before: then nothing opened.
+// reply no tool came before: then nothing opened. "The library is now open
+// until 5" and "Opened at 9 a.m." are answers, not claims.
 bool claimsOpened(const string &asked, const string &text) {
   static const regex ask(
       R"(\b(open|go to|take me to|bring up|pull up|show me|visit|load)\b)",
       regex::icase);
   static const regex claim(
-      R"((\bi( have|('|’)ve)?( now| just)? opened\b|^\W*opened\b|\b(is|are) now open\b))",
+      R"((\bi( have|('|’)ve)?( now| just)? opened\b|^\W*opened (the|your|that|this|it|https?:|[a-z0-9-]+\.[a-z])|\b(page|site|website|link) is (now )?open(ed)?\W*$))",
       regex::icase);
   const string start = text.substr(0, 300);
   return regex_search(asked.substr(0, 300), ask) && regex_search(start, claim);
@@ -564,12 +565,20 @@ void Session::run(Provider &provider, json id, string question, string visible,
             const auto held = [&](const auto &sent, size_t limit) {
               string opening;
               bool streaming = false;
+              const bool ranNothing =
+                  none_of(sent.begin(), sent.end(),
+                          [](const auto &m) { return m.role == "tool"; });
+              // Said, but not true: never an answer.
+              const auto untrue = [&](const string &said) {
+                return writesCommand(said) ||
+                       (ranNothing && claimsOpened(visible, said));
+              };
               auto got = provider.generate(
                   {sid, sent, tools, [&](const string &text) {
                      if (streaming)
                        return chunk(text);
                      opening += text;
-                     if (opening.size() <= limit)
+                     if (opening.size() <= limit || untrue(opening))
                        return;
                      streaming = true;
                      chunk(opening);
@@ -597,12 +606,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 // After an action, "I'll start the book" describes what was
                 // done. Asking again could do it twice.
                 const bool denied = live.at(sid).denied;
-                const bool ranNothing =
-                    none_of(sent.begin(), sent.end(),
-                            [](const auto &m) { return m.role == "tool"; });
                 const auto unfinished = [&](const string &said) {
-                  return endsOnPromise(said) || writesCommand(said) ||
-                         (ranNothing && claimsOpened(visible, said));
+                  return endsOnPromise(said) || untrue(said);
                 };
                 const bool promised =
                     (!acted || denied) && unfinished(got.content);

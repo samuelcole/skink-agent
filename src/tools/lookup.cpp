@@ -198,6 +198,8 @@ OpenRequest openRequest(const string &message) {
           (word.back() == ')' && word.find('(') == string::npos)))
     word.pop_back();
   const bool paused = word.size() < before;
+  if (word.size() > 2000)
+    return {};
   OpenRequest found{fullAddress(word)};
   if (siteOf(found.url).empty())
     return {};

@@ -517,7 +517,7 @@ string Session::execute(const string &name, const json &given) {
   // Said by the agent, from what the browser reported: a model asked to open a
   // page has claimed it did when nothing opened.
   if (onlyOpening && name == "pages__webpane_open" &&
-      !botChecks.contains(sid)) {
+      terminalReply != botCheckReply) {
     onlyOpening = false;
     common_chat_msg result;
     result.tool_name = name;
@@ -530,10 +530,14 @@ string Session::execute(const string &name, const json &given) {
       terminalReply = "I couldn't open that page.";
     else if (opened != kNothingToAdd)
       terminalReply = opened;
-    else if (body.is_object() && body.contains("title"))
-      terminalReply = "That page opened, but the site answered with an error.";
-    else
+    else if (!body.is_object() || !body.contains("title"))
       terminalReply = "I couldn't open that page.";
+    else if (const auto status = body.find("status");
+             status != body.end() && status->is_number() &&
+             status->get<double>() >= 400)
+      terminalReply = "That page opened, but the site answered with an error.";
+    else // its host isn't plain enough to repeat
+      terminalReply = "Opened that page.";
   }
   catalog = tools();
   if (!localTurn)
