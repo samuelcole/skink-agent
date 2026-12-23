@@ -55,6 +55,8 @@ class Online(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/mcp":
+            return self.pages(request)
         name = self.path.split("/")[1]
         assert self.headers["Authorization"] == "Bearer key-" + name
         self.server.requests.append((name, request))
@@ -66,16 +68,36 @@ class Online(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        delta = {"content": name if judging else "OK"}
-        for data in ({"choices": [{"delta": delta, "finish_reason": "stop"}]},):
+        delta, reason = {"content": name if judging else "OK"}, "stop"
+        last = request["messages"][-1]
+        if not judging and last["role"] == "user" and "Look it up" in last["content"]:
+            call = dict(name="pages__web_search", arguments=json.dumps(dict(query="opening hours")))
+            delta, reason = {"tool_calls": [dict(index=0, id="search", type="function", function=call)]}, "tool_calls"
+        for data in ({"choices": [{"delta": delta, "finish_reason": reason}]},):
             self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
+
+    def pages(self, request):
+        """The browser's own tools."""
+        result = {}
+        if request["method"] == "tools/list":
+            result = dict(tools=[dict(name=n, inputSchema=dict(type="object")) for n in ("webpane_open", "web_search")])
+        elif request["method"] == "tools/call":
+            self.server.searches.append(request["params"]["arguments"])
+            result = dict(content=[dict(type="text", text="Nothing found")], isError=False)
+        body = json.dumps(dict(jsonrpc="2.0", id=request.get("id"), result=result)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    server.requests, server.judge_fails = [], False
+    server.requests, server.judge_fails, server.searches = [], False, []
+    asked, answers = [], ["allow"]
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
     make_runtime(runtime, SERVICE)
     records = root / "memory/records"
@@ -103,6 +125,9 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                         return msg, "".join(chunks)
                     if msg.get("method") == "_skink/recalled":
                         write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+                    if msg.get("method") == "session/request_permission":
+                        asked.append(msg["params"]["toolCall"]["title"])
+                        write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=answers[0])))
                     update = msg.get("params", {}).get("update", {})
                     if update.get("sessionUpdate") == "agent_message_chunk":
                         chunks.append(update["content"]["text"])
@@ -154,6 +179,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.requests.clear()
         sid, _ = say(rpc, "What spoons do I like?")
         assert "I like birch spoons." in json.dumps(received("first"))
+        # What was looked up for one message isn't sent again with the next,
+        # to the same AI or to another.
+        for name in ("first", "second"):
+            server.requests.clear()
+            say(rpc, "And now?", typed=False, sid=sid, **({} if name == "first" else dict(route=route(name))))
+            again, = received(name)
+            assert "What spoons do I like?" in json.dumps(again) and "birch" not in json.dumps(again), again
 
         # Another online AI answers one message, and judges it. The next
         # message goes back to the first, whose provider outlives the other's.
@@ -184,4 +216,16 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     with start("second") as rpc:
         say(rpc, "What shelves do I like?")
         assert "I like cedar shelves." in json.dumps(received("second"))
+
+    # Once a chat has recalled something, a search asks before it leaves, with
+    # an online AI too.
+    with start("first") as rpc:
+        pages = dict(name="pages", url=f"http://127.0.0.1:{server.server_port}/mcp",
+                     headers=[dict(name="Authorization", value="Bearer fixture")])
+        for typed, answer, asks, searches in ((False, "allow", 0, 1), (True, "deny", 1, 0), (True, "allow", 1, 1)):
+            asked.clear(), server.searches.clear()
+            answers[0] = answer
+            sid = rpc("session/new", cwd="/", mcpServers=[pages])[0]["result"]["sessionId"]
+            say(rpc, "Look it up.", typed=typed, sid=sid)
+            assert (len(asked), len(server.searches)) == (asks, searches), (typed, answer, asked, server.searches)
     assert not list(root.glob("gateways/*/memory*"))
