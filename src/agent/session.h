@@ -61,6 +61,15 @@ private:
   bool localTurn = false;
   std::string storeRoot;
   std::unique_ptr<Provider> alternateLocal;
+  // Set once in start(), never mutated after, so it needs no lock to read.
+  bool backgroundLoadActive = false;
+  // Pairs with modelStatus: whichever of initialize or the startup load's
+  // own completion gets here first finishes reading-or-writing the state
+  // and sending its message before the other can start, which is what
+  // keeps the two in order on the wire.
+  std::mutex modelStatusGuard;
+  json modelStatus;
+  void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false, memoryEnabled = false;
   std::unique_ptr<MemoryService> memory;
   MemoryService &service(Provider &provider);

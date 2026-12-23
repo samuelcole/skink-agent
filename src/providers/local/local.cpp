@@ -37,7 +37,10 @@ public:
     worker.start(file);
     return "local";
   }
-  void prepare() override { worker.prepare(); }
+  void startBackground(std::function<void(ModelLoadOutcome)> onDone) override {
+    worker.startBackground(file, std::move(onDone));
+  }
+  void prepare(const atomic_bool &stop) override { worker.prepare(stop); }
   common_chat_msg generate(const Generation &step) override {
     if (step.session == "memory")
       waitWhilePressured(stopped);

@@ -29,7 +29,8 @@ int lastOpenTurnStart(const vector<nlohmann::json> &events) {
 string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "cancelled")
     return "cancelled";
-  if (stopReason == "failed" || stopReason == "memory")
+  if (stopReason == "failed" || stopReason == "memory" ||
+      stopReason == "model_missing")
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens")
     return "idle"; // the agent is free again either way.
@@ -51,6 +52,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool) 
     return "[Cut off before finishing: reached the length limit.]";
   if (stopReason == "memory")
     return "There wasn't enough memory to run the model for this turn.";
+  if (stopReason == "model_missing")
+    return "The local model file is missing, so this turn didn't finish.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
   // treated as if nothing went wrong.

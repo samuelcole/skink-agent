@@ -75,7 +75,7 @@ json Session::memoryControl(Provider &provider, const json &p) {
   // Without the model, the memory service decides by crude rules and still
   // reports success. Refuse first, so the client can send the call again.
   if (tool == "retain" || tool == "delete")
-    provider.prepare();
+    provider.prepare(stopped);
   auto meta = p.value("_meta", json::object());
   json stored;
   if (tool == "map_put") {
