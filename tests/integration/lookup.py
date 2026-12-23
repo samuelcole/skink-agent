@@ -204,6 +204,12 @@ def _():
     assert "Never say a tool's name" in seen["messages"][0]["content"], "no word on tool names"
     assert "matter of opinion" in prompt, "no word on opinions"
     assert "buy, find, book or cook" in prompt and "To plan an event or a trip" in prompt and "ask which city" in prompt, "no word on chores and plans"
+    # A page's own tools appear only once it's open, so it's told to open the page.
+    ask = lambda q: run([ANSWER], question=q)["seen"][0]["messages"][-1]["content"]
+    told = ask("Open http://127.0.0.1:9/tool.html and use its own lookup tool")
+    assert "offered once the page is open" in told and "pages__web_search" not in told, told
+    for other in ("what's a good tool for cutting tile?", "summarize https://example.org/story"):
+        assert "pages__web_search" in ask(other) and "offered once" not in ask(other), other
     assert "own plans directly" not in prompt, "chores are taken for private plans again"
 
 

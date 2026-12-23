@@ -84,11 +84,26 @@ bool Session::canLookUp() const {
   };
   return localTurn && offers(kSearchTool) && offers("pages__webpane_open");
 }
-std::string Session::hint() const {
+std::string Session::hint(const string &asked) const {
   std::string prefix;
   // The date is in the instructions too. A small model needs it close by to
   // pick the right line of an hours table.
-  if (canLookUp())
+  // A page's own tools are offered only once it's open. Asked for one by the
+  // page's address, the model saw no such tool and refused to open the page.
+  static const regex address(R"(\bhttps?://)", regex::icase);
+  static const regex named(R"(\btools?\b)", regex::icase);
+  if (canLookUp() && regex_search(asked, address) &&
+      regex_search(asked, named))
+    prefix =
+        "[Today is " + today() + ". Tomorrow is " + tomorrow() +
+        ". The page to open is the address they gave: call "
+        "pages__webpane_open with it first. If they asked for one of the "
+        "page's own tools, it's offered once the page is open: call it then. "
+        "Otherwise read it with pages__webpane_read, point at the shortest "
+        "exact words that answer with pages__webpane_point, then answer in "
+        "one or two sentences from that page, without describing your "
+        "steps.]\n";
+  else if (canLookUp())
     prefix =
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
@@ -248,7 +263,7 @@ void Session::anticipate(Provider &provider, const json &p) {
   system.role = "system";
   system.content = instructions();
   user.role = "user";
-  user.content = hint() + words;
+  user.content = hint(words) + words;
   messages.insert(messages.begin(), system);
   messages.push_back(user);
   vector<common_chat_tool> definitions;
@@ -427,7 +442,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     if (!recall.empty())
       live.at(sid).recalled = true;
     catalogSession = sid;
-    user.content = hint() + recall + question;
+    user.content = hint(visible) + recall + question;
     next.push_back(user);
     bool usedPreview = false;
     int left = 12;
