@@ -2931,38 +2931,41 @@ with tempfile.TemporaryDirectory() as root:
     types = [json.loads(line)["type"] for line in cancel_log.splitlines() if line.strip()]
     assert types.count("tool_call") == 1  # the point call itself never ran
 
-    # Cancelling right after the point call completes still logs the
-    # turn cancelled, but keeps that call's own passage: an existing
-    # stopped check closes the turn before asking the model again at
-    # all, so SKINK_TEST_POINT_GATE (confirmed by hand) is never reached.
-    server_y = pages_server()
-    server_y.point_response = echo("https://example.org/cancelled")
-    pages_y = pages_entry(server_y)
-    agent_y = Agent(store, transcript)
-    try:
-        agent_y.request(1, "initialize", protocolVersion=1)
-        assert agent_y.recv()["id"] == 1
-        agent_y.request(2, "session/new", cwd=str(store), mcpServers=[pages_y])
-        cancel2_sid = agent_y.recv()["result"]["sessionId"]
-        agent_y.request(3, "session/prompt", sessionId=cancel2_sid,
-                        prompt=[{"type": "text", "text": "point-please"}])
-        assert agent_y.recv()["params"]["update"]["sessionUpdate"] == "user_message_chunk"
-        assert agent_y.recv()["params"]["task"]["status"] == "running"
-        assert agent_y.recv()["params"]["update"]["sessionUpdate"] == "tool_call"
-        point_live = agent_y.recv()["params"]["update"]
-        assert point_live["sessionUpdate"] == "tool_call_update"
-        live_passage = passage_of(point_live)
-        assert live_passage is not None
-        agent_y.request(5, "session/cancel", sessionId=cancel2_sid)
-        assert "result" in agent_y.recv()
-        assert agent_y.recv()["params"]["task"]["status"] == "cancelled"
-        assert agent_y.recv()["id"] == 3
-    finally:
-        agent_y.close()
-        server_y.shutdown()
-    replayed_y, _ = load_replay(store, cancel2_sid, transcript)
-    replayed_update = next(u for u in replayed_y if u.get("sessionUpdate") == "tool_call_update")
-    assert passage_of(replayed_update) == live_passage
+    # A turn cancelled after the point call completed keeps that call's
+    # passage. The test holds both ends of the gate, so the turn can't end
+    # before the cancel, wherever the cancel finds it.
+    if HAS_FIFO:
+        gate_y = Path(root) / "cancel-gate"
+        os.mkfifo(gate_y)
+        held = os.open(gate_y, os.O_RDWR)
+        server_y = pages_server()
+        server_y.point_response = echo("https://example.org/cancelled")
+        agent_y = Agent(store, transcript, env={"SKINK_TEST_POINT_GATE": str(gate_y)})
+        try:
+            agent_y.request(1, "initialize", protocolVersion=1)
+            assert agent_y.recv()["id"] == 1
+            agent_y.request(2, "session/new", cwd=str(store), mcpServers=[pages_entry(server_y)])
+            cancel2_sid = agent_y.recv()["result"]["sessionId"]
+            agent_y.request(3, "session/prompt", sessionId=cancel2_sid,
+                            prompt=[{"type": "text", "text": "point-please"}])
+            while (point_live := agent_y.recv()["params"].get("update", {})).get(
+                    "sessionUpdate") != "tool_call_update":
+                pass
+            assert passage_of(point_live) is not None
+            agent_y.request(5, "session/cancel", sessionId=cancel2_sid)
+            while agent_y.recv().get("id") != 5:
+                pass
+            os.write(held, b"\n")
+            while agent_y.recv().get("id") != 3:
+                pass
+            assert agent_y.last_task["status"] == "cancelled", agent_y.last_task
+        finally:
+            agent_y.close()
+            server_y.shutdown()
+            os.close(held)
+        replayed_y, _ = load_replay(store, cancel2_sid, transcript)
+        replayed_update = next(u for u in replayed_y if u.get("sessionUpdate") == "tool_call_update")
+        assert passage_of(replayed_update) == passage_of(point_live)
 
     # Removing the item and its parent, not only session/delete, takes
     # the passage's own log down with it too.
