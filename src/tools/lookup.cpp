@@ -178,6 +178,52 @@ string fullAddress(const string &url) {
              ? "https://" + url
              : url;
 }
+OpenRequest openRequest(const string &message) {
+  // Only the start is matched: std::regex recurses on long input.
+  static const regex ask(
+      R"(^\s*((hey|ok|okay|now|please|just|skink|can you|could you|would you|will you|i want you to|i need you to|let('|’)s),? +)*(open|go to|take me to|bring up|pull up|show me|visit|load|navigate to)( up)?( the)?( (page|site|website|link|address)( at)?)?:? +)",
+      regex::icase);
+  const string start = message.substr(0, 160);
+  smatch asked;
+  if (!regex_search(start, asked, ask))
+    return {};
+  const size_t from = asked.length();
+  const size_t to = min(message.find_first_of(" \t\r\n", from), message.size());
+  string word = message.substr(from, to - from);
+  if (const auto open = word.find_first_not_of("<(\"'"); open != string::npos)
+    word.erase(0, open);
+  const size_t before = word.size();
+  while (!word.empty() &&
+         (string_view(".,;:!?>\"'").find(word.back()) != string_view::npos ||
+          (word.back() == ')' && word.find('(') == string::npos)))
+    word.pop_back();
+  const bool paused = word.size() < before;
+  const bool comma = message[to - 1] == ',';
+  if (word.size() > 2000)
+    return {};
+  OpenRequest found{fullAddress(word)};
+  if (siteOf(found.url).empty())
+    return {};
+  const string rest = message.substr(to, 160);
+  static const regex nothing(
+      R"((\s|[.,!?]|\b(please|for me|now|thanks|thank you)\b)*)", regex::icase);
+  static const regex more(R"(^\s*(and|then|so|to|but|i|it|with|using)\b)",
+                          regex::icase);
+  // Put off till later: "in an hour", "on Friday", "when I say so". Not "in a
+  // new tab", "on the right" or "when does it close?"
+  static const regex notNow(
+      R"(^\s*(please |but |just )?(later|not (now|yet|today)|tomorrow|tonight|next (time|week|month|year)|whenever|when (?!(do|does|did|is|are|was|were|will|can|could|should|would)\b)|if|unless|until|till|once|while|as soon as|every|after (?!that\b)|(in|on|at|by|for|this|around) ((about|around|the|a|an|early|late) )*(\d|(one|two|three|four|five|ten|fifteen|twenty|thirty|few|couple|half|quarter|sec|second|minute|min|hour|moment|bit|while|day|week|month|noon|midday|midnight|lunch|lunchtime|dinner|morning|afternoon|evening|night|weekend|tomorrow|tonight|next|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b(?! (tab|window)))))",
+      regex::icase);
+  found.whole = message.size() - to <= 60 && regex_match(rest, nothing);
+  // "Show me example.org reviews" asks for something else. A full address can
+  // only be the page, unless it's to be opened another time.
+  const bool full = found.url == word;
+  if ((!paused || comma) && regex_search(rest, notNow))
+    return {};
+  if (!found.whole && !paused && !full && !regex_search(rest, more))
+    return {};
+  return found;
+}
 string siteOf(const string &url) {
   const auto lower = [](string text) {
     for (auto &c : text)

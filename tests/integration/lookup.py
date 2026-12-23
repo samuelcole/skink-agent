@@ -67,7 +67,12 @@ class Server(BaseHTTPRequestHandler):
         text, failed = "ok", False
         if name == "webpane_open":
             failed = "dead" in args["url"]
-            text = "The page did not load." if failed else json.dumps({"url": args["url"], "title": "Hours"})
+            shown = {"url": args["url"], "title": "Hours"}
+            if "broken" in args["url"]:
+                shown["status"] = 500
+            if "unseen" in args["url"]:
+                del shown["title"]
+            text = "The page did not load." if failed else json.dumps(shown)
         elif name in ("webpane_read", "webpane_snapshot"):
             text = s.page
         elif name == "webpane_point":
@@ -97,6 +102,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     with tempfile.TemporaryDirectory() as root:
         script_file, requests = Path(root, "script.json"), Path(root, "requests.jsonl")
         script_file.write_text(json.dumps(script))
+        requests.touch()  # some turns never ask the model
         env = dict(os.environ, SKINK_TEST_SCRIPT=str(script_file), SKINK_TEST_REQUESTS=str(requests),
                    SKINK_TEST_SEARCH_URL=base + "/search")
         proc = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
@@ -206,7 +212,7 @@ def _():
     assert "buy, find, book or cook" in prompt and "To plan an event or a trip" in prompt and "ask which city" in prompt, "no word on chores and plans"
     # A page's own tools appear only once it's open, so it's told to open the page.
     ask = lambda q: run([ANSWER], question=q)["seen"][0]["messages"][-1]["content"]
-    told = ask("Open http://127.0.0.1:9/tool.html and use its own lookup tool")
+    told = ask("use the lookup tool on http://127.0.0.1:9/tool.html")
     assert "offered once the page is open" in told and "pages__web_search" not in told, told
     for other in ("what's a good tool for cutting tile?", "summarize https://example.org/story"):
         assert "pages__web_search" in ask(other) and "offered once" not in ask(other), other
@@ -315,7 +321,7 @@ def _():
     assert r["said"] == ANSWER["text"], r["said"]
     r = run([call("web_search", query="library hours"), GOOD, {"text": ""}, ANSWER])
     assert r["said"] == ANSWER["text"], r["said"]
-    r = run([GOOD, {"text": ""}, ANSWER], question="open library.example")
+    r = run([GOOD, {"text": ""}, ANSWER], question="open the library's site")
     assert r["said"] == "Opened library.example." and len(r["seen"]) == 2, r["said"]
 
 
@@ -339,6 +345,92 @@ def _():
     r = run([GOOD, READ_IT, dict(FOUND, text=FILMS), {"text": ""}, ANSWER],
             recall={"pages__webpane_point": "deny"})
     assert r["asked"][-1] == "pages__webpane_point" and r["said"] == FILMS, (r["asked"], r["said"])
+
+
+@check("asked only to open an address, it opens it without the model")
+def _():
+    site = "https://library.example/hours"
+    for ask in (f"open {site}", f"Open {site}.", "open library.example/hours", f"go to {site} please", f"can you open {site}?",
+                "take me to library.example/hours", f"please open up the page {site}", f"visit <{site}>", f"open {site} for me, thanks!"):
+        r = run([ANSWER], question=ask)
+        assert r["calls"] == [("webpane_open", {"url": site})] and not r["seen"], (ask, r["calls"], len(r["seen"]))
+        assert r["said"] == "Opened library.example.", (ask, r["said"])
+    wiki = "https://en.wikipedia.org/wiki/Gecko_(film)"
+    assert run([ANSWER], question=f"open {wiki}")["calls"] == [("webpane_open", {"url": wiki})]
+
+
+@check("it says what the browser reported, not that it worked")
+def _():
+    for site, said in (("dead.example", "I couldn't open that page."), ("unseen.example", "I couldn't open that page."),
+                       ("broken.example", "That page opened, but the site answered with an error."),
+                       ("https://under_score.example/a", "Opened that page.")):
+        r = run([{"text": "I have opened the page."}], question=f"open {site}")
+        assert r["said"] == said and not r["seen"], (site, r["said"])
+    r = run([ANSWER], question="open library.example/hours", recall="deny")
+    assert not r["calls"] and r["said"] == "Okay, I didn't open it.", (r["calls"], r["said"])
+
+
+@check("asked for more than opening, the model goes on from the open page")
+def _():
+    for ask in ("open library.example/hours and tell me when it closes", "go to https://library.example/hours, when does it close?",
+                "Open https://library.example/hours with webpane_open and tell me when it closes",
+                "open https://library.example/hours with webpane_open. When does it close?",
+                "open https://library.example/hours tell me when it closes", "open https://library.example/hours in a new tab",
+                "open https://library.example/hours in the browser", "open https://library.example/hours on the right",
+                "open https://library.example/hours in a second tab", "open https://library.example/hours before we start",
+                "open https://library.example/hours. After that, tell me when it closes", "open library.example/hours with webpane_open and tell me when it closes"):
+        r = run([READ_IT, FOUND, ANSWER], question=ask)
+        assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], (ask, r["calls"])
+        assert r["said"] == ANSWER["text"] and len(r["seen"]) == 3, (ask, r["said"])
+
+
+@check("asked whether a missing page exists, it tries the page first")
+def _():
+    ask = "Open https://dead.example/missing.html with webpane_open and tell me whether it exists."
+    r = run([{"text": "That page didn't open."}], question=ask)
+    assert r["calls"] == [("webpane_open", {"url": "https://dead.example/missing.html"})], r["calls"]
+    assert r["said"] == "That page didn't open." and len(r["seen"]) == 1, r["said"]
+
+
+@check("a message that only mentions an address opens nothing by itself")
+def _():
+    for ask in ("thanks! https://library.example/hours was just what i needed", "show me library.example reviews", "open report.pdf",
+                "open https://library.example/hours later", "open https://library.example/hours when i say so",
+                "open https://library.example/hours, when i say so", "open https://library.example/hours in an hour",
+                "open https://library.example/hours in 10 minutes", "open https://library.example/hours on Friday",
+                "open https://library.example/hours at 5pm", "open https://library.example/hours, not now",
+                "open https://library.example/hours as soon as it changes", "open library.example/hours, but not now",
+                "open https://library.example/hours in the morning", "open library.example/hours, tomorrow",
+                "show me library.example/?from=https://a.example reviews",
+                "don't open https://library.example/hours", "write a text to my sister with this link: https://library.example/hours",
+                "is https://library.example/hours a real address?", "open localhost", "open the window", "open"):
+        r = run([ANSWER], question=ask)
+        assert not r["calls"] and r["said"] == ANSWER["text"], (ask, r["calls"], r["said"])
+    r = run([ANSWER], question="open library.example/hours", tools=(READ,))
+    assert not r["calls"] and r["said"] == ANSWER["text"], "nothing to open it with"
+
+
+@check("a claim that it opened, or a written-out command, isn't the answer")
+def _():
+    ask = "open the central library's page"
+    for wrong in ("I have opened the page.", "Opened library.example.", "The page is now open.",
+                  "Successfully opened the page.", "Successfully opened https://library.example/hours on the right.",
+                  "pages__webpane_open(url='https://library.example/hours')"):
+        r = run([{"text": wrong}, GOOD, {"text": "Here it is."}], question=ask)
+        assert [c[0] for c in r["calls"]] == ["webpane_open"] and r["said"] == "Here it is.", (wrong, r["calls"], r["said"])
+        r = run([{"text": wrong}, {"text": wrong}], question=ask)
+        assert r["said"] == GAVE_UP, (wrong, r["said"])
+    long = "I have opened the page. " + "The library's hours are on it, and it says when each branch closes. " * 5
+    r = run([{"text": long}, GOOD, {"text": "Here it is."}], question=ask)
+    assert r["said"] == "Here it is.", ("shown while it streamed", r["said"])
+    for fine in ("The library is now open until 5 p.m.", "Opened at 9 a.m., and it closes at 5 p.m.",
+                 "Opened the doors at 9 a.m.", "Opened this morning at 8."):
+        r = run([{"text": fine}], question="when does the library open?")
+        assert r["said"] == fine and len(r["seen"]) == 1, (fine, r["said"])
+    r = run([{"text": "Yes, I opened it earlier."}], question="did that work?")
+    assert r["said"] == "Yes, I opened it earlier." and len(r["seen"]) == 1, r["said"]
+    r = run([GOOD, {"text": "I have opened the page."}], question=ask)
+    assert r["said"] == "I have opened the page.", r["said"]
 
 
 @check("a page that brings its own tools says so once it's open")

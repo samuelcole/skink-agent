@@ -4,6 +4,7 @@
 #include "disclosure.h"
 #include "net/http.h"
 #include "tool_context.h"
+#include "providers/completion.h"
 #include "tools/lookup.h"
 #include <algorithm>
 #include <cstdlib>
@@ -512,6 +513,31 @@ string Session::execute(const string &name, const json &given) {
       text == "Completed " + quickControl) {
     replace(quickControl.begin(), quickControl.end(), '_', ' ');
     terminalReply = "Completed " + quickControl + ".";
+  }
+  // Said by the agent, from what the browser reported: a model asked to open a
+  // page has claimed it did when nothing opened.
+  if (onlyOpening && name == "pages__webpane_open" &&
+      terminalReply != botCheckReply) {
+    onlyOpening = false;
+    common_chat_msg result;
+    result.tool_name = name;
+    result.content = text;
+    const auto body = json::parse(text, nullptr, false);
+    const auto opened = noToolSummaryReply(result);
+    if (live.at(sid).denied)
+      terminalReply = "Okay, I didn't open it.";
+    else if (failed)
+      terminalReply = "I couldn't open that page.";
+    else if (opened != kNothingToAdd)
+      terminalReply = opened;
+    else if (!body.is_object() || !body.contains("title"))
+      terminalReply = "I couldn't open that page.";
+    else if (const auto status = body.find("status");
+             status != body.end() && status->is_number() &&
+             status->get<double>() >= 400)
+      terminalReply = "That page opened, but the site answered with an error.";
+    else // its host isn't plain enough to repeat
+      terminalReply = "Opened that page.";
   }
   catalog = tools();
   if (!localTurn)

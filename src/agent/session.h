@@ -117,6 +117,7 @@ private:
   std::optional<Preview> preview;
   std::string catalogSession;
   std::string quickControl;
+  bool onlyOpening = false; // the turn asked to open an address, and no more
   std::string hint(const std::string &asked) const;
   std::string instructions() const;
   void anticipate(Provider &, const json &);

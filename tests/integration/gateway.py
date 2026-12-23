@@ -48,7 +48,10 @@ class Fixture(BaseHTTPRequestHandler):
                 }
             else:
                 self.server.calls += 1
-                result = {"content": [{"type": "text", "text": "freesia"}]}
+                text = "freesia"
+                if request["params"]["name"] == "webpane_open":
+                    text = json.dumps({"url": request["params"]["arguments"]["url"], "title": "A page"})
+                result = {"content": [{"type": "text", "text": text}]}
             self.send_response(200)
             self.end_headers()
             self.wfile.write(
@@ -134,7 +137,7 @@ class Fixture(BaseHTTPRequestHandler):
             )
         else:
             if prompt["role"] == "tool":
-                assert prompt["tool_call_id"] == "call1"
+                assert prompt["tool_call_id"] in ("call1", "open-address")
                 text = "approved" if "freesia" in text else "denied"
             event({"content": "hello "})
             if text == "wait":
@@ -255,6 +258,24 @@ def shared_permissions(server, directory):
                 run(descriptor, 0, allow=True)
                 run({**descriptor, "annotations": {"destructiveHint": True}}, 0, allow=True)
                 run({"_meta": descriptor["_meta"]}, 0, allow=True)
+
+
+def opens_an_address(server, store):
+    """An online model isn't asked, or told, when the person only wants a page opened."""
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    with agent(base + "/v1", store) as p:
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+        ask = lambda text: rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}]})[1]
+        before = server.calls
+        assert ask("open example.org/a") == "Opened example.org."
+        assert server.calls == before + 1 and server.paths == [], server.paths
+        assert ask("open example.org/a and tell me more").startswith("hello ")
+        assert server.calls == before + 2 and len(server.paths) == 1, server.paths
+        assert ask("world") == "hello world"
+        assert rpc(p, "session/delete", {"sessionId": sid})[0]["result"] is not None
+    server.paths.clear()
 
 
 def exercise(server, store):
@@ -423,6 +444,9 @@ with (
     try:
         exercise(server, store)
         shared_permissions(server, store)
+        with tempfile.TemporaryDirectory() as other:
+            server.paths.clear()
+            opens_an_address(server, other)
         print(
             "PASS streaming, cancellation, recovery, tool approvals, isolation and invalid destinations"
         )
