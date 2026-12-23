@@ -61,6 +61,21 @@ bool endsOnPromise(const string &text) {
                            regex::icase);
   return regex_match(last, promise) && !regex_match(last, waits);
 }
+// "I can write a toast for you." or "Here is a toast for you." and nothing else:
+// what was asked for never came. After an answer, the same words offer more.
+bool onlyOffers(const string &text) {
+  const auto end = text.find_last_not_of(" \t\r\n.!:*");
+  if (end == string::npos || end > 300 || lastSentence(text, end) != 0 ||
+      (text.find(" can ") == string::npos && text.find("ere") == string::npos))
+    return false;
+  static const regex offer(
+      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) [^:"“\n]*\b(draft|toast|email|note|text|message|letter|speech|card)\b[^:"“\n]*)",
+      regex::icase);
+  static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
+                           regex::icase);
+  const string only = text.substr(0, end + 1);
+  return regex_match(only, offer) && !regex_match(only, waits);
+}
 } // namespace
 bool Session::canLookUp() const {
   const auto offers = [this](const char *name) {
@@ -86,8 +101,8 @@ std::string Session::hint() const {
         "and schedules use only the line for the day asked about. Search for "
         "things to buy right away. Only for event tickets, a table, or a "
         "person to hire such as a sitter or dentist, first ask which city if "
-        "none was named. Answer greetings directly, and write any message or "
-        "text the user wants help with. To plan an event or a trip together, "
+        "none was named. Answer greetings and feelings directly and kindly. "
+        "Asked to word an email, a toast or a note, write it out. To plan an event or a trip together, "
         "suggest one specific idea, say why, and ask one question. Asked for a "
         "favorite or a suggestion, pick the one most people praise, say why in "
         "a few words, and add that it's a matter of opinion.]\n";
@@ -459,7 +474,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 auto draft = plan->generation.get();
                 const bool finished = !draft.tool_calls.empty() ||
                                       !(silent(draft.content) ||
-                                        endsOnPromise(draft.content));
+                                        endsOnPromise(draft.content) ||
+                                        onlyOffers(draft.content));
                 if (finished && plan->catalog == catalog &&
                     plan->messages == messages) {
                   reply = std::move(draft);
@@ -516,14 +532,16 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 const bool denied = live.at(sid).denied;
                 const bool promised =
                     (!acted || denied) && endsOnPromise(got.content);
-                if (quiet || promised) {
+                const bool offered = !acted && !denied && !askedToAct &&
+                                     onlyOffers(got.content);
+                if (quiet || promised || offered) {
                   bool &asked = quiet ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
                   if (!asked && !denied) {
                     // Ask for the rest. After silence it can only speak, so
                     // no action is repeated just to get a last message.
                     asked = true;
-                    const bool canAct = !quiet && left > 0;
+                    const bool canAct = promised && left > 0;
                     auto again = sent;
                     if (!quiet)
                       again.push_back(got);
@@ -540,6 +558,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                                                    : " Your unseen draft: " +
                                                          draft) +
                                     "]"
+                        : offered
+                            ? "[Skink's note, not the user's: you only offered. "
+                              "Write it out in full now, as the user would "
+                              "send or say it.]"
                               : "[Skink's note, not the user's: you said what "
                                 "you would do and stopped. Do it now, then "
                                 "give the user the answer.]";
@@ -557,11 +579,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   }
                   rest.role = "assistant";
                   if (rest.tool_calls.empty() &&
-                      (silent(rest.content) || endsOnPromise(rest.content))) {
+                      (silent(rest.content) || endsOnPromise(rest.content) ||
+                       onlyOffers(rest.content))) {
                     unpointedRead = false; // nothing to point at
                     rest.content = !draft.empty() ? draft
                                    : denied ? "Okay, I stopped there."
                                    : acted ? kNothingToAdd
+                                   // Still only an offer: better than an error.
+                                   : offered ? (streaming ? string{}
+                                                          : got.content)
                                            : "I couldn't finish that. Try "
                                              "asking again.";
                   }

@@ -258,6 +258,22 @@ def _():
     assert replayed == r["said"], replayed
 
 
+@check("an offer to write or plan isn't left as the whole answer")
+def _():
+    toast = {"text": "To my sister: may every day be as happy as this one."}
+    for offer in ("I can help you write a toast for your sister's wedding.", "We can plan a trip for next summer.", "Sure, I can draft a text for you.", "Here is a toast for your sister's wedding.", "Here's a draft for your email:"):
+        r = run([{"text": offer}, toast], question="help me write a toast")
+        assert r["said"] == toast["text"] and len(r["seen"]) == 2, (offer, r["said"])
+        r = run([{"text": offer}, {"text": offer}], question="help me write a toast")
+        assert r["said"] == offer and len(r["seen"]) == 2, (offer, r["said"])
+        r = run([{"text": offer}, {"text": ""}], question="help me write a toast")
+        assert r["said"] == offer, (offer, r["said"])
+    for fine in (toast["text"] + " I can write a shorter one too.", "I can write a toast if you tell me about her.", "I can remind you to call the dentist tomorrow.", 'Here is a draft: "Good morning, I am sick today."', "Here is the best route: take the train.",
+                 "I can help you plan it. What does she like?"):
+        r = run([{"text": fine}, toast], question="help me write a toast")
+        assert r["said"] == fine and len(r["seen"]) == 1, (fine, r["said"])
+
+
 @check("a second promise or silence ends the turn plainly, without looping")
 def _():
     for last in ({"text": PROMISE}, {"text": ""}):
