@@ -23,6 +23,7 @@ namespace excerpt_detail {
 
 constexpr std::string_view kOmittedMarker = "\n[remaining tool output omitted]";
 constexpr std::string_view kGapMarker = "\n\n[part of the page left out]";
+constexpr std::string_view kBreak = "\n\n";
 // A piece this big or smaller survives whole; a bigger one is split further
 // (see splitLong) so no single piece can crowd out the rest of the budget.
 constexpr size_t kMaxPieceLen = 1200;
@@ -128,16 +129,11 @@ inline std::vector<std::string> paragraphs(const std::string &body) {
 
 // A page's own text (the part of webpane_read's result after "Page text:\n"),
 // cut to fit `limit` bytes total without losing whatever answers `question`.
-// Split at line breaks (and, within a long paragraph, at sentence ends) into
-// pieces; score each by the question's words, weighted by how rare that word
-// is across the whole page (a word in most pieces, like "the", counts for
-// nothing); keep every matching piece first, best-scoring first, then give
-// each a neighbor on either side for context with whatever's left, in page
-// order, alongside the page's own start, within budget, marking every gap
-// "[part of the page left out]" (including after the last piece kept, if the
-// page goes on past it). No word of the question appears anywhere past the
-// start kept for free: the start alone, the same wording a plain cut uses,
-// so the model always knows when it hasn't seen the rest.
+// Pieces are scored by the question's words, rarer ones counting more. Kept, in
+// this order while there's room: the best match, the page's start, the best
+// match's neighbors, then other matches, each followed by its neighbors.
+// Ordinary words match most of a page, so those come last. Every gap is marked.
+// With no match, it's a plain cut.
 inline std::string excerptPage(const std::string &text,
                                 const std::string &question, size_t limit) {
   using namespace excerpt_detail;
@@ -193,10 +189,8 @@ inline std::string excerptPage(const std::string &text,
   auto tryKeep = [&](size_t i) {
     if (i >= pieces.size() || kept[i])
       return;
-    // The worst case (a gap marker on both sides) is reserved every time: an
-    // adjacent piece costs less than this in practice, never more, so the
-    // final size never needs to be rechecked afterward.
-    const size_t add = pieces[i].size() + kGapMarker.size();
+    // As if every piece had a gap before it, so the result always fits.
+    const size_t add = pieces[i].size() + kGapMarker.size() + kBreak.size();
     if (used + add > budget)
       return;
     kept[i] = true;
@@ -208,43 +202,39 @@ inline std::string excerptPage(const std::string &text,
   std::stable_sort(order.begin(), order.end(),
                     [&](size_t a, size_t b) { return score[a] > score[b]; });
 
-  bool anyMatch = false;
-  for (size_t i : order) {
-    if (score[i] <= 0)
-      break; // stable_sort keeps the rest, all zero, in page order after this
-    anyMatch = true;
-  }
-  if (!anyMatch)
+  if (score[order.front()] <= 0)
     return flatCut(text, limit);
-  // Every matching piece first, so a tight budget never lets a neighbor, or
-  // even the page's own start, crowd out the answer it was only ever meant
-  // to sit beside or orient around.
+  const auto keepNeighbors = [&](size_t i) {
+    if (i > 0)
+      tryKeep(i - 1);
+    tryKeep(i + 1);
+  };
+  tryKeep(order.front());
+  tryKeep(0);
   for (size_t i : order) {
     if (score[i] <= 0)
       break;
     tryKeep(i);
-  }
-  tryKeep(0); // the page's own start, with whatever's left
-  for (size_t i : order) {
-    if (score[i] <= 0)
-      break;
-    if (i > 0)
-      tryKeep(i - 1);
-    tryKeep(i + 1);
+    if (kept[i])
+      keepNeighbors(i);
   }
 
   std::string out = header;
-  bool first = true;
+  bool gap = false;
   for (size_t i = 0; i < pieces.size(); ++i) {
-    if (!kept[i])
+    if (!kept[i]) {
+      gap = true;
       continue;
-    if (!first)
-      out += (i > 0 && kept[i - 1]) ? "\n\n" : std::string(kGapMarker) + "\n\n";
+    }
+    if (gap)
+      out += kGapMarker;
+    if (gap || i > 0)
+      out += kBreak;
     out += pieces[i];
-    first = false;
+    gap = false;
   }
   if (!kept.back())
-    out += std::string(kGapMarker);
+    out += kGapMarker;
   return out;
 }
 

@@ -198,17 +198,44 @@ int main() {
     require(result.find("café") != std::string::npos);
   }
 
-  // Per task, not per Session: two tasks taking turns must never let one's
-  // short follow-up pick pieces by the other's question.
+  // Ordinary words match most of a page. They must not use up the room the
+  // best match's own neighbors and the page's start need.
+  for (const std::string question :
+       {"heron", "what is it the author says about the heron"}) {
+    std::string body = "STARTOFPAGE " + std::string(700, 's') + "\n";
+    for (int i = 0; i < 300; ++i)
+      body += (i % 3 ? "The river is wide and " : "A bird sang ") +
+              std::string(500, 'y') + "\n";
+    body += "BEFORE " + std::string(500, 'b') +
+            "\nThe heron is patient, wrote the author. ANSWER\nAFTER " +
+            std::string(500, 'a') + "\n";
+    auto result = excerptPage("Page text:\n" + body, question, 12288);
+    for (const auto part : {"STARTOFPAGE", "BEFORE", "ANSWER", "AFTER"})
+      require(result.find(part) != std::string::npos);
+    require(result.size() <= 12288);
+  }
+
+  // The limit holds whatever the line length and however many the gaps.
+  for (int gap = 2; gap < 8; ++gap)
+    for (int length = 0; length < 1500; length += length < 120 ? 7 : 190) {
+      std::string body;
+      for (int i = 0; i < 4000; ++i)
+        body += (i % gap == 1 ? "badger " : "filler ") +
+                std::string(length, 'x') + "\n";
+      auto result = excerptPage("Page text:\n" + body, "badger", 12288);
+      require(result.size() <= 12288);
+      require(result.find("badger") != std::string::npos);
+    }
+
+  // When the page's start doesn't fit, the excerpt says it was left out.
   {
-    struct FakeSession {
-      std::string priorVisible;
-    };
-    std::map<std::string, FakeSession> live;
-    auto &a = live["task-a"].priorVisible;
-    auto &b = live["task-b"].priorVisible;
-    a = "What does the page say about the narwhal?";
-    b = "What does the page say about the falcon?";
-    require(a != b);
+    const std::string body = "STARTOFPAGE " + std::string(300, 's') +
+                             "\nThe heron is patient.\n" +
+                             std::string(300, 'e') + "\n";
+    auto result = excerptPage("Page text:\n" + body, "heron", 200);
+    require(result.size() <= 200);
+    require(result.find("STARTOFPAGE") == std::string::npos);
+    const auto gap = result.find("[part of the page left out]");
+    require(gap < result.find("heron"));
   }
 }
