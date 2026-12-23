@@ -91,6 +91,11 @@ private:
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
   bool ownSearch = false;
+  // The page open beside the chat, from the page server's tools/list reply
+  // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
+  // before hint() reads it: never treated as instructions. Empty host means
+  // no page is open.
+  std::string openPageHost, openPageTitle;
   std::string terminalReply;
   std::string lastToolName;
   // This turn's looking up: pages that wouldn't open, whether the last page

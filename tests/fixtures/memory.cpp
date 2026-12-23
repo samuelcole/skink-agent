@@ -1,7 +1,8 @@
 // Script generation only. Use the production session, store, MCP and ACP code.
 // A user message ending in "CALL [{"name":…,"arguments":{…}},…]" makes exactly
-// those calls, one model step each. One ending in "SHOW" gets back the text the
-// model was sent. Any other message opens a page twice.
+// those calls, one model step each. One ending in "SHOW" or "REPORT_PROMPT"
+// gets back the whole user message the model was sent, hint() and recalled
+// text included. Any other message opens a page twice.
 #include "providers/provider.h"
 using namespace std;
 class Scripted final : public Provider {
@@ -16,7 +17,11 @@ public:
     while (user > 0 && step.messages[user - 1].role != "user")
       --user;
     const string words = user ? step.messages[user - 1].content : "";
-    if (const auto at = words.rfind("CALL ["); at != string::npos) {
+    if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW")) {
+      reply.content = words;
+      if (step.chunk)
+        step.chunk(reply.content);
+    } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
       const auto script = nlohmann::json::parse(words.substr(at + 5));
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
@@ -31,10 +36,6 @@ public:
         if (step.chunk)
           step.chunk(reply.content);
       }
-    } else if (words.ends_with("SHOW")) {
-      reply.content = words;
-      if (step.chunk)
-        step.chunk(reply.content);
     } else if (step.messages.back().role == "user" && !step.tools.empty()) {
       for (auto id : {"first", "second"}) {
         auto &call = reply.tool_calls.emplace_back();

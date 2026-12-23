@@ -8,11 +8,13 @@
 #include "tools/lookup.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
+constexpr size_t kOpenPageTextLimit = 100;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 // A small model answers from whatever page it landed on, unless the question
@@ -38,6 +40,46 @@ string checkPage(const string &question) {
          "about that isn't here. To look further, search again. Open only an "
          "address you were given, exactly as it was: one with a part changed "
          "is a guess.]";
+}
+// A page's host or title, written by the site. Strip the hint's own "["/"]"
+// delimiters, straight and curly quotes (so a title can't close the quote
+// hint() puts around it early and have the rest read as our own words),
+// and every control character, collapse whitespace, and cap the length so
+// a long one can't crowd the rest of the hint out. Never treated as
+// instructions: hint() only names it as a fact beside the page, inside the
+// "site's own words" note.
+string siteText(const string &text, size_t limit) {
+  static const char *curlyQuotes[] = {"\xE2\x80\x98", "\xE2\x80\x99",
+                                       "\xE2\x80\x9C", "\xE2\x80\x9D"};
+  string withoutCurly = text;
+  for (const char *quote : curlyQuotes) {
+    for (size_t pos; (pos = withoutCurly.find(quote)) != string::npos;)
+      withoutCurly.erase(pos, strlen(quote));
+  }
+  string stripped;
+  stripped.reserve(min(withoutCurly.size(), limit));
+  bool space = true;
+  for (unsigned char c : withoutCurly) {
+    if (c == '[' || c == ']' || c == '"')
+      continue;
+    char out = (c < 0x20 || c == 0x7F) ? ' ' : static_cast<char>(c);
+    if (out == ' ') {
+      if (space)
+        continue;
+      space = true;
+    } else {
+      space = false;
+    }
+    stripped += out;
+  }
+  while (!stripped.empty() && stripped.back() == ' ')
+    stripped.pop_back();
+  if (stripped.size() <= limit)
+    return stripped;
+  size_t cut = limit;
+  while (cut > 0 && (stripped[cut] & 0xC0) == 0x80) // mid UTF-8 sequence
+    --cut;
+  return stripped.substr(0, cut) + "…";
 }
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
@@ -78,9 +120,32 @@ bool Session::siteTool(const string &name) {
 json Session::tools() {
   json list = json::array();
   ownSearch = false;
+  openPageHost.clear();
+  openPageTitle.clear();
   if (live.at(sid).endpoint.first.empty())
     return list;
-  auto available = mcp("tools/list", json::object()).at("tools");
+  auto reply = mcp("tools/list", json::object());
+  const auto asString = [](const json &obj, const char *key) -> string {
+    return obj.is_object() && obj.value(key, json()).is_string()
+               ? obj.at(key).get<string>()
+               : string{};
+  };
+  // A malformed _meta means no page is open, not a failed turn: the
+  // browser sends this, but a stand-in or a future build could send
+  // something odd.
+  const auto asObject = [](const json &obj, const char *key) -> json {
+    if (!obj.is_object())
+      return json::object();
+    json val = obj.value(key, json::object());
+    return val.is_object() ? val : json::object();
+  };
+  const json openPage =
+      asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
+  if (const string host = asString(openPage, "host"); !host.empty()) {
+    openPageHost = siteText(host, kOpenPageTextLimit);
+    openPageTitle = siteText(asString(openPage, "title"), kOpenPageTextLimit);
+  }
+  auto available = reply.at("tools");
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
