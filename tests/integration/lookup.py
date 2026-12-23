@@ -58,16 +58,24 @@ class Server(BaseHTTPRequestHandler):
         s = self.server
         s.online_seen.append(m)
         turn, delta = s.online.pop(0), {}
+        if turn.get("hang"):
+            s.searching.set()
+            s.online_release.wait(30)
+        if "refuse" in turn:
+            return self.reply(turn["refuse"], {})
+        if "text" in turn:
+            delta["content"] = turn["text"]
         if "tool" in turn:
             delta["tool_calls"] = [{"id": f"call-{len(s.online_seen)}", "index": 0, "function": {
                 "name": turn["tool"], "arguments": json.dumps(turn["args"])}}]
-        else:
-            delta["content"] = turn["text"]
         body = json.dumps({"choices": [{"delta": delta, "finish_reason": "tool_calls" if "tool" in turn else "stop"}]})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        self.wfile.write(f"data: {body}\n\ndata: [DONE]\n\n".encode())
+        try:
+            self.wfile.write(f"data: {body}\n\ndata: [DONE]\n\n".encode())
+        except OSError:
+            pass  # a stopped turn hangs up
 
     def do_POST(self):
         s = self.server
@@ -119,7 +127,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     the answer for each tool, allowing the rest. then is a second question in
     the same chat. online stands in for Otari or ChatGPT, and old_ui for the
     window that asks before acting itself. moved is what an online model says
-    when the chat then moves to one, asked the same question. later is what
+    when the chat then moves to one, asked the same question. cancel stops the
+    turn during a search, or "online" while the online model hangs. later is what
     the window offers once the turn has its first list of tools.
     other is a question asked in another chat before then.
     open_page is {"host": …} or {"host": …, "title": …}, sent
@@ -132,7 +141,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.calls, server.searches = [], []
     server.later = later
     server.online, server.online_seen = list(moved or []), []
-    server.results, server.hang, server.page = results, cancel, page
+    server.results, server.hang, server.page = results, cancel is True, page
+    server.online_release = threading.Event()
     server.open_page, server.raw_meta = open_page, raw_meta
     server.searching, server.release = threading.Event(), threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -199,8 +209,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
         if moved:
             asked.clear()
-            _, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
+            ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
                              route=dict(api=base + "/v1", model="stand-in", key="test-only"))
+            server.online_release.set()
         _, replay = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         proc.stdin.close()
         assert proc.wait(20) == 0
@@ -809,7 +820,8 @@ def _():
     for last in (call("webpane_act", id="3"), {"text": "Let me look once more.", **GOOD}, {"text": "I will search again."},
                  {"text": ""}, {"text": 'pages__web_search{"query": "hours"}'}):
         r = run(looking + [last, GOOD], tools=(OPEN, READ, POINT, act), **ONLINE)
-        assert r["said"] == GAVE_UP and len(r["seen"]) == 12, (last, r["said"], len(r["seen"]))
+        # A call is asked about once more. The next one in the script is a call too.
+        assert r["said"] == GAVE_UP and len(r["seen"]) == (13 if "tool" in last else 12), (last, r["said"], len(r["seen"]))
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["calls"])
     # After an action it doesn't suggest asking again, which could do it twice.
     r = run([call("webpane_act", id="3")] + looking[:10] + [{"text": ""}],
@@ -832,6 +844,44 @@ def _():
         assert r["said"] == GAVE_UP and [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["said"], r["calls"])
         asked = r["seen"][12]
         assert asked["tools"] == [] and "Give it now" in asked["messages"][-1]["content"], (last, asked["messages"][-1])
+
+
+@check("a last reply that still calls a tool is asked once more, with no tools listed")
+def _():
+    looking = [GOOD, READ_IT, FOUND] + [call("web_search", query="library hours")] * 8
+    plan = {"text": "Let me try a few more ways to reach the catalog.", **GOOD}
+    found = {"text": "I couldn't find out. The site lists other days only."}
+    opened = ["webpane_open", "webpane_read", "webpane_point"]
+
+    def ask(*last, **where):
+        return run([ANSWER], moved=looking + list(last), mode="gecko", recall="allow", **where)
+
+    r = ask(plan, found, ANSWER)
+    assert r["said"] == found["text"], r["said"]
+    assert plan["text"] not in json.dumps(r["replay"]) + json.dumps(r["online"][12]), "the plan was kept"
+    assert r["online"][11]["tools"] and "tools" not in r["online"][12] and "tool_choice" not in r["online"][12], r["online"][12].keys()
+    assert r["online"][12]["messages"] == r["online"][11]["messages"], "asked something else"
+    # A server that refuses a chat without its tools, silence, and another call or plan. Never a third time.
+    for again in ({"refuse": 400}, {"text": ""}, plan, {"text": "I will search again."}):
+        r = ask(plan, again, ANSWER)
+        assert r["said"] == GAVE_UP and len(r["online"]) == 13, (again, r["said"], len(r["online"]))
+        assert [c[0] for c in r["calls"]] == opened, (again, r["calls"])
+    # An answer, or silence, isn't asked again.
+    for last, said in ((found, found["text"]), ({"text": ""}, GAVE_UP)):
+        r = ask(last, ANSWER)
+        assert r["said"] == said and len(r["online"]) == 12, (last, r["said"], len(r["online"]))
+    # An error on the last request itself still ends the turn as one.
+    try:
+        ask({"refuse": 402}, found)
+        raise SystemExit("a refused request was hidden")
+    except AssertionError as error:
+        assert "turn_failed" in str(error), error
+    # The person can stop it while it's asked again.
+    r = ask(plan, {"text": "Too late.", "hang": True}, cancel="online")
+    assert r["stop"] == "cancelled" and "Too late" not in r["said"] and GAVE_UP not in r["said"], (r["stop"], r["said"])
+    # The local model's words before such a call aren't its answer either.
+    r = run(looking + [plan, found])
+    assert r["said"] == found["text"] and len(r["seen"]) == 13, (r["said"], len(r["seen"]))
 
 
 @check("a refused page ends the turn")

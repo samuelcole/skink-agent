@@ -695,8 +695,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
                      chunk(opening);
                    }});
               require(!stopped);
-              if (lastRequest)
+              if (lastRequest && !got.tool_calls.empty()) {
+                // Words before a call that won't run are a plan.
                 got.tool_calls.clear();
+                if (!streaming)
+                  got.content.clear();
+              }
               if (got.tool_calls.empty()) {
                 // Only this turn's tool results are in the messages.
                 bool usedSearch = false, acted = false;
@@ -864,7 +868,21 @@ void Session::run(Provider &provider, json id, string question, string visible,
                   reply.role = "assistant";
                 }
                 require(!stopped);
-                reply.tool_calls.clear();
+                if (!reply.tool_calls.empty()) {
+                  // Forbidden, but called anyway, so its words are a plan.
+                  // Asked once more with no tools listed, which some servers
+                  // refuse: then there's no answer, but not a failed turn.
+                  reply = {};
+                  reply.role = "assistant";
+                  try {
+                    auto again = provider.generate(
+                        {sid, last, decay_t<decltype(offered)>{}, {}});
+                    if (again.tool_calls.empty())
+                      reply.content = again.content;
+                  } catch (const exception &) {
+                  }
+                  require(!stopped);
+                }
                 reply.content = lastWords(reply.content);
                 if (reply.content.empty())
                   reply.content =
