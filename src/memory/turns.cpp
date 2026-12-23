@@ -203,7 +203,7 @@ bool shareSubject(const string &a, const string &b) {
                 [&](const auto &word) { return right.contains(word); });
 }
 
-string Session::recallTurn(Provider &provider, const string &text) {
+string Session::recallTurn(Turn &turn, Provider &provider, const string &text) {
   if (characters(text) > 1000)
     return {};
   auto &svc = service();
@@ -226,7 +226,7 @@ string Session::recallTurn(Provider &provider, const string &text) {
     if (!sources.contains(source) || !regex_match(at, date) ||
         !p.at("fragment").is_null() ||
         (site ? !p.at("site").is_string() : !p.at("site").is_null()) ||
-        (source == "user_turn" && chat == sid) ||
+        (source == "user_turn" && chat == turn.sid) ||
         item.value("score", 1.0) < 0.25 || content.empty() ||
         characters(content) > 1000 || total + characters(content) > 4000)
       continue;
@@ -281,13 +281,13 @@ string Session::recallTurn(Provider &provider, const string &text) {
     receipts.push_back(record.second);
   }
   if (browserClient)
-    registerRecall(contents, receipts);
-  noteRecalled(contents);
+    registerRecall(turn, contents, receipts);
+  noteRecalled(turn.sid, contents);
   // A small model answers from the older memory and skips "The user asked to
   // forget Julie", unless reminded right before the question. Reminded of a
   // memory about something else, it recites that instead.
   const string latest = newest.at("content");
-  if (localTurn && userLeads && characters(latest) <= 200 &&
+  if (turn.localTurn && userLeads && characters(latest) <= 200 &&
       any_of(records.begin() + 1, records.end(), [&](const auto &older) {
         return shareSubject(latest, older.second.at("content"));
       })) {
@@ -296,11 +296,11 @@ string Session::recallTurn(Provider &provider, const string &text) {
         "thing that's in the newest memory (" +
         json(latest).dump() +
         "), it also mentions that memory, in plain words.\n";
-    if (openPageHost.empty()) {
+    if (turn.openPageHost.empty()) {
       context += reminder;
     } else {
-      heldReminder = reminder;
-      newestMemory = latest;
+      turn.heldReminder = reminder;
+      turn.newestMemory = latest;
     }
   }
   return context + "\n";
@@ -308,27 +308,29 @@ string Session::recallTurn(Provider &provider, const string &text) {
 
 // Page calls use a different channel. Wait until chrome has installed its
 // disclosure guard before exposing this context to inference.
-void Session::registerRecall(const vector<string> &contents,
+void Session::registerRecall(Turn &turn, const vector<string> &contents,
                              const json &receipts) {
   unique_lock lock(approval);
-  pending = "guard-" + to_string(++serial);
-  decision.reset();
+  turn.pending = "guard-" + to_string(++serial);
+  turn.decision.reset();
   send(
-      {{"id", pending},
+      {{"id", turn.pending},
        {"method", "_skink/recalled"},
        {"params",
-        {{"sessionId", sid}, {"contents", contents}, {"receipts", receipts}}}});
+        {{"sessionId", turn.sid},
+         {"contents", contents},
+         {"receipts", receipts}}}});
   changed.wait_for(lock, chrono::seconds(5),
-                   [this] { return stopped || decision.has_value(); });
-  pending.clear();
-  require(!stopped && decision.value_or(false));
+                   [&] { return stopped || turn.decision.has_value(); });
+  turn.pending.clear();
+  require(!stopped && turn.decision.value_or(false));
 }
 
-void Session::retainTurn(Provider &provider, const string &text) {
+void Session::retainTurn(Turn &turn, Provider &provider, const string &text) {
   if (characters(text) > 4000)
     return;
   json provenance = {{"source", "user_turn"},
-                     {"chat_id", sid},
+                     {"chat_id", turn.sid},
                      {"at", timestamp()},
                      {"site", nullptr},
                      {"fragment", nullptr}};

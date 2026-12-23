@@ -28,10 +28,10 @@ json Session::memoryErrorData(const MemoryRefusal &refusal) {
           {"required", refusal.required},
           {"available", refusal.available}};
 }
-void Session::update(string type, json data) {
+void Session::update(const string &key, string type, json data) {
   data["sessionUpdate"] = type;
   send({{"method", "session/update"},
-        {"params", {{"sessionId", sid}, {"update", data}}}});
+        {"params", {{"sessionId", key}, {"update", data}}}});
 }
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
@@ -50,18 +50,23 @@ void Session::serve(Provider *provider, const string &modelName) {
       id = msg["id"];
       if (!msg.contains("method")) {
         lock_guard lock(approval);
-        if (!pending.empty() && id == pending && !decision) {
+        const auto asked = find_if(turns.begin(), turns.end(), [&](auto &t) {
+          return !t.second.pending.empty() && id == t.second.pending;
+        });
+        if (asked != turns.end() && !asked->second.decision) {
+          Turn &turn = asked->second;
           auto outcome = msg["result"]["outcome"];
-          decision = outcome.is_object() && outcome["outcome"] == "selected" &&
-                     outcome["optionId"] == "allow";
+          turn.decision = outcome.is_object() &&
+                          outcome["outcome"] == "selected" &&
+                          outcome["optionId"] == "allow";
           // Mark it resolved the instant the outcome is decided, not only
           // once approve() wakes up from its wait: a peek racing that
           // wakeup must never see "sent but not yet resolved" and re-send
           // an answer that already has one.
           {
             lock_guard<mutex> guard(pendingPermissionGuard);
-            if (pendingPermission)
-              pendingPermission->resolved = true;
+            if (turn.pendingPermission)
+              turn.pendingPermission->resolved = true;
           }
           changed.notify_all();
         }
@@ -227,6 +232,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         store.erase(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
+        turns.erase(key);
         botChecks.erase(key);
         {
           lock_guard<mutex> guard(userWordsGuard);
@@ -312,7 +318,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           // recording: no turn ever started, and a reload has nothing
           // truthful to replay here (see README).
           sid = key;
-          update("agent_message_chunk",
+          update(key, "agent_message_chunk",
                  {{"content",
                    {{"type", "text"},
                     {"text", "I can't use part of that message, so I "
@@ -332,6 +338,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         chat.denied = false;
         sid = key;
+        Turn &turn = turns[key];
+        turn.sid = key;
         stopped = false;
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
@@ -361,7 +369,7 @@ void Session::serve(Provider *provider, const string &modelName) {
               storeFor(key).markStarted(key);
             }
             if (!already)
-              update("agent_message_chunk",
+              update(key, "agent_message_chunk",
                      {{"content", {{"type", "text"}, {"text", answer}}}});
           }
           result(id, {{"stopReason", "end_turn"}});
@@ -396,12 +404,12 @@ void Session::serve(Provider *provider, const string &modelName) {
                 alternateLocal = std::move(candidate);
               } catch (const MemoryRefusal &refusal) {
                 lock_guard lock(approval);
-                recordUnstarted(visible, "memory");
+                recordUnstarted(turn, visible, "memory");
                 errorReply(id, -32603, memoryErrorData(refusal));
                 continue;
               } catch (...) {
                 lock_guard lock(approval);
-                recordUnstarted(visible, "failed");
+                recordUnstarted(turn, visible, "failed");
                 errorReply(id, -32603, {{"reason", "turn_failed"}});
                 continue;
               }
@@ -412,21 +420,21 @@ void Session::serve(Provider *provider, const string &modelName) {
             target = remote.get();
           }
         }
-        localTurn = target->id == "native";
+        turn.localTurn = target->id == "native";
         const bool typed = userTyped && remembers(*target);
-        quickControl.clear();
-        if (!routed && localTurn && visible == prompt && !visible.empty() &&
-            p.contains("_meta"))
-          quickControl = p.at("_meta").value("skinkQuick", "");
+        turn.quickControl.clear();
+        if (!routed && turn.localTurn && visible == prompt &&
+            !visible.empty() && p.contains("_meta"))
+          turn.quickControl = p.at("_meta").value("skinkQuick", "");
         busy = true;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where busy
         // is already true for this turn but turnRunning still isn't.
         turnRunning = true;
-        worker = thread([this, target, keep = std::move(remote), id, prompt,
-                         visible, recall, typed, userTyped] {
-          run(*target, id, prompt, visible, recall, typed, userTyped);
+        worker = thread([this, &turn, target, keep = std::move(remote), id,
+                         prompt, visible, recall, typed, userTyped] {
+          run(turn, *target, id, prompt, visible, recall, typed, userTyped);
         });
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());

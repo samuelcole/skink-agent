@@ -101,4 +101,5 @@ void Session::eraseChat(const string &key) {
     home.erase(key);
   TaskLog::erase(storeRoot, key);
   live.erase(key);
+  turns.erase(key);
 }
