@@ -118,8 +118,11 @@ class Fixture(BaseHTTPRequestHandler):
                 "pages__webpane_open",
                 "pages__web_search",
             }
-            # The UI's search is offered; the local model's guidance is not.
-            assert "Look up facts" not in json.dumps(request["messages"])
+            # The UI's search is offered. In the new UI's mode comes the rule
+            # for online models, never the local model's.
+            rules = request["messages"][0]["content"]
+            assert "Look up facts" not in rules
+            assert ("don't answer them from memory" in rules) == self.server.new_ui, rules[-300:]
             event(
                 {
                     "tool_calls": [
@@ -442,7 +445,9 @@ with (
     server.release = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
+        server.new_ui = True
         exercise(server, store)
+        server.new_ui = False  # a plain ACP client
         shared_permissions(server, store)
         with tempfile.TemporaryDirectory() as other:
             server.paths.clear()
