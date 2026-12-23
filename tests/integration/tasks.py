@@ -2403,3 +2403,100 @@ with tempfile.TemporaryDirectory() as root:
 print("PASS (y): a corrupt preferences.json reads as defaults and a replace at "
      "revision 0 writes a clean document over it, but an unreadable, newer-version, "
      "or oversize file errors instead of being silently overwritten")
+
+
+# ---------------------------------------------------------------------------
+# (z) The old window asks for a highlight in a hidden turn of its own when an
+# answer came from a page and nothing was pointed at. It keeps that turn's
+# words off the screen, unless pointing failed and they say something new.
+# Logs already saved hold those words, so replay leaves them out, and the log
+# itself stays as it is.
+# ---------------------------------------------------------------------------
+def saved_turn(question, *steps, stop="end_turn"):
+    """One turn's events. A step is the agent's text, or (tool, status)."""
+    events = [{"type": "turn_start", "question": question}]
+    for step in steps:
+        if isinstance(step, str):
+            events.append({"type": "text", "text": step})
+            continue
+        saved_turn.calls += 1
+        key = f"tool-{saved_turn.calls}"
+        events += [
+            {"type": "tool_call", "toolCallId": key, "title": step[0], "kind": "other"},
+            {"type": "tool_status", "toolCallId": key, "status": "pending"},
+            {"type": "tool_status", "toolCallId": key, "status": step[1]},
+        ]
+    return events + [{"type": "turn_end", "stopReason": stop}]
+
+
+saved_turn.calls = 0
+READ = ("pages__webpane_read", "completed")
+POINTED = ("pages__webpane_point", "completed")
+MISSED = ("pages__webpane_point", "failed")
+ANSWERED = saved_turn("When?", READ, "Open today.")
+REOPENED = [
+    ("highlighted", ANSWERED + saved_turn("", POINTED, "Open today."), "Open today."),
+    ("missed, answer repeated", ANSWERED + saved_turn("", MISSED, " Open today.\n"), "Open today."),
+    ("missed, says where to look", ANSWERED + saved_turn("", "Hm.", MISSED, "Look below ", "the title."),
+     "Open today.Look below the title."),
+    ("missed, then highlighted", ANSWERED + saved_turn("", MISSED, "Look below.", POINTED, "Done."), "Open today."),
+    ("never tried", ANSWERED + saved_turn("", "Open today."), "Open today."),
+    ("stopped", ANSWERED + saved_turn("", MISSED, "Look below.", stop="cancelled"), "Open today."),
+    # After a cut-off answer too, which has its closing note first.
+    ("cut off", saved_turn("When?", READ, "Open today.", stop="max_tokens")
+     + saved_turn("", POINTED, "Open today."),
+     "Open today.\n\n[Cut off before finishing: reached the length limit.]"),
+    # Other hidden turns stream their words like any answer.
+    ("read failed", saved_turn("When?", ("pages__webpane_read", "failed"), "I can't tell.")
+     + saved_turn("", "Learned."), "I can't tell.Learned."),
+    ("opened another page", saved_turn("When?", READ, ("pages__webpane_open", "completed"), "Open today.")
+     + saved_turn("", "Learned."), "Open today.Learned."),
+    ("already highlighted", saved_turn("When?", READ, POINTED, "Open today.") + saved_turn("", "Learned."),
+     "Open today.Learned."),
+    ("no page read", saved_turn("Hi", "Hello.") + saved_turn("", "Learned."), "Hello.Learned."),
+    ("only the next turn", ANSWERED + saved_turn("", POINTED, "Open today.") + saved_turn("", "Learned."),
+     "Open today.Learned."),
+    ("question stopped", saved_turn("When?", READ, "Open", stop="cancelled") + saved_turn("", "Learned."), None),
+    ("asked again", ANSWERED + saved_turn("", POINTED, "Open today.") + saved_turn("When?", "Open today."),
+     "Open today.Open today."),
+]
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "highlight-turns"
+    agent = Agent(store)
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        assert agent.recv()["id"] == 1
+        agent.request(2, "session/new", cwd=str(store), mcpServers=[])
+        sid = agent.recv()["result"]["sessionId"]
+    finally:
+        agent.close()
+    log_path = store / "tasks" / f"{sid}.jsonl"
+    header = log_path.read_bytes().splitlines(keepends=True)[0]
+    wrong = []
+    for label, events, expected in REOPENED:
+        saved = header + b"".join(
+            json.dumps({**event, "seq": seq, "at": "2026-12-20T00:00:00Z"}).encode() + b"\n"
+            for seq, event in enumerate(events, 1)
+        )
+        log_path.write_bytes(saved)
+        agent = Agent(store)
+        try:
+            agent.request(1, "initialize", protocolVersion=1)
+            assert agent.recv()["id"] == 1
+            agent.request(2, "session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+            while agent.recv().get("id") != 2:
+                pass
+            shown = "".join(u["content"]["text"] for u in agent.updates
+                            if u["sessionUpdate"] == "agent_message_chunk")
+            calls = sum(u["sessionUpdate"] == "tool_call" for u in agent.updates)
+        finally:
+            agent.close()
+        # A stopped question has its closing note between the two.
+        right = shown == expected if expected is not None else (
+            shown.startswith("Open\n\n") and shown.endswith("Learned."))
+        if not right:
+            wrong.append((label, shown, expected))
+        assert calls == sum(e["type"] == "tool_call" for e in events), label
+        assert log_path.read_bytes() == saved, (label, "the log must not change")
+    assert not wrong, wrong
+print("PASS (z) a reopened chat leaves out what a highlight turn kept off the screen")
