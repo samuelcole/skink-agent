@@ -58,6 +58,9 @@ std::unique_ptr<Provider> selectProvider(const std::string &source,
 std::unique_ptr<Provider> localProvider(const std::string &source,
                                         const std::string &root,
                                         const std::atomic_bool &stop);
+// Where requests for a configured server go. The same address, except for one
+// that has moved.
+std::string gatewayRequestApi(const std::string &api);
 std::unique_ptr<Provider> configuredGateway(const std::string &root,
                                             const std::atomic_bool &stop,
                                             const nlohmann::json &config);

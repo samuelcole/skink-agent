@@ -27,7 +27,7 @@ Tested with Nemotron 3.5 Bolt E4B Q4_K_XL. Local inference calls llama.cpp's str
 
 ## Source layout
 
-The executable starts one session backed by the internal `skink-core` library. Under `src/`, `acp/` handles requests and replies, `agent/` manages live chats and turns, `tools/` handles page access and permissions, and `storage/` persists completed transcripts. The local, gateway and Codex adapters live in `providers/`. OS-specific file operations live in `platform/`. Dependency pins and installation rules live in `cmake/`.
+The executable starts one session backed by the internal `skink-core` library. Under `src/`, `acp/` handles requests and replies, `agent/` manages live chats and turns, `tools/` handles page access and permissions, and `storage/` persists completed transcripts. The local, gateway and Codex adapters live in `providers/`. OS-specific file operations live in `platform/`. Dependency pins and installation rules live in `cmake/`. A gateway's address names its chat store. One address has moved: requests for `https://otari.ai` go to `https://api.otari.ai/api/v1`, and its chats stay where they were.
 
 ## Provider selection
 
