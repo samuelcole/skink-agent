@@ -78,7 +78,7 @@ bool claimsOpened(const string &asked, const string &text) {
       R"(\b(open|go to|take me to|bring up|pull up|show me|visit|load)\b)",
       regex::icase);
   static const regex claim(
-      R"((\bi( have|('|’)ve)?( now| just)? opened\b|^\W*opened (the|your|that|this|it|https?:|[a-z0-9-]+\.[a-z])|\b(page|site|website|link) is (now )?open(ed)?\W*$))",
+      R"((\bi( have|('|’)ve)?( now| just)? opened\b|^\W*(successfully )?opened (the (page|site|website|link)|your|that|this (page|site|website|link)|it\b|https?:|[a-z0-9-]+\.[a-z])|\bsuccessfully opened\b|\b(page|site|website|link) is (now )?open(ed)?\W*$))",
       regex::icase);
   const string start = text.substr(0, 300);
   return regex_search(asked.substr(0, 300), ask) && regex_search(start, claim);

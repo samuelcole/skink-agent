@@ -198,6 +198,7 @@ OpenRequest openRequest(const string &message) {
           (word.back() == ')' && word.find('(') == string::npos)))
     word.pop_back();
   const bool paused = word.size() < before;
+  const bool comma = message[to - 1] == ',';
   if (word.size() > 2000)
     return {};
   OpenRequest found{fullAddress(word)};
@@ -208,15 +209,18 @@ OpenRequest openRequest(const string &message) {
       R"((\s|[.,!?]|\b(please|for me|now|thanks|thank you)\b)*)", regex::icase);
   static const regex more(R"(^\s*(and|then|so|to|but|i|it|with|using)\b)",
                           regex::icase);
+  // Put off till later: "in an hour", "on Friday", "when I say so". Not "in a
+  // new tab", "on the right" or "when does it close?"
   static const regex notNow(
-      R"(^\s*(later|tomorrow|tonight|next|when|whenever|if|unless|once|after|before|every|on|at|in)\b)",
+      R"(^\s*(please |but |just )?(later|not (now|yet|today)|tomorrow|tonight|next (time|week|month|year)|whenever|when (?!(do|does|did|is|are|was|were|will|can|could|should|would)\b)|if|unless|until|till|once|while|as soon as|every|after (?!that\b)|(in|on|at|by|for|this|around) ((about|around|the|a|an|early|late) )*(\d|(one|two|three|four|five|ten|fifteen|twenty|thirty|few|couple|half|quarter|sec|second|minute|min|hour|moment|bit|while|day|week|month|noon|midday|midnight|lunch|lunchtime|dinner|morning|afternoon|evening|night|weekend|tomorrow|tonight|next|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b(?! (tab|window)))))",
       regex::icase);
   found.whole = message.size() - to <= 60 && regex_match(rest, nothing);
   // "Show me example.org reviews" asks for something else. A full address can
   // only be the page, unless it's to be opened another time.
-  const bool full = word.find("://") != string::npos;
-  if (!found.whole && !paused &&
-      !(full ? !regex_search(rest, notNow) : regex_search(rest, more)))
+  const bool full = found.url == word;
+  if ((!paused || comma) && regex_search(rest, notNow))
+    return {};
+  if (!found.whole && !paused && !full && !regex_search(rest, more))
     return {};
   return found;
 }

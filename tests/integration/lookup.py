@@ -375,7 +375,10 @@ def _():
     for ask in ("open library.example/hours and tell me when it closes", "go to https://library.example/hours, when does it close?",
                 "Open https://library.example/hours with webpane_open and tell me when it closes",
                 "open https://library.example/hours with webpane_open. When does it close?",
-                "open https://library.example/hours tell me when it closes", "open library.example/hours with webpane_open and tell me when it closes"):
+                "open https://library.example/hours tell me when it closes", "open https://library.example/hours in a new tab",
+                "open https://library.example/hours in the browser", "open https://library.example/hours on the right",
+                "open https://library.example/hours in a second tab", "open https://library.example/hours before we start",
+                "open https://library.example/hours. After that, tell me when it closes", "open library.example/hours with webpane_open and tell me when it closes"):
         r = run([READ_IT, FOUND, ANSWER], question=ask)
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], (ask, r["calls"])
         assert r["said"] == ANSWER["text"] and len(r["seen"]) == 3, (ask, r["said"])
@@ -393,6 +396,12 @@ def _():
 def _():
     for ask in ("thanks! https://library.example/hours was just what i needed", "show me library.example reviews", "open report.pdf",
                 "open https://library.example/hours later", "open https://library.example/hours when i say so",
+                "open https://library.example/hours, when i say so", "open https://library.example/hours in an hour",
+                "open https://library.example/hours in 10 minutes", "open https://library.example/hours on Friday",
+                "open https://library.example/hours at 5pm", "open https://library.example/hours, not now",
+                "open https://library.example/hours as soon as it changes", "open library.example/hours, but not now",
+                "open https://library.example/hours in the morning", "open library.example/hours, tomorrow",
+                "show me library.example/?from=https://a.example reviews",
                 "don't open https://library.example/hours", "write a text to my sister with this link: https://library.example/hours",
                 "is https://library.example/hours a real address?", "open localhost", "open the window", "open"):
         r = run([ANSWER], question=ask)
@@ -405,6 +414,7 @@ def _():
 def _():
     ask = "open the central library's page"
     for wrong in ("I have opened the page.", "Opened library.example.", "The page is now open.",
+                  "Successfully opened the page.", "Successfully opened https://library.example/hours on the right.",
                   "pages__webpane_open(url='https://library.example/hours')"):
         r = run([{"text": wrong}, GOOD, {"text": "Here it is."}], question=ask)
         assert [c[0] for c in r["calls"]] == ["webpane_open"] and r["said"] == "Here it is.", (wrong, r["calls"], r["said"])
@@ -413,7 +423,8 @@ def _():
     long = "I have opened the page. " + "The library's hours are on it, and it says when each branch closes. " * 5
     r = run([{"text": long}, GOOD, {"text": "Here it is."}], question=ask)
     assert r["said"] == "Here it is.", ("shown while it streamed", r["said"])
-    for fine in ("The library is now open until 5 p.m.", "Opened at 9 a.m., and it closes at 5 p.m."):
+    for fine in ("The library is now open until 5 p.m.", "Opened at 9 a.m., and it closes at 5 p.m.",
+                 "Opened the doors at 9 a.m.", "Opened this morning at 8."):
         r = run([{"text": fine}], question="when does the library open?")
         assert r["said"] == fine and len(r["seen"]) == 1, (fine, r["said"])
     r = run([{"text": "Yes, I opened it earlier."}], question="did that work?")
