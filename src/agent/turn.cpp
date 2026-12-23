@@ -486,8 +486,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
     if (!recall.empty())
       live.at(sid).recalled = true;
     catalogSession = sid;
-    // The hints are for a small model. An online one has the rule in its
-    // instructions, once, and its history matches what was sent.
+    // The hints are for a small model. An online one has the rule once, in its
+    // instructions.
     user.content = (localTurn ? hint(visible) : "") + recall + question;
     next.push_back(user);
     bool usedPreview = false;

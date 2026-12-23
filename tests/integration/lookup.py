@@ -40,7 +40,9 @@ class Server(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, body):
+    def reply(self, status, body, then=None):
+        if then is not None:
+            self.server.tools = list(then)
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -79,7 +81,7 @@ class Server(BaseHTTPRequestHandler):
                 s.release.wait(30)
             return self.reply(s.search_status, {"results": s.results} if s.search_status == 200 else {})
         if m["method"] == "tools/list":
-            return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"tools": s.tools}})
+            return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"tools": s.tools}}, then=s.later)
         name, args = m["params"]["name"], m["params"]["arguments"]
         s.calls.append((name, args))
         text, failed = "ok", False
@@ -105,17 +107,19 @@ class Server(BaseHTTPRequestHandler):
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
-        online=False, old_ui=False, moved=None):
+        online=False, old_ui=False, moved=None, later=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
     the same chat. online stands in for Otari or ChatGPT, and old_ui for the
     window that asks before acting itself. moved is what an online model says
-    when the chat then moves to one, asked the same question."""
+    when the chat then moves to one, asked the same question. later is what
+    the window offers once the turn has its first list of tools."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
+    server.later = later
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel, page
     server.searching, server.release = threading.Event(), threading.Event()
@@ -617,6 +621,13 @@ def _():
     # The old window guards its own search itself, as before.
     r = run(script, recall="deny", mode="gecko", old_ui=True, tools=(OPEN, READ, POINT, SEARCH))
     assert r["asked"] == [] and len(r["calls"]) == 1, r["asked"]
+
+
+@check("a search set up in the window during a turn is the one used")
+def _():
+    script = [call("web_search", query="library hours"), ANSWER]
+    r = run(script, later=(OPEN, READ, POINT, SEARCH), **ONLINE)
+    assert r["searches"] == [] and [name for name, _ in r["calls"]] == ["web_search"], (r["searches"], r["calls"])
 
 
 @check("a chat's memory never leaves in a search after it moves online")

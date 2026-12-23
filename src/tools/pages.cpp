@@ -366,6 +366,10 @@ string Session::execute(const string &name, const json &given) {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(args);
       json r;
+      // The person may have set up a search in the UI since the last list.
+      // It wins, so the query mustn't go anywhere else.
+      if (ownSearch && name == kSearchTool)
+        catalog = tools();
       if (ownSearch && name == kSearchTool) {
         const auto found = searchWeb(args, stopped);
         r = {{"isError", found.failed},
