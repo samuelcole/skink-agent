@@ -39,6 +39,37 @@ string checkPage(const string &question) {
          "address you were given, exactly as it was: one with a part changed "
          "is a guess.]";
 }
+// A page's host or title, written by the site. Strip the hint's own "["/"]"
+// delimiters and line breaks so it can never look like a second bracketed
+// note, collapse whitespace, and cap the length so a long one can't crowd
+// the rest of the hint out. Never treated as instructions: hint() only
+// names it as a fact beside the page, inside the "site's own words" note.
+string siteText(const string &text, size_t limit) {
+  string stripped;
+  stripped.reserve(min(text.size(), limit));
+  bool space = true;
+  for (char c : text) {
+    if (c == '[' || c == ']')
+      continue;
+    char out = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    if (out == ' ') {
+      if (space)
+        continue;
+      space = true;
+    } else {
+      space = false;
+    }
+    stripped += out;
+  }
+  while (!stripped.empty() && stripped.back() == ' ')
+    stripped.pop_back();
+  if (stripped.size() <= limit)
+    return stripped;
+  size_t cut = limit;
+  while (cut > 0 && (stripped[cut] & 0xC0) == 0x80) // mid UTF-8 sequence
+    --cut;
+  return stripped.substr(0, cut) + "…";
+}
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {
@@ -78,9 +109,24 @@ bool Session::siteTool(const string &name) {
 json Session::tools() {
   json list = json::array();
   ownSearch = false;
+  openPageHost.clear();
+  openPageTitle.clear();
   if (live.at(sid).endpoint.first.empty())
     return list;
-  auto available = mcp("tools/list", json::object()).at("tools");
+  auto reply = mcp("tools/list", json::object());
+  const auto asString = [](const json &obj, const char *key) -> string {
+    return obj.is_object() && obj.value(key, json()).is_string()
+               ? obj.at(key).get<string>()
+               : string{};
+  };
+  const json openPage = reply.value("_meta", json::object())
+                             .value("skink", json::object())
+                             .value("openPage", json::object());
+  if (const string host = asString(openPage, "host"); !host.empty()) {
+    openPageHost = siteText(host, 80);
+    openPageTitle = siteText(asString(openPage, "title"), 80);
+  }
+  auto available = reply.at("tools");
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
