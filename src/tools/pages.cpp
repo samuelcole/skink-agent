@@ -156,7 +156,10 @@ json Session::tools(Turn &turn) {
         name == "pages__webpane_close" || name == "pages__web_search" ||
         name == "pages__webpane_tool_save" ||
         name == "pages__webpane_tool_list" ||
-        name == "pages__webpane_tool_run" ||
+        // Saved code that can do anything on the page. Where the agent does the
+        // asking, it isn't offered until it goes by the site's level too.
+        (name == "pages__webpane_tool_run" &&
+         (!browserClient || browserApprovals)) ||
         name.starts_with("pages__linked__") || name == searchName ||
         (turn.localTurn && (siteTool(name) || name == "pages__browser_control" ||
                         name == "pages__browser_choose"))) {
@@ -355,7 +358,7 @@ ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
              : allowed.start;
 }
 Session::PageResult Session::actOnPage(Turn &turn, const json &call,
-                                       const json &args) {
+                                       const json &args, string &permission) {
   constexpr const char *nothing = " Nothing was done.";
   PageResult out;
   const auto unmade = [&](const string &why) {
@@ -412,13 +415,18 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   if (asked) {
     json request = call;
     request["_meta"]["skink"]["ask"] = question(*page, steps);
-    out.permission = approve(turn, request);
-    if (out.permission != "allowed") {
+    permission = approve(turn, request);
+    if (permission != "allowed") {
       out.text = "Denied. Do not retry.";
+      out.reply = permission == "expired"
+                      ? "I didn't get an answer, so I haven't done that."
+                      : "Okay, I haven't done that.";
       return out;
     }
   }
   noteTypedIntoPage(turn, args);
+  constexpr const char *partly =
+      "I did part of that, then stopped. Look at the page before going on.";
   string report, ended;
   for (size_t i = 0; i < steps.size(); ++i) {
     const auto &step = steps[i];
@@ -432,12 +440,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       else if (!now || *now < ActingLevel::WithOk ||
                (!asked && *now < ActingLevel::OnOwn))
         ended = "the user lowered how far you may act on this site";
+      if (!ended.empty() && i > 0)
+        out.reply = partly;
     }
     if (!ended.empty()) {
       report += n + "Not done: " + ended + ".";
       continue;
     }
-    const auto r = mcp(
+    json r;
+    try {
+      r = mcp(
         turn, "tools/call",
         {{"name", "webpane_act"},
          {"arguments", {{"actions", json::array({step.request()})}}},
@@ -446,9 +458,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
             {{"origin", page->origin},
              {"document", page->document},
              {"approved", asked},
-             {"expect", {{"role", step.role}, {"name", step.name}}}}}}}});
+             {"expect", step.target}}}}}});
+      require(r.is_object());
+    } catch (...) {
+      if (stopped)
+        throw;
+      r = json::object(); // no answer: it may or may not have happened
+    }
     string said;
-    for (const auto &part : r.value("content", json::array()))
+    const json content = r.value("content", json::array());
+    for (const auto &part : content)
       if (part.is_object() && part.value("type", json()) == "text" &&
           part.contains("text") && part.at("text").is_string())
         said += part.at("text").get<string>();
@@ -457,10 +476,15 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     // turned out to be a bot check, go through as they are.
     const auto check = showsBotCheck("pages__webpane_act", said);
     if ((facts.is_object() && facts.contains("skink")) || (check && *check)) {
+      // First, so what the page is can still be told from them.
       out.text = said;
+      if (!report.empty()) {
+        out.text += "\n\nBefore that:" + report;
+        out.reply = partly;
+      }
       return out;
     }
-    if (!r.value("isError", false) && facts.is_object() &&
+    if (r.value("isError", json(false)) == false && facts.is_object() &&
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
       continue;
@@ -469,6 +493,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         facts.is_object() ? facts.value("reason", json()) : json();
     report += n + "Skipped: " + step.words() + ". Why: " +
               skipped(reason.is_string() ? reason.get<string>() : "") + ".";
+    if (i > 0)
+      out.reply = partly;
     // Later steps were planned for a page where this one worked.
     ended = "an earlier step didn't happen";
   }
@@ -479,7 +505,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   return out;
 }
 Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
-                                          const json &args) {
+                                          const json &args,
+                                          string &permission) {
   PageResult out;
   const auto unmade = [&](const string &why) {
     out.unmade = true;
@@ -535,9 +562,12 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
           {"from", levelName(from)},
           {"to", levelName(*to)}}},
         {"agent", {{"why", shorten(reason, 300)}}}};
-    out.permission = approve(turn, request);
-    if (out.permission != "allowed") {
+    permission = approve(turn, request);
+    if (permission != "allowed") {
       out.text = "Denied. Do not retry.";
+      out.reply = permission == "expired"
+                      ? "I didn't get an answer, so I haven't done that."
+                      : "Okay, I haven't done that.";
       return out;
     }
     // They may have lowered the limit while the question was up.
@@ -549,7 +579,8 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
   out.failed = false;
   out.level = {page->origin, *to};
   out.text = "Now set to " + levelWords(*to) + " on " + page->origin +
-             ". Tell the user in plain words, not these names.";
+             ". With the user, use the words in quotes, not the name in "
+             "brackets.";
   return out;
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
@@ -656,12 +687,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                (name == "pages__webpane_act" ||
                 name == "pages__set_site_level")) {
       const auto result = name == "pages__webpane_act"
-                              ? actOnPage(turn, call, args)
-                              : setSiteLevel(turn, call, args);
+                              ? actOnPage(turn, call, args, permissionOutcome)
+                              : setSiteLevel(turn, call, args,
+                                             permissionOutcome);
       text = result.text;
       failed = result.failed;
       unmade = result.unmade;
-      permissionOutcome = result.permission;
+      if (turn.localTurn)
+        turn.terminalReply = result.reply;
       if (!permissionOutcome.empty() && permissionOutcome != "allowed")
         chat.denied = true;
       if (result.level)

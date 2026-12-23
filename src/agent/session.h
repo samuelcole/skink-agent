@@ -341,12 +341,17 @@ private:
     std::string text;
     bool failed = true;
     bool unmade = false; // sent back before anything was done or asked
-    std::string permission;
+    // What a small model is spared from putting in its own words.
+    std::string reply;
     std::optional<std::pair<std::string, ActingLevel>> level;
   };
   ActingLevel actingLevel(const Turn &turn, const std::string &origin) const;
-  PageResult actOnPage(Turn &turn, const json &call, const json &args);
-  PageResult setSiteLevel(Turn &turn, const json &call, const json &args);
+  // permission is the person's answer, if they were asked. It's set at once, so
+  // it's still known if the call then throws.
+  PageResult actOnPage(Turn &turn, const json &call, const json &args,
+                       std::string &permission);
+  PageResult setSiteLevel(Turn &turn, const json &call, const json &args,
+                          std::string &permission);
   struct FrameRoute {
     std::string extension, resourceUri;
   };

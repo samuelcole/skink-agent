@@ -92,15 +92,12 @@ Permissions::Decision Permissions::decide(const json &tool) const {
       annotations["readOnlyHint"] == true &&
       (routine || !annotations.contains("destructiveHint")))
     return known ? Decision::Allow : Decision::Ask;
-  const auto &acting = policy.at("acting");
-  auto sites = acting.value("origins", json::object());
-  auto site = sites.value(origin, json::object());
-  auto limit = site.value("ceiling", acting.value("ceiling", 3));
-  if (limit != 3 && limit != 4)
+  const auto allowed = acting(policy, origin);
+  if (allowed.limit < ActingLevel::WithOk)
     return Decision::Refuse;
   if (!known || !routine)
     return Decision::Ask;
-  if (limit == 4 && site.value("useAsDefault", false))
+  if (allowed.start == ActingLevel::OnOwn)
     return Decision::Allow;
   auto grants = policy.at("tools").value(origin, json::object());
   auto key = "page:" + name;
@@ -114,7 +111,10 @@ Permissions::Decision Permissions::decide(const json &tool) const {
 }
 
 Permissions::Acting Permissions::acting(const string &origin) const {
-  const auto policy = read();
+  return acting(read(), origin);
+}
+Permissions::Acting Permissions::acting(const json &policy,
+                                        const string &origin) {
   const auto &overall = policy.at("acting");
   const auto limitIn = [](const json &settings) -> optional<ActingLevel> {
     const auto it = settings.find("ceiling");

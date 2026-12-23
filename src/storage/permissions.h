@@ -22,4 +22,7 @@ public:
   };
   // Throws if the settings can't be read: they might have said no.
   Acting acting(const std::string &origin) const;
+
+private:
+  static Acting acting(const json &policy, const std::string &origin);
 };

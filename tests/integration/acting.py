@@ -28,7 +28,7 @@ class Window(BaseHTTPRequestHandler):
         if request["method"] == "tools/list":
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_act", "webpane_point", "set_site_level",
-                "webpane_targets")]))
+                "webpane_targets", "webpane_tool_run")]))
         elif request["method"] == "tools/call":
             p = request["params"]
             if p["name"] == "webpane_targets":
@@ -41,6 +41,8 @@ class Window(BaseHTTPRequestHandler):
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
+                if result is None:
+                    return self.connection.close()  # it went away before answering
                 if s.during:
                     s.during()
                 reply = dict(result=dict(dict(content=[dict(type="text", text="ok")], isError=False), **result))
@@ -56,7 +58,7 @@ class Window(BaseHTTPRequestHandler):
 
 
 class Chat:
-    serial = 0
+    serial, reply = 0, ""
 
     def rpc(self, method, **params):
         self.serial += 1
@@ -71,6 +73,8 @@ class Chat:
                     self.on_ask()
                 self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=self.answer)))
             update = msg.get("params", {}).get("update", {})
+            if update.get("sessionUpdate") == "agent_message_chunk":
+                self.reply += update["content"]["text"]
             if update.get("sessionUpdate") == "tool_call_update" and "content" in update:
                 self.said.append((update["status"], update["content"][0]["content"]["text"]))
                 self.updates.append(update)
@@ -92,6 +96,7 @@ class Chat:
         self.window.calls.clear()
         self.window.described.clear()
         self.asked, self.said, self.updates, self.answer, self.on_ask = [], [], [], answer, on_ask
+        self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
         assert reply.get("result", {}).get("stopReason") == "end_turn", reply
@@ -178,8 +183,8 @@ def the_question_says_who_says_what():
                  agent=dict(why="It's free", effect="sends"))]), asked
         # Each step is tied to the page and the element the person was shown.
         assert [meta for _, _, meta in c.window.calls] == [
-            dict(origin=ORIGIN, document="doc-1", approved=True, expect=dict(role="textbox", name="Search")),
-            dict(origin=ORIGIN, document="doc-1", approved=True, expect=dict(role="button", name="Place hold"))]
+            dict(origin=ORIGIN, document="doc-1", approved=True, expect=c.window.targets["e2"]),
+            dict(origin=ORIGIN, document="doc-1", approved=True, expect=c.window.targets["form"])]
 
 
 def guiding_never_acts():
@@ -187,7 +192,7 @@ def guiding_never_acts():
         with chat(acting) as c:
             assert c.act(NEXT) == [] and c.asked == [], (acting, c.said)
             assert c.said[0][0] == "failed" and "Nothing was done" in c.said[0][1], c.said
-            assert "level 1" not in c.said[0][1], c.said
+            assert '"You drive"' in c.said[0][1] and '"Ask me first"' in c.said[0][1], c.said
             # Showing where something is isn't acting.
             c.do(("webpane_point", dict(text="Next")))
             assert [name for name, *_ in c.window.calls] == ["webpane_point"], c.window.calls
@@ -236,6 +241,7 @@ def only_the_person_can_allow_more():
         c.act(NEXT)
         assert len(c.asked) == 1, "a refused raise still counted"
         assert c.level("act_on_own")[0] == "completed" and len(c.asked) == 1, c.said
+        assert '"Do it for me"' in c.said[0][1], c.said
         assert c.updates[-1]["_meta"]["skink"]["level"] == dict(origin=ORIGIN, level="act_on_own"), c.updates
         assert c.act(NEXT) and c.asked == [], "asked after the person agreed"
         # Reloading the chat keeps it, and another chat or site doesn't have it.
@@ -334,6 +340,20 @@ def stops_when_something_changes():
         c.window.results = [dict(isError=True, content=[dict(type="text", text="They are using it.")],
                                  structuredContent=dict(skink="page_in_use"))]
         assert len(c.act(*three)) == 1 and c.said[0] == ("failed", "They are using it."), c.said
+    # What was already done is never lost, or a model could do it twice.
+    for broken in (dict(isError=True, content=[dict(type="text", text="They are using it.")],
+                        structuredContent=dict(skink="page_in_use")), None):
+        with chat(OWN) as c:
+            c.window.results = [dict(structuredContent=dict(ok=True)), broken]
+            assert len(c.act(*three)) == 2, c.said
+            assert c.said[0][0] == "failed" and "1. Done" in c.said[0][1], (broken, c.said)
+            assert c.said[0][1].startswith("They are using it." if broken else "Stopped partway."), c.said
+            assert c.reply == "I did part of that, then stopped. Look at the page before going on.", c.reply
+    # After a no, it says so, and the next message starts afresh.
+    with chat() as c:
+        c.act(NEXT, answer="deny")
+        assert c.reply == "Okay, I haven't done that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
+        assert c.act(NEXT) == [SENT_NEXT] and c.reply == "OK", c.reply
     # A window that doesn't say it worked hasn't said it worked.
     with chat(OWN) as c:
         c.window.results = [dict()]
@@ -343,7 +363,8 @@ def stops_when_something_changes():
 def does_nothing_it_cannot_check():
     with chat(OWN) as c:
         for page in (None, {}, dict(origin=ORIGIN), dict(origin="null", document="d"), dict(origin="file://", document="d"),
-                     dict(origin="https://LIBRARY.example/x", document="d"), dict(origin=ORIGIN, document="")):
+                     dict(origin="https://LIBRARY.example/x", document="d"), dict(origin=ORIGIN, document=""),
+                     dict(origin=ORIGIN + ":443", document="d"), dict(origin="http://library.example:80", document="d")):
             c.window.page = page
             assert c.act(NEXT) == [] and c.asked == [], (page, c.said)
             assert c.said[0][0] == "failed" and "Nothing was done" in c.said[0][1], (page, c.said)
@@ -361,11 +382,13 @@ def does_nothing_it_cannot_check():
                                   approved=True, _meta=dict(skink=dict(approved=True)))))
         assert len(c.asked) == 1 and c.window.calls[0][1] == dict(actions=[dict(ref="form", do="click")]), c.window.calls
         # Nor find or call the tool that gives it.
-        try:
-            c.do(("webpane_targets", dict(refs=["e1"])))
-        except AssertionError:
-            pass  # a call to a tool that wasn't offered ends the turn
-        assert c.window.calls == [] and c.window.described == [], "a model reached the browser's check"
+        # Nor run a site's saved code, which doesn't go by the level yet.
+        for name, args in (("webpane_targets", dict(refs=["e1"])), ("webpane_tool_run", dict(name="pay", input={}))):
+            try:
+                c.do((name, args))
+            except AssertionError:
+                pass  # a call to a tool that wasn't offered ends the turn
+            assert c.window.calls == [] and c.window.described == [], f"a model reached {name}"
 
 
 def other_clients_keep_their_own_gate():
@@ -375,6 +398,8 @@ def other_clients_keep_their_own_gate():
             c.do(("webpane_act", batch), ("set_site_level", dict(level="guide", reason="x")))
             sent = [(name, args) for name, args, _ in c.window.calls]
             assert ("webpane_act", batch) in sent and c.window.described == [], (how, sent)
+            c.do(("webpane_tool_run", dict(name="find", input={})))
+            assert [name for name, *_ in c.window.calls] == ["webpane_tool_run"], (how, c.window.calls)
 
 
 failures = 0

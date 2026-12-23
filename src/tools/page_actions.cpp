@@ -50,11 +50,10 @@ const char *levelName(ActingLevel level) {
                                         : "act_on_own";
 }
 string levelWords(ActingLevel level) {
-  const string words = level == ActingLevel::Guide
-                           ? "guide the user and point at things"
-                       : level == ActingLevel::WithOk
-                           ? "act with the user's OK"
-                           : "act on its own";
+  // What the window calls them. A model repeats what it's told.
+  const string words = level == ActingLevel::Guide    ? "You drive"
+                       : level == ActingLevel::WithOk ? "Ask me first"
+                                                      : "Do it for me";
   return "\"" + words + "\" (" + levelName(level) + ")";
 }
 optional<ActingLevel> levelFromName(const json &name) {
@@ -140,6 +139,9 @@ optional<LivePage> livePage(const json &result) {
   if (page.origin.size() > 300 || !regex_match(page.origin, origins) ||
       page.document.empty() || page.document.size() > 128)
     return nullopt;
+  // The same site written another way would miss the person's setting for it.
+  if (page.origin.ends_with(page.origin.starts_with("https:") ? ":443" : ":80"))
+    return nullopt;
   return page;
 }
 
@@ -157,6 +159,7 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
       missing += (missing.empty() ? "" : ", ") + step.ref;
       continue;
     }
+    step.target = target;
     step.role = shorten(stringAt(target, "role"), 64);
     step.name = shorten(stringAt(target, "name"), 256);
     step.under = shorten(stringAt(target, "under"), 160);
