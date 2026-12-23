@@ -11,11 +11,11 @@ constexpr size_t kMaxUrl = 2048;  // bytes
 constexpr size_t kMaxSite = 256;  // bytes: tool_call's own site cap.
 
 // text: non-empty, at most kMaxText bytes, or the whole passage is unusable.
-// site: kept as given if short enough, else worked out from url; url: kept
-// only through sanitizeUrl. Either can be left out of the result.
+// site is url's own host, winning over a stored site that disagrees; a
+// confusable url leaves out both. url: kept only through sanitizeUrl.
 std::optional<nlohmann::json> sanitize(const nlohmann::json &raw);
 
-// http(s) with a real host, no backslash or control character before the
-// path, no user name, password or query string; the fragment is dropped.
+// http(s) with a real host, no confusable character or sign-in before the
+// path, no query string; the fragment is dropped.
 std::optional<std::string> sanitizeUrl(const std::string &url);
 } // namespace passage

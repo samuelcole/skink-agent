@@ -112,7 +112,7 @@ json Session::tools() {
 }
 string Session::approve(json tool) {
   unique_lock lock(approval);
-  pending = "approval-" + to_string(++serial);
+  pending = "approval-" + TaskLog::mintIdentifier();
   decision.reset();
   json options = json::array(
       {{{"optionId", "allow"}, {"name", "Allow once"}, {"kind", "allow_once"}},
@@ -280,7 +280,7 @@ string Session::execute(const string &name, const json &given) {
   if (name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string())
     args["url"] = fullAddress(args.at("url"));
-  string key = "tool-" + to_string(++serial);
+  string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
                {"title", name},
                {"kind", "other"},
