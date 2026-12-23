@@ -13,7 +13,7 @@ static const string kLong(200, '.');
 // The "text" argument a point-please/point-chain-please turn sends, for a
 // test to compare against whatever the browser echoes back.
 static const string kPointText = "The exact line that answers the question.";
-static const string kLongPointText(2001, 'A');
+static const string kLongPointText(8001, 'A');
 class Scripted final : public Provider {
 public:
   Scripted(const string &root, const atomic_bool &stop)
