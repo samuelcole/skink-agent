@@ -493,6 +493,8 @@ def _():
                   "pages__webpane_open(url='https://library.example/hours')", "pages__webpane_read", BROKEN_CALL):
         r = run([{"text": wrong}, GOOD, {"text": "Here it is."}], question=ask)
         assert [c[0] for c in r["calls"]] == ["webpane_open"] and r["said"] == "Here it is.", (wrong, r["calls"], r["said"])
+        if "pages__" in wrong:  # shown its own broken call, the model writes it again
+            assert wrong not in [m["content"] for m in r["seen"][1]["messages"]], "handed back: " + wrong
         r = run([{"text": wrong}, {"text": wrong}], question=ask)
         assert r["said"] == GAVE_UP, (wrong, r["said"])
     # Also after a page's own tool has run, when it may only speak, not act again.

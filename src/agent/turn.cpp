@@ -629,9 +629,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     silent(got.content) ||
                     (usedSearch && sent.back().role == "tool" &&
                      got.content == noToolSummaryReply(sent.back()));
-                // A call written out as text after an action. Asked as after
-                // silence, it can only speak, so nothing is done twice.
-                const bool wroteCall = acted && writesCommand(got.content);
+                // Never handed back: shown its broken call, the model writes it
+                // again. After an action, it's asked as after silence and can
+                // only speak, so nothing is done twice.
+                const bool wroteCall = writesCommand(got.content);
                 // After an action, "I'll start the book" describes what was
                 // done. Asking again could do it twice.
                 const bool denied = live.at(sid).denied;
@@ -653,7 +654,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     asked = true;
                     const bool canAct = promised && left > 0;
                     auto again = sent;
-                    if (!speakOnly)
+                    if (!speakOnly && !wroteCall)
                       again.push_back(got);
                     common_chat_msg note;
                     note.role = "user";
@@ -672,6 +673,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
                             ? "[Skink's note, not the user's: you only offered. "
                               "Do what the user asked now. If it's something "
                               "to write, write it out in full.]"
+                        : wroteCall
+                            ? "[Skink's note, not the user's: the user has "
+                              "seen no answer yet. Use a tool if you need one, "
+                              "then answer the user in plain words.]"
                               : "[Skink's note, not the user's: you said what "
                                 "you would do and stopped. Do it now, then "
                                 "give the user the answer.]";
