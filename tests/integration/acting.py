@@ -35,6 +35,8 @@ class Window(BaseHTTPRequestHandler):
             p = request["params"]
             if p["name"] == "webpane_targets":
                 s.described.append(p["arguments"])
+                if s.looking:
+                    s.looking()
                 if s.page is None:
                     reply = dict(error=dict(code=-32601, message="no such tool"))
                 else:
@@ -124,7 +126,7 @@ class Chat:
 @contextmanager
 def chat(acting=None, old_window=False, mode="gecko"):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
-        window.calls, window.described, window.results, window.during = [], [], [], None
+        window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
@@ -253,6 +255,26 @@ def what_matters_never_shares_a_yes():
         turned = dict(PLAIN, clickAlwaysAsks="form")
         assert c.act(NEXT, search, on_ask=lambda: c.window.targets.update(e1=turned)) == [], c.said
         assert shown(c) == [2] and "1. Skipped" in c.said[0][1] and "2. Not done" in c.said[0][1], c.said
+        # Changed or stopped during the very last look, after the yes.
+        def at_the_last_look(change):
+            def look():
+                if len(c.window.described) == 2:
+                    change()
+            c.window.looking = look
+        c.window.targets["e1"] = PLAIN
+        at_the_last_look(lambda: c.limit(dict(ceiling=1)))
+        assert c.act(NEXT) == [] and "lowered" in c.said[0][1], c.said
+        c.limit(dict(ceiling=3))
+        def stop():
+            c.send(method="session/cancel", params=dict(sessionId=c.sid))
+            time.sleep(1)
+        at_the_last_look(stop)
+        assert c.act(NEXT, ended="cancelled") == [], "clicked after Stop"
+        c.window.looking = None
+        # Enter on a button presses it, whatever the window says about Enter.
+        c.limit(OWN)
+        c.window.targets["e1"] = turned
+        assert len(c.act(dict(ref="e1", do="press", key="Enter", **WHY))) == 1 and shown(c) == [1], c.asked
         # The same between two steps, whoever asked.
         for acting in (dict(ceiling=3), OWN):
             c.limit(acting)
@@ -287,6 +309,18 @@ def never_types_a_password_or_a_card():
             c.window.during = lambda: c.window.targets.update(e2=dict(PLAIN, role="textbox", name="Search", secret=True))
             assert c.act(NEXT, into("e2")) == [SENT_NEXT], c.said
             c.window.during = None
+            # The same for one that would have had a question of its own.
+            for late in (dict(PLAIN, secret=True), {k: v for k, v in PLAIN.items() if k != "secret"}):
+                c.window.targets["e2"] = dict(PLAIN, role="textbox", name="Search")
+                c.window.during = lambda: c.window.targets.update(e2=late)
+                assert c.act(NEXT, into("e2", "4111\n")) == [SENT_NEXT], c.said
+                assert all(step["do"] != "type" for a in c.asked for step in a["_meta"]["skink"]["ask"]["steps"]), c.asked
+                assert "password or card" in c.said[0][1], c.said
+            c.window.during = None
+            # Keys that change what's in it count as typing. Others don't.
+            for key in ("Space", "Backspace", "Delete"):
+                assert c.act(dict(ref="card", do="press", key=key, **WHY)) == [] and c.asked == [], (key, c.said)
+            assert len(c.act(dict(ref="card", do="press", key="Tab", **WHY))) == 1, c.said
             # The person filled it in. Pressing the button beside it still asks alone.
             assert len(c.act(dict(ref="card", do="click", **WHY))) == 1 and len(c.asked) == 1, c.said
 

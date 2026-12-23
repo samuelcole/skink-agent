@@ -171,10 +171,13 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
         return;
       const bool known =
           it != target.end() && (*it == "form" || *it == "sensitive");
-      step.alwaysAsks.push_back(known ? it->get<string>() : "unchecked");
+      const string found = known ? it->get<string>() : "unchecked";
+      if (ranges::find(step.alwaysAsks, found) == step.alwaysAsks.end())
+        step.alwaysAsks.push_back(found);
     };
-    // Space on a button clicks it, and Enter in a form's field sends the form.
-    if (step.act == "click" || step.key == "Space")
+    // Space and Enter on a button click it, and Enter in a form's field sends
+    // the form.
+    if (step.act == "click" || step.key == "Space" || step.key == "Enter")
       structural("clickAlwaysAsks");
     if (step.key == "Enter")
       structural("enterAlwaysAsks");
@@ -192,9 +195,11 @@ bool alwaysAsks(const PageStep &step) {
 }
 
 bool neverTypes(const PageStep &step) {
+  const bool edits = step.act == "type" || step.key == "Space" ||
+                     step.key == "Backspace" || step.key == "Delete";
   // A field the window doesn't vouch for counts as one.
   const auto it = step.target.find("secret");
-  return step.act == "type" && (it == step.target.end() || *it != false);
+  return edits && (it == step.target.end() || *it != false);
 }
 
 json question(const LivePage &page, const vector<PageStep> &steps) {

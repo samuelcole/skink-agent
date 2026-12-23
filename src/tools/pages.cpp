@@ -482,6 +482,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
               continue;
             }
             step = *now;
+            if (neverTypes(step)) {
+              report += n + "Skipped: " + step.words() +
+                        ". Why: it's a password or card field now, and you "
+                        "never type into those.";
+              ended = "an earlier step didn't happen";
+              out.reply = partly;
+              continue;
+            }
           }
           shown = {step};
         } else {
@@ -503,15 +511,19 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           return out;
         }
       }
-      if (ended.empty())
-        lowered(alone || listAsked);
+    }
+    // Exactly what they were shown, or nothing. How far Skink may go is read
+    // last, because looking takes time too.
+    optional<PageStep> now;
+    if (ended.empty()) {
+      now = lookAgain(step);
+      lowered(alone || listAsked);
     }
     if (!ended.empty()) {
       report += n + "Not done: " + ended + ".";
       continue;
     }
-    // Exactly what they were shown, or nothing.
-    if (const auto now = lookAgain(step); !now || now->target != step.target) {
+    if (!now || now->target != step.target) {
       changed();
       continue;
     }
