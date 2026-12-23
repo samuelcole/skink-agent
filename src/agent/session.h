@@ -27,8 +27,8 @@ public:
   void start(const std::string &source, const std::string &root, bool gecko);
 
 private:
-  // The permission currently awaiting an answer, if any, published outside
-  // the approval mutex (which approve() releases for up to 90 seconds
+  // Guards each turn's pendingPermission: the one awaiting an answer, if any,
+  // published outside the approval mutex (which approve() releases for up to 90 seconds
   // while changed.wait_for actually waits, so a concurrent mid-turn
   // session/load never has to wait on a pending permission either).
   std::mutex pendingPermissionGuard;

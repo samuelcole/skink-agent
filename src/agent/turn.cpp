@@ -372,6 +372,8 @@ void Session::anticipate(Provider &provider, const json &p) {
     return;
   if (live.at(key).lastProvider != provider.id)
     return;
+  // There is one: only run() sets catalogSession, and a chat's turn goes only
+  // when the chat does.
   Turn &turn = turns.at(key);
   auto messages = live.at(key).history;
   common_chat_msg system, user;
@@ -1035,7 +1037,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     bool cancelled = stopped;
     // Quiet record only: the client already has its own handling for
     // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
-    // Best-effort: record() touches live[sid] and the store, so it must run
+    // Best-effort: record() touches live[turn.sid] and the store, so it must run
     // (and finish) before busy clears and a later message can delete or
     // otherwise disturb that same chat; and a failure to save the note
     // (e.g. a disk error) must not escape and take the reply with it.
@@ -1105,7 +1107,8 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
       // execute()'s own catch, never on a success), but it still comes
       // from the page server. Never put an unvalidated name in the note.
       static const regex safeName("[A-Za-z0-9_-]{1,64}");
-      string tool = turn.lastToolName;
+      // Once the turn has ended its chat can be deleted, and turn with it.
+      string tool = turnEnded ? "" : turn.lastToolName;
       if (tool.starts_with("pages__"))
         tool.erase(0, 7);
       if (!regex_match(tool, safeName))
