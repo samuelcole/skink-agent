@@ -112,7 +112,8 @@ class Server(BaseHTTPRequestHandler):
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
-        online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None):
+        online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
+        other=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -120,6 +121,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     window that asks before acting itself. moved is what an online model says
     when the chat then moves to one, asked the same question. later is what
     the window offers once the turn has its first list of tools.
+    other is a question asked in another chat before then.
     open_page is {"host": …} or {"host": …, "title": …}, sent
     back on every tools/list as the page server would when a page is open.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
@@ -189,6 +191,10 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             threading.Thread(target=stop, daemon=True).start()
         ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
         server.release.set()
+        if other:
+            second = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
+            rpc("session/prompt", sessionId=second, prompt=[dict(type="text", text=other)])
+            rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         if then:
             rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
         if moved:
@@ -908,6 +914,21 @@ def _():
     # A search that found nothing: a page opened after it is still checked.
     r = run([search, GOOD, READ_IT, FOUND, ANSWER], results=[])
     assert "exactly that one" in r["seen"][3]["messages"][-1]["content"], "nothing found, nothing checked"
+
+
+@check("a short follow-up picks parts of a long page by its own chat's last question")
+def _():
+    filler = ["Routine notes on the yard, number %d. %s" % (i, "z" * 400) for i in range(60)]
+    page = "\n\n".join(filler[:20] + ["A narwhal surfaced at dusk."] + filler[20:40]
+                       + ["A falcon circled at dawn."] + filler[40:])
+    turn = [READ_IT, FOUND, ANSWER]
+    r = run(turn * 3, page="Page text:\n" + page, question="tell me about narwhal",
+            other="tell me about falcon", then="but why?")
+    reads = [seen["messages"][-1]["content"] for seen in r["seen"][1::3]]
+    assert len(reads) == 3, len(r["seen"])
+    assert "narwhal" in reads[0] and "falcon" not in reads[0], "first chat"
+    assert "falcon" in reads[1] and "narwhal" not in reads[1], "second chat"
+    assert "narwhal" in reads[2] and "falcon" not in reads[2], "the follow-up used the other chat's question"
 
 
 @check("steps read in plain words, live and after a reload")

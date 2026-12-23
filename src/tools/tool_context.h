@@ -1,6 +1,13 @@
 #pragma once
 #include <nlohmann/json.hpp>
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 // A retry without conversation history must not broaden the request.
 template <class Calls>
@@ -12,10 +19,230 @@ bool matchesControl(const Calls &calls, const std::string &action) {
   return args == nlohmann::json{{"action", action}};
 }
 
+namespace excerpt_detail {
+
+constexpr std::string_view kOmittedMarker = "\n[remaining tool output omitted]";
+constexpr std::string_view kGapMarker = "\n\n[part of the page left out]";
+constexpr std::string_view kBreak = "\n\n";
+// A piece this big or smaller survives whole; a bigger one is split further
+// (see splitLong) so no single piece can crowd out the rest of the budget.
+constexpr size_t kMaxPieceLen = 1200;
+
+inline std::string utf8SafeCut(const std::string &s, size_t limit) {
+  if (s.size() <= limit)
+    return s;
+  size_t end = limit;
+  while (end > 0 && (s[end] & 0xc0) == 0x80)
+    --end;
+  return s.substr(0, end);
+}
+
+// A plain cut with the same wording main's flat truncate always used, so a
+// fallback here never leaves the model thinking it saw the whole page.
+inline std::string flatCut(const std::string &text, size_t limit) {
+  return utf8SafeCut(text, limit) + std::string(kOmittedMarker);
+}
+
+// Word tokens: a run of ASCII alnum, or any byte from a multi-byte UTF-8
+// sequence (0x80 and up), treated as a letter without decoding it — good
+// enough to keep an accented word (such as "café") whole and to score by.
+// A language with no spaces between words (Chinese, Japanese) still turns
+// into one long token per run of such text, with no useful word boundary:
+// such a page falls back to its own start, like one with no match at all.
+inline std::vector<std::string> words(const std::string &s) {
+  std::vector<std::string> out;
+  std::string word;
+  for (unsigned char c : s) {
+    if (std::isalnum(c) || c >= 0x80) {
+      word += static_cast<char>(c >= 0x80 ? c : std::tolower(c));
+    } else if (!word.empty()) {
+      out.push_back(std::move(word));
+      word.clear();
+    }
+  }
+  if (!word.empty())
+    out.push_back(std::move(word));
+  return out;
+}
+
+// Splits on runs of one or more newlines, dropping anything empty. This
+// doesn't know what a real paragraph is; innerText() sometimes puts one
+// blank line between them and sometimes two, so either reads the same way.
+inline std::vector<std::string> rawParagraphs(const std::string &body) {
+  std::vector<std::string> out;
+  size_t i = 0, n = body.size();
+  while (i < n) {
+    while (i < n && body[i] == '\n')
+      ++i;
+    size_t start = i;
+    while (i < n && body[i] != '\n')
+      ++i;
+    if (i > start)
+      out.push_back(body.substr(start, i - start));
+  }
+  return out;
+}
+
+// A piece over kMaxPieceLen is cut into smaller ones, at a sentence end
+// where one falls near the cut, so a single long paragraph can never push
+// everything else (or, kept as piece 0, itself) out of the budget.
+inline std::vector<std::string> splitLong(const std::string &piece) {
+  if (piece.size() <= kMaxPieceLen)
+    return {piece};
+  std::vector<std::string> out;
+  size_t start = 0;
+  while (start < piece.size()) {
+    size_t end = std::min(start + kMaxPieceLen, piece.size());
+    if (end < piece.size()) {
+      size_t cut = std::string::npos;
+      for (size_t i = end; i > start; --i) {
+        if ((piece[i - 1] == '.' || piece[i - 1] == '!' || piece[i - 1] == '?') &&
+            (i == piece.size() || piece[i] == ' ' || piece[i] == '\n')) {
+          cut = i; // the sentence end nearest the target cut point
+          break;
+        }
+      }
+      if (cut != std::string::npos && cut > start)
+        end = cut;
+    }
+    while (end > start && end < piece.size() && (piece[end] & 0xc0) == 0x80)
+      --end;
+    if (end <= start)
+      end = std::min(start + kMaxPieceLen, piece.size());
+    out.push_back(piece.substr(start, end - start));
+    start = end;
+    while (start < piece.size() && piece[start] == ' ')
+      ++start;
+  }
+  return out;
+}
+
+inline std::vector<std::string> paragraphs(const std::string &body) {
+  std::vector<std::string> out;
+  for (auto &p : rawParagraphs(body))
+    for (auto &part : splitLong(p))
+      out.push_back(std::move(part));
+  return out;
+}
+
+} // namespace excerpt_detail
+
+// A page's own text (the part of webpane_read's result after "Page text:\n"),
+// cut to fit `limit` bytes total without losing whatever answers `question`.
+// Pieces are scored by the question's words, rarer ones counting more. Kept, in
+// this order while there's room: the best match, the page's start, the best
+// match's neighbors, then other matches, each followed by its neighbors.
+// Ordinary words match most of a page, so those come last. Every gap is marked.
+// With no match, it's a plain cut.
+inline std::string excerptPage(const std::string &text,
+                                const std::string &question, size_t limit) {
+  using namespace excerpt_detail;
+  constexpr std::string_view marker = "Page text:\n";
+  const auto markerPos = text.find(marker);
+  if (markerPos == std::string::npos)
+    return flatCut(text, limit);
+  const std::string header = text.substr(0, markerPos + marker.size());
+  const std::string body = text.substr(markerPos + marker.size());
+  // Budget for the body reserves room for a trailing gap marker up front,
+  // so it's never discovered too late to fit.
+  if (header.size() + kGapMarker.size() >= limit)
+    return flatCut(text, limit);
+  const size_t budget = limit - header.size() - kGapMarker.size();
+
+  auto pieces = paragraphs(body);
+  if (pieces.empty())
+    return flatCut(text, limit);
+
+  std::unordered_map<std::string, size_t> pieceCount;
+  std::vector<std::unordered_set<std::string>> pieceWords(pieces.size());
+  for (size_t i = 0; i < pieces.size(); ++i) {
+    auto w = words(pieces[i]);
+    pieceWords[i].insert(w.begin(), w.end());
+    for (const auto &word : pieceWords[i])
+      ++pieceCount[word];
+  }
+  auto qWords = words(question);
+  std::unordered_set<std::string> qDistinct(qWords.begin(), qWords.end());
+
+  // A word in most of the page, like "the" or "page" itself, says almost
+  // nothing about which piece to keep; one in only a few pieces says a lot.
+  // A smooth weight (the classic log(N/count), zero exactly when a word is
+  // in every piece) rather than a hard cutoff, so a word like "time" that's
+  // merely common, not universal, still counts for something, and a page
+  // with only a few pieces can still score at all.
+  std::vector<double> score(pieces.size(), 0.0);
+  const double totalPieces = static_cast<double>(pieces.size());
+  for (size_t i = 0; i < pieces.size(); ++i) {
+    for (const auto &w : qDistinct) {
+      if (!pieceWords[i].count(w))
+        continue;
+      auto it = pieceCount.find(w);
+      if (it == pieceCount.end() || it->second == 0 ||
+          it->second >= pieces.size())
+        continue;
+      score[i] += std::log(totalPieces / static_cast<double>(it->second));
+    }
+  }
+
+  std::vector<bool> kept(pieces.size(), false);
+  size_t used = 0;
+  auto tryKeep = [&](size_t i) {
+    if (i >= pieces.size() || kept[i])
+      return;
+    // As if every piece had a gap before it, so the result always fits.
+    const size_t add = pieces[i].size() + kGapMarker.size() + kBreak.size();
+    if (used + add > budget)
+      return;
+    kept[i] = true;
+    used += add;
+  };
+  std::vector<size_t> order(pieces.size());
+  for (size_t i = 0; i < order.size(); ++i)
+    order[i] = i;
+  std::stable_sort(order.begin(), order.end(),
+                    [&](size_t a, size_t b) { return score[a] > score[b]; });
+
+  if (score[order.front()] <= 0)
+    return flatCut(text, limit);
+  const auto keepNeighbors = [&](size_t i) {
+    if (i > 0)
+      tryKeep(i - 1);
+    tryKeep(i + 1);
+  };
+  tryKeep(order.front());
+  tryKeep(0);
+  for (size_t i : order) {
+    if (score[i] <= 0)
+      break;
+    tryKeep(i);
+    if (kept[i])
+      keepNeighbors(i);
+  }
+
+  std::string out = header;
+  bool gap = false;
+  for (size_t i = 0; i < pieces.size(); ++i) {
+    if (!kept[i]) {
+      gap = true;
+      continue;
+    }
+    if (gap)
+      out += kGapMarker;
+    if (gap || i > 0)
+      out += kBreak;
+    out += pieces[i];
+    gap = false;
+  }
+  if (!kept.back())
+    out += kGapMarker;
+  return out;
+}
+
 // The transcript keeps the full tool result. Give the local model an index
 // instead of repeating each chapter's URL, paragraph range and metadata.
 inline std::string toolContext(const std::string &name,
-                               const std::string &text) {
+                               const std::string &text,
+                               const std::string &question = "") {
   using json = nlohmann::json;
   constexpr size_t limit = 12288;
   if (name.ends_with("_page__outline_tale") ||
@@ -46,10 +273,9 @@ inline std::string toolContext(const std::string &name,
   }
   if (text.size() <= limit)
     return text;
-  auto end = limit;
-  while ((text[end] & 0xc0) == 0x80)
-    --end;
-  return text.substr(0, end) + "\n[remaining tool output omitted]";
+  if (name == "pages__webpane_read")
+    return excerptPage(text, question, limit);
+  return excerpt_detail::flatCut(text, limit);
 }
 
 // Keep the newest result intact and preserve tool-call IDs and roles. A byte

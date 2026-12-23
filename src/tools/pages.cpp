@@ -613,7 +613,7 @@ string Session::execute(const string &name, const json &given) {
   catalog = tools();
   if (!localTurn)
     return text;
-  auto context = toolContext(name, text);
+  auto context = toolContext(name, text, excerptQuestion);
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its
   // tools, it put a lamp in the cart when asked the price.
