@@ -282,6 +282,41 @@ with tempfile.TemporaryDirectory() as root:
             assert proc.wait(30) == 0
 print("PASS an idle local model unloads and reloads transparently")
 
+# 5b. Going from chat to chat doesn't keep every earlier one in memory: with
+# llama.cpp's own limit (8 GB), each of these would add about 200 MB.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    state = memory_state_file(root, 64 * GiB)
+    env = dict(os.environ, SKINK_TEST_MEMORY_STATE=str(state))
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"],
+        stdin=-1,
+        stdout=-1,
+        env=env,
+        text=True,
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            agent = psutil.Process(proc.pid)
+            used = []
+            for chat in range(8):
+                sid = rpc(proc, 10 + 2 * chat, "session/new", cwd=str(root / "store"), mcpServers=[])["result"]["sessionId"]
+                diary = " ".join(f"Day {day}: walked {(day + chat) * 7 % 23} miles in rain." for day in range(90))
+                result = rpc(
+                    proc,
+                    11 + 2 * chat,
+                    "session/prompt",
+                    sessionId=sid,
+                    prompt=[{"type": "text", "text": f"Trip {chat}. Reply with only the word thanks. {diary}"}],
+                )
+                assert result["result"]["stopReason"] == "end_turn", result
+                used.append(agent.memory_info().rss // 1024**2)
+            assert used[-1] - used[1] < 400, f"MB in use after each chat: {used}"
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS earlier chats don't pile up in memory")
+
 # 6. A memory-session generation waits out memory pressure instead of loading
 # into swap, and proceeds once the pressure clears.
 with tempfile.TemporaryDirectory() as root:

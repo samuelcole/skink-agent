@@ -7,8 +7,17 @@
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
 
 namespace {
+// Memory for the prompts of earlier chats, in MiB. llama.cpp's own limit is
+// 8192. That saved no reading over this one in our chats, because a returning
+// chat's prompt no longer holds the pages it read. One short chat takes about
+// 200, and one that doesn't fit isn't kept.
+constexpr std::int32_t kEarlierChatsMiB = 256;
+
 std::chrono::seconds idleTimeout() {
   if (const char *env = std::getenv("SKINK_TEST_IDLE_SECONDS")) {
     try {
@@ -65,7 +74,8 @@ std::uint64_t estimateRequiredBytes(common_params &params) {
   std::uint64_t required = 0;
   for (const auto &[buft, mb] : llama_get_memory_breakdown(contextGuard.ctx))
     required += mb.model + mb.context + mb.compute;
-  return required;
+  // Not allocated yet, but it will be used.
+  return required + std::uint64_t(params.cache_ram_mib) * 1024 * 1024;
 }
 } // namespace
 
@@ -142,6 +152,7 @@ std::unique_ptr<Inference::State> Inference::buildState() {
   if (!common_params_parse(static_cast<int>(args.size()), words.data(), params,
                            LLAMA_EXAMPLE_SERVER))
     throw std::runtime_error("Invalid model parameters");
+  params.cache_ram_mib = kEarlierChatsMiB;
   // A false return aborts load_model promptly, instead of finishing a
   // multi-second load the destructor has already decided to abandon.
   params.load_progress_callback = [](float, void *data) {
@@ -214,8 +225,13 @@ void Inference::idleLoop() {
     wait.unlock();
     std::lock_guard<std::mutex> lock(guard);
     if (state && !loading &&
-        std::chrono::steady_clock::now() - lastUse >= idleTimeout())
+        std::chrono::steady_clock::now() - lastUse >= idleTimeout()) {
       state.reset(); // Free the model; the next complete() reloads it.
+#ifdef __APPLE__
+      // macOS keeps freed blocks for the process, 1 GB and more after a load.
+      malloc_zone_pressure_relief(nullptr, 0);
+#endif
+    }
   }
 }
 
