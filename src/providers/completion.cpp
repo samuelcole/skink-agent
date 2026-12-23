@@ -157,8 +157,11 @@ common_chat_msg chatCompletion(const Generation &step,
                   {"temperature", 0},
                   {"stream", true},
                   {"max_tokens", 1024}};
-  if (!payload.tools.empty())
+  if (!payload.tools.empty()) {
     request["tools"] = std::move(payload.tools);
+    if (step.speakOnly)
+      request["tool_choice"] = "none";
+  }
   auto line = [&](string part) { stream.line(std::move(part)); };
   if (local)
     local->complete(request.dump(), stopped, line);
@@ -172,8 +175,9 @@ common_chat_msg chatCompletion(const Generation &step,
   // A local model can stop immediately after a tool response. Never
   // retry an action just to generate a final message.
   if (stream.msg.content.empty() && stream.msg.tool_calls.empty()) {
-    require(local && !step.messages.empty() &&
-            step.messages.back().role == "tool");
+    if (!local)
+      throw EmptyReply();
+    require(!step.messages.empty() && step.messages.back().role == "tool");
     stream.msg.content = noToolSummaryReply(step.messages.back());
     if (step.chunk)
       step.chunk(stream.msg.content);

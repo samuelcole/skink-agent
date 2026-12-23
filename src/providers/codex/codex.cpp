@@ -1,6 +1,7 @@
 #include "codex.h"
 #include "platform/platform.h"
 #include "providers/chat_payload.h"
+#include "providers/completion.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -210,6 +211,8 @@ common_chat_msg Codex::generate(const Generation &step) try {
   common_chat_msg result;
   result.role = "assistant";
   Json item = {{"role", "assistant"}, {"content", text}};
+  if (name.empty() && text.empty())
+    throw EmptyReply();
   if (name.empty()) {
     check(args.empty() && !text.empty() && text.starts_with(sent));
     if (chunk && text.size() > sent.size())
