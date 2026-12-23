@@ -5,8 +5,7 @@ using json = nlohmann::json;
 
 // Only an ACP client reaches this. No page tool and no model output can add
 // to the list or change it.
-void Session::itemRequest(const Provider &provider, const json &id,
-                          const json &p) {
+void Session::itemRequest(const json &id, const json &p) {
   try {
     if (!p.contains("action")) {
       require(p.empty() || (p.size() == 1 && p.at("archived").is_boolean()));
@@ -19,7 +18,7 @@ void Session::itemRequest(const Provider &provider, const json &id,
     const auto &action = p.at("action");
     if (action == "remove") {
       require(p.size() == 2);
-      removeItem(provider, id, p.at("id"));
+      removeItem(id, p.at("id"));
       return;
     }
     require(action == "add" || action == "update");
@@ -70,18 +69,18 @@ void Session::describeItem(json &item) {
     }
 }
 
-void Session::removeItem(const Provider &provider, const json &id,
-                         const string &target) {
+void Session::removeItem(const json &id, const string &target) {
   require(!busy);
   vector<string> sessions;
   for (const auto &item : items.branch(target)) {
     string key = item.value("sessionId", "");
     if (key.empty() || !chatExists(key))
       continue;
-    // Each provider keeps its own chats, and this process can only delete
-    // from its own. Deleting the rest and reporting success would leave a
-    // transcript behind.
-    if (key.substr(0, key.rfind('-')) != provider.id) {
+    // Checked before anything goes: deleting the rest and reporting success
+    // would leave a transcript behind.
+    try {
+      storeFor(key);
+    } catch (...) {
       errorReply(id, -32603, {{"reason", "other_provider"}});
       return;
     }
@@ -98,8 +97,8 @@ void Session::removeItem(const Provider &provider, const json &id,
 }
 
 void Session::eraseChat(const string &key) {
-  if (store.contains(key))
-    store.erase(key);
+  if (auto &home = storeFor(key); home.contains(key))
+    home.erase(key);
   TaskLog::erase(storeRoot, key);
   live.erase(key);
 }

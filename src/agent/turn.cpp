@@ -314,7 +314,7 @@ void Session::record(const string &visible, const string &note) {
   if (visible.empty())
     return;
   auto &chat = live.at(sid);
-  store.commit(sid, visible, note, chat.recalled);
+  storeFor(sid).commit(sid, visible, note, chat.recalled);
   common_chat_msg user, assistant;
   user.role = "user";
   user.content = visible;
@@ -416,7 +416,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     }
     try {
       lock_guard<mutex> approvalLock(approval);
-      store.markStarted(sid);
+      storeFor(sid).markStarted(sid);
     } catch (...) {
       // Best-effort: at worst session/list under-reports a first turn
       // for a moment, never a reason to fail the turn itself.
@@ -433,7 +433,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       // Cross destinations with the same visible turns a restart replays.
       // Never forward tool payloads, model-only nudges or recall resources.
       lock_guard lock(approval);
-      for (const auto &turn : store.turns(sid, chat.cwd)) {
+      for (const auto &turn : storeFor(sid).turns(sid, chat.cwd)) {
         if (turn.contains("controlId"))
           continue;
         for (auto role : {"user", "assistant"}) {
@@ -787,7 +787,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     unique_lock lock(approval);
     require(!stopped);
     if (!visible.empty())
-      store.commit(sid, visible, next.back().content, live.at(sid).recalled);
+      storeFor(sid).commit(sid, visible, next.back().content, live.at(sid).recalled);
     if (localTurn) {
       auto receipt = next.back().content;
       next.resize(userIndex);

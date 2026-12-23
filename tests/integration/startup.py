@@ -176,6 +176,85 @@ with tempfile.TemporaryDirectory() as root:
         assert agent.close() == 0
 print("PASS the ready line, every model-free request and items-while-waiting all answer before the load ends")
 
+# While the model loads: the first-day suggestions are listed and one is
+# accepted at once, and a chat that ChatGPT started opens at once. Going on with
+# it here is refused at once without a yes. With one it waits for the load, and
+# stays in the store it came from.
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    store = root / "store"
+    cwd = str(store)
+    foreign = "codex-1"
+    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1")
+    agent = Agent(store, model, env)
+    try:
+        agent.ready()
+        sid = agent.call("session/new", cwd=cwd, mcpServers=[])["result"]["sessionId"]
+        first = "Repeat the word marigold and nothing else."
+        assert "result" in agent.call("session/prompt", **prompt_params(sid, first))
+    finally:
+        assert agent.close() == 0
+    chats = json.loads((store / "chats.json").read_text(encoding="utf-8"))
+    (store / "codex").mkdir(exist_ok=True)
+    theirs = store / "codex" / "chats.json"
+    theirs.write_text(json.dumps({foreign: chats[sid]}), encoding="utf-8")
+    (store / "tasks" / f"{foreign}.jsonl").write_bytes(
+        (store / "tasks" / f"{sid}.jsonl").read_bytes()
+    )
+
+    agent = Agent(store, model, dict(env, SKINK_TEST_LOAD_SECONDS="8"))
+    try:
+        agent.ready()
+        began = time.monotonic()
+        init = agent.call("initialize", protocolVersion=1)
+        assert init["result"]["_meta"]["skink"]["model"] == {"state": "loading"}, init
+
+        offered = agent.call("skink/suggestions")["result"]["suggestions"]
+        assert len(offered) == 3, offered
+        taken = agent.call(
+            "skink/suggestions", action="accept", id=offered[0]["identifier"]
+        )["result"]["item"]
+        assert taken["text"] == offered[0]["text"], taken
+        assert len(agent.call("skink/suggestions")["result"]["suggestions"]) == 2
+
+        agent.call("session/load", sessionId=foreign, cwd=cwd, mcpServers=[])
+        replayed = json.dumps(agent.notifications("session/update"))
+        assert first in replayed, replayed
+        before = theirs.read_bytes()
+        words = "Now repeat the word heron and nothing else."
+        refused = agent.call("session/prompt", **prompt_params(foreign, words))
+        assert refused["error"]["data"] == {"reason": "other_provider"}, refused
+        assert theirs.read_bytes() == before, "a refusal changed the chat"
+        assert time.monotonic() - began < 4, "something waited for the load"
+        assert not agent.notifications("_skink/model"), "the load ended too soon to tell"
+
+        prompt_id = agent.send(
+            "session/prompt",
+            **prompt_params(foreign, words),
+            _meta={"skinkShare": True},
+        )
+        # A waiting turn holds up neither list.
+        assert len(agent.call("skink/suggestions")["result"]["suggestions"]) == 2
+        dismissed = agent.call(
+            "skink/suggestions", action="dismiss", id=offered[1]["identifier"]
+        )
+        assert "result" in dismissed, dismissed
+        assert len(agent.call("skink/items")["result"]["items"]) == 1
+        assert not agent.notifications("_skink/model"), "the load ended too soon to tell"
+        assert prompt_id not in agent.pending, "the prompt answered too soon"
+
+        prompt = agent.wait(prompt_id)
+        assert prompt["result"]["stopReason"] == "end_turn", prompt
+        assert agent.notifications("_skink/model")[0]["params"] == {"state": "ready"}
+        turns = json.loads(theirs.read_text(encoding="utf-8"))[foreign]["turns"]
+        assert [turn["user"] for turn in turns] == [first, words], turns
+        assert turns[1]["assistant"].strip(), turns
+        ours = json.loads((store / "chats.json").read_text(encoding="utf-8"))
+        assert foreign not in ours, "the chat moved to this provider's store"
+    finally:
+        assert agent.close() == 0
+print("PASS suggestions and another provider's chat work while the model loads")
+
 # 9. A cancel sent while a prompt is waiting on the load returns promptly,
 # the ordinary cancelled path, rather than waiting out the whole load.
 with tempfile.TemporaryDirectory() as root:
