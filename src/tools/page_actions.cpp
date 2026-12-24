@@ -235,7 +235,9 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
 }
 
 string skipped(const string &reason) {
-  static const array<pair<string_view, const char *>, 10> known = {{
+  static const array<pair<string_view, const char *>, 11> known = {{
+      {"bad_value", "the box doesn't take that. A date is written 2027-01-14 "
+                    "and a time 14:30"},
       {"needs_keyboard", "it takes a real key press, which only the user can "
                          "make. Tell them exactly which step is left for them"},
       {"private", "it's a password or card field, which only the user fills "
