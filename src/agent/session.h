@@ -109,6 +109,10 @@ private:
     std::string terminalReply;
     // What became of each step of the call under way, for the chat.
     json stepLines = json::array();
+    // Steps the AI meant to do that weren't done, because one before them may
+    // have changed the page: for the AI, and as the person is told if it stops
+    // there. A small one said a message was sent when it had only been typed.
+    std::string undoneSteps, undoneShown;
     std::string lastToolName;
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.

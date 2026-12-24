@@ -273,7 +273,7 @@ def what_matters_never_shares_a_yes():
             assert c.asked[-1]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "pays", c.asked
             status, said = c.said[0]
             assert status == "completed" and "3. Done" in said and "4. Not done: look at the page again" in said, c.said
-            assert "5. Not done" in said and c.reply == "OK", (said, c.reply)
+            assert "5. Not done" in said and c.reply == "OK\n\nNot done yet: “Next”, “Search”.", (said, c.reply)
             # A no to it stops what follows, and what was done is still told.
             c.answers = ["allow", "deny"][-len(questions):]
             assert len(c.act(*batch)) == 2 and shown(c) == questions, (questions, c.said)
@@ -643,6 +643,34 @@ def a_small_model_is_told_to_act():
         assert "press nothing" not in prompt(c), "the old window does its own asking"
 
 
+def what_was_not_done_is_said():
+    """A step with a question of its own ends the list: the page may be another
+    one after it. A model typed a message, looked, and said it was sent."""
+    typing = dict(ref="e2", do="type", text="made-up words", **dict(WHY, effect="unsure"))
+    hold = dict(ref="form", do="click", **WHY)
+    with chat() as c:
+        # The next look at the page reminds it, and if it stops there, Skink says so.
+        c.do(("webpane_act", dict(actions=[typing, hold, NEXT])), ("webpane_read", {}))
+        assert len(c.asked) == 1, c.asked
+        assert c.reply == "OK\n\nNot done yet: “Place hold”, “Next”.", c.reply
+        log = "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
+        assert "Not done yet" in log, "a reload has to show it too"
+        c.asked, c.reply = [], ""
+        script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[typing, hold])), dict(name="pages__webpane_read", arguments={})])
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="TELL CALL " + script)])
+        assert "Still not done: click button Place hold" in c.reply and c.reply.endswith("Not done yet: “Place hold”."), c.reply
+        # Done after all, there's nothing to say.
+        c.do(("webpane_act", dict(actions=[typing, hold])), ("webpane_act", dict(actions=[hold])))
+        assert c.reply == "OK", c.reply
+        # A no isn't something left to do.
+        c.answers = ["allow", "deny"]
+        c.do(("webpane_act", dict(actions=[typing, hold])), ("webpane_act", dict(actions=[hold])))
+        assert "Not done yet" not in c.reply, c.reply
+        # Nor is it carried into the next message.
+        c.do(("webpane_read", {}))
+        assert c.reply == "OK", c.reply
+
+
 def a_page_handed_back():
     taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
                  structuredContent=dict(skink="page_in_use", site=ORIGIN))
@@ -793,7 +821,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

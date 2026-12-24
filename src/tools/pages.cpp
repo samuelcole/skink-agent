@@ -648,6 +648,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     tellLine(leftLine(steps[from], end - from, from > listStart), StepEnd::Left);
   };
   bool listAsked = false, lookFirst = false;
+  turn.undoneSteps.clear(); // these take their place
+  turn.undoneShown.clear();
   string report, ended;
   for (size_t i = 0; i < steps.size(); ++i) {
     auto &step = steps[i];
@@ -805,6 +807,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
+        for (size_t j = i + 1; j < steps.size(); ++j)
+          turn.undoneSteps += (j == i + 1 ? "" : ", then ") + steps[j].words();
+        turn.undoneShown = notDoneYet(steps, i + 1);
         ended = "look at the page again first, then propose it anew";
       }
       continue;
@@ -1447,6 +1452,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
+  if (!failed && !turn.undoneSteps.empty() &&
+      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
+    known += "\n\n[Skink's note, not the page's. Still not done: " +
+             siteText(turn.undoneSteps, 600) +
+             ". Do it now if the user still wants it. Otherwise say that it "
+             "isn't done.]";
   if (!typedInstead.empty() && turn.terminalReply.empty())
     known = "\n\n[Skink's note, not the page's. That search didn't work, so the "
             "saved notes may be out of date. Open " + typedInstead + " instead.]";

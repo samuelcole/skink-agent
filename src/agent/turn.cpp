@@ -800,6 +800,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.terminalReply = nothingLeft ? "There's nothing left to do." : "";
     turn.replied = false;
     turn.askedFirst.clear();
+    turn.undoneSteps.clear();
+    turn.undoneShown.clear();
     turn.failedOpens = 0;
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;
@@ -1319,6 +1321,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                            {"arguments", json::object()},
                            {"site", openSite(turn)},
                            {"shown", ""}};
+      }
+      // The AI may say it's all done. After a no, or left to the person, that's
+      // said already.
+      if (!turn.undoneShown.empty() && !chat.denied &&
+          !chat.leftUndone.is_object()) {
+        auto &said = next.back().content;
+        const string note = (said.empty() ? "" : "\n\n") + turn.undoneShown;
+        said += note;
+        lock_guard<mutex> stream(taskStream);
+        chat.task.text(note);
+        update(turn.sid, "agent_message_chunk",
+               {{"content", {{"type", "text"}, {"text", note}}}});
       }
       // Said by the agent, whichever AI it is: a small one blamed pages that
       // "did not load". Without a step to name it's empty, and only lets the

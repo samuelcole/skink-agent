@@ -70,6 +70,8 @@ enum class StepEnd {
   Left     // the person said no, or has the page
 };
 std::string stepLine(const PageStep &step, StepEnd end);
+// "Not done yet: “Send”." for the end of an answer that stopped before these.
+std::string notDoneYet(const std::vector<PageStep> &steps, size_t from);
 // One line for the rest of a list the person has just read: `left` steps from
 // this one on, after `ran` of them.
 std::string leftLine(const PageStep &step, size_t left, bool ran);

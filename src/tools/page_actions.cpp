@@ -320,3 +320,11 @@ string leftLine(const PageStep &step, size_t left, bool ran) {
   return ran ? "Left the other " + to_string(left) + " alone"
              : "Left " + to_string(left) + " things alone";
 }
+
+string notDoneYet(const vector<PageStep> &steps, size_t from) {
+  string out = "Not done yet: ";
+  const size_t most = 3, end = min(steps.size(), from + most);
+  for (size_t i = from; i < end; ++i)
+    out += (i == from ? "" : ", ") + quoted(steps[i]);
+  return out + (steps.size() > end ? " and " + to_string(steps.size() - end) + " more." : ".");
+}

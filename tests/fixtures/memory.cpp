@@ -4,7 +4,7 @@
 // gets back the whole user message the model was sent, hint() and recalled
 // text included, and so does one about a step that was left to the person,
 // unless it says REDO: then the calls are made again. Any other message opens a
-// page twice.
+// page twice. With TELL in it, a CALL message ends with the last tool's result.
 #include "providers/provider.h"
 using namespace std;
 class Scripted final : public Provider {
@@ -36,7 +36,10 @@ public:
         call.name = script[done].at("name");
         call.arguments = script[done].at("arguments").dump();
       } else {
-        reply.content = "OK";
+        // TELL: what the last tool gave the model, with Skink's own notes.
+        reply.content = words.find("TELL") != string::npos
+                            ? step.messages.back().content
+                            : "OK";
         if (step.chunk)
           step.chunk(reply.content);
       }
