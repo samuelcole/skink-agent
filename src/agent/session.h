@@ -73,7 +73,13 @@ private:
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false, memoryEnabled = false;
   std::unique_ptr<MemoryService> memory;
-  MemoryService &service(Provider &provider);
+  // One memory for every provider, at STORE/memory.
+  MemoryService &service();
+  // Whether an online model may be given memories and judge what to keep. Only
+  // the client can say so, because it's the one that tells the user what goes
+  // online. Set once in start().
+  bool onlineMemory = false;
+  bool remembers(const Provider &provider) const;
   void openMemory(const Provider &provider);
   json memoryControl(Provider &provider, const json &params);
   std::string recallTurn(Provider &provider, const std::string &text);
