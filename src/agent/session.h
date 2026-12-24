@@ -85,9 +85,9 @@ private:
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
-    // before hint() reads it: never treated as instructions. Empty host means
-    // no page is open.
-    std::string openPageHost, openPageTitle;
+    // before openPageNote() reads it: never treated as instructions. Empty
+    // host means no page is open.
+    std::string openPageHost, openPagePath, openPageTitle;
     std::string terminalReply;
     std::string lastToolName;
     // This turn's looking up: pages that wouldn't open, whether the last page
@@ -174,6 +174,8 @@ private:
   void removeItem(const json &id, const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
+  std::string openPageNote(const Turn &turn) const;
+  std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
   // actions itself, has its own search and its own rule for online models.
