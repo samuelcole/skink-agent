@@ -45,7 +45,8 @@ string checkPage(const string &question) {
          "is a guess.]";
 }
 // A page's host, path or title, written by the site. Strip the note's own
-// "["/"]" delimiters, double quotes and curly ones, with their lookalikes, so a
+// "["/"]" delimiters, double quotes and curly ones, and their closest
+// lookalikes (not every one: other writing uses some of them), so a
 // title can't close the quote openPageNote() puts around it early and have the
 // rest read as our own words. Strip characters that can't be seen or that turn
 // the text around, make every control character and line break a space,
