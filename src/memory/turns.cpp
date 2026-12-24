@@ -135,8 +135,9 @@ json Session::siteRecord(const string &tool, json arguments, json &meta,
 }
 
 // Codex runs its own threads, so it can't answer the memory service.
-bool Session::remembers(const Provider &provider) {
-  return provider.id != "codex";
+bool Session::remembers(const Provider &provider) const {
+  return provider.id == "native" ||
+         (onlineMemory && provider.id != "codex");
 }
 
 void Session::openMemory(const Provider &provider) {

@@ -70,7 +70,7 @@ class Online(BaseHTTPRequestHandler):
         self.end_headers()
         delta, reason = {"content": name if judging else "OK"}, "stop"
         last = request["messages"][-1]
-        if not judging and last["role"] == "user" and "Look it up" in last["content"]:
+        if not judging and last["role"] == "user" and last["content"].endswith("Look it up."):
             call = dict(name="pages__web_search", arguments=json.dumps(dict(query="opening hours")))
             delta, reason = {"tool_calls": [dict(index=0, id="search", type="function", function=call)]}, "tool_calls"
         for data in ({"choices": [{"delta": delta, "finish_reason": reason}]},):
@@ -107,9 +107,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                     model="stand-in", key="key-" + name)
 
     @contextmanager
-    def start(online=None):
-        """The local AI, or the online one named."""
+    def start(online=None, allowed=True):
+        """The local AI, or the online one named. allowed: the window says
+        that online AIs may be given what Skink remembers."""
         env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
+        env.pop("SKINK_ONLINE_MEMORY", None)
+        if allowed:
+            env["SKINK_ONLINE_MEMORY"] = "1"
         command = [agent, "gecko", "--gateway"] if online else [scripted, "gecko", "unused"]
         with subprocess.Popen([*command, str(root)], stdin=-1, stdout=-1,
                               encoding="utf-8", env=env) as proc:
@@ -229,3 +233,24 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             say(rpc, "Look it up.", typed=typed, sid=sid)
             assert (len(asked), len(server.searches)) == (asks, searches), (typed, answer, asked, server.searches)
     assert not list(root.glob("gateways/*/memory*"))
+
+    # A window that doesn't say an online AI may have memory: one that tells
+    # people it stays private. Only the local AI has it then, also when a
+    # message goes online from the local AI's own agent.
+    with start(allowed=False) as rpc:
+        say(rpc, "I like pewter mugs.")
+        assert "I like pewter mugs." in say(rpc, "What mugs do I like? SHOW")[1]
+        server.requests.clear()
+        before = facts()
+        say(rpc, "Which mugs do I like?", route=route("first"))
+        assert len(server.requests) == 1 and "pewter" not in json.dumps(server.requests), server.requests
+        assert facts() == before
+        say(rpc, "I like walnut bowls.")
+        assert facts().keys() - before.keys() == {"I like walnut bowls."}
+    with start("first", allowed=False) as rpc:
+        server.requests.clear()
+        before = facts()
+        assert "error" in rpc(CONTROL, action="connect")[0]
+        say(rpc, "Which bowls do I like?")
+        assert len(server.requests) == 1 and "walnut" not in json.dumps(server.requests), server.requests
+        assert facts() == before

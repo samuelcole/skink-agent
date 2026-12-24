@@ -559,6 +559,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
+  onlineMemory = gecko && environmentVariable("SKINK_ONLINE_MEMORY") == "1";
   auto provider = selectProvider(source, root, stopped);
   // Opt-in, gecko mode with the local provider only; everything else
   // loads exactly as before.
