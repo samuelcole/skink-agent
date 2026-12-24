@@ -58,29 +58,128 @@ vector<string> command(const filesystem::path &runtime,
 MemoryService::MemoryService(const atomic_bool &stop,
                              const filesystem::path &runtime,
                              const filesystem::path &storage)
-    : stopped(&stop),
-      child(command(runtime, storage), utf8Path(storage),
-            environment(runtime, storage)) {
-  request("initialize",
-          {{"protocolVersion", "2025-06-18"},
-           {"capabilities", {{"sampling", json::object()}}},
-           {"clientInfo", {{"name", "skink-agent"}, {"version", "0.2.0"}}}},
-          // A slow Mac's first start took 64 seconds. Nothing waits for this.
-          180s);
-  send({{"method", "notifications/initialized"}});
-  tools = request("tools/list", json::object(), 10s);
-  set<string> required{"retain", "recall", "delete", "consolidate"};
-  for (const auto &tool : tools.at("tools"))
-    required.erase(tool.at("name").get<string>());
-  require(required.empty());
+    : child(make_unique<Cli>(command(runtime, storage), utf8Path(storage),
+                             environment(runtime, storage))) {
+  pipe = thread([this] { run(); });
+  try {
+    request("initialize",
+            {{"protocolVersion", "2025-06-18"},
+             {"capabilities", {{"sampling", json::object()}}},
+             {"clientInfo", {{"name", "skink-agent"}, {"version", "0.2.0"}}}},
+            // A slow Mac's first start took 64 seconds. Nothing waits for this.
+            180s, stop);
+    {
+      lock_guard lock(guard);
+      post({{"method", "notifications/initialized"}});
+    }
+    tools = request("tools/list", json::object(), 10s, stop);
+    set<string> required{"retain", "recall", "delete", "consolidate"};
+    for (const auto &tool : tools.at("tools"))
+      required.erase(tool.at("name").get<string>());
+    require(required.empty());
+  } catch (...) {
+    close();
+    throw;
+  }
 }
 
-void MemoryService::send(json message) {
+MemoryService::~MemoryService() { close(); }
+
+void MemoryService::close() {
+  closing = true;
+  fail();
+  lock_guard lock(joining);
+  if (pipe.joinable())
+    pipe.join();
+  child.reset();
+}
+
+void MemoryService::fail() {
+  lock_guard lock(guard);
+  ended = true;
+  changed.notify_all();
+}
+
+bool MemoryService::hasEnded() {
+  lock_guard lock(guard);
+  return ended;
+}
+
+bool MemoryService::isJudging() {
+  lock_guard lock(guard);
+  return judging != nullptr;
+}
+
+// Call with guard.
+void MemoryService::post(json message) {
   message["jsonrpc"] = "2.0";
-  child.send(message.dump() + "\n", *stopped);
+  outbox.push_back(message.dump() + "\n");
+  changed.notify_all();
 }
 
-json MemoryService::sample(Provider &judge, const json &params) {
+// Call with guard.
+void MemoryService::refuse(const json &question) {
+  post({{"id", question.at("id")},
+        {"error", {{"code", -32603}, {"message", "Sampling unavailable"}}}});
+}
+
+// The pipe's thread. It sleeps while nothing is asked.
+void MemoryService::run() {
+  try {
+    string buffer;
+    for (;;) {
+      deque<string> out;
+      {
+        unique_lock lock(guard);
+        changed.wait(lock, [this] {
+          return ended || !outbox.empty() || !calls.empty();
+        });
+        if (ended)
+          return;
+        out.swap(outbox);
+        // Without this, a service that hangs would only make lookups late.
+        const auto now = Clock::now();
+        for (const auto &[id, call] : calls)
+          require(!call->abandoned || now < call->giveUp);
+      }
+      for (auto &message : out)
+        child->send(std::move(message), closing);
+      child->poll(buffer);
+      for (size_t end; (end = buffer.find('\n')) != string::npos;) {
+        auto message = json::parse(buffer.substr(0, end));
+        buffer.erase(0, end + 1);
+        require(message.at("jsonrpc") == "2.0");
+        if (message.contains("id"))
+          route(std::move(message));
+      }
+    }
+  } catch (...) {
+    fail();
+  }
+}
+
+void MemoryService::route(json message) {
+  lock_guard lock(guard);
+  if (message.contains("method")) {
+    if (judging && !judging->abandoned &&
+        message.at("method") == "sampling/createMessage")
+      judging->questions.push_back(std::move(message));
+    else
+      refuse(message);
+  } else {
+    const auto found = calls.find(message.at("id").get<int>());
+    if (found == calls.end())
+      return;
+    found->second->reply = std::move(message);
+    if (judging == found->second)
+      judging.reset();
+    calls.erase(found);
+  }
+  changed.notify_all();
+}
+
+json MemoryService::sample(Provider &judge, const json &params,
+                           const atomic_bool &stop, bool inTurn) {
   vector<common_chat_msg> messages;
   auto append = [&](string role, string text) {
     common_chat_msg item;
@@ -97,54 +196,97 @@ json MemoryService::sample(Provider &judge, const json &params) {
     append(role, item.at("content").at("text"));
   }
   require(!messages.empty());
-  auto reply = judge.generate({session, messages, {}, {}, false, stopped});
+  auto reply = judge.generate({inTurn ? "memory-turn" : "memory-behind",
+                               messages, {}, {}, false, &stop});
   return {{"role", "assistant"},
           {"model", judge.id},
           {"stopReason", "endTurn"},
           {"content", {{"type", "text"}, {"text", reply.content}}}};
 }
 
-json MemoryService::request(string method, json params,
-                            chrono::milliseconds timeout, Provider *judge) {
+json MemoryService::request(const string &method, json params,
+                            chrono::milliseconds timeout,
+                            const atomic_bool &stop, Provider *judge,
+                            bool inTurn) {
   const string tool = params.value("name", "");
-  bool sampling = tool == "retain" || tool == "delete";
-  auto deadline = chrono::steady_clock::now() + timeout;
-  int id = ++serial;
-  send({{"id", id}, {"method", method}, {"params", params}});
+  const auto call = make_shared<Call>();
+  call->judges = judge && (tool == "retain" || tool == "delete");
+  unique_lock lock(guard);
+  // In short steps, because nothing announces that stop was set.
+  while (call->judges && judging && !ended) {
+    if (stop)
+      throw CallStopped();
+    changed.wait_for(lock, 20ms);
+  }
+  if (ended)
+    throw CallUnsent();
+  // A save is sent all the same: the service keeps it as typed.
+  if (stop && tool != "retain")
+    throw CallStopped();
+  if (call->judges)
+    judging = call;
+  const int id = ++serial;
+  calls[id] = call;
+  post({{"id", id}, {"method", method}, {"params", std::move(params)}});
+  auto deadline = Clock::now() + timeout;
+  const auto abandon = [&] {
+    call->abandoned = true;
+    // A lookup takes well under a second, a save as long as its judge.
+    call->giveUp = Clock::now() + (tool == "recall" ? 30s : 300s);
+    for (const auto &question : call->questions)
+      refuse(question);
+    call->questions.clear();
+  };
   for (;;) {
-    require(!*stopped && chrono::steady_clock::now() < deadline);
-    auto end = buffer.find('\n');
-    if (end == string::npos) {
-      child.poll(buffer);
+    if (!call->reply.is_null())
+      return call->reply.at("result");
+    require(!ended);
+    if (stop) {
+      // Without its AI, the service would delete by crude rules and still
+      // report success.
+      if (tool == "delete") {
+        ended = true;
+        changed.notify_all();
+        throw runtime_error("stopped during a delete");
+      }
+      abandon();
+      throw CallStopped();
+    }
+    if (Clock::now() >= deadline) {
+      if (tool == "recall") {
+        abandon();
+        throw CallLate();
+      }
+      ended = true;
+      changed.notify_all();
+      throw runtime_error("the memory service doesn't answer");
+    }
+    if (call->questions.empty()) {
+      changed.wait_for(lock, 20ms);
       continue;
     }
-    auto message = json::parse(buffer.substr(0, end));
-    buffer.erase(0, end + 1);
-    require(message.at("jsonrpc") == "2.0");
-    if (!message.contains("id"))
-      continue;
-    if (!message.contains("method")) {
-      require(message.at("id") == id);
-      return message.at("result");
-    }
-    json response = {{"id", message.at("id")}};
-    const auto asked = chrono::steady_clock::now();
+    const json question = std::move(call->questions.front());
+    call->questions.pop_front();
+    lock.unlock();
+    const auto asked = Clock::now();
+    json answer;
     try {
-      require(sampling && judge && message.at("method") == "sampling/createMessage");
-      response["result"] = sample(*judge, message.at("params"));
+      answer = sample(*judge, question.at("params"), stop, inTurn);
     } catch (...) {
-      response["error"] = {{"code", -32603},
-                           {"message", "Sampling unavailable"}};
     }
+    lock.lock();
     // The model has limits of its own, and may have let a long chat go first.
-    deadline += chrono::steady_clock::now() - asked;
-    send(std::move(response));
+    deadline += Clock::now() - asked;
+    if (answer.is_null())
+      refuse(question);
+    else
+      post({{"id", question.at("id")}, {"result", std::move(answer)}});
   }
 }
 
 json MemoryService::call(Provider &judge, const atomic_bool &stop,
-                         const string &tool, json args, json meta) {
-  stopped = &stop;
+                         const string &tool, json args, json meta,
+                         bool inTurn) {
   // Memories from before passwords were looked for can hold one. The service
   // keeps those from an online model, to answer with or to judge with.
   if (judge.id != "native" &&
@@ -158,7 +300,7 @@ json MemoryService::call(Provider &judge, const atomic_bool &stop,
               tool == "recall"
                   ? 2500ms
                   : (tool == "retain" || tool == "delete" ? 300000ms : 5000ms),
-              &judge);
+              stop, &judge, inTurn);
   require(!result.value("isError", false));
   return result.at("structuredContent");
 }
