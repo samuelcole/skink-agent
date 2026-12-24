@@ -610,6 +610,28 @@ string asTyped(const string &url, const TypedAddresses &typed,
       return *address;
   return url;
 }
+bool searchNames(const string &query, const string &url) {
+  const auto packed = [](const string &text) {
+    u32string out;
+    for (const char32_t c : codePoints(text))
+      if (isWord(c) || isMark(c))
+        out += lower(c);
+    return out;
+  };
+  const string site = siteOf(url);
+  const auto asked = packed(query), whole = packed(site);
+  if (whole.empty())
+    return false;
+  if (asked.find(whole) != u32string::npos)
+    return true;
+  u32string longest;
+  stringstream parts(site);
+  for (string part; getline(parts, part, '.');)
+    if (const auto name = packed(part); name.size() > longest.size())
+      longest = name;
+  // A short one could be in any word.
+  return longest.size() >= 5 && asked.find(longest) != u32string::npos;
+}
 string siteOf(const string &url) {
   const auto lower = [](string text) {
     for (auto &c : text)

@@ -334,6 +334,32 @@ std::string Session::instructions(const Turn &turn) const {
                          "directly."
                        : kOnlineLookUp);
 }
+// Asked about the one address in the message, a model sometimes searches for
+// the site and answers from another. The address opens first, and the search
+// can follow. An address that's only in something they pasted isn't what a
+// search is about.
+void Session::openNamed(const Turn &turn, common_chat_msg &reply) const {
+  if (turn.typedNow.size() != 1 || !turn.typedOpened.empty() || turn.searched ||
+      none_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+        return t.at("name") == "pages__webpane_open";
+      }))
+    return;
+  auto &calls = reply.tool_calls;
+  const auto search = find_if(calls.begin(), calls.end(), [&](const auto &call) {
+    if (call.name != kSearchTool)
+      return false;
+    const auto args = json::parse(call.arguments, nullptr, false);
+    return args.is_object() && args.contains("query") &&
+           args.at("query").is_string() &&
+           searchNames(args.at("query"), turn.typedNow.front());
+  });
+  if (search == calls.end())
+    return;
+  auto open = *search;
+  open.name = "pages__webpane_open";
+  open.arguments = json{{"url", turn.typedNow.front()}}.dump();
+  calls = {open};
+}
 // The answer is already said. If it came from a page and nothing there is
 // pointed out, ask once for the passage, so the person sees where it came
 // from. Only pointing is possible here, and a failure costs nothing.
@@ -986,6 +1012,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
             if (left != 11 || reply.tool_calls.size() != 1 ||
                 reply.tool_calls.front().name != "pages__browser_control")
               turn.quickControl.clear();
+            openNamed(turn, reply);
             return reply;
           },
           std::move(pages), std::move(callbacks), instructions(turn));

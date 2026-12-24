@@ -36,6 +36,9 @@ std::string stepText(const std::string &tool, const std::string &site,
                      const std::string &status);
 // The host of an http(s) address, without "www."; empty if there is none.
 std::string siteOf(const std::string &url);
+// Whether a search is about an address's site: it has the site's name in it,
+// with or without the ending, spaces and dots.
+bool searchNames(const std::string &query, const std::string &url);
 // "example.org/page" as "https://example.org/page". People and small models
 // leave the scheme out, and the browser opens only full addresses. Anything
 // that isn't plainly a site's name comes back unchanged.

@@ -196,6 +196,7 @@ private:
   void removeItem(const json &id, const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
+  void openNamed(const Turn &turn, common_chat_msg &reply) const;
   std::string openPageNote(const Turn &turn) const;
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
