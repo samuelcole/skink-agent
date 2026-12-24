@@ -34,15 +34,16 @@ string timestamp() {
 }
 // Whether a call of the window's, answered so, changed what Skink remembers.
 bool changedSomething(const string &tool, const json &answer) {
-  if (tool == "retain")
-    return answer.value("stored", true) || answer.value("forgot", false);
+  if (tool == "retain") // a question or small talk is stored, and not kept
+    return (answer.value("stored", true) && answer.value("kept", true)) ||
+           answer.value("forgot", false);
   if (tool == "memory_edit" || tool == "memory_restore")
     return !answer.value("memory", json()).is_null();
   return tool == "delete" ||
          (tool == "memory_forget" && answer.value("forgotten", true));
 }
-// Whether the service can be told that a message is late. The one from an
-// earlier release, still there until the new one is downloaded, can't.
+// Whether the service can be told that a message is late. An app has its own
+// download of it, so only one put together by hand has one that can't.
 bool takesLate(const MemoryService &service) {
   for (const auto &tool : service.tools.at("tools"))
     if (tool.at("name") == "retain")
@@ -771,11 +772,11 @@ Session::nextUnjudged(const Provider &judge) {
   });
 }
 
-// To be asked about again right before the next message to the same AI, up to
-// three times in all. No other AI is sent it.
+// To be asked about again right before the next message to the same AI. No
+// other AI is sent it.
 void Session::leaveUnjudged(MemoryWork &&work) {
   lock_guard guard(memoryGuard);
-  if (!memoryEnabled || memoryStopped || ++work.asked >= 3)
+  if (!memoryEnabled || memoryStopped || work.failed >= 2)
     return;
   const auto place =
       find_if(unjudged.begin(), unjudged.end(),
@@ -825,11 +826,11 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     // It may be this message's doing, so it gets only one more try.
     changedMemories(save.order);
     save.late = true;
-    ++save.asked;
+    ++save.failed;
     leaveUnjudged(std::move(save));
     throw;
   }
-  if (result.value("stored", true) || result.value("forgot", false))
+  if (changedSomething("retain", result))
     changedMemories(save.order);
   if (result.value("stored", true) ||
       !result.value("reason", "").starts_with("Not judged yet"))
@@ -838,9 +839,12 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   return false;
 }
 
-// Saves a message, and first what its AI hasn't judged yet, in order.
+// Saves a message, and first what its AI hasn't judged yet, in order. One that
+// this AI twice gave no answer about, though it did about the next, is given
+// up. While it answers about nothing, everything waits.
 void Session::retain(MemoryService &service, MemoryWork &save,
                      const atomic_bool &stop, bool inTurn) {
+  unsigned long unanswered = 0;
   for (;;) {
     MemoryWork earlier;
     {
@@ -853,11 +857,13 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     }
     // The same AI, but perhaps signed in again since.
     earlier.judge = save.judge;
+    const auto order = earlier.order;
     try {
-      if (!saveMessage(service, earlier, stop, inTurn))
+      if (!saveMessage(service, earlier, stop, inTurn)) {
+        unanswered = order;
         break;
+      }
     } catch (const CallUnsent &) {
-      --earlier.asked;
       leaveUnjudged(std::move(earlier));
       throw;
     } catch (...) {
@@ -868,5 +874,10 @@ void Session::retain(MemoryService &service, MemoryWork &save,
       break;
     }
   }
-  saveMessage(service, save, stop, inTurn);
+  if (!saveMessage(service, save, stop, inTurn) || !unanswered)
+    return;
+  lock_guard guard(memoryGuard);
+  erase_if(unjudged, [&](auto &work) {
+    return work.order == unanswered && ++work.failed >= 2;
+  });
 }

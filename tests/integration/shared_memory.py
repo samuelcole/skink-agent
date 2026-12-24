@@ -29,7 +29,7 @@ if slow.exists():
     if fails:
         sys.exit(1)
 records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
-old = records.with_name("old")  # like the service of an earlier release
+old = records.with_name("old")  # one that knows of no late messages
 facts = json.loads(records.read_text()) if records.exists() else []
 out, writes, answers = threading.Lock(), threading.Lock(), {}
 def send(**message):
@@ -68,6 +68,9 @@ def call(req):
                 return
             if p["arguments"].get("late") and not text.startswith("Forget"):
                 send(id=req["id"], result=dict(structuredContent=dict(stored=False, reason="Too late: newer.")))
+                return
+            if "Small talk" in text:
+                send(id=req["id"], result=dict(structuredContent=dict(stored=True, kept=False)))
                 return
             facts.append(dict(content=text, late=p["arguments"].get("late", False), judged=reply["result"]["content"]["text"],
                               provenance=p["_meta"]["skink/provenance"]))
@@ -367,7 +370,27 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             saved(f"I like cups {n}.")
             assert (f"I like broth {n}." in facts()) != changed, name
             assert late().get(f"Forget bread {n}.") is changed, name
-        # One it never answers about is given up after three tries.
+        # While it answers about nothing, everything waits.
+        server.judge_fails = True
+        outage = ["Forget the harp.", "I like flutes.", "I like bells.", "I like gongs.", "I like drums."]
+        for text in outage:
+            say(rpc, text)
+            time.sleep(.7)
+        assert not set(outage) & set(facts())
+        server.judge_fails = False
+        say(rpc, "I like lutes.")
+        saved("I like lutes.")
+        assert list(facts())[-6:] == [*outage, "I like lutes."] and not late()["Forget the harp."]
+        # A question to another AI, which is nothing to keep, isn't newer.
+        server.judge_fails = True
+        say(rpc, "I like oboes.")
+        server.judge_fails = False
+        say(rpc, "Small talk?", route=route("second"))
+        time.sleep(1)
+        say(rpc, "I like horns.")
+        saved("I like horns.")
+        assert list(facts())[-2:] == ["I like oboes.", "I like horns."] and "Small talk?" not in facts()
+        # One it never answers about, though it does about others, is given up.
         server.requests.clear()
         server.judge_skips = "I like glass beads."
         for text in ("I like glass beads.", "I like wax.", "I like silk.", "I like cork.", "I like felt."):
@@ -649,7 +672,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         until(lambda: "I like pearls." in facts(), "it was never saved")
         assert sent("I like amber.") == 1 and "I like amber." not in facts()
 
-    # The service of an earlier release can't be told that a message is late.
+    # A service that doesn't know of late messages isn't sent any.
     # What is isn't sent at all then.
     (root / "memory/old").touch()
     with start("first") as rpc:

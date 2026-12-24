@@ -224,7 +224,7 @@ private:
     bool guide = false;
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
-    int asked = 0;           // how often it came to nothing
+    int failed = 0;          // how often it came to nothing by itself
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
