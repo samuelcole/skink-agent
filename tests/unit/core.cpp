@@ -1,11 +1,13 @@
 #include "platform/platform.h"
 #include "providers/chat_payload.h"
+#include "providers/provider.h"
 #include "storage/preferences.h"
 #include "storage/store.h"
 #include "storage/tasks.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <hash/hash.h>
 #include <regex>
 #include <stdexcept>
 #include <thread>
@@ -193,7 +195,33 @@ static void checkChangesWhileRead() {
   std::filesystem::remove_all(root);
 }
 
+// A sign-in saved for otari.ai reaches the API where it is now, and keeps the
+// identity its chats are filed under.
+static void checkMovedOtari() {
+  const std::string now = "https://api.otari.ai/api/v1";
+  std::atomic_bool stop = false;
+  for (const std::string api :
+       {"https://otari.ai/api/v1", "https://otari.ai/v1"}) {
+    if (gatewayRequestApi(api) != now)
+      throw std::runtime_error("requests still go to " + api);
+    auto id = configuredGateway("/root", stop,
+                                {{"api", api}, {"model", "m"}, {"key", "k"}})
+                  ->id;
+    if (id != "gateway-" + hash_sha256_hex(api.data(), api.size()))
+      throw std::runtime_error("chats would be lost for " + api);
+  }
+  for (const std::string api :
+       {now, std::string("https://eu.api.otari.ai/api/v1"),
+        std::string("https://otari.ai:8443/api/v1"),
+        std::string("https://otari.ai.example.org/api/v1"),
+        std::string("https://my.otari.ai/v1"),
+        std::string("http://localhost:8000/v1")})
+    if (gatewayRequestApi(api) != api)
+      throw std::runtime_error("a server someone chose was changed: " + api);
+}
+
 int main() {
+  checkMovedOtari();
   checkChangesWhileRead();
   checkTaskLog();
   checkTitleCapAndNoRawInput();

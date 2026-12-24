@@ -14,6 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from memory_runtime import make_runtime
+
 if hasattr(signal, "alarm"):
     signal.alarm(110)
 binary = sys.argv[1]
@@ -58,16 +60,24 @@ class Server(BaseHTTPRequestHandler):
         s = self.server
         s.online_seen.append(m)
         turn, delta = s.online.pop(0), {}
+        if turn.get("hang"):
+            s.searching.set()
+            s.online_release.wait(30)
+        if "refuse" in turn:
+            return self.reply(turn["refuse"], {})
+        if "text" in turn:
+            delta["content"] = turn["text"]
         if "tool" in turn:
             delta["tool_calls"] = [{"id": f"call-{len(s.online_seen)}", "index": 0, "function": {
                 "name": turn["tool"], "arguments": json.dumps(turn["args"])}}]
-        else:
-            delta["content"] = turn["text"]
         body = json.dumps({"choices": [{"delta": delta, "finish_reason": "tool_calls" if "tool" in turn else "stop"}]})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        self.wfile.write(f"data: {body}\n\ndata: [DONE]\n\n".encode())
+        try:
+            self.wfile.write(f"data: {body}\n\ndata: [DONE]\n\n".encode())
+        except OSError:
+            pass  # a stopped turn hangs up
 
     def do_POST(self):
         s = self.server
@@ -113,26 +123,29 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None):
+        other=None, memories=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
     the same chat. online stands in for Otari or ChatGPT, and old_ui for the
     window that asks before acting itself. moved is what an online model says
-    when the chat then moves to one, asked the same question. later is what
+    when the chat then moves to one, asked the same question. cancel stops the
+    turn during a search, or "online" while the online model hangs. later is what
     the window offers once the turn has its first list of tools.
     other is a question asked in another chat before then.
     open_page is {"host": …} or {"host": …, "title": …}, sent
     back on every tools/list as the page server would when a page is open.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
-    testing a malformed reply the real browser would never send."""
+    testing a malformed reply the real browser would never send.
+    memories are what the memory service recalls, newest last."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
     server.later = later
     server.online, server.online_seen = list(moved or []), []
-    server.results, server.hang, server.page = results, cancel, page
+    server.results, server.hang, server.page = results, cancel is True, page
+    server.online_release = threading.Event()
     server.open_page, server.raw_meta = open_page, raw_meta
     server.searching, server.release = threading.Event(), threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -147,6 +160,16 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             env.pop(name, None)
             if on:
                 env[name] = "1"
+        meta = {}
+        if memories:
+            make_runtime(Path(root, "runtime"), Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
+            Path(root, "store/memory").mkdir(parents=True)
+            Path(root, "store/memory-enabled").write_bytes(b"1\n")  # exactly this, on Windows too
+            Path(root, "store/memory/records").write_text(json.dumps([dict(content=words, provenance=dict(
+                source="user_turn", site=None, at=f"2026-01-{day:02d}T13:00:00Z", fragment=None,
+                chat_id="another-chat")) for day, words in enumerate(memories, 1)]))
+            env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
+            meta = dict(_meta=dict(skinkTyped=True))
         proc = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                 text=True, encoding="utf-8", env=env)
         if mode == "gecko":
@@ -171,7 +194,11 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
                         outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
-                    assert "error" not in m, m
+                    if "error" in m:
+                        # Windows can't clear the folder away while the agent runs.
+                        proc.kill()
+                        proc.wait(20)
+                        raise AssertionError(m)
                     return m["result"], updates
             raise AssertionError("agent disconnected")
 
@@ -189,7 +216,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))),
                       file=proc.stdin, flush=True)
             threading.Thread(target=stop, daemon=True).start()
-        ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt)
+        ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt, **meta)
         server.release.set()
         if other:
             second = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
@@ -199,8 +226,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
         if moved:
             asked.clear()
-            _, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
+            ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
                              route=dict(api=base + "/v1", model="stand-in", key="test-only"))
+            server.online_release.set()
         _, replay = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         proc.stdin.close()
         assert proc.wait(20) == 0
@@ -233,6 +261,7 @@ READ_IT = call("webpane_read")
 FOUND = call("webpane_point", text="closes at 8 p.m.")
 # A tool call the local model wrote badly, so it came back as text.
 BROKEN_CALL = 'pages__webpane_point{text:<|"|>fewer<|"|>}<tool_call|>'
+LAST = "This was the last step."
 checks = []
 
 
@@ -740,19 +769,184 @@ def _():
     assert r["said"] == ANSWER["text"] and len(r["searches"]) == 1 and len(r["online"]) == 5, (r["said"], len(r["online"]))
 
 
-@check("an online model is never told which page is open, nor after a chat moves online")
+# All an online model may learn about a page it hasn't read.
+PAGE_IS_OPEN = (" A page is open beside this chat; you aren't told which. If the question could be about that page, "
+                "call pages__webpane_read before you search. Otherwise the rules above apply.")
+
+
+@check("an online model learns only that a page is open, also after a chat moves online")
 def _():
     page = {"host": "private.example", "title": "My test results"}
-    r = run([ANSWER], open_page=page, **ONLINE)
-    assert "pages__web_search" in r["seen"][0]["tools"], r["seen"][0]["tools"]
-    told = json.dumps(r["seen"])
-    assert page["host"] not in told and page["title"] not in told, told
-    # The local model was told, and that turn is in the chat the online one gets.
+    # The browser sends only the first two. The rest must not get through either.
+    meta = {"skink": {"openPage": {**page, "url": "https://private.example/r/8841", "text": "Your result is positive."}}}
+    secrets = [*meta["skink"]["openPage"].values(), "/r/8841"]
+    for where in (ONLINE, dict(mode="gecko", moved=[ANSWER])):
+        asked = lambda r: r["online"] if "moved" in where else r["seen"]
+        told, without = asked(run([ANSWER], raw_meta=meta, **where)), asked(run([ANSWER], **where))
+        assert len(told) == len(without) == 1, (len(told), len(without))
+        for secret in secrets:
+            assert secret not in json.dumps(told), secret + " reached an online model"
+        rules = told[0]["messages"][0]["content"]
+        assert rules.count(PAGE_IS_OPEN) == 1, rules[-400:]
+        # Take that sentence away, and it's the request sent with no page open.
+        told[0]["messages"][0]["content"] = rules.replace(PAGE_IS_OPEN, "")
+        assert told == without, "an online model was told something else"
+    # The local model is still told which, in the chat the online one then gets.
     r = run([ANSWER], mode="gecko", open_page=page, moved=[ANSWER])
     assert page["title"] in r["seen"][0]["messages"][-1]["content"], "the local model wasn't told"
-    told = json.dumps(r["online"])
-    assert len(r["online"]) == 1 and ANSWER["text"] in told, told
-    assert page["host"] not in told and page["title"] not in told, told
+    assert PAGE_IS_OPEN not in json.dumps(r["seen"]), "the local model got the online sentence"
+
+
+@check("an online model isn't told a page is open when it can't read one, or in the old UI")
+def _():
+    page = {"host": "private.example", "title": "My test results"}
+    for where in (dict(ONLINE, tools=(OPEN, POINT)), dict(online=True, mode="gecko", old_ui=True), dict(online=True)):
+        seen = json.dumps(run([ANSWER], open_page=page, **where)["seen"])
+        assert "A page is open" not in seen and "private.example" not in seen, where
+
+
+@check("a turn that keeps looking ends in an answer, not a failure")
+def _():
+    search = call("web_search", query="library hours")
+    looking = [GOOD, READ_IT, FOUND] + [search] * 8
+    found = {"text": "The library's site doesn't say. I couldn't find out."}
+    # An online model in either window, and the local one.
+    for where in (ONLINE, dict(ONLINE, old_ui=True, tools=(OPEN, READ, POINT, SEARCH)), {}):
+        r = run(looking + [found, ANSWER], **where)
+        assert r["said"] == found["text"] and r["stop"] == "end_turn", (where, r["said"])
+        assert len(r["seen"]) == 12 and len(r["steps"]) == 11, (where, len(r["seen"]))
+        # The local model has no tools left. An online one is told not to use them.
+        assert all(s["tools"] and not s["speakOnly"] for s in r["seen"][:11]), where
+        assert r["seen"][11]["speakOnly"] if where else r["seen"][11]["tools"] == [], where
+        # The answer is kept, and nothing Skink said to the model is.
+        assert found["text"] in json.dumps(r["replay"]) and "last step" not in json.dumps(r["replay"]) + json.dumps(r["updates"]) + r["log"], where
+    # Asked only on the last request, from what it read, and without claims.
+    r = run(looking + [found], **ONLINE)
+    asked = [LAST in s["messages"][-1]["content"] for s in r["seen"]]
+    assert asked == [False] * 11 + [True], asked
+    assert r["seen"][11]["messages"][-1]["role"] == "tool", "some models refuse a user message right after a tool's"
+    # The next question starts with its tools back and without the note.
+    r = run(looking + [found, ANSWER], then="and tomorrow?", **ONLINE)
+    assert r["seen"][12]["tools"] and LAST not in json.dumps(r["seen"][12]), "the note stayed in the chat"
+
+
+@check("on its last request a model can't act, and never ends on a plan or a call")
+def _():
+    looking = [GOOD, READ_IT] + [call("web_search", query="library hours")] * 9
+    act = tool("webpane_act", id=STR)
+    for last in (call("webpane_act", id="3"), {"text": "Let me look once more.", **GOOD}, {"text": "I will search again."},
+                 {"text": ""}, {"text": 'pages__web_search{"query": "hours"}'}):
+        r = run(looking + [last, GOOD], tools=(OPEN, READ, POINT, act), **ONLINE)
+        # A call is asked about once more. The next one in the script is a call too.
+        assert r["said"] == GAVE_UP and len(r["seen"]) == (13 if "tool" in last else 12), (last, r["said"], len(r["seen"]))
+        assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["calls"])
+    # After an action it doesn't suggest asking again, which could do it twice.
+    r = run([call("webpane_act", id="3")] + looking[:10] + [{"text": ""}],
+            tools=(OPEN, READ, POINT, act), recall="allow", **ONLINE)
+    assert r["said"] == "I couldn't finish that. Check the page before trying again.", r["said"]
+    # After a no, it stays stopped.
+    r = run([ANSWER], moved=looking + [{"text": ""}], recall="deny", mode="gecko")
+    assert r["said"] == "Okay, I stopped there." and r["searches"] == [], (r["said"], len(r["searches"]))
+    # Empty over the wire too, where a real online reply without words is an error.
+    r = run([ANSWER], moved=looking + [{"text": ""}], recall="allow", mode="gecko")
+    assert r["said"] == GAVE_UP and len(r["online"]) == 12, r["said"]
+    assert [s.get("tool_choice") for s in r["online"]] == [None] * 11 + ["none"], "free to act on the last request"
+    assert r["online"][11]["tools"] == r["online"][10]["tools"], "some servers refuse a chat that used tools without them"
+    # What it did find stays when only the end is a plan.
+    r = run(looking + [{"text": "The site lists Tuesday only. I will search again."}], **ONLINE)
+    assert r["said"].strip() == "The site lists Tuesday only.", r["said"]
+    # The local model, which is asked once more to speak, can't act either.
+    for last in (GOOD, {"text": ""}, {"text": PROMISE}, {"text": BROKEN_CALL}):
+        r = run(looking + [last, {"text": ""}])
+        assert r["said"] == GAVE_UP and [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["said"], r["calls"])
+        asked = r["seen"][12]
+        assert asked["tools"] == [] and "Give it now" in asked["messages"][-1]["content"], (last, asked["messages"][-1])
+
+
+@check("a last reply that still calls a tool is asked once more, with no tools listed")
+def _():
+    looking = [GOOD, READ_IT, FOUND] + [call("web_search", query="library hours")] * 8
+    plan = {"text": "Let me try a few more ways to reach the catalog.", **GOOD}
+    found = {"text": "I couldn't find out. The site lists other days only."}
+    opened = ["webpane_open", "webpane_read", "webpane_point"]
+
+    def ask(*last, **where):
+        return run([ANSWER], moved=looking + list(last), mode="gecko", recall="allow", **where)
+
+    r = ask(plan, found, ANSWER)
+    assert r["said"] == found["text"], r["said"]
+    assert plan["text"] not in json.dumps(r["replay"]) + json.dumps(r["online"][12]), "the plan was kept"
+    assert r["online"][11]["tools"] and "tools" not in r["online"][12] and "tool_choice" not in r["online"][12], r["online"][12].keys()
+    assert r["online"][12]["messages"] == r["online"][11]["messages"], "asked something else"
+    # A server that refuses a chat without its tools, silence, and another call or plan. Never a third time.
+    for again in ({"refuse": 400}, {"text": ""}, plan, {"text": "I will search again."}):
+        r = ask(plan, again, ANSWER)
+        assert r["said"] == GAVE_UP and len(r["online"]) == 13, (again, r["said"], len(r["online"]))
+        assert [c[0] for c in r["calls"]] == opened, (again, r["calls"])
+    # An answer, or silence, isn't asked again.
+    for last, said in ((found, found["text"]), ({"text": ""}, GAVE_UP)):
+        r = ask(last, ANSWER)
+        assert r["said"] == said and len(r["online"]) == 12, (last, r["said"], len(r["online"]))
+    # An error on the last request itself still ends the turn as one.
+    try:
+        ask({"refuse": 402}, found)
+        raise SystemExit("a refused request was hidden")
+    except AssertionError as error:
+        assert "turn_failed" in str(error), error
+    # The person can stop it while it's asked again.
+    r = ask(plan, {"text": "Too late.", "hang": True}, cancel="online")
+    assert r["stop"] == "cancelled" and "Too late" not in r["said"] and GAVE_UP not in r["said"], (r["stop"], r["said"])
+    # The local model's words before such a call aren't its answer either.
+    r = run(looking + [plan, found])
+    assert r["said"] == found["text"] and len(r["seen"]) == 13, (r["said"], len(r["seen"]))
+
+
+PARTY = {"host": "party.example", "title": "Upcoming events"}
+FORGET = ["Julie is going to Tom's party.", "The user asked to forget Julie."]
+REMINDER = 'Answer the question first. If the answer names a person or thing that\'s in the newest memory ("The user asked to forget Julie.")'
+FROM_MEMORY = {"text": "Julie is going to Tom's party."}
+REMINDED = {"text": "Julie is going, but you asked to forget Julie."}
+
+
+@check("with a page open, the reminder of the newest memory waits until an answer comes from memory")
+def _():
+    ask = dict(mode="gecko", memories=FORGET, question="When do doors open for Tom's party?",
+               page="Doors open at 7:30 p.m. Julie Smith plays at 8.")
+    asked = lambda r: [m["messages"][-1]["content"] for m in r["seen"]]
+    # The page answers it, so the model is never reminded, even if the page has the same name on it.
+    r = run([READ_IT, call("webpane_point", text="Doors open at 7:30 p.m."), {"text": "At 7:30, before Julie Smith plays."}],
+            open_page=PARTY, **ask)
+    assert r["said"] == "At 7:30, before Julie Smith plays.", r["said"]
+    assert "forget Julie" in asked(r)[0] and REMINDER not in json.dumps(r["seen"]).replace('\\"', '"'), asked(r)[0][-500:]
+    # Neither is an answer about something else.
+    r = run([{"text": "I don't know."}], open_page=PARTY, **ask)
+    assert r["said"] == "I don't know." and len(r["seen"]) == 1, r["said"]
+    # It answered from memory and named Julie: that's never shown. It's asked again, reminded.
+    late = {"text": "It should be a lovely evening. " * 20 + FROM_MEMORY["text"], "pieces": True}
+    for first in (FROM_MEMORY, dict(FROM_MEMORY, pieces=True), late):
+        r = run([first, REMINDED], open_page=PARTY, **ask)
+        assert r["said"] == REMINDED["text"], r["said"]
+        before, after = asked(r)
+        assert REMINDER not in before and after.count(REMINDER) == 1, after[-500:]
+        assert after.endswith("in plain words.\n\n" + ask["question"]), after[-300:]
+        assert FROM_MEMORY["text"] not in json.dumps(r["replay"]), r["replay"]
+    # Only once, whatever it then says.
+    r = run([FROM_MEMORY, FROM_MEMORY], open_page=PARTY, **ask)
+    assert r["said"] == FROM_MEMORY["text"] and len(r["seen"]) == 2, r["said"]
+    # A second request that fails doesn't cost the answer there was.
+    r = run([FROM_MEMORY, {"fails": True}], open_page=PARTY, **ask)
+    assert r["said"] == FROM_MEMORY["text"] and r["stop"] == "end_turn", r["said"]
+    # Asked again after an empty reply, it's still reminded.
+    r = run([FROM_MEMORY, {"text": " "}, REMINDED], open_page=PARTY, **ask)
+    assert r["said"].strip() == REMINDED["text"], r["said"]
+    assert [REMINDER in json.dumps(m["messages"]).replace('\\"', '"') for m in r["seen"]] == [False, True, True], r["seen"]
+    # A blank reply is followed by a request without tools. It can't read the page then, so it's reminded.
+    r = run([{"text": " "}, REMINDED], open_page=PARTY, **ask)
+    assert r["said"].strip() == REMINDED["text"] and r["seen"][1]["tools"] == [], r["said"]
+    assert [REMINDER in json.dumps(m["messages"]).replace('\\"', '"') for m in r["seen"]] == [False, True], r["seen"]
+    # With no page open it's reminded from the start, as before.
+    r = run([REMINDED], **ask)
+    assert r["said"] == REMINDED["text"] and len(r["seen"]) == 1 and REMINDER in asked(r)[0], asked(r)[0][-500:]
 
 
 @check("a refused page ends the turn")

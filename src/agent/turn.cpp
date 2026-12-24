@@ -109,6 +109,35 @@ bool onlyOffers(const string &text) {
   const string only = text.substr(0, end + 1);
   return regex_match(only, offer) && !regex_match(only, waits);
 }
+// Added to the last result when a turn has no steps left. Not a message of its
+// own: some models refuse one right after a tool's.
+const char *const kLastStep =
+    "\n\n[Skink's note, not the page's. This was the last step. Don't call a "
+    "tool or say you will. Answer the user now, briefly, only from what the "
+    "results above say. If they don't settle it, say plainly that you couldn't "
+    "find out, and what you did find. Say something was done only if a result "
+    "above shows it.]";
+// What a last reply is worth to the person: never a call, or a plan that
+// nothing will carry out. Empty when nothing is left.
+string lastWords(string said) {
+  if (silent(said) || writesCommand(said))
+    return {};
+  while (endsOnPromise(said))
+    said.erase(lastSentence(said, said.find_last_not_of(" \t\r\n.!:*")));
+  return silent(said) ? string{} : said;
+}
+// Whether this turn used a tool that does more than look something up.
+bool actedSince(const vector<common_chat_msg> &messages) {
+  for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
+       ++m)
+    if (m->role == "tool" && m->tool_name != kSearchTool &&
+        m->tool_name != "pages__webpane_open" &&
+        m->tool_name != "pages__webpane_read" &&
+        m->tool_name != "pages__webpane_snapshot" &&
+        m->tool_name != "pages__webpane_point")
+      return true;
+  return false;
+}
 } // namespace
 namespace {
 // What an online model is told about looking things up. The local model's
@@ -129,6 +158,13 @@ const char *const kOnlineLookUp =
     "before paying. Don't describe your steps, or end on a promise to do "
     "something: do it. Answer greetings, feelings, opinions and requests to "
     "write something directly.";
+// An online model learns only that a page is open: never its address, site,
+// title or words, unless it reads the page or an earlier answer in the chat
+// repeats them. A fixed sentence, so nothing about the page can get into it.
+const char *const kOnlineOpenPage =
+    " A page is open beside this chat; you aren't told which. If the question "
+    "could be about that page, call pages__webpane_read before you search. "
+    "Otherwise the rules above apply.";
 } // namespace
 bool Session::canLookUp() const {
   const auto offers = [this](const char *name) {
@@ -282,7 +318,14 @@ std::string Session::instructions() const {
          (!canLookUp() ? "For other questions answer directly."
           : localTurn  ? "Look up facts on the web. Answer other requests "
                          "directly."
-                       : kOnlineLookUp);
+                       : kOnlineLookUp) +
+         (!localTurn && canLookUp() && !openPageHost.empty() &&
+                  any_of(catalog.begin(), catalog.end(),
+                         [](const auto &t) {
+                           return t.at("name") == "pages__webpane_read";
+                         })
+              ? kOnlineOpenPage
+              : "");
 }
 // The answer is already said. If it came from a page and nothing there is
 // pointed out, ask once for the passage, so the person sees where it came
@@ -500,6 +543,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       guard.clear();
     }
     catalog = tools();
+    heldReminder.clear();
     if (typed && memoryEnabled) {
       lock_guard access(memoryAccess);
       try {
@@ -558,8 +602,15 @@ void Session::run(Provider &provider, json id, string question, string visible,
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(left, catalog, stopped));
       auto agent = Agent::with_generator(
-          [&](const auto &messages, const auto &tools,
+          [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
+            // A tool called on the last request would leave none to answer
+            // with, so that one can only speak. The local model gets no tools
+            // then. An online one is told, and asked, not to use them.
+            const bool lastRequest = left == 0;
+            const auto tools = lastRequest && localTurn
+                                   ? decay_t<decltype(offered)>{}
+                                   : offered;
             // Everything said after an earlier text starts a new paragraph.
             const ResponseCallback chunk = [&](const string &text) {
               if (!out || text.empty())
@@ -623,7 +674,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
             // A small model says what it's about to do, then does it. Hold its
             // opening words until it's clear no tool call follows. A longer
             // text is an answer in itself and streams once it's past that.
-            const auto held = [&](const auto &sent, size_t limit) {
+            const auto held = [&](auto sent, size_t limit) {
               string opening;
               bool streaming = false;
               const bool ranNothing =
@@ -634,17 +685,59 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 return writesCommand(said) ||
                        (ranNothing && claimsOpened(visible, said));
               };
-              auto got = provider.generate(
-                  {sid, sent, tools, [&](const string &text) {
-                     if (streaming)
-                       return chunk(text);
-                     opening += text;
-                     if (opening.size() <= limit || untrue(opening))
-                       return;
-                     streaming = true;
-                     chunk(opening);
-                   }});
-              require(!stopped);
+              // While a reminder waits, nothing is shown until the whole
+              // answer is here: what the newest memory is about can come up
+              // late in it.
+              bool reminderWaits = ranNothing && !heldReminder.empty();
+              const auto ask = [&] {
+                auto said = provider.generate(
+                    {sid, sent, tools, [&](const string &text) {
+                       if (streaming)
+                         return chunk(text);
+                       opening += text;
+                       if (reminderWaits || opening.size() <= limit ||
+                           untrue(opening))
+                         return;
+                       streaming = true;
+                       chunk(opening);
+                     }});
+                require(!stopped);
+                return said;
+              };
+              // Right before the question, where a small model heeds it. Always
+              // possible today. If something is ever put after the question,
+              // the answer goes without the reminder rather than failing.
+              const auto remind = [&] {
+                auto &asked = sent.back().content;
+                const bool questionLast = asked.ends_with("\n" + question);
+                if (questionLast)
+                  asked.insert(asked.size() - question.size() - 1,
+                               heldReminder);
+                heldReminder.clear();
+                reminderWaits = false;
+                return questionLast;
+              };
+              auto got = ask();
+              // Answered without a tool, so not from the open page, and it
+              // shares a word with the newest memory. Ask again, reminded.
+              if (reminderWaits && got.tool_calls.empty() &&
+                  shareSubject(got.content, newestMemory) && remind()) {
+                opening.clear();
+                try {
+                  got = ask();
+                } catch (...) {
+                  // The first answer is better than none, unless the person
+                  // stopped it or part of a second one is on screen.
+                  if (stopped || streaming)
+                    throw;
+                }
+              }
+              if (lastRequest && !got.tool_calls.empty()) {
+                // Words before a call that won't run are a plan.
+                got.tool_calls.clear();
+                if (!streaming)
+                  got.content.clear();
+              }
               if (got.tool_calls.empty()) {
                 // Only this turn's tool results are in the messages.
                 bool usedSearch = false, acted = false;
@@ -680,7 +773,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 const bool offered = left == 11 && !acted && !denied &&
                                      !askedToAct && onlyOffers(got.content);
                 if (quiet || promised || offered || wroteCall) {
-                  const bool speakOnly = quiet || (wroteCall && !promised);
+                  const bool speakOnly =
+                      quiet || lastRequest || (wroteCall && !promised);
                   bool &asked = speakOnly ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
                   if (!asked && !denied) {
@@ -688,6 +782,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     // no action is repeated just to get a last message.
                     asked = true;
                     const bool canAct = promised && left > 0;
+                    // Without tools it can't read the open page either.
+                    if (reminderWaits && !canAct)
+                      remind();
                     auto again = sent;
                     if (!speakOnly && !wroteCall)
                       again.push_back(got);
@@ -783,6 +880,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 if (reader.remoteOnly) {
                   reply = provider.generate({sid, bounded, tools, {}});
                   reply.content.clear();
+                  if (lastRequest)
+                    reply.tool_calls.clear();
                   if (reply.tool_calls.empty()) {
                     reply.content = "I found the book remotely, but I couldn't "
                                     "confirm it opened in the pane.";
@@ -799,6 +898,40 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 reply = provider.generate({sid, messages, tools, {}});
               } else if (localTurn) {
                 reply = held(messages, kOpening);
+              } else if (lastRequest) {
+                auto last = messages;
+                last.back().content += kLastStep;
+                try {
+                  // Not streamed: it's checked before anyone sees it.
+                  reply = provider.generate({sid, last, tools, {}, true});
+                } catch (const EmptyReply &) {
+                  reply.role = "assistant";
+                }
+                require(!stopped);
+                if (!reply.tool_calls.empty()) {
+                  // Forbidden, but called anyway, so its words are a plan.
+                  // Asked once more with no tools listed, which some servers
+                  // refuse: then there's no answer, but not a failed turn.
+                  reply = {};
+                  reply.role = "assistant";
+                  try {
+                    auto again = provider.generate(
+                        {sid, last, decay_t<decltype(offered)>{}, {}});
+                    if (again.tool_calls.empty())
+                      reply.content = again.content;
+                  } catch (const exception &) {
+                  }
+                  require(!stopped);
+                }
+                reply.content = lastWords(reply.content);
+                if (reply.content.empty())
+                  reply.content =
+                      live.at(sid).denied ? "Okay, I stopped there."
+                      : actedSince(messages)
+                          ? "I couldn't finish that. Check the page before "
+                            "trying again."
+                          : "I couldn't finish that. Try asking again.";
+                chunk(reply.content);
               } else {
                 reply = provider.generate({sid, messages, tools, chunk});
               }
