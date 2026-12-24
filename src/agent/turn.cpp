@@ -567,6 +567,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     readWhileTaken = searchedWhileTaken = leftOnly = false;
     pageTaken = false; // before tools(), which leaves some out while it's set
     leftNote.clear();
+    found.clear();
     catalog = tools();
     heldReminder.clear();
     if (typed && memoryEnabled) {
@@ -1073,15 +1074,22 @@ void Session::run(Provider &provider, json id, string question, string visible,
         const auto &left = chat.leftUndone;
         const auto tool = left.at("name").get<string>();
         const auto &args = left.at("arguments");
+        // An address can hold a secret anywhere in it, so one from a page isn't
+        // written down. One that a search found is public, and the person's own
+        // words are in the log already. Any other page is searched for again.
+        const string url = tool == "pages__webpane_open" &&
+                                   args.contains("url") &&
+                                   args.at("url").is_string()
+                               ? args.at("url").get<string>()
+                               : "";
+        const bool known = found.find(url) != string::npos ||
+                           chat.leftAsked.find(url) != string::npos;
         lock_guard<mutex> stream(taskStream);
         chat.task.handBack(leftNote, chat.leftAsked, tool,
-                       tool == "pages__webpane_open" && args.contains("url") &&
-                               args.at("url").is_string()
-                           ? args.at("url").get<string>()
-                           : "");
+                           known ? url : "", left.at("site"));
         update("agent_message_chunk",
                {{"content", {{"type", "text"}, {"text", note}}},
-                {"_meta", handBackMeta(tool)}});
+                {"_meta", handBackMeta(tool, left.at("site"))}});
       }
       break;
     }

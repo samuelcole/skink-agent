@@ -111,6 +111,7 @@ private:
   // open, point at or act on one. leftNote is what they're told at the end.
   bool pageTaken = false;
   std::string leftNote;
+  std::string found; // what this turn's searches returned
   bool readWhileTaken = false, searchedWhileTaken = false, leftOnly = false;
   bool unpointedRead = false;
   bool sentBackPoint = false;
@@ -261,7 +262,7 @@ private:
   // replays.
   void replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
-  static json handBackMeta(const std::string &tool);
+  static json handBackMeta(const std::string &tool, const std::string &site);
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still
   // inside that same critical section - re-sends the exact same pending

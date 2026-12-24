@@ -471,19 +471,28 @@ string Session::execute(const string &name, const json &given) {
       left = failed && !browserApprovals &&
              (name == "pages__webpane_open" ||
                         name == "pages__webpane_point" || siteTool(name)) &&
-             r.value("structuredContent", json()) == json{{"skink", "page_in_use"}};
+             r.contains("structuredContent") &&
+             r.at("structuredContent").is_object() &&
+             r.at("structuredContent").value("skink", json()) == "page_in_use";
       if (left) {
         pageTaken = true;
         if (name != "pages__webpane_point") {
+          // A site tool's name only has a mangled form of its site.
+          const json from = r.at("structuredContent").value("site", json());
+          const string on = siteTool(name) && from.is_string()
+                                ? siteOf(from.get<string>())
+                                : site;
           leftNote = name == "pages__webpane_open"
-                         ? "You have the page, so Skink stopped opening "
-                           "others."
-                         : "You have the page, so Skink left it alone.";
+                         ? "Skink stopped before opening " +
+                               (on.empty() ? "a page" : on) + "."
+                         : "Skink left " + (on.empty() ? "this page" : on) +
+                               " to you.";
           // shown goes beside the person's words. Cut, it would be wrong.
           const string all = name + " with " + args.dump();
           live.at(sid).leftUndone = {
               {"name", name},
               {"arguments", args},
+              {"site", on},
               {"shown", siteText(all.size() > 600 ? name : all, 600)}};
         }
         if (localTurn)
@@ -632,6 +641,8 @@ string Session::execute(const string &name, const json &given) {
             "the status now.";
   if (localTurn && canLookUp() && name == kSearchTool && !failed)
     searched = true;
+  if (name == kSearchTool && !failed)
+    found += text + "\n";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {

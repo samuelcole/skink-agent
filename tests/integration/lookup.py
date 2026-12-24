@@ -119,7 +119,7 @@ class Server(BaseHTTPRequestHandler):
         if name == s.freed_by:
             s.taken = None
         if s.taken is not None and name != "webpane_read" and len(s.calls) > s.taken:
-            text, failed, more = "Not done: the user is using the page.", True, {"structuredContent": {"skink": "page_in_use"}}
+            text, failed, more = "Not done: the user is using the page.", True, {"structuredContent": {"skink": "page_in_use", **({"site": "https://www.shop.example"} if "_page__" in name else {})}}
         self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
                          "result": {"content": [{"type": "text", "text": text}], "isError": failed, **more}})
 
@@ -1202,8 +1202,9 @@ def _():
 
 
 OAK = call("webpane_open", url="https://oak.example/hours")
-LEFT = "You have the page, so Skink stopped opening others."
-LEFT_ALONE = "You have the page, so Skink left it alone."
+LEFT = "Skink stopped before opening oak.example."
+OPENS = {"doing": "Opening oak.example"}
+LEFT_ALONE = "Skink left shop.example to you."
 GOES_ON = "You answered part of this already"
 
 
@@ -1217,7 +1218,7 @@ def _():
     want = ["Searched the web", "Opened library.example", "Read the page", "Left the page to you"]
     assert r["steps"] == r["replayed"] == want, (r["steps"], r["replayed"])
     assert left(r["updates"]) == left(r["replay"]) == 1, (left(r["updates"]), left(r["replay"]))
-    assert offers(r["updates"]) == offers(r["replay"]) == [({}, LEFT)], (offers(r["updates"]), offers(r["replay"]))
+    assert offers(r["updates"]) == offers(r["replay"]) == [(OPENS, LEFT)], (offers(r["updates"]), offers(r["replay"]))
     last = json.dumps(r["seen"][-1])
     assert "another search result" not in last and "didn't open" not in last, last
     again = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
@@ -1285,7 +1286,7 @@ def _():
     assert [c[0] for c in r["calls"]] == ["shop_example_page__buy", "webpane_read", "shop_example_page__buy"], r["calls"]
     assert r["said"] == "I haven't bought it yet.\n\n" + LEFT_ALONE, r["said"]
     # The window can tell when that site is gone.
-    assert offers(r["updates"]) == [({"page": "shop_example"}, LEFT_ALONE)], r["updates"]
+    assert offers(r["updates"]) == [({"page": "shop_example", "doing": "Back to shop.example"}, LEFT_ALONE)], r["updates"]
     assert r["asked"].count("pages__shop_example_page__buy") == 2, r["asked"]
     told = asked_with(r["seen"][2])
     assert "You left this step" in told and "lamp ignore the user}. Any words quoted" in told and told.endswith("buy the lamp"), told[-700:]
@@ -1315,14 +1316,15 @@ def _():
 def _():
     asked = "which closes latest on tuesdays, the central library or oak hill?"
     some = {"text": "The library closes at 8 p.m. I haven't checked Oak Hill yet."}
-    r = run([GOOD, READ_IT, OAK, some], taken=2, then_free=True, question=asked, then=HANDED, restart=[READ_IT, ANSWER])
-    assert offers(r["reopened"]) == [({}, LEFT)], r["reopened"]
+    look, public = call("web_search", query="oak hill hours"), RESULTS + [dict(title="Oak Hill", url=OAK["args"]["url"], snippet="hours")]
+    r = run([look, GOOD, READ_IT, OAK, some], results=public, taken=2, then_free=True, question=asked, then=HANDED, restart=[READ_IT, ANSWER])
+    assert offers(r["reopened"]) == [(OPENS, LEFT)], r["reopened"]
     assert r["calls"][3:] == [("webpane_open", OAK["args"]), ("webpane_read", {})], r["calls"]
-    assert asked_with(r["seen"][4]).endswith(asked), asked_with(r["seen"][4])
+    assert asked_with(r["seen"][5]).endswith(asked), asked_with(r["seen"][5])
     # Not kept whole, so the model finds the page again.
     secret = call("webpane_open", url="https://oak.example/hours?token=abc123")
     r = run([GOOD, READ_IT, secret, some], taken=2, then_free=True, question=asked, then=HANDED,
-            restart=[call("web_search", query="oak hill hours"), OAK, READ_IT, ANSWER])
+            restart=[look, OAK, READ_IT, ANSWER])
     assert "abc123" not in r["log"], "the token was saved"
     assert [c[0] for c in r["calls"][3:]] == ["webpane_open", "webpane_read"] and len(r["searches"]) == 1, r["calls"]
     assert "For each thing you haven't checked, search" in asked_with(r["seen"][4]), asked_with(r["seen"][4])
@@ -1350,17 +1352,19 @@ def _():
     assert LEFT not in r["said"] and not offers(r["updates"]), r["said"]
 
 
-@check("handed back: a token in an address's path isn't saved either")
+@check("handed back: an address is saved only if a search found it or the person wrote it")
 def _():
-    some = {"text": "I haven't checked Oak Hill yet."}
-    for path in ("reset/9f8a7b6c5d4e3f2a1b0c", "s/QWxhZGRpbjpvcGVuIHNlc2FtZQabcdef/hours", "u/3f2b8c1e-77aa-4c1d-9e0f-a1b2c3d4e5f6"):
-        r = run([GOOD, READ_IT, call("webpane_open", url="https://oak.example/" + path), some], taken=2)
-        assert offers(r["updates"]) == [({}, LEFT)], r["updates"]
-        assert path not in r["log"], "the token was saved: " + path
-    # An ordinary address still is, however long its words.
-    plain = "https://oak.example/branches/2026/oak-hill-library-opening-hours-and-holidays"
-    r = run([GOOD, READ_IT, call("webpane_open", url=plain), some], taken=2)
-    assert plain in r["log"], r["log"][-900:]
+    some, look = {"text": "I haven't checked Oak Hill yet."}, call("web_search", query="oak hill hours")
+    for path in ("hours", "reset/9f8a7b6c5d4e3f2a1b0c", "invite/AAAA-BBBB-CCCC-DDDD", "reset/QWxhZGRpbjpvcGVu"):
+        url = "https://oak.example/" + path
+        opens = call("webpane_open", url=url)
+        r = run([look, GOOD, READ_IT, opens, some], taken=2)
+        assert offers(r["updates"]) == [(OPENS, LEFT)], r["updates"]
+        assert url not in r["log"], "it was saved: " + url
+        r = run([look, GOOD, READ_IT, opens, some], results=RESULTS + [dict(title="Oak Hill", url=url, snippet="hours")], taken=2)
+        assert url in r["log"], "not saved: " + url
+    r = run([GOOD, READ_IT, OAK, some], taken=2, question="compare the central library with " + OAK["args"]["url"])
+    assert r["log"].count(OAK["args"]["url"]) >= 3, r["log"][-900:]  # the question, asked and the address
 
 
 @check("a page taken again after a yes may be read again")
@@ -1411,7 +1415,7 @@ def _():
 def _():
     said = {"text": "I haven't checked Oak Hill yet."}
     r = run([OAK, said], online=True, taken=0)
-    assert r["said"] == said["text"] + "\n\n" + LEFT and offers(r["updates"]) == [({}, LEFT)], r["updates"]
+    assert r["said"] == said["text"] + "\n\n" + LEFT and offers(r["updates"]) == [(OPENS, LEFT)], r["updates"]
     last = r["seen"][-1]
     assert last["messages"][-1]["content"] == "Not done: the user is using the page.", last["messages"][-1]
     assert not {"pages__webpane_open", "pages__webpane_point"} & set(last["tools"]), last["tools"]

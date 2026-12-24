@@ -200,7 +200,8 @@ void Session::replayTaskLocked(const string &key) {
               {{"content",
                 {{"type", "text"},
                  {"text", (replied ? "\n\n" : "") + *text}}},
-               {"_meta", handBackMeta(eventField<string>(e, "tool", ""))}});
+               {"_meta", handBackMeta(eventField<string>(e, "tool", ""),
+                                     eventField<string>(e, "site", ""))}});
       replied = true;
     } else if (type == "tool_call") {
       auto toolCallIdField = requiredField<string>(e, "toolCallId");
@@ -282,8 +283,12 @@ void Session::replayTaskLocked(const string &key) {
 
 // What the window needs to offer "Hand back": for an action on a site, the start
 // of its tool's name, so the offer can go when that site isn't on show.
-json Session::handBackMeta(const string &tool) {
-  json offer = json::object();
+json Session::handBackMeta(const string &tool, const string &site) {
+  // doing: what the window says Skink is doing once the page is handed back,
+  // before any AI has answered.
+  json offer = {{"doing", siteTool(tool)
+                              ? "Back to " + (site.empty() ? "this page" : site)
+                              : stepText(tool, site, "pending")}};
   if (siteTool(tool))
     offer["page"] = tool.substr(7, tool.rfind("_page__") - 7);
   return {{"skink", {{"handBack", offer}}}};
@@ -303,7 +308,9 @@ void Session::restoreLeft(const string &key) {
       json args = json::object();
       if (!url.empty())
         args["url"] = url;
-      chat.leftUndone = {{"name", tool}, {"arguments", args}, {"shown", tool}};
+      chat.leftUndone = {{"name", tool}, {"arguments", args},
+                          {"site", eventField<string>(e, "site", "")},
+                          {"shown", tool}};
       chat.leftAsked = eventField<string>(e, "asked", "");
     }
   }

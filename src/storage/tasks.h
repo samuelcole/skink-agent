@@ -120,11 +120,12 @@ public:
   void toolStatus(const std::string &toolCallId, const std::string &status,
                   bool left = false);
   // The end of an answer that left a step to the person, and what is taken up
-  // again when they hand the page back: the tool, and the page's address if one was to be opened.
-  // An address with a query or a fragment isn't kept, since it can hold a
-  // token, and nor is anything else the call was given: see toolCall.
+  // again when they hand the page back: the tool, and the address of a page
+  // that was to be opened, if it holds no secret. Nothing else the call was
+  // given is kept but its site: see toolCall.
   void handBack(const std::string &text, const std::string &asked,
-            const std::string &tool, const std::string &url);
+            const std::string &tool, const std::string &url,
+            const std::string &site);
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
