@@ -578,6 +578,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         recall = recallTurn(turn, provider, visible, memoryNote);
       } catch (...) {
+        require(!turn.stopped);
         recall.clear();
       }
     }

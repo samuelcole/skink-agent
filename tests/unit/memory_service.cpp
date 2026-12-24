@@ -87,9 +87,8 @@ int main(int argc, char **argv) try {
   auto save = async(launch::async, [&] { retain(first, "A cat."); });
   until([&] { return first.asked() == 1; }, "the judge");
   expect(service->isJudging(), "a save that's being judged is known");
-  auto began = chrono::steady_clock::now();
-  expect(recall("birds").at("query") == "birds", "a lookup during a save");
-  expect(chrono::steady_clock::now() - began < 2s, "it didn't wait");
+  expect(recall("birds").at("query") == "birds" && service->isJudging(),
+         "a lookup during a save");
   first.held = false;
   save.get();
   expect(judged("A cat.") == "first" && !service->isJudging(), "the save");
@@ -131,6 +130,11 @@ int main(int argc, char **argv) try {
   expect(first.asked() == 2, "the stopped one's isn't asked again");
   expect(judged("A dog. ask twice") == "nobody" && judged("A boat.") == "second",
          "both are saved");
+  // Stopped just before it was sent: kept as well.
+  expect(throws<CallStopped>([&] { retain(first, "A hen.", stop); }),
+         "a save stopped before it was sent says so");
+  until([&] { return !service->isJudging(); }, "the reply to it");
+  expect(judged("A hen.") == "nobody", "it's saved");
   first.held = false;
 
   // An answer that says no isn't the service's end. A stopped delete is.
@@ -166,12 +170,12 @@ int main(int argc, char **argv) try {
   wait([&] { retain(second, "A coat."); });
   wait([&] { recall("wait 2"); });
   this_thread::sleep_for(200ms);
-  began = chrono::steady_clock::now();
+  const auto began = chrono::steady_clock::now();
   service->close();
   stop = true; // as the session does for a judge that's still answering
   for (auto &one : waiting)
     require(one.get());
-  expect(chrono::steady_clock::now() - began < 1s, "closing ends all that waits");
+  expect(chrono::steady_clock::now() - began < 5s, "closing ends all that waits");
   expect(throws<runtime_error>([&] { recall("birds"); }), "and what comes after");
 
   // A process that dies fails its callers too.

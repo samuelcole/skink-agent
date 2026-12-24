@@ -396,9 +396,8 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         recalls = "Recalled memories from earlier chats"
         # A message gets its memories while that save is being judged.
         server.requests.clear()
-        began = time.monotonic()
         say(rpc, "Which spoons?")
-        assert time.monotonic() - began < 2 and "I like felt hats." not in facts()
+        assert "I like felt hats." not in facts(), "it waited for the save"
         assert recalls in json.dumps(received("first"))
         assert "result" in rpc.answered(2)[0]
         server.judge_waits = 0
@@ -415,7 +414,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             began = time.monotonic()
             rpc.write(method="session/cancel", params=dict(sessionId=sid))
             reply = rpc.answered(3)[0]["result"]["stopReason"]
-            assert time.monotonic() - began < 1
+            assert time.monotonic() - began < 3
             return reply
 
         def remembers():

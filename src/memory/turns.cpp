@@ -85,6 +85,11 @@ void Session::beginMemory(unique_lock<mutex> &guard) {
     guard.unlock();
     last.join();
     guard.lock();
+    // Turned off meanwhile.
+    if (!memoryEnabled || memoryStopped) {
+      memoryStarting = memoryBusy = false;
+      return;
+    }
   }
   memoryWorker = thread([this] { runMemory(); });
 }

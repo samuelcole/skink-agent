@@ -220,7 +220,8 @@ json MemoryService::request(const string &method, json params,
     changed.wait_for(lock, 20ms);
   }
   require(!ended);
-  if (stop)
+  // A save is sent all the same: the service keeps it as typed.
+  if (stop && tool != "retain")
     throw CallStopped();
   if (call->judges)
     judging = call;
