@@ -201,7 +201,15 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         return sid, answer
 
     def facts():
-        return {f["content"]: f["judged"] for f in json.loads(records.read_text())}
+        # The service may be halfway through writing them. It can't rename a new
+        # file into place instead: Windows refuses while this one is being read.
+        for tries in range(100):
+            try:
+                return {f["content"]: f["judged"] for f in json.loads(records.read_text())}
+            except json.JSONDecodeError:
+                if tries == 99:
+                    raise
+                time.sleep(.02)
 
     def received(name, judging=False):
         """What this server got since the last look, as chat or as judge."""
@@ -528,12 +536,18 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # that save can't bring it back.
     with start("first") as rpc:
         assert "result" in rpc(CONTROL, action="connect")[0]
-        (root / "memory/calls").unlink()
+        (root / "memory/calls").write_text("")
         slow_save = dict(action="call", name="retain", arguments=dict(content="I like wool hats."),
                          _meta={"skink/provenance": now})
+        server.judge_waits = 2
         rpc.write(id=2, method=CONTROL, params=recall)
         rpc.write(id=3, method=CONTROL, params=slow_save)
         rpc.write(id=4, method=CONTROL, params=dict(action="call", name="memory_forget", arguments=dict(id="m1")))
+        # The service does calls side by side, so the save has to be done, and
+        # not only sent, by the time the other arrives.
+        until(lambda: "memory_forget" in [name for name, _ in called()], "it was never forgotten")
+        assert "I like wool hats." in facts(), "it didn't wait for the save"
+        server.judge_waits = 0
         for n in (2, 3, 4):
             assert "result" in rpc.answered(n)[0]
         assert [name for name, _ in called()] == ["recall", "retain", "memory_forget"]
