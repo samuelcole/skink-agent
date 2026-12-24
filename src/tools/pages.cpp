@@ -1460,8 +1460,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     if ((name == "pages__webpane_act" && !unmade &&
          !asksForPerson(turn.sid)) ||
         (name == "pages__webpane_open" && refused)) {
-      turn.terminalReply = "I couldn't verify that browser action. Check the "
-                           "page before trying again.";
+      turn.terminalReply = "Skink couldn't tell whether that worked. Look at "
+                           "the page before trying again.";
     } else if (name == "pages__webpane_point" && !refused && !sentBack) {
       // The answer matters more than the highlight.
       text += "\nNothing is highlighted. Copy a shorter exact passage from "
