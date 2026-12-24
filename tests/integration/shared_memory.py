@@ -40,6 +40,9 @@ for line in sys.stdin:
         result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
     elif req["method"] == "tools/call":
         p = req["params"]
+        only = p["arguments"].pop("checked_only", False)
+        with open(records.with_name("checked-only"), "a") as told:
+            told.write(json.dumps([p["name"], only]) + "\\n")
         with open(records.with_name("calls"), "a") as calls:
             calls.write(json.dumps([p["name"], p["arguments"]]) + "\\n")
         if p["name"] == "retain":
@@ -182,6 +185,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     def facts():
         return {f["content"]: f["judged"] for f in json.loads(records.read_text())}
 
+    def checked_only():
+        """What the service was told with each call since the last look."""
+        path = root / "memory/checked-only"
+        told = {tuple(json.loads(line)) for line in path.read_text().splitlines()}
+        path.unlink()
+        return told
+
     def received(name, judging=False):
         """What this server got since the last look, as chat or as judge."""
         return [r for n, r in server.requests
@@ -216,6 +226,10 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             again, = received(name)
             assert "What spoons do I like?" in json.dumps(again) and "birch" not in json.dumps(again), again
 
+        # The service is told that the model is an online one: it may hold
+        # memories that nobody has looked for passwords in.
+        rpc(CONTROL, action="call", name="delete", arguments=dict(query="nothing"))
+        assert checked_only() == {("retain", True), ("recall", True), ("delete", True)}
         # Another online AI answers one message, and judges it. The next
         # message goes back to the first, whose provider outlives the other's.
         server.requests.clear()
@@ -236,12 +250,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert facts()["I like oat bread."] == "nobody"
 
     # The local AI has the same memory, and what it's told goes in it too.
+    checked_only()
     with start() as rpc:
         server.requests.clear()
         answer = say(rpc, "What do I like? SHOW")[1]
         assert "I like birch spoons." in answer and "I like slate roofs." in answer
         say(rpc, "I like cedar shelves. SHOW")
         assert not server.requests
+        assert checked_only() == {("retain", False), ("recall", False)}
+        # One message goes online from the local AI's own agent.
+        say(rpc, "What spoons do I like?", route=route("first"))
+        assert checked_only() == {("retain", True), ("recall", True)}
     with start("second") as rpc:
         say(rpc, "What shelves do I like?")
         assert "I like cedar shelves." in json.dumps(received("second"))
