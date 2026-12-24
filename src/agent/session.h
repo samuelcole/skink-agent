@@ -282,6 +282,7 @@ private:
   bool meansGoOn(Provider &provider, const std::string &message,
                  const std::string &asked);
   bool pageUsed();
+  std::string openSite() const;
   static json handBackMeta(const std::string &tool, const std::string &site);
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still

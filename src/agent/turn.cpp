@@ -364,6 +364,8 @@ bool Session::meansGoOn(Provider &provider, const string &message,
     return false; // their message is answered as it is
   }
 }
+// The open page's site, as Skink's own sentences name one.
+string Session::openSite() const { return siteOf("https://" + openPageHost); }
 // Whether the person has used the page since their message, or their last yes.
 bool Session::pageUsed() {
   if (pageTaken)
@@ -779,15 +781,19 @@ void Session::run(Provider &provider, json id, string question, string visible,
               try {
                 reply = provider.generate(
                     {sid, last, decay_t<decltype(offered)>{}, {}});
-              } catch (const EmptyReply &) {
+              } catch (const exception &) {
+                // Empty or cut off. What's left to say is below.
+                reply = {};
               }
               require(!stopped);
               reply.role = "assistant";
               reply.tool_calls.clear();
               // Nothing worth saying: leftNote says what matters.
               reply.content = lastWords(reply.content);
-              if (reply.content.empty() && leftNote.empty())
-                reply.content = "I couldn't finish that. Try asking again.";
+              if (reply.content.empty() && leftNote.empty() && !spoke)
+                leftNote = "Skink left " +
+                           (openSite().empty() ? "this page" : openSite()) +
+                           " to you.";
               unpointedRead = false;
               if (chunk)
                 chunk(reply.content);
@@ -1162,7 +1168,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
         // the page meanwhile, they can hand it back.
         chat.leftUndone = {{"name", ""},
                            {"arguments", json::object()},
-                           {"site", openPageHost},
+                           {"site", openSite()},
                            {"shown", ""}};
       }
       // Said by the agent, whichever AI it is: a small one blamed pages that

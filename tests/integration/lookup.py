@@ -1539,6 +1539,14 @@ def _():
     assert offers(r["updates"]) == [], offers(r["updates"])
 
 
+@check("only a highlight was cut off and the model says nothing: it's told whose page it is, not that something failed")
+def _():
+    for words in ("", "I will open Oak Hill next.", '<|tool_call>call:pages__webpane_open{url:<|"|>https://oak.example/hours<|"|>}<tool_call|>'):
+        r = run([GOOD, READ_IT, FOUND, {"text": words}], taken=2, open_page={"host": "library.example"})
+        assert r["said"] == "Skink left library.example to you.", (words, r["said"])
+        assert offers(r["updates"]) == [({"doing": "Back to library.example"}, r["said"])], offers(r["updates"])
+
+
 @check("cut short without a step to name, it goes on after a restart too")
 def _():
     asked = "when do the central library and oak hill close on tuesday?"
