@@ -582,7 +582,7 @@ print("PASS a refused memory save says why, stores nothing, and can be sent agai
 # first: the judge stops, and starts over when the chat is done. Cancelling a
 # message, turning memory off and closing don't wait for the judge either.
 BEHIND_MEMORY_CHILD = SAMPLING_MEMORY_CHILD.replace(
-    "Summarize.", "Write every whole number from 1 to 150, separated by commas."
+    "Summarize.", "Write every whole number from 1 to 80, separated by commas."
 ).replace(
     """                if json.loads(sample_line).get("id") == sample_id:
                     break
@@ -614,7 +614,7 @@ with tempfile.TemporaryDirectory() as root:
         while not calls.exists() or calls.read_text().count("retain") <= after:
             assert time.monotonic() < deadline, "the save never began"
             time.sleep(0.05)
-        time.sleep(1)
+        time.sleep(0.5)
 
     def ask(proc, index, sid):
         prompt = [{"type": "text", "text": "Repeat the word marigold and nothing else."}]
@@ -662,7 +662,7 @@ print("PASS a chat goes before a save that's being judged, and nothing waits for
 # 11. While the Mac is short of memory, a message that's still to be saved
 # waits for the model. The window's requests go ahead of it in their own order,
 # and it's saved once there is room.
-PRESSED_MEMORY_CHILD = BEHIND_MEMORY_CHILD.replace(
+PRESSED_MEMORY_CHILD = BEHIND_MEMORY_CHILD.replace("1 to 80", "1 to 20").replace(
     "for line in sys.stdin:\n",
     """import time
 while not os.path.exists(os.path.join(os.environ["HOME"], "go")):  # it starts when told
@@ -715,7 +715,7 @@ with tempfile.TemporaryDirectory() as root:
             assert time.monotonic() - began < 4, "requests waited for the save"
             assert calls.read_text().split() == ["map_get", "site_tool_get", "map_list"], calls.read_text()
             memory_state_file(root, 64 * GiB)
-            # The judge writes hundreds of words, at a few a second on a busy machine.
+            # On a busy machine the judge writes only a few words a second.
             deadline = time.monotonic() + 80
             while not calls.read_text().endswith("retain\njudged\n"):
                 assert time.monotonic() < deadline, calls.read_text()
