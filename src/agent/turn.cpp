@@ -749,8 +749,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.toolsLost = false;
     turn.foundTasks = json::array();
     turn.archiveWanted.reset();
-    // An earlier task or a memory can quote a page.
-    chat.sawSite |= chat.recalled;
     turn.provider = &provider;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();
@@ -834,7 +832,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     }
     if (!recall.empty())
-      live.at(turn.sid).recalled = true;
+      chat.recalled = chat.sawSite = true; // a memory can quote a page
     catalogSession = turn.sid;
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
@@ -903,6 +901,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         !site.empty())
       if (const string known = siteGuides.shown(site); !known.empty()) {
         user.content += known;
+        chat.sawSite = true;
         turn.guidedSite = site;
       }
     next.push_back(user);

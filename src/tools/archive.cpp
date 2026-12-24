@@ -125,14 +125,14 @@ bool Session::offersArchive(const Turn &turn) const {
 bool Session::wantsArchive(Turn &turn, Provider &provider) {
   if (turn.asked.empty())
     return false;
-  if (!live.at(turn.sid).sawSite && turn.openPageHost.empty())
+  if (!live.at(turn.sid).sawSite)
     return true;
   if (!turn.archiveWanted) {
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
     turn.archiveWanted =
         yesOrNo(turn, provider,
                 "A user wrote this to an assistant:\n" +
-                    turn.excerptQuestion.substr(0, 4000) +
+                    siteText(turn.excerptQuestion, 4000) +
                     "\n\nDoes answering it need something they did, read, "
                     "found, chose or decided in an earlier task?") == "yes";
   }
@@ -184,10 +184,13 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       failed = false;
       for (size_t i = 0; i < turn.foundTasks.size(); ++i) {
         const auto &item = turn.foundTasks[i];
-        const string said = savedWords(item.value("said", ""));
+        // On one line, so it can't pass for another task in the list.
+        string said = savedWords(item.value("said", ""));
+        ranges::replace(said, '\n', ' ');
         text += to_string(i + 1) + ". \"" + taskName(item) + "\"" +
                 finished(item) + (said.empty() ? "" : "\n" + said) + "\n";
         given.push_back(item.value("text", ""));
+        given.push_back(taskName(item));
         given.push_back(said);
       }
       text = text.empty()
@@ -224,7 +227,13 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       chat.recalled = true;
       noteRecalled(turn.sid, given);
       registerRecall(turn, given);
+      // It can quote a page that asks for another task.
+      chat.sawSite |= reading;
     }
+  } catch (const MemoryRefusal &) {
+    throw; // the turn ends, and says why
+  } catch (const ModelMissing &) {
+    throw;
   } catch (...) {
     require(!stopped);
     failed = true;
