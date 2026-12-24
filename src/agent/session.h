@@ -368,11 +368,13 @@ private:
   // replays.
   void replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
-  std::string yesOrNo(Turn &turn, Provider &provider, const std::string &question);
+  std::string yesOrNo(Turn &turn, Provider &provider,
+                      const std::string &question, bool plain = false);
   std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,
                  const std::string &asked);
-  bool corrects(Turn &turn, Provider &provider, const std::string &message,
-                const std::string &asked);
+  std::string corrects(Turn &turn, Provider &provider,
+                       const std::string &message, const std::string &asked);
+  void offerHandBack(Turn &turn, const std::string &note);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);

@@ -364,8 +364,10 @@ std::string Session::instructions(const Turn &turn) const {
                     : "");
 }
 // The model's answer to a yes-or-no question, asked alone: "yes", "no", or empty
-// if it said something else. Beside a message, a small one overlooked it.
-string Session::yesOrNo(Turn &turn, Provider &provider, const string &question) {
+// if it said something else. Beside a message, a small one overlooked it. With
+// plain, it has to be the whole reply.
+string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
+                        bool plain) {
   if (chrono::steady_clock::now() >= turn.judgeBy)
     return "";
   common_chat_msg asked;
@@ -386,13 +388,14 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question) 
       clock.join();
     }
   } join{done, clock};
-  // The whole reply: "No, Oak Hill isn't checked yet" isn't a plain no.
   string word;
   try {
     for (const unsigned char c :
          provider.generate({turn.sid, {asked}, {}, {}, false, &over}).content)
       if (isalpha(c) || c >= 0x80)
         word += static_cast<char>(tolower(c));
+      else if (!plain && !word.empty())
+        break;
   } catch (const ModelMissing &) {
     throw;
   } catch (const MemoryRefusal &) {
@@ -417,14 +420,14 @@ string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
 }
 // Whether a message taken to say "carry on" really changes the request: "no, I
 // meant Sundays". Then nothing found so far answers it.
-bool Session::corrects(Turn &turn, Provider &provider, const string &message,
-                       const string &asked) {
+string Session::corrects(Turn &turn, Provider &provider, const string &message,
+                         const string &asked) {
   return yesOrNo(turn, provider,
                  "A user asked an assistant:\n" + asked +
                      "\n\nThen they wrote:\n" + message +
                      "\n\nDo the new words change or correct the request, such "
                      "as to another day, place or thing than they asked "
-                     "about?") == "yes";
+                     "about?");
 }
 // Whether a message that says to carry on asks for something else as well. In
 // doubt it does, so that no words of theirs are lost.
@@ -443,7 +446,35 @@ bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
                  "A user asked:\n" + asked + "\n\nThey got this answer:\n" +
                      answer.substr(0, 4000) +
                      "\n\nIs any part of what they asked still unanswered, or "
-                     "said to be not checked or not found?") == "no";
+                     "said to be not checked or not found?",
+                 // "No, Oak Hill isn't checked yet" doesn't mean nothing is.
+                 true) == "no";
+}
+// Tells the window that what was left can be handed back, and logs it. note is
+// the end of the answer, with turn.leftNote in it, or empty.
+void Session::offerHandBack(Turn &turn, const string &note) {
+  auto &chat = live.at(turn.sid);
+  auto &left = chat.leftUndone;
+  chat.leftOffered = true;
+  const auto tool = left.at("name").get<string>();
+  const auto &args = left.at("arguments");
+  // An address can hold a secret anywhere in it, so one from a page isn't
+  // written down. One that a search found is public, and the person's own
+  // words are in the log already. Any other page is searched for again.
+  const string url = tool == "pages__webpane_open" && args.contains("url") &&
+                             args.at("url").is_string()
+                         ? args.at("url").get<string>()
+                         : "";
+  const bool known = left.value("known", false) ||
+                     turn.searchText.find(url) != string::npos ||
+                     chat.leftAsked.find(url) != string::npos;
+  left["known"] = known; // offered again, it's no longer in this turn's search
+  lock_guard<mutex> stream(taskStream);
+  chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
+                     left.at("site"));
+  update(turn.sid, "agent_message_chunk",
+         {{"content", {{"type", "text"}, {"text", note}}},
+          {"_meta", handBackMeta(tool, left.at("site"))}});
 }
 // The open page's site, as Skink's own sentences name one.
 string Session::openSite(const Turn &turn) const {
@@ -700,19 +731,45 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (!exchange(chat.leftOffered, false))
         undone = json();
     }
+    // Stopped, or failed, before the answer begins, nothing was taken up yet:
+    // it can still be handed back.
+    struct PutBack {
+      function<void()> back;
+      ~PutBack() {
+        if (back)
+          try {
+            back();
+          } catch (...) {
+            // The turn is ending for a reason of its own.
+          }
+      }
+    } unlessBegun;
+    if (undone.is_object())
+      unlessBegun.back = [&, askedBefore = chat.leftAsked,
+                          typedBefore = chat.leftTyped] {
+        chat.leftUndone = undone;
+        chat.leftAsked = askedBefore;
+        chat.leftTyped = typedBefore;
+        offerHandBack(turn, "");
+      };
     // The button says so. Typed, the model is asked that alone first: told in
     // a note beside the message, a small one ignored "go on" and took the work
     // up on "thanks".
     // All such questions together get ten seconds. After that the message is
     // answered as it was written, with a note, and a hand back goes on.
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
-    const string means =
+    string means =
         !turn.localTurn || !undone.is_object() || chat.leftAsked.empty() ? "no"
         : handedBack ? "yes"
                      : meansGoOn(turn, provider, visible, chat.leftAsked);
-    const bool corrected =
-        means == "yes" && !handedBack &&
-        corrects(turn, provider, visible, chat.leftAsked);
+    const string change =
+        means == "yes" && !handedBack
+            ? corrects(turn, provider, visible, chat.leftAsked)
+            : "no";
+    // Going on with what they just corrected is worse than not knowing.
+    if (change.empty())
+      means.clear();
+    const bool corrected = change == "yes";
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
@@ -727,15 +784,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         goesOn && undone.at("name") == "" && !next.empty() &&
         next.back().role == "assistant" &&
         answeredAll(turn, provider, asked, next.back().content);
-    // What the button sends isn't their question.
-    if (!visible.empty() && !handedBack) {
+    // Not known what they meant, what was left stays for them to hand back.
+    if (means.empty())
+      chat.leftUndone = undone;
+    // What the button sends isn't their question, and nor may this be.
+    if (!visible.empty() && !handedBack && !means.empty()) {
       chat.leftAsked = asked.size() > 4000 ? "" : asked;
       chat.leftTyped = userTyped && (!(goesOn || corrected) || chat.leftTyped);
     }
     string memoryNote;
     // Going on, what's looked up is the question, not "go on".
     if (memoryEnabled &&
-        (typed || (handedBack && chat.leftTyped && remembers(provider)))) {
+        (typed ||
+         (goesOn && handedBack && chat.leftTyped && remembers(provider)))) {
       try {
         recall = recallTurn(turn, provider, asked, memoryNote);
       } catch (...) {
@@ -805,16 +866,21 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Known before the first step, a guide can save the way there. Here only
     // for a site the person names. Any other is told of once it's open.
     turn.guidedSite.clear();
-    if (const string site = siteGuidesOn() ? siteGuides.named(asked) : "";
+    string named = siteGuidesOn() && corrected ? siteGuides.named(visible) : "";
+    if (named.empty() && siteGuidesOn())
+      named = siteGuides.named(asked);
+    if (const string site = named;
         !site.empty())
       if (const string known = siteGuides.shown(site); !known.empty()) {
         user.content += known;
         turn.guidedSite = site;
       }
     next.push_back(user);
+    unlessBegun.back = nullptr;
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
-    auto opening = openRequest(asked);
+    // One in a question they've just corrected isn't wanted any more.
+    auto opening = openRequest(corrected ? visible : asked);
     if (goesOn && undone.at("name") != "pages__webpane_open")
       opening = {}; // opened before: again, it would undo what they did there
     if (reopens)
@@ -1064,7 +1130,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               if (mustLook && got.tool_calls.empty()) {
                 common_chat_tool_call look;
                 look.name = kSearchTool;
-                look.arguments = json{{"query", siteText(asked, 300)}}.dump();
+                // Cut, it keeps what they wrote last.
+                const string query =
+                    (corrected || more) && asked.size() > 300
+                        ? visible + " " + asked
+                        : asked;
+                look.arguments = json{{"query", siteText(query, 300)}}.dump();
                 look.id = "look";
                 got = {};
                 got.role = "assistant";
@@ -1346,26 +1417,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         const string note =
             (said.empty() || turn.leftNote.empty() ? "" : "\n\n") + turn.leftNote;
         said += note;
-        const auto &left = chat.leftUndone;
-        chat.leftOffered = true;
-        const auto tool = left.at("name").get<string>();
-        const auto &args = left.at("arguments");
-        // An address can hold a secret anywhere in it, so one from a page isn't
-        // written down. One that a search found is public, and the person's own
-        // words are in the log already. Any other page is searched for again.
-        const string url = tool == "pages__webpane_open" &&
-                                   args.contains("url") &&
-                                   args.at("url").is_string()
-                               ? args.at("url").get<string>()
-                               : "";
-        const bool known = turn.searchText.find(url) != string::npos ||
-                           chat.leftAsked.find(url) != string::npos;
-        lock_guard<mutex> stream(taskStream);
-        chat.task.handBack(turn.leftNote, chat.leftAsked, tool,
-                           known ? url : "", left.at("site"));
-        update(turn.sid, "agent_message_chunk",
-               {{"content", {{"type", "text"}, {"text", note}}},
-                {"_meta", handBackMeta(tool, left.at("site"))}});
+        offerHandBack(turn, note);
       }
       break;
     }
