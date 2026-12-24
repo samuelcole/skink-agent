@@ -17,9 +17,10 @@ CONTROL = "_skink/memory"
 JUDGE = "Is this a memory?"
 
 # Asks its client's model about each message, as skink-memory does, and keeps
-# the message as typed when no model answers.
+# the message as typed when no model answers. Saves take turns, and lookups wait
+# for none of them.
 SERVICE = '''
-import json, sys, time
+import json, os, queue, sys, threading, time
 from pathlib import Path
 slow = Path(sys.argv[sys.argv.index("--storage") + 1]) / "slow"
 if slow.exists():
@@ -29,34 +30,44 @@ if slow.exists():
         sys.exit(1)
 records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
 facts = json.loads(records.read_text()) if records.exists() else []
+out, writes, answers = threading.Lock(), threading.Lock(), {}
 def send(**message):
-    print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
-for line in sys.stdin:
-    req = json.loads(line)
-    if "id" not in req:
-        continue
-    result = {}
-    if req["method"] == "tools/list":
-        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
-    elif req["method"] == "tools/call":
-        p = req["params"]
-        with open(records.with_name("calls"), "a") as calls:
-            calls.write(json.dumps([p["name"], p["arguments"]]) + "\\n")
-        if p["name"] == "retain":
-            text = p["arguments"]["content"]
-            if "crash" in text:
-                sys.exit(1)
-            send(id="judge", method="sampling/createMessage", params=dict(
+    with out:
+        print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+def call(req):
+    p = req["params"]
+    if p["name"] == "retain":
+        text = p["arguments"]["content"]
+        if "crash" in text:
+            os._exit(1)
+        with writes:
+            asked = f"judge {req['id']}"
+            answers[asked] = queue.Queue()
+            send(id=asked, method="sampling/createMessage", params=dict(
                 systemPrompt="Is this a memory?",
                 messages=[dict(role="user", content=dict(type="text", text=text))]))
-            reply = json.loads(sys.stdin.readline())
+            reply = answers[asked].get()
             judged = reply["result"]["content"]["text"] if "result" in reply else "nobody"
             facts.append(dict(content=text, judged=judged,
                               provenance=p["_meta"]["skink/provenance"]))
             records.write_text(json.dumps(facts))
-        result = {"structuredContent": {"memories": [
-            dict(content=f["content"], provenance=f["provenance"]) for f in reversed(facts)]}}
-    send(id=req["id"], result=result)
+    elif "slowly" in p["arguments"].get("query", ""):
+        time.sleep(4)
+    send(id=req["id"], result={"structuredContent": {"memories": [
+        dict(content=f["content"], provenance=f["provenance"]) for f in reversed(facts)]}})
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    if "method" not in req:
+        answers[req["id"]].put(req)
+    elif req["method"] == "tools/call":
+        with open(records.with_name("calls"), "a") as calls:
+            calls.write(json.dumps([req["params"]["name"], req["params"]["arguments"]]) + "\\n")
+        threading.Thread(target=call, args=(req,), daemon=True).start()
+    else:
+        send(id=req["id"], result={"tools": [
+            {"name": n} for n in ["retain", "recall", "delete", "consolidate"]]})
 '''
 
 
@@ -110,7 +121,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     server.requests, server.judge_fails, server.judge_waits, server.searches = [], False, 0, []
-    asked, answers = [], ["allow"]
+    asked, answers, ignored = [], ["allow"], []
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
     make_runtime(runtime, SERVICE)
     records = root / "memory/records"
@@ -149,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                         continue
                     if "method" not in msg:
                         return msg, "".join(chunks)
-                    if msg.get("method") == "_skink/recalled":
+                    if msg.get("method") == "_skink/recalled" and not ignored:
                         write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
                     if msg.get("method") == "session/request_permission":
                         asked.append(msg["params"]["toolCall"]["title"])
@@ -382,22 +393,65 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "What hats do I like?", typed=False)
         assert "result" in rpc(CONTROL, action="enable")[0]
         assert time.monotonic() - began < 1
-        # Cancelling a message that waits for that save ends neither the save
-        # nor the service.
-        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
-        rpc.write(id=3, method="session/prompt", params=dict(sessionId=sid, prompt=[dict(type="text", text="And scarves?")],
-                                                             _meta=dict(skinkTyped=True)))
-        time.sleep(.3)
+        recalls = "Recalled memories from earlier chats"
+        # A message gets its memories while that save is being judged.
+        server.requests.clear()
         began = time.monotonic()
-        rpc.write(method="session/cancel", params=dict(sessionId=sid))
-        assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
-        assert time.monotonic() - began < .5
+        say(rpc, "Which spoons?")
+        assert time.monotonic() - began < 2 and "I like felt hats." not in facts()
+        assert recalls in json.dumps(received("first"))
         assert "result" in rpc.answered(2)[0]
         server.judge_waits = 0
+        until(lambda: "Which spoons?" in facts(), "it was never saved")
+        slow.write_text("60")  # should the service end below, it isn't back in time
+
+        def cancel(text, wait=.5, **params):
+            """Says it, and cancels that a moment later."""
+            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            rpc.write(id=3, method="_skink/prompt" if params else "session/prompt",
+                      params=dict(sessionId=sid, prompt=[dict(type="text", text=text)],
+                                  _meta=dict(skinkTyped=True), **params))
+            wait() if callable(wait) else time.sleep(wait)
+            began = time.monotonic()
+            rpc.write(method="session/cancel", params=dict(sessionId=sid))
+            reply = rpc.answered(3)[0]["result"]["stopReason"]
+            assert time.monotonic() - began < 1
+            return reply
+
+        def remembers():
+            server.requests.clear()
+            say(rpc, "Which spoons?")
+            assert recalls in json.dumps(received("first")), "the service ended"
+
+        # Cancelling a message ends its own lookup, or its wait for the
+        # window, and not the service. Its AI is never asked.
         server.requests.clear()
-        slow.write_text("60")  # had it ended, it wouldn't be back in time
-        say(rpc, "Which hats?")
-        assert "I like felt hats." in json.dumps(received("first"))
+        assert cancel("Look slowly.") == "cancelled" and not received("first")
+        remembers()
+        ignored.append(True)
+        server.requests.clear()
+        assert cancel("Which spoons?") == "cancelled" and not received("first")
+        ignored.clear()
+        remembers()
+        # A lookup that's too slow: the AI is told, and not that it's starting.
+        server.requests.clear()
+        say(rpc, "Take it slowly.")
+        told = json.dumps(received("first"))
+        assert "didn't answer in time" in told and "still starting" not in told
+        assert recalls not in told
+        remembers()
+        # Cancelled while it's being saved: kept as typed, and the next one is
+        # judged by its own AI only.
+        server.requests.clear()
+        server.judge_waits = 3
+        cancel("I like tin whistles.", lambda: until(lambda: received("first", judging=True), "never judged"))
+        server.judge_waits = 0
+        say(rpc, "I like linen.", route=route("second"))
+        until(lambda: "I like linen." in facts(), "the next one was never saved")
+        assert facts()["I like tin whistles."] == "nobody"
+        assert facts()["I like linen."] == "second"
+        assert "tin whistles" not in json.dumps(received("second", judging=True))
+        remembers()
 
     # A service that ends is started again for what's left.
     slow.write_text("3")

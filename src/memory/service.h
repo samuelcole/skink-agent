@@ -2,39 +2,80 @@
 #include "providers/codex/cli.h"
 #include "providers/provider.h"
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <thread>
 
-// Owned by one agent, and used by one thread at a time (Session::memoryAccess).
+// Only this call ended. The service goes on.
+struct CallStopped : std::runtime_error {
+  CallStopped() : runtime_error("stopped") {}
+};
+struct CallLate : std::runtime_error {
+  CallLate() : runtime_error("no answer in time") {}
+};
+
+// Tasks share one, and call it from their own threads. A lookup is answered
+// while another task's save is being judged.
 class MemoryService {
   using json = nlohmann::json;
-  const std::atomic_bool *stopped; // during a call, the caller's
-  Cli child;
-  std::string buffer;
+  using Clock = std::chrono::steady_clock;
+  struct Call {
+    bool judges = false;    // the service asks an AI during this one
+    bool abandoned = false; // nobody waits for it now
+    Clock::time_point giveUp;
+    std::deque<json> questions;
+    json reply;
+  };
+  std::mutex guard; // everything down to ended
+  std::condition_variable changed;
+  std::deque<std::string> outbox;
+  std::map<int, std::shared_ptr<Call>> calls; // sent, and not replied to
+  // The one call that the service's questions are about. It keeps this place
+  // until its reply comes, even once abandoned: its questions must never go to
+  // the AI of the next.
+  std::shared_ptr<Call> judging;
   int serial = 0;
-  json request(std::string method, json params,
-               std::chrono::milliseconds timeout, Provider *judge = nullptr);
-  json sample(Provider &judge, const json &params);
-  void send(json message);
-  // What the local model does with a sample for this call. "memory-turn", from
-  // inside a running chat turn: it's part of the chat. Otherwise it lets chats
-  // go first.
-  std::string session = "memory-behind";
+  bool ended = false;
+
+  std::atomic_bool closing{false};
+  std::unique_ptr<Cli> child; // used by the pipe's thread alone
+  std::mutex joining;
+  std::thread pipe;
+
+  void run();
+  void route(json message);
+  void post(json message);
+  void refuse(const json &question);
+  void fail();
+  json request(const std::string &method, json params,
+               std::chrono::milliseconds timeout, const std::atomic_bool &stop,
+               Provider *judge = nullptr, bool inTurn = false);
+  static json sample(Provider &judge, const json &params,
+                     const std::atomic_bool &stop, bool inTurn);
 
 public:
   json tools;
+  // stop ends the start, which can take a minute.
   MemoryService(const std::atomic_bool &stop,
                 const std::filesystem::path &runtime,
                 const std::filesystem::path &storage);
-  // judge decides what to keep. It may live for this one message only, so it
-  // is never stored. stop ends the call; the service can't be used after that.
+  ~MemoryService();
+  // judge decides what to keep, on the caller's thread. inTurn: the call is
+  // part of a running chat turn. Otherwise the local model lets chats go first.
+  // Throws CallStopped once stop is set and CallLate for a slow lookup. After
+  // anything else, look at hasEnded().
   json call(Provider &judge, const std::atomic_bool &stop,
-            const std::string &tool, json args, json meta = json::object());
-  struct InTurn {
-    MemoryService &service;
-    explicit InTurn(MemoryService &service) : service(service) {
-      service.session = "memory-turn";
-    }
-    ~InTurn() { service.session = "memory-behind"; }
-  };
+            const std::string &tool, json args, json meta = json::object(),
+            bool inTurn = false);
+  // Whether a save made now would have to wait for another's judge.
+  bool isJudging();
+  bool hasEnded();
+  // Fails every waiting call and stops the process.
+  void close();
 };
