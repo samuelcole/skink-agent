@@ -456,18 +456,23 @@ vector<string> addressesIn(const string &pasted) {
   }
   return found;
 }
+// The port written in an address, as ":8080", or nothing.
+static string portOf(const string &url) {
+  const auto from = url.find("://") + 3;
+  const string whole = url.substr(from, url.find_first_of("/\\?#", from) - from);
+  const auto colon = whole.rfind(':');
+  if (colon == string::npos || colon + 1 == whole.size() ||
+      whole.find_first_of("]@", colon) != string::npos)
+    return {};
+  return whole.substr(colon);
+}
 // A site with its port, since two ports on one computer are two sites.
 string placeOf(const string &url) {
   const string site = siteOf(url);
   if (site.empty())
     return {};
-  const auto from = url.find("://") + 3;
-  const string whole = url.substr(from, url.find_first_of("/\\?#", from) - from);
-  const auto colon = whole.rfind(':');
-  if (colon == string::npos || whole.find_first_of("]@", colon) != string::npos)
-    return site;
-  const string port = whole.substr(colon);
-  return port == ":" || port == ":80" || port == ":443" ? site : site + port;
+  const string port = portOf(url);
+  return port == ":80" || port == ":443" ? site : site + port;
 }
 static string hostOf(const string &url);
 void notePlaces(const string &message, set<string> &places) {
@@ -488,8 +493,19 @@ void notePlaces(const string &message, set<string> &places) {
     while (to > from && (message[to - 1] == '.' || message[to - 1] == ':' ||
                          (message[to - 1] == ']' && message[from] != '[')))
       --to;
-    if (to - from > longest || (from > 0 && message[from - 1] == '@'))
+    // What follows an address belongs to it. Another one in there was named by
+    // whoever wrote the link, which may be a page.
+    const auto skipRest = [&] {
+      if (at < message.size() && string_view("/?#\\").find(message[at]) != string_view::npos)
+        while (at < message.size() && !isspace(static_cast<unsigned char>(message[at])))
+          ++at;
+    };
+    if (to - from > longest || (from > 0 && message[from - 1] == '@')) {
+      skipRest();
       continue;
+    }
+    if (at < message.size() && message[at] == '@')
+      continue; // a name to sign in with, or for mail
     // Only this piece is searched: a message can hold a great many of them.
     const string piece = message.substr(from, to - from);
     const string host = hostOf("http://" + piece);
@@ -498,8 +514,10 @@ void notePlaces(const string &message, set<string> &places) {
     const string place = host.empty() ? "" : host + (port ? piece.substr(colon) : "");
     if (from > 2 && message.compare(from - 3, 3, "://") == 0
             ? !place.empty()
-            : place == "localhost" || place.find_first_of(".:") != string::npos)
+            : place == "localhost" || place.find_first_of(".:") != string::npos) {
       places.insert(place);
+      skipRest();
+    }
   }
 }
 void noteSites(const string &text, set<string> &sites, size_t most) {
@@ -700,14 +718,13 @@ string siteOf(const string &url) {
   return host.starts_with("www.") ? host.substr(4) : host;
 }
 bool placeTyped(const set<string> &places, const string &url) {
-  const string host = hostOf(url), site = siteOf(url), place = placeOf(url);
+  const string host = hostOf(url);
   if (host.empty())
     return false;
-  const string port = place.substr(site.size());
-  if (places.contains(host + port))
-    return true;
-  return port.empty() &&
-         places.contains(host + (url.starts_with("https") ? ":443" : ":80"));
+  const string usual = url.starts_with("https") ? ":443" : ":80";
+  const string written = portOf(url), port = written.empty() ? usual : written;
+  return places.contains(host + port) ||
+         (port == usual && places.contains(host));
 }
 
 string stepText(const string &tool, const string &site, const string &status) {

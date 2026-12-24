@@ -2417,7 +2417,9 @@ def _():
             ("look at NAS.local.", "http://nas.local/"),
             ("look at http://nas/ for me", "http://nas/"),
             ("what does (http://[::1]:8080/) say", "http://[::1]:8080/"),
-            ("when does library.example close?", "https://library.example")):
+            ("when does library.example close?", "https://library.example"),
+            ("is https://nas.local:443/ up?", "https://nas.local/"),
+            ("compare http://nas.local/a with 192.168.1.10/b", "http://192.168.1.10/b")):
         for online in (False, True):
             assert told(question, url, online=online) == [typed], (question, online)
     for question, url in (
@@ -2426,8 +2428,15 @@ def _():
             ("mail me at sam@nas.local", "http://nas.local/"),
             ("is 192.168.1.10 up?", "http://192.168.1.1/"),
             ("is 192.168.1.10 up?", "http://192.168.1.100/"),
+            ("is 192.168.1.10 up?", "http://192.168.1.10:443/"),
+            # Inside a longer link, it's whoever wrote the link that named it.
+            ("what's new on https://news.example/?next=http://192.168.1.1/x today?", "http://192.168.1.1/x"),
+            ("what's new on news.example/a?next=192.168.1.1 today?", "http://192.168.1.1/"),
+            ("what's new on http://me@news.example/?next=http://192.168.1.1/ today?", "http://192.168.1.1/"),
+            ("what's new on http://192.168.1.1@news.example/ today?", "http://192.168.1.1/"),
             ("when does the library close?", "http://127.0.0.1/")):
-        assert told(question, url) == [None], question
+        got = told(question, url)
+        assert got == [None], (question, got)
     # Another host of the same site may lead elsewhere.
     for given, asked in (("home.example", "www.home.example"), ("www.home.example", "home.example")):
         assert told(f"what's on {given}?", f"https://{given}/", f"https://{asked}/lights") == [typed, None], given
