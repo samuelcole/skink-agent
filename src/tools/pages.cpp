@@ -90,10 +90,11 @@ string siteText(const string &text, size_t limit) {
     --cut;
   return stripped.substr(0, cut) + "…";
 }
+// An online model's chat keeps this, so it has to stay true later on.
 const char *const kToolsLost =
-    "[Skink's note, not the page's. No more tools can be used for this "
-    "message. Say what was done and answer only from what you have. If that "
-    "isn't enough, say you couldn't finish.]";
+    "[Skink's note, not the page's. No more tools can be used until the "
+    "user's next message. Say what was done and answer only from what you "
+    "have. If that isn't enough, say you couldn't finish.]";
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {

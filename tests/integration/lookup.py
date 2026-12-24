@@ -1231,9 +1231,13 @@ def _():
                 assert told[1].startswith("Not done."), (bad, told)
                 assert r["seen"][1]["tools"] == [] and r["said"] == ANSWER["text"], (bad, r["seen"][1]["tools"], r["said"])
             assert "No more tools" not in json.dumps(r["updates"]) + json.dumps(r["replay"]), "shown to the person"
-    # The next message starts afresh.
-    r = run([GOOD, ANSWER, READ_IT, ANSWER], lists_fail=(2, 3), then="what does it say?")
-    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], r["calls"]
+    # The next message starts afresh, also for an online model, whose chat
+    # keeps what it was told.
+    for online in (False, True):
+        r = run([GOOD, ANSWER, READ_IT, ANSWER], lists_fail=(2, 3), then="what does it say?", online=online)
+        assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (online, r["calls"])
+        assert r["seen"][1]["tools"] == [] and "pages__webpane_read" in r["seen"][2]["tools"], online
+        assert "until the user's next message" in r["seen"][1]["messages"][-1]["content"], online
 
 
 @check("steps read in plain words, live and after a reload")
