@@ -694,6 +694,69 @@ print("PASS (f) session/delete removes the task log")
 
 
 # ---------------------------------------------------------------------------
+# (f2) A chat can't be closed or deleted while its question waits, and the
+# question survives the attempt. Closed the moment its turn ends, it's gone
+# until it's opened again, and then works as before.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "close"
+    server = pages_server()
+    chat = dict(cwd=str(store), mcpServers=[pages_entry(server)])
+    agent = Agent(store)
+
+    def until(id_):
+        """The reply to one request, and what came before it."""
+        before = []
+        while (msg := agent.recv()).get("id") != id_ or "method" in msg:
+            before.append(msg)
+        return msg, before
+
+    def ask(id_):
+        agent.request(id_, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        while (msg := agent.recv()).get("method") != "session/request_permission":
+            assert "method" in msg, msg
+        return msg["id"]
+
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        until(1)
+        agent.request(2, "session/new", **chat)
+        sid = until(2)[0]["result"]["sessionId"]
+        for turn in range(10):
+            question = ask(3)
+            for id_, method in ((4, "session/close"), (5, "session/delete")):
+                agent.request(id_, method, sessionId=sid)
+                assert "error" in until(id_)[0], method
+            agent.answer(question, "allow")
+            assert until(3)[0]["result"]["stopReason"] == "end_turn"
+            assert server.tool_calls == turn + 1
+
+            agent.request(6, "session/close", sessionId=sid)
+            assert "result" in until(6)[0]
+            agent.request(7, "session/close", sessionId=sid)
+            assert "error" in until(7)[0]
+            agent.request(8, "session/prompt", sessionId=sid,
+                          prompt=[{"type": "text", "text": "search-please"}])
+            assert "error" in until(8)[0]
+            agent.request(9, "session/load", sessionId=sid, **chat)
+            reply, before = until(9)
+            assert "result" in reply
+            assert before[-1]["params"]["task"]["status"] == "idle", before[-1]
+            assert not any(m["method"] == "session/request_permission" for m in before)
+        question = ask(3)
+        agent.answer(question, "allow")
+        until(3)
+        agent.request(10, "session/delete", sessionId=sid)
+        assert "result" in until(10)[0]
+        assert not (store / "tasks" / f"{sid}.jsonl").exists()
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (f2) a waiting chat can't be closed, and a closed one opens again")
+
+
+# ---------------------------------------------------------------------------
 # (g) preferences: read empty, replace, a stale revision fails, a bad key
 # and an oversize value are rejected, and a value survives a restart (main
 # process and --setup).
