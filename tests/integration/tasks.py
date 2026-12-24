@@ -763,7 +763,15 @@ with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "stop"
     server = pages_server()
     chat = dict(cwd=str(store), mcpServers=[pages_entry(server)])
-    agent = Agent(store)
+    thinking = Path(root) / "thinking"
+    agent = Agent(store, env={"SKINK_TEST_THINKING": str(thinking)})
+
+    def begins(times):
+        """The model has been asked this many times."""
+        deadline = time.monotonic() + 30
+        while (thinking.read_text().count("began") if thinking.exists() else 0) < times:
+            assert time.monotonic() < deadline, "the model was never asked"
+            time.sleep(.02)
 
     def replies(*ids):
         """What each request got, in whatever order they came."""
@@ -809,21 +817,29 @@ with tempfile.TemporaryDirectory() as root:
             # Right after it was sent, while the model thinks, and while it
             # waits for an answer begun before the message was. A stop that
             # names no chat, or not one that's open, ends nothing.
-            for began, wait in ((False, 0), (False, .2), (True, 0), (True, .2)):
+            for began, wait in ((False, False), (False, True), (True, False), (True, True)):
                 meta = {}
+                thinking.unlink(missing_ok=True)
                 if began:
                     agent.send(dict(jsonrpc="2.0", method="skink/preview", params=dict(
                         sessionId=running, words="wait-please", token="t")))
                     meta = dict(_meta=dict(skinkPreview="t"))
+                    begins(1)
                 agent.request(8, "session/prompt", sessionId=running,
                               prompt=[{"type": "text", "text": "wait-please"}], **meta)
-                time.sleep(wait)
+                if wait:
+                    begins(1)
+                    time.sleep(.2)
                 for id_, params in ((9, {}), (10, dict(sessionId=7)), (11, dict(sessionId=other))):
                     agent.request(id_, "session/cancel", **params)
                     assert "result" in reply(id_), params
                 agent.request(12, "session/cancel", sessionId=running)
                 ended = replies(8, 12)
                 assert ended[8]["result"]["stopReason"] == "cancelled", (began, wait, ended)
+                # The message waited for the answer already begun, and asked for
+                # no other.
+                if began or wait:
+                    assert thinking.read_text() == "began\n", (began, wait, thinking.read_text())
             # None of it lingers.
             agent.request(13, "session/prompt", sessionId=running,
                           prompt=[{"type": "text", "text": "hello"}])

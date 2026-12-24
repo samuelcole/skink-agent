@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <thread>
@@ -107,9 +108,12 @@ public:
       call.arguments = R"({"q":"x"})";
       return reply;
     }
-    // Answers only once it's stopped, as a model that is still thinking.
+    // Answers only once it's stopped, as a model that is still thinking. Adds
+    // a line to SKINK_TEST_THINKING as it begins.
     if (last.content.find("wait-please") != string::npos) {
       const auto &stop = step.stop ? *step.stop : stopped;
+      if (const char *log = getenv("SKINK_TEST_THINKING"))
+        ofstream(log, ios::app) << "began\n";
       while (!stop)
         this_thread::sleep_for(chrono::milliseconds(5));
       throw runtime_error("stopped");

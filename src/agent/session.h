@@ -143,6 +143,7 @@ private:
   // Runs what belongs to no turn. Only the thread that reads requests uses it,
   // and each turn's.
   std::thread worker;
+  void startWork(std::function<void()> work);
   // Waits for every thread that has ended, or was told to.
   void settle();
 

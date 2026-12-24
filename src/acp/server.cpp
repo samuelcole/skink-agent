@@ -34,6 +34,15 @@ void Session::update(const string &key, string type, json data) {
   send({{"method", "session/update"},
         {"params", {{"sessionId", key}, {"update", data}}}});
 }
+// Left busy when no thread can be had, nothing would ever run again.
+void Session::startWork(function<void()> work) {
+  try {
+    worker = thread(std::move(work));
+  } catch (...) {
+    busy = false;
+    throw;
+  }
+}
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
   bool sampling = false;
@@ -148,7 +157,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           settle();
           stopped = false;
           busy = true;
-          worker = thread(std::move(rest));
+          startWork(std::move(rest));
         }
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
@@ -463,7 +472,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
           stopped = false;
           busy = true;
-          worker = thread([this, provider, id, messages = std::move(messages)] {
+          startWork([this, provider, id, messages = std::move(messages)] {
             try {
               auto reply = provider->generate({"memory", messages, {}, {}});
               busy = false;
