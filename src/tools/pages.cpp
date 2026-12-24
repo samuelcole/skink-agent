@@ -14,7 +14,10 @@ using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
-constexpr size_t kOpenPageTextLimit = 100;
+// In bytes. The browser cuts a title at 200 characters itself; this is the
+// backstop, with room for ones that take several bytes each.
+constexpr size_t kOpenPageHostLimit = 260, kOpenPagePathLimit = 500,
+                 kOpenPageTitleLimit = 800;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 // A small model answers from whatever page it landed on, unless the question
@@ -41,13 +44,13 @@ string checkPage(const string &question) {
          "address you were given, exactly as it was: one with a part changed "
          "is a guess.]";
 }
-// A page's host or title, written by the site. Strip the hint's own "["/"]"
+// A page's host, path or title, written by the site. Strip the hint's own "["/"]"
 // delimiters, straight and curly quotes (so a title can't close the quote
-// hint() puts around it early and have the rest read as our own words),
+// openPageNote() puts around it early and have the rest read as our own words),
 // and every control character, collapse whitespace, and cap the length so
 // a long one can't crowd the rest of the hint out. Never treated as
-// instructions: hint() only names it as a fact beside the page, inside the
-// "site's own words" note.
+// instructions: openPageNote() only names it as a fact, inside the "site's own
+// words" note.
 string siteText(const string &text, size_t limit) {
   static const char *curlyQuotes[] = {"\xE2\x80\x98", "\xE2\x80\x99",
                                        "\xE2\x80\x9C", "\xE2\x80\x9D"};
@@ -121,6 +124,7 @@ json Session::tools() {
   json list = json::array();
   ownSearch = false;
   openPageHost.clear();
+  openPagePath.clear();
   openPageTitle.clear();
   if (live.at(sid).endpoint.first.empty())
     return list;
@@ -142,8 +146,14 @@ json Session::tools() {
   const json openPage =
       asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
   if (const string host = asString(openPage, "host"); !host.empty()) {
-    openPageHost = siteText(host, kOpenPageTextLimit);
-    openPageTitle = siteText(asString(openPage, "title"), kOpenPageTextLimit);
+    openPageHost = siteText(host, kOpenPageHostLimit);
+    // Never a query or a fragment, which can hold what someone typed or a key.
+    // The browser leaves them out too.
+    string path = asString(openPage, "path");
+    path.resize(min(path.size(), path.find_first_of("?#")));
+    if (path.starts_with('/'))
+      openPagePath = siteText(path, kOpenPagePathLimit);
+    openPageTitle = siteText(asString(openPage, "title"), kOpenPageTitleLimit);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
