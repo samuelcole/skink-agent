@@ -403,6 +403,7 @@ string Session::execute(const string &name, const json &given) {
           return false;
         pageTaken = false; // a yes hands the page back
         leftNote.clear();
+        live.at(sid).leftUndone.clear();
         return true;
       };
       if (browserApprovals || !siteTool(name))
@@ -467,12 +468,17 @@ string Session::execute(const string &name, const json &given) {
              r.value("structuredContent", json()) == json{{"skink", "page_in_use"}};
       if (left) {
         pageTaken = true;
-        if (name != "pages__webpane_point")
+        if (name != "pages__webpane_point") {
           leftNote = name == "pages__webpane_open"
-                         ? "You're using this page, so I stopped opening "
-                           "others. Tell me to go on if you'd like more."
-                         : "You're using this page, so I left it alone. Tell "
-                           "me to go on when you're ready.";
+                         ? "You're using this page, so Skink stopped opening "
+                           "others. Say \"go on\" for more."
+                         : "You're using this page, so Skink left it alone. "
+                           "Say \"go on\" when you're ready.";
+          // A cut address or argument would be a wrong one.
+          const string undone = name + " with " + args.dump();
+          live.at(sid).leftUndone =
+              undone.size() > 600 ? "" : siteText(undone, 600);
+        }
         if (localTurn)
           text = "Not done: the user is using the page now, so it was left to "
                  "them. Nothing is wrong with any page. Answer now from what "

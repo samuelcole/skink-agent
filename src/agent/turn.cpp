@@ -567,7 +567,19 @@ void Session::run(Provider &provider, json id, string question, string visible,
     catalogSession = sid;
     // The hints are for a small model. An online one has the rule once, in its
     // instructions.
-    user.content = (localTurn ? hint(visible) : "") + recall + question;
+    const string undone = exchange(chat.leftUndone, "");
+    const bool mayGoOn = localTurn && !undone.empty();
+    user.content =
+        (localTurn ? hint(visible) : "") +
+        (mayGoOn ? "[Your last step was left undone because the user was "
+                   "using the page: " +
+                       undone +
+                       ". The page is free again. If they now ask you to go "
+                       "on, make that call first, without searching again, "
+                       "then finish what they asked before. If they ask for "
+                       "something else, forget that step.]\n"
+                 : "") +
+        recall + question;
     next.push_back(user);
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
@@ -583,17 +595,26 @@ void Session::run(Provider &provider, json id, string question, string visible,
     unpointedRead = false;
     sentBackPoint = false;
     searched = false;
+    constexpr size_t kFewWords = 8;
+    // A short message after a step was left may be "go on", which names
+    // nothing. What they asked for then stays with it.
+    const bool goesOn = mayGoOn && !chat.leftAsked.empty() &&
+                        excerpt_detail::words(visible).size() < kFewWords;
+    if (!goesOn)
+      chat.leftAsked = visible.size() > 600 ? "" : visible;
     quotedQuestion =
         visible.empty() || visible.size() > 600
             ? ""
-            : "The user asked: \"" + visible + "\" ";
+            : "The user asked: \"" + (goesOn ? chat.leftAsked + "\" and then said: \"" : "") +
+                  visible + "\" ";
     // A short follow-up ("does he mean more things or fewer?") reads from
     // the turn before it too, so there's enough of the question's own words
     // to pick which part of a long page answers it. Kept per task (live.at
     // (sid)), not on the Session itself: one Session serves many tasks, and
     // one task's words must never pick another's excerpt.
     auto &priorVisible = live.at(sid).priorVisible;
-    constexpr size_t kFewWords = 8;
+    if (goesOn)
+      priorVisible = chat.leftAsked;
     excerptQuestion = priorVisible.empty() ||
                               excerpt_detail::words(visible).size() >= kFewWords
                           ? visible

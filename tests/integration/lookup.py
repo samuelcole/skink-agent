@@ -129,7 +129,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, taken=None,
-        then_free=False, freed_by=None):
+        then_free=False, freed_by=None, again=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -145,7 +145,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     testing a malformed reply the real browser would never send.
     memories are what the memory service recalls, newest last.
     taken is how many tool calls ran before the person used the page. It's
-    free again for the then question with then_free, or once the tool freed_by runs."""
+    free again for the then question with then_free, or once the tool freed_by runs.
+    again is one more message after then."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
@@ -234,6 +235,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             if then_free:
                 server.taken = None
             rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
+        if again:
+            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=again)])
         if moved:
             asked.clear()
             ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
@@ -1164,7 +1167,9 @@ def _():
 
 
 OAK = call("webpane_open", url="https://oak.example/hours")
-LEFT = "You're using this page, so I stopped opening others. Tell me to go on if you'd like more."
+LEFT = "You're using this page, so Skink stopped opening others. Say \"go on\" for more."
+LEFT_ALONE = "You're using this page, so Skink left it alone. Say \"go on\" when you're ready."
+UNDONE = "Your last step was left undone"
 
 
 @check("a page the person is using is left to them, and they're told")
@@ -1208,6 +1213,47 @@ def _():
 def _():
     r = run([ANSWER], question="open https://oak.example/hours", taken=0)
     assert len(r["calls"]) == 1 and r["said"] == LEFT, (r["calls"], r["said"])
+
+
+@check("go on: the model is told which page it left, and what was asked")
+def _():
+    asked = "which closes latest on tuesdays, the central library or oak hill?"
+    some = {"text": "The library closes at 8 p.m. I haven't checked Oak Hill yet."}
+    r = run([call("web_search", query="hours"), GOOD, READ_IT, OAK, some, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True,
+            question=asked, then="go on")
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"] + ["webpane_open"] * 2 + ["webpane_read", "webpane_point"], r["calls"]
+    assert r["calls"][3][1] == r["calls"][2][1] == OAK["args"], r["calls"]
+    told = r["seen"][5]["messages"][-1]["content"]
+    assert UNDONE in told and OAK["args"]["url"] in told and told.endswith("go on"), told[-700:]
+    assert asked in json.dumps(r["seen"][5]["messages"]), "the first question is gone"
+    # It's for the model only, and never saved.
+    assert UNDONE not in r["log"] + json.dumps(r["replay"]), "the note reached the person or the log"
+
+
+@check("go on: a site action that was left is named, and asks as before")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    r = run([buy, {"text": "I haven't bought it yet."}, buy, {"text": "Bought."}], tools=(OPEN, READ, POINT, act),
+            taken=0, then_free=True, recall="allow", question="buy the lamp", then="go on")
+    assert [c[0] for c in r["calls"]] == ["shop_example_page__buy"] * 2, r["calls"]
+    assert r["said"] == "I haven't bought it yet.\n\n" + LEFT_ALONE, r["said"]
+    assert len(r["asked"]) == 2, r["asked"]
+    told = r["seen"][2]["messages"][-1]["content"]
+    assert UNDONE in told and "shop_example_page__buy" in told and "lamp" in told, told[-700:]
+
+
+@check("go on: works when only opening a page was asked for")
+def _():
+    r = run([OAK, {"text": "Oak Hill's hours are open."}], question="open https://oak.example/hours", taken=0, then_free=True, then="go on")
+    assert [c[1] for c in r["calls"]] == [OAK["args"]] * 2, r["calls"]
+    assert OAK["args"]["url"] in r["seen"][0]["messages"][-1]["content"], r["seen"][0]["messages"][-1]
+
+
+@check("a step that was left is mentioned once, with the next message only")
+def _():
+    r = run([OAK, ANSWER, ANSWER, ANSWER], taken=0, then_free=True, then="thanks", again="what a day")
+    told = [m["messages"][-1]["content"] for m in r["seen"]]
+    assert [UNDONE in t for t in told] == [False, False, True, False], told
 
 
 @check("only a highlight was left out, so the answer stands alone")

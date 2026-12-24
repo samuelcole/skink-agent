@@ -176,6 +176,10 @@ private:
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // The call that was left because the person was using the page, and what
+    // they had asked for. Told to a local model with their next message only,
+    // since its history keeps no calls: "go on" would mean nothing to it.
+    std::string leftUndone, leftAsked;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
