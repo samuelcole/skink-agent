@@ -564,8 +564,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       if (!report.empty()) {
         out.text += "\n\nBefore that:" + report;
         out.reply = facts.is_object() && facts.value("skink", json()) == "page_in_use"
-                        ? "You're using this page, so Skink stopped partway. "
-                          "Say \"go on\" when you're ready."
+                        ? "You have the page, so Skink stopped partway."
                         : partly;
       }
       return out;
