@@ -629,6 +629,20 @@ def what_was_done_survives_a_full_disk():
         assert len(c.window.calls) == 1 and c.said and "1. Done" in c.said[-1][1], c.said
 
 
+def a_small_model_is_told_to_act():
+    """Told only to read and answer, it read the buttons' page and pressed none."""
+    def prompt(c):
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Show me the picture books SHOW")])
+        return c.reply
+    with chat() as c:
+        told = prompt(c)
+        assert "pages__webpane_snapshot" in told and "pages__webpane_act" in told and "press nothing" in told, told
+        assert told.endswith("Show me the picture books SHOW"), told
+    with chat(old_window=True) as c:
+        assert "press nothing" not in prompt(c), "the old window does its own asking"
+
+
 def a_page_handed_back():
     taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
                  structuredContent=dict(skink="page_in_use", site=ORIGIN))
@@ -779,7 +793,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

@@ -259,6 +259,21 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
         "one most people praise, say why in a few words, and add that it's a "
         "matter of opinion.]\n";
   }
+  // The notes above are about finding things out. Following only those, a small
+  // model asked for the picture books read the page and pressed nothing, or
+  // said it was done when a field was still empty.
+  if (turn.localTurn && browserClient && !browserApprovals && !turn.pageTaken &&
+      any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+        return t.at("name") == "pages__webpane_act";
+      }))
+    prefix +=
+        "[If the user wants something done on a page, or wants the page to show "
+        "something else, reading it isn't enough. Open it if it isn't open, "
+        "call pages__webpane_snapshot to see its buttons and fields, then "
+        "pages__webpane_act with refs from it, filling in everything they "
+        "gave. Then call pages__webpane_snapshot again and tell them only what "
+        "it shows now. If it doesn't show that it worked, say so. If they only "
+        "want to know something, press nothing.]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
   const auto hasControls = [&turn] {
