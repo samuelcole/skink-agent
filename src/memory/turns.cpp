@@ -192,6 +192,24 @@ void Session::putBack(MemoryWork &&work) {
 // is judged by the AI it was said to. Returns whether the service has to be
 // started again, because it ended with work left.
 bool Session::doMemoryWork() {
+  // Saves let every chat go first, and with several tasks there would always be
+  // one. So behind a line, a save waits in it like a task, and then has the AI
+  // until it's done.
+  struct Place {
+    Line &line;
+    uint64_t ticket = 0;
+    void leave() {
+      if (ticket)
+        line.leave(exchange(ticket, 0));
+    }
+    ~Place() { leave(); }
+  } place{localLine};
+  const auto judged = [](const MemoryWork &work) {
+    if (work.id.is_null())
+      return true;
+    const string tool = work.call.value("name", "");
+    return tool == "retain" || tool == "delete";
+  };
   for (;;) {
     MemoryWork next;
     {
@@ -209,12 +227,38 @@ bool Session::doMemoryWork() {
       next = std::move(memoryWork.front());
       memoryWork.pop_front();
     }
+    if (severalTasks && judged(next) && next.judge->id == "native") {
+      if (!place.ticket && !localLine.empty())
+        place.ticket = localLine.join();
+      if (place.ticket && !localLine.has(place.ticket)) {
+        // What needs no AI goes first meanwhile. A task can be waiting for it
+        // while it has the place.
+        unique_lock guard(memoryGuard);
+        const auto quick = [&] {
+          return find_if_not(memoryWork.begin(), memoryWork.end(), judged);
+        };
+        if (quick() == memoryWork.end())
+          memoryChanged.wait_for(guard, 20ms, [&] {
+            return memoryStopped || quick() != memoryWork.end();
+          });
+        const auto call = quick();
+        if (call == memoryWork.end()) {
+          memoryWork.push_front(std::move(next));
+          continue;
+        }
+        auto first = std::move(*call);
+        memoryWork.erase(call);
+        memoryWork.push_front(std::move(next));
+        next = std::move(first);
+      }
+    }
     if (next.id.is_null()) {
       try {
         next.judge->prepare(memoryStopped);
       } catch (const MemoryRefusal &) {
         // The Mac is short of memory. Requests go first meanwhile, and none
         // of this keeps chats from their memories.
+        place.leave();
         unique_lock guard(memoryGuard);
         const auto request = [this] {
           return find_if(memoryWork.begin(), memoryWork.end(),
@@ -256,6 +300,8 @@ bool Session::doMemoryWork() {
       continue;
     } catch (...) {
     }
+    if (judged(next))
+      place.leave();
     dropMemory(service);
   }
 }
@@ -272,7 +318,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
     return {};
   }
   if (action == "enable") {
-    require(!busy);
+    require(!occupied());
     saveStore(flag, "1\n");
     memoryEnabled = true;
     result(id, json::object());
@@ -280,7 +326,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   if (action == "disable") {
     // Revocation must not queue behind inference or a long retain.
-    if (busy)
+    if (occupied())
       stop();
     memoryEnabled = false;
     return [this, id, flag] {
@@ -682,7 +728,9 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
       return;
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
-    if (!service || memoryStarting || memoryBusy || memoryTools.is_null() ||
+    // One that has given up its place at the only AI doesn't wait for another.
+    const bool noPlace = turn.line == &localLine && !turn.place;
+    if (!service || noPlace || memoryStarting || memoryBusy || memoryTools.is_null() ||
         service->isJudging()) {
       memoryWork.push_back(std::move(save));
       beginMemory(guard);

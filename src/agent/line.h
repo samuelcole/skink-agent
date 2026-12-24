@@ -1,0 +1,60 @@
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <set>
+
+// The tasks waiting for one AI, which only so many can use at a time. A place
+// is kept until it's left, so whoever has one never waits again meanwhile.
+class Line {
+  const std::size_t places;
+  mutable std::mutex guard;
+  std::condition_variable moved;
+  std::uint64_t serial = 0;
+  std::deque<std::uint64_t> waiting;
+  std::set<std::uint64_t> having;
+  void advance() {
+    while (having.size() < places && !waiting.empty()) {
+      having.insert(waiting.front());
+      waiting.pop_front();
+    }
+    moved.notify_all();
+  }
+
+public:
+  explicit Line(std::size_t places) : places(places) {}
+  // Never 0. first: ahead of everyone who waits, but of nobody who has a place.
+  std::uint64_t join(bool first = false) {
+    std::lock_guard lock(guard);
+    const auto ticket = ++serial;
+    first ? waiting.push_front(ticket) : waiting.push_back(ticket);
+    advance();
+    return ticket;
+  }
+  bool has(std::uint64_t ticket) const {
+    std::lock_guard lock(guard);
+    return having.contains(ticket);
+  }
+  // Whether the place came before stop was set. In short steps, because nothing
+  // announces that.
+  bool wait(std::uint64_t ticket, const std::atomic_bool &stop) {
+    std::unique_lock lock(guard);
+    while (!having.contains(ticket) && !stop)
+      moved.wait_for(lock, std::chrono::milliseconds(20));
+    return !stop;
+  }
+  // Has or waits for a place: either way it's gone.
+  void leave(std::uint64_t ticket) {
+    std::lock_guard lock(guard);
+    having.erase(ticket);
+    std::erase(waiting, ticket);
+    advance();
+  }
+  bool empty() const {
+    std::lock_guard lock(guard);
+    return having.empty() && waiting.empty();
+  }
+};

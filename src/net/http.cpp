@@ -1,5 +1,6 @@
 #include "net/http.h"
 #include <curl/curl.h>
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 
@@ -85,8 +86,12 @@ string postJson(const string &url, const string &auth,
   auto code = curl_easy_perform(h);
   long status = 0;
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
-  if (status && (status < 200 || status >= 300))
-    throw HttpStatus(status);
+  if (status && (status < 200 || status >= 300)) {
+    curl_off_t wait = 0; // Retry-After, given in seconds or as a date
+    if (curl_easy_getinfo(h, CURLINFO_RETRY_AFTER, &wait) != CURLE_OK)
+      wait = 0;
+    throw HttpStatus(status, static_cast<long>(min<curl_off_t>(wait, 86400)));
+  }
   require(code == CURLE_OK && status);
   return b.data;
 }

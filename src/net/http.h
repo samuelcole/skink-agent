@@ -10,8 +10,10 @@ using LineHandler = std::function<void(std::string)>;
 // The server answered, but not with a 2xx status.
 struct HttpStatus : std::runtime_error {
   long status;
-  explicit HttpStatus(long status)
-      : std::runtime_error("Invalid or interrupted response"), status(status) {}
+  long retryAfter; // seconds, or 0 if the server didn't say
+  explicit HttpStatus(long status, long retryAfter = 0)
+      : std::runtime_error("Invalid or interrupted response"), status(status),
+        retryAfter(retryAfter) {}
 };
 struct HttpOptions {
   std::vector<std::string> headers;
