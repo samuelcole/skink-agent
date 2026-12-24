@@ -105,6 +105,12 @@ private:
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
+    // They typed a message instead of answering. Never a yes, nor a lasting no:
+    // the turn ends without a word, and their message is the next one.
+    // Cleared by run(). Under approval while a request waits.
+    bool replied = false;
+    // What the AI's own history says of such a turn. Never shown.
+    std::string askedFirst;
     // Under pendingPermissionGuard.
     std::optional<PendingPermission> pendingPermission;
     // With a page open, recallTurn() keeps its reminder of the newest memory
@@ -120,6 +126,19 @@ private:
     // host means no page is open.
     std::string openPageHost, openPagePath, openPageTitle;
     std::string terminalReply;
+    // What became of each step of the call under way, for the chat.
+    json stepLines = json::array();
+    // Steps the AI meant to do that weren't done, because one before them may
+    // have changed the page: for the AI, and as the person is told if it stops
+    // there. A small one said a message was sent when it had only been typed.
+    std::string undoneSteps, undoneShown;
+    bool movedOn = false; // something was done on a page since the last request
+    // Password, code and card fields the AI wanted to type in, by name.
+    std::vector<std::string> yours;
+    // Presses the AI has heard have an empty box beside them. Once is enough:
+    // it may be meant to be empty.
+    std::set<std::string> emptyTold;
+    Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
@@ -224,6 +243,7 @@ private:
     json id = nullptr, call = nullptr; // or the client's own request
     PersonalTerms terms = {}; // what the user said, for a site's record
     bool guide = false;
+    int asked = 0; // how often its judge gave no answer
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -234,6 +254,9 @@ private:
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
   std::deque<MemoryWork> memoryWork;
+  // What no AI has judged yet. The service stores nothing of it, because it
+  // could hold a password, so it's only here, and gone once the agent closes.
+  std::vector<MemoryWork> unjudged;
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
@@ -260,8 +283,8 @@ private:
                        const std::string &text);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
-  static void retain(MemoryService &service, const MemoryWork &save,
-                     const std::atomic_bool &stop, bool inTurn);
+  void retain(MemoryService &service, MemoryWork &save,
+              const std::atomic_bool &stop, bool inTurn);
   Permissions permissions;
   Preferences preferences;
   SiteGuides siteGuides; // shared by every task; it locks itself
@@ -280,6 +303,10 @@ private:
   void removeItem(const json &id, const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
+  // Whether this window offers "Do it for me". Until it says so, a level saved
+  // by another one goes no further than asking first.
+  bool offersOnOwn = false;
+  Permissions::Acting acting(const std::string &origin) const;
   std::string openPageNote(const Turn &turn) const;
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
@@ -340,6 +367,16 @@ private:
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // How far Skink set itself to go in this chat, by the site's origin, for
+    // and what the person's settings for that site were then. Once they choose
+    // something else, their choice counts and this doesn't: see actingLevel().
+    std::map<std::string, std::pair<ActingLevel, Permissions::Acting>> levels;
+    // Sites where the person said no to Skink going further in this chat, with
+    // their settings then. It doesn't ask again unless they change those.
+    std::map<std::string, Permissions::Acting> raisesDenied;
+    // What Skink asked about when the person wrote back instead of answering,
+    // for their next message only: a small model forgets its own calls.
+    std::string proposed;
     // The call that was left because the person was using the page, and what
     // they had asked for. If they hand the page back next, a local model gets
     // both again, since its history keeps no calls. The task log keeps what a
@@ -418,7 +455,13 @@ private:
                    const std::string &answer);
   bool pageUsed(Turn &turn);
   std::string openSite(const Turn &turn) const;
-  static json handBackMeta(const std::string &tool, const std::string &site);
+  // page: which page the offer is about, in the form the window gives its tools.
+  static json handBackMeta(const std::string &tool, const std::string &site,
+                           const std::string &page);
+  // Whether the call does something on the site that's open.
+  static bool actsOnSite(const std::string &name) {
+    return siteTool(name) || name == "pages__webpane_act";
+  }
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still
   // inside that same critical section - re-sends the exact same pending
@@ -481,9 +524,43 @@ private:
   // the same outcome to the live tool_call_update that replay's own
   // _meta.skink.permission already carries for the same call.
   std::string approve(Turn &turn, json tool);
+  // The person took the page, so this call was left to them. `shown` goes
+  // beside their words if they hand it back; it's never saved.
+  // Whether a press nobody will be asked about is sure to do nothing big. A
+  // question of its own, about that button alone: anything but a clear no asks.
+  bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
+  void leavePage(Turn &turn, const std::string &name, const json &args,
+                 const std::string &site, const std::string &shown,
+                 const std::string &page = "");
+  // A yes to a question hands the page back.
+  void pageReturned(Turn &turn);
+  // The tool's result when the person wrote back instead of answering.
+  // proposed: what was asked about. done: what had run before it.
+  std::string repliedInstead(Turn &turn, const std::string &proposed,
+                             const std::string &done = "");
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
   std::string execute(Turn &turn, const std::string &name, const json &args);
+  // Clicking and typing, and how far to go on a site. Used where the agent
+  // does the asking; the old window and other clients keep their own gate.
+  struct PageResult {
+    std::string text;
+    bool failed = true;
+    bool unmade = false; // sent back before anything was done or asked
+    std::string seen; // the window's own words, if they ended it
+    // The person took the page: where, and the steps that didn't happen.
+    std::string leftOn, leftSteps;
+    // What a small model is spared from putting in its own words.
+    std::string reply;
+    std::optional<std::pair<std::string, ActingLevel>> level;
+  };
+  ActingLevel actingLevel(const Turn &turn, const std::string &origin) const;
+  // permission is the person's answer, if they were asked. It's set at once, so
+  // it's still known if the call then throws.
+  PageResult actOnPage(Turn &turn, const json &call, const json &args,
+                       std::string &permission);
+  PageResult setSiteLevel(Turn &turn, const json &call, const json &args,
+                          std::string &permission);
   struct FrameRoute {
     std::string extension, resourceUri;
   };

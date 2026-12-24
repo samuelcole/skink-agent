@@ -109,6 +109,9 @@ set_tests_properties(memory-approval PROPERTIES TIMEOUT 120)
 add_test(NAME page-safety COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(page-safety PROPERTIES TIMEOUT 120)
+add_test(NAME acting COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>")
+set_tests_properties(acting PROPERTIES TIMEOUT 120)
 add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")

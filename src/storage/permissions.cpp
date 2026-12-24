@@ -3,6 +3,7 @@
 #include "platform/platform.h"
 #include <algorithm>
 #include <fstream>
+#include <optional>
 #include <regex>
 using namespace std;
 using json = nlohmann::json;
@@ -91,15 +92,12 @@ Permissions::Decision Permissions::decide(const json &tool) const {
       annotations["readOnlyHint"] == true &&
       (routine || !annotations.contains("destructiveHint")))
     return known ? Decision::Allow : Decision::Ask;
-  const auto &acting = policy.at("acting");
-  auto sites = acting.value("origins", json::object());
-  auto site = sites.value(origin, json::object());
-  auto limit = site.value("ceiling", acting.value("ceiling", 3));
-  if (limit != 3 && limit != 4)
+  const auto allowed = acting(policy, origin);
+  if (allowed.limit < ActingLevel::WithOk)
     return Decision::Refuse;
   if (!known || !routine)
     return Decision::Ask;
-  if (limit == 4 && site.value("useAsDefault", false))
+  if (allowed.start == ActingLevel::OnOwn)
     return Decision::Allow;
   auto grants = policy.at("tools").value(origin, json::object());
   auto key = "page:" + name;
@@ -110,4 +108,52 @@ Permissions::Decision Permissions::decide(const json &tool) const {
                               annotations})
              ? Decision::Allow
              : Decision::Ask;
+}
+
+Permissions::Acting Permissions::acting(const string &origin) const {
+  return acting(read(), origin);
+}
+Permissions::Acting Permissions::acting(const json &policy,
+                                        const string &origin) {
+  const auto &overall = policy.at("acting");
+  const auto limitIn = [](const json &settings) -> optional<ActingLevel> {
+    const auto it = settings.find("ceiling");
+    if (it == settings.end() || !it->is_number_integer())
+      return nullopt;
+    // 2 was a level for pointing, which guiding took in.
+    return *it == 1 || *it == 2 ? optional(ActingLevel::Guide)
+           : *it == 3           ? optional(ActingLevel::WithOk)
+           : *it == 4           ? optional(ActingLevel::OnOwn)
+                                : nullopt;
+  };
+  const auto asks = [](const json &settings) {
+    const auto it = settings.find("askBeforeRaising");
+    return it == settings.end() || *it != false;
+  };
+  Acting result;
+  result.limit = limitIn(overall).value_or(ActingLevel::WithOk);
+  result.askBeforeRaising = asks(overall);
+  bool startsAtLimit = false;
+  if (const auto sites = overall.find("origins"); sites != overall.end()) {
+    const json site = !sites->is_object()       ? json()
+                      : sites->contains(origin) ? sites->at(origin)
+                                                : json::object();
+    if (!site.is_object()) {
+      // Something was saved, but not what. Never read it as the most.
+      result.limit = min(result.limit, ActingLevel::WithOk);
+      result.askBeforeRaising = true;
+    } else if (!site.empty()) {
+      result.limit = limitIn(site).value_or(
+          min(result.limit, ActingLevel::WithOk));
+      result.askBeforeRaising = asks(site);
+      const auto it = site.find("useAsDefault");
+      startsAtLimit = it != site.end() && *it == true;
+    }
+  }
+  result.start = startsAtLimit ? result.limit
+                               : min(result.limit, ActingLevel::WithOk);
+  // They chose this themselves, so there's nothing left to ask about it.
+  if (result.start == ActingLevel::OnOwn)
+    result.askBeforeRaising = false;
+  return result;
 }

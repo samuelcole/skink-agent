@@ -109,6 +109,7 @@ void Session::replayTaskLocked(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
+  map<string, json> stepLines; // toolCallId -> what became of its steps
   set<string> leftSteps; // not taken: the person was using the page
   map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
@@ -136,6 +137,16 @@ void Session::replayTaskLocked(const string &key) {
       if (*status == "completed" && e.contains("passage"))
         if (auto sanitized = passage::sanitize(e.at("passage")))
           latestPassage[*toolCallId] = *sanitized;
+    } else if (type == "tool_step") {
+      auto toolCallId = requiredField<string>(e, "toolCallId");
+      auto text = requiredField<string>(e, "text");
+      auto status = requiredField<string>(e, "status");
+      if (!toolCallId || toolCallId->empty() || !text || !status)
+        continue;
+      auto &lines = stepLines[*toolCallId];
+      if (lines.is_null())
+        lines = json::array();
+      lines.push_back({{"text", *text}, {"status", *status}});
     } else if (type == "permission_open") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto requestId = requiredField<string>(e, "requestId");
@@ -208,7 +219,8 @@ void Session::replayTaskLocked(const string &key) {
                 {{"type", "text"},
                  {"text", (replied && !text->empty() ? "\n\n" : "") + *text}}},
                {"_meta", handBackMeta(eventField<string>(e, "tool", ""),
-                                     eventField<string>(e, "site", ""))}});
+                                     eventField<string>(e, "site", ""),
+                                     eventField<string>(e, "page", ""))}});
       replied = true;
     } else if (type == "tool_call") {
       auto toolCallIdField = requiredField<string>(e, "toolCallId");
@@ -232,8 +244,10 @@ void Session::replayTaskLocked(const string &key) {
       if (left)
         call["_meta"]["skink"]["left"] = true;
       update(key, "tool_call", call);
-      if (status == "completed" || status == "failed") {
+      if (status == "completed" || status == "failed" || stepLines.contains(id)) {
         json upd = {{"toolCallId", id}, {"status", status}};
+        if (stepLines.contains(id))
+          upd["_meta"]["skink"]["steps"] = stepLines.at(id);
         if (toolRequest.contains(id)) {
           auto request = toolRequest.at(id);
           if (requestOutcome.contains(request))
@@ -294,7 +308,8 @@ void Session::replayTaskLocked(const string &key) {
 
 // What the window needs to offer "Hand back": for an action on a site, the start
 // of its tool's name, so the offer can go when that site isn't on show.
-json Session::handBackMeta(const string &tool, const string &site) {
+json Session::handBackMeta(const string &tool, const string &site,
+                           const string &page) {
   // doing: what the window says Skink is doing once the page is handed back,
   // before any AI has answered.
   json offer = {{"doing", tool == "pages__webpane_open"
@@ -303,6 +318,8 @@ json Session::handBackMeta(const string &tool, const string &site) {
                                     (site.empty() ? "this page" : site)}};
   if (siteTool(tool))
     offer["page"] = tool.substr(7, tool.rfind("_page__") - 7);
+  else if (!page.empty())
+    offer["page"] = page;
   return {{"skink", {{"handBack", offer}}}};
 }
 
@@ -330,7 +347,12 @@ void Session::restoreLeft(const string &key) {
         args["url"] = url;
       chat.leftUndone = {{"name", tool}, {"arguments", args},
                           {"site", eventField<string>(e, "site", "")},
-                          {"shown", tool},
+                          {"page", eventField<string>(e, "page", "")},
+                          // Which step it was isn't written down.
+                          {"shown", tool == "pages__webpane_act"
+                                        ? "a click or typing on the page; "
+                                          "which one wasn't saved, so ask"
+                                        : tool},
                           {"known", !url.empty()}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;
@@ -594,9 +616,18 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       }
     }
   }
+  // A reload is the same chat: what the person agreed to in it still holds.
+  decltype(LiveChat::levels) levels;
+  decltype(LiveChat::raisesDenied) raisesDenied;
+  if (const auto open = live.find(key); open != live.end()) {
+    levels = std::move(open->second.levels);
+    raisesDenied = std::move(open->second.raisesDenied);
+  }
   live[key] = {std::move(fresh),  std::move(restored), false,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
+  live[key].levels = std::move(levels);
+  live[key].raisesDenied = std::move(raisesDenied);
   sid = key;
   for (const auto &addresses : typedBefore)
     live.at(key).noteTyped(addresses);

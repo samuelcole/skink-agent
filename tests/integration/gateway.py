@@ -50,6 +50,7 @@ class Fixture(BaseHTTPRequestHandler):
                 }
             else:
                 self.server.calls += 1
+                self.server.called = request["params"]
                 text = "freesia"
                 if request["params"]["name"] == "webpane_open":
                     text = json.dumps({"url": request["params"]["arguments"]["url"], "title": "A page"})
@@ -111,6 +112,11 @@ class Fixture(BaseHTTPRequestHandler):
                 event({"content": "unexpected"}, "stop")
             except OSError:
                 return
+        elif text == "look":
+            event(
+                {"tool_calls": [{"id": "call1", "index": 0, "function": {"name": "pages__webpane_snapshot", "arguments": "{}"}}]},
+                "tool_calls",
+            )
         elif text == "search":
             assert {t["function"]["name"] for t in request["tools"]} == {
                 "pages__" + TOOL,
@@ -331,7 +337,11 @@ def exercise(server, store):
             assert reply["result"]["stopReason"] == "end_turn" and not chunks
             assert server.calls == before
             assert prompt("search", allow=True)[1] == "hello approved"
-            assert server.calls == before + 1
+            assert "_meta" not in server.called, server.called
+            # An online AI is given the whole of a long page, not a list of parts.
+            prompt("look", allow=True)
+            assert server.called == {"name": "webpane_snapshot", "arguments": {}, "_meta": {"skink": {"online": True}}}, server.called
+            assert server.calls == before + 2
             route = {"api": base + "/other", "model": "other-model", "key": KEY}
             turn = {"sessionId": sid, "prompt": [{"type": "text", "text": "next"}],
                     "route": route}
