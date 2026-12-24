@@ -749,6 +749,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.toolsLost = false;
     turn.foundTasks = json::array();
     turn.archiveWanted.reset();
+    // An earlier task or a memory can quote a page.
+    chat.sawSite |= chat.recalled;
     turn.provider = &provider;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();

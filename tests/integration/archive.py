@@ -145,8 +145,7 @@ def finds_and_reads_one():
     with store() as (root, server):
         with agent(root, server) as a:
             a.open()
-            status, text = a.ask("What did I cook?", (SEARCH, dict(query="marrow")))[0]
-            assert status == "failed", "offered with nothing completed: " + text
+            assert a.ask("What did I cook?", (SEARCH, dict(query="marrow"))) == [], "offered with nothing completed"
             fill(a)
         with agent(root, server) as a:  # all of it from what was saved
             a.open()
@@ -162,16 +161,16 @@ def finds_and_reads_one():
                                'Read your task "Cook a stuffed marrow now"'], a.steps
             steps, sid = a.steps, a.sid
             # By what was said, and by nothing at all: the newest first.
-            assert '1. "Allotment notes"' in a.ask("Where's the key?", (SEARCH, dict(query="spare key shed")))[0][1]
-            newest = a.ask("What did I finish?", (SEARCH, dict(query="")))[0][1]
+            assert '1. "Allotment notes"' in a.ask("Where's the key FROM BEFORE?", (SEARCH, dict(query="spare key shed")))[0][1]
+            newest = a.ask("What did I finish FROM BEFORE?", (SEARCH, dict(query="")))[0][1]
             assert "Allotment" in newest and "marrow" in newest, newest
-            assert "No completed task" in a.ask("Any walrus?", (SEARCH, dict(query="walrus")))[0][1]
+            assert "No completed task" in a.ask("Any walrus FROM BEFORE?", (SEARCH, dict(query="walrus")))[0][1]
             # Only a task the last search in this turn found.
             for number in (0, 9, -1, "x", None):
-                result = a.ask("Read it.", (SEARCH, dict(query="marrow")), (READ, dict(task=number)))[1]
+                result = a.ask("Read it FROM BEFORE.", (SEARCH, dict(query="marrow")), (READ, dict(task=number)))[1]
                 assert result[0] == "failed" and "no such task" in result[1], (number, result)
-            assert a.ask("Read it.", (READ, dict(task=1)))[0][0] == "failed", "a number from an earlier turn"
-            assert a.ask("Read it.", (SEARCH, dict(query="marrow")), (READ, dict(task="1")))[1][0] == "completed"
+            assert a.ask("Read it FROM BEFORE.", (READ, dict(task=1)))[0][0] == "failed", "a number from an earlier turn"
+            assert a.ask("Read it FROM BEFORE.", (SEARCH, dict(query="marrow")), (READ, dict(task="1")))[1][0] == "completed"
             a.open(sid)
             assert a.steps[:2] == steps, a.steps
             log = (root / "tasks" / f"{sid}.jsonl").read_text(encoding="utf-8")
@@ -183,7 +182,7 @@ def finds_and_reads_one():
             # A chat never finds itself.
             task = a.item(action="add", text="Marrow again")["identifier"]
             a.item(action="update", id=task, sessionId=a.sid, state="archived")
-            assert "again" not in a.ask("Marrow?", (SEARCH, dict(query="marrow")))[0][1]
+            assert "again" not in a.ask("Marrow FROM BEFORE?", (SEARCH, dict(query="marrow")))[0][1]
 
 
 def what_it_read_stays_off_pages():
@@ -246,8 +245,7 @@ def only_in_the_new_ui():
             with agent(root, server, mode, **env) as a:
                 a.open()
                 assert SEARCH not in a_prompt(a), (mode, env)
-                reply = a.ask("Marrow?", (SEARCH, dict(query="marrow")))
-                assert all(status == "failed" for status, _ in reply), (mode, reply)
+                assert a.ask("Marrow?", (SEARCH, dict(query="marrow"))) == [], (mode, a.results)
 
 
 def a_prompt(a):

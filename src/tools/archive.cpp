@@ -222,7 +222,6 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       chat.recalled = true;
       noteRecalled(turn.sid, given);
       registerRecall(turn, given);
-      chat.sawSite = true; // it can quote one
     }
   } catch (...) {
     require(!stopped);
