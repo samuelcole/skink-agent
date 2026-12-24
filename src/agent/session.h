@@ -1,4 +1,5 @@
 #pragma once
+#include "acp/clients.h"
 #include "agent/line.h"
 #include "learning/site_guides.h"
 #include "memory/service.h"
@@ -497,6 +498,9 @@ private:
   // error closing the turn out) never leaves a half-bound chat behind.
   void closeInterruptedTurn(TaskLog &task);
 
+  // Null unless the launcher asked for a socket that others can use.
+  std::unique_ptr<Clients> clients;
+  bool receive(Clients::Request &request);
   void send(json msg);
   void result(json id, json body = json::object());
   void errorReply(json id, int code, json data = nullptr);

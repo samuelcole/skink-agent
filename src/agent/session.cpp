@@ -106,6 +106,8 @@ void Session::sendTask(const string &key, const TaskLog &log,
 // the permission's outcome when one was asked. Assumes taskStream is
 // already held: see replayTask/peekTask.
 void Session::replayTaskLocked(const string &key) {
+  if (clients)
+    clients->follow(key);
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;

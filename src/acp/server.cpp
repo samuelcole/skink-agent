@@ -12,6 +12,8 @@ using namespace agent_cpp;
 using json = nlohmann::json;
 void Session::send(json msg) {
   msg["jsonrpc"] = "2.0";
+  if (clients)
+    return clients->send(msg);
   lock_guard guard(output);
   cout << msg.dump() << endl;
 }
@@ -43,6 +45,15 @@ void Session::startWork(function<void()> work) {
     throw;
   }
 }
+bool Session::receive(Clients::Request &request) {
+  if (clients)
+    return clients->next(request);
+  string line;
+  if (!getline(cin, line))
+    return false;
+  request = {Clients::launcher, json::parse(line, nullptr, false)};
+  return true;
+}
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
   bool sampling = false;
@@ -51,17 +62,23 @@ void Session::serve(Provider *provider, const string &modelName) {
   json defaults =
       !provider ? json::object()
                 : json{{"providerId", provider->id}, {"modelId", modelName}};
-  string line;
-  while (getline(cin, line)) {
+  Clients::Request request;
+  while (receive(request)) {
     json id;
+    const bool guest = request.client != Clients::launcher;
     try {
-      auto msg = json::parse(line);
+      auto &msg = request.message;
       id = msg["id"];
       if (!msg.contains("method")) {
         lock_guard lock(approval);
         const auto asked = find_if(turns.begin(), turns.end(), [&](auto &t) {
           return !t.second.pending.empty() && id == t.second.pending;
         });
+        // Only the window can say that it keeps memories off its pages.
+        if (guest && (asked == turns.end() ||
+                      !asked->second.pending.starts_with("approval-") ||
+                      !clients->follows(request.client, asked->first)))
+          continue;
         if (asked != turns.end() && !asked->second.decision) {
           Turn &turn = asked->second;
           auto outcome = msg["result"]["outcome"];
@@ -83,6 +100,9 @@ void Session::serve(Provider *provider, const string &modelName) {
       }
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
+      if (guest && (m == "session/prompt" || m == "session/cancel" ||
+                    m == "session/close"))
+        require(clients->follows(request.client, p.at("sessionId")));
       if (m == "skink/preview" && id.is_null()) {
         if (localTools && !occupied()) {
           settle();
@@ -133,7 +153,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         const auto asks = p.value("_meta", json::object());
         const auto skink = asks.is_object() ? asks.value("skink", json()) : json();
         // It can't change while a task runs by the other rule.
-        if (!occupied())
+        if (!guest && !occupied())
           severalTasks =
               skink.is_object() && skink.value("severalTasks", json()) == true;
         json body = {{"protocolVersion", 1},
@@ -231,11 +251,17 @@ void Session::serve(Provider *provider, const string &modelName) {
         const auto turn = turns.find(named);
         const bool peek = m == "session/load" &&
                           ((busy && named == sid) ||
-                           (turn != turns.end() && turn->second.active));
+                           (turn != turns.end() && turn->second.active) ||
+                           // Loading it anew would take the window's page
+                           // server from it.
+                           (guest && live.contains(named)));
         require(provider);
         require(peek || !occupied(named));
         if (!peek)
           settle();
+        optional<Clients::Only> only;
+        if (clients)
+          only.emplace(request.client);
         openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
         auto key = p.at("sessionId").get<string>();
@@ -251,6 +277,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           botChecks.erase(key);
           userWords.erase(key);
         }
+        result(id);
+      } else if (m == "session/close" && guest) {
+        clients->unfollow(request.client, p.at("sessionId"));
         result(id);
       } else if (m == "session/close") {
         const string key = p.at("sessionId");
@@ -607,6 +636,10 @@ void Session::start(const string &source, const string &root, bool gecko) {
       require(!model.empty());
     }
   }
+  // Only now that no other process has the store.
+  if (const auto path = environmentVariable("SKINK_SHARE_SOCKET");
+      gecko && provider && !path.empty())
+    clients = make_unique<Clients>(path);
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
   // Strictly after the ready line: nothing the background load's own

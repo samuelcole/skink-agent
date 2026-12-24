@@ -719,32 +719,37 @@ def todays_window():
         assert server.asked == ["ann"]
 
 
-chosen = os.environ.get("SKINK_TEST_ONLY")
-failed = []
-for name, check in [
-    ("words never cross", words_never_cross),
-    ("answers find their task", answers_find_their_task),
-    ("a fifth waits", a_fifth_waits),
-    ("the list meanwhile", the_list_meanwhile),
-    ("the Mac's own AI is missing", the_macs_own_ai_is_missing),
-    ("questions hold no place", questions_hold_no_place),
-    ("one is stopped", one_is_stopped),
-    ("quitting", lambda: quitting(False)),
-    ("a crash", lambda: quitting(True)),
-    ("too many requests", too_many_requests),
-    ("one AI for all", one_ai_for_all),
-    ("looking things up", looking_things_up),
-    ("memory turned off", memory_turned_off),
-    ("saves wait in line", saves_wait_in_line),
-    ("changes keep their order", changes_keep_their_order),
-    ("today's window", todays_window),
-]:
-    if chosen and chosen != name:
-        continue
-    try:
-        check()
-        print("ok  ", name, flush=True)
-    except (AssertionError, IndexError, KeyError) as error:
-        failed.append(name)
-        print("FAIL", name, "-", str(error)[:600], flush=True)
-sys.exit(bool(failed))
+def run(cases):
+    chosen = os.environ.get("SKINK_TEST_ONLY")
+    failed = []
+    for name, check in cases:
+        if chosen and chosen != name:
+            continue
+        try:
+            check()
+            print("ok  ", name, flush=True)
+        except (AssertionError, IndexError, KeyError) as error:
+            failed.append(name)
+            print("FAIL", name, "-", str(error)[:600], flush=True)
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    run([
+        ("words never cross", words_never_cross),
+        ("answers find their task", answers_find_their_task),
+        ("a fifth waits", a_fifth_waits),
+        ("the list meanwhile", the_list_meanwhile),
+        ("the Mac's own AI is missing", the_macs_own_ai_is_missing),
+        ("questions hold no place", questions_hold_no_place),
+        ("one is stopped", one_is_stopped),
+        ("quitting", lambda: quitting(False)),
+        ("a crash", lambda: quitting(True)),
+        ("too many requests", too_many_requests),
+        ("one AI for all", one_ai_for_all),
+        ("looking things up", looking_things_up),
+        ("memory turned off", memory_turned_off),
+        ("saves wait in line", saves_wait_in_line),
+        ("changes keep their order", changes_keep_their_order),
+        ("today's window", todays_window),
+    ])

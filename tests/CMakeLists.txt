@@ -67,6 +67,16 @@ add_test(NAME together COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/together.py" "$<TARGET_FILE:skink-agent>"
   "$<TARGET_FILE:tasks-agent>")
 set_tests_properties(together PROPERTIES TIMEOUT 300)
+if(NOT WIN32)
+  add_executable(local-listener-test unit/local_listener.cpp)
+  target_link_libraries(local-listener-test PRIVATE skink-core)
+  add_dependencies(agent-tests local-listener-test)
+  add_test(NAME local-listener COMMAND local-listener-test)
+  add_test(NAME sharing COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/sharing.py" "$<TARGET_FILE:skink-agent>"
+    "$<TARGET_FILE:tasks-agent>")
+  set_tests_properties(sharing PROPERTIES TIMEOUT 120)
+endif()
 
 add_test(NAME items COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/items.py" "$<TARGET_FILE:tasks-agent>"

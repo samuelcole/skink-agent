@@ -1,0 +1,201 @@
+#include "acp/clients.h"
+#include <iostream>
+#include <optional>
+using namespace std;
+using json = nlohmann::json;
+
+namespace {
+thread_local optional<uint64_t> only;
+
+// What a socket client is told of. The rest is between the agent and the
+// window: _skink/recalled, say, asks it to keep memories off pages.
+bool shown(const string &method) {
+  return method == "session/update" || method == "_skink/task" ||
+         method == "session/request_permission";
+}
+
+json pick(const json &from, initializer_list<const char *> names) {
+  json kept = json::object();
+  if (from.is_object())
+    for (const char *name : names)
+      if (from.contains(name))
+        kept[name] = from.at(name);
+  return kept;
+}
+} // namespace
+
+Clients::Only::Only(uint64_t client) { only = client; }
+Clients::Only::~Only() { only.reset(); }
+
+bool Clients::allowed(json &message) {
+  const json params = message.value("params", json::object());
+  if (!message.contains("method")) {
+    // An answer. serve() checks which question it may be for.
+    message = pick(message, {"jsonrpc", "id", "result"});
+    return true;
+  }
+  if (!message.at("method").is_string() || !params.is_object())
+    return false;
+  const string method = message.at("method");
+  json kept;
+  if (method == "initialize")
+    kept = pick(params, {"protocolVersion"});
+  else if (method == "session/list")
+    kept = pick(params, {"cursor", "cwd"});
+  else if (method == "session/load") {
+    kept = pick(params, {"sessionId", "cwd"});
+    // The page server is the window's to name.
+    kept["mcpServers"] = json::array();
+  } else if (method == "session/cancel" || method == "session/close")
+    kept = pick(params, {"sessionId"});
+  else if (method == "session/prompt") {
+    kept = pick(params, {"sessionId", "prompt"});
+    if (!kept.contains("prompt") || !kept.at("prompt").is_array())
+      return false;
+    for (const auto &part : kept.at("prompt"))
+      if (!part.is_object() || part.value("type", json()) != "text")
+        return false;
+    kept["_meta"] =
+        pick(params.value("_meta", json()), {"skinkTyped", "skinkReply"});
+  } else if (method == "skink/items") {
+    // Reading the list, not changing it.
+    if (params.contains("action"))
+      return false;
+    kept = params;
+  } else
+    return false;
+  message["params"] = std::move(kept);
+  return true;
+}
+
+Clients::Clients(const string &path)
+    : listener(path, [this](uint64_t client, optional<string> line) {
+        arrive(client, std::move(line));
+      }) {}
+
+// Once next() has been called, it's called until stdin is closed.
+Clients::~Clients() {
+  if (input.joinable())
+    input.join();
+}
+
+void Clients::arrive(uint64_t client, optional<string> line) {
+  {
+    lock_guard lock(arrivals);
+    waiting.push_back({client, std::move(line)});
+  }
+  arrived.notify_one();
+}
+
+bool Clients::next(Request &request) {
+  if (!input.joinable())
+    input = thread([this] {
+      string line;
+      while (getline(cin, line))
+        arrive(launcher, line);
+      arrive(launcher, nullopt);
+    });
+  while (true) {
+    Arrival arrival;
+    {
+      unique_lock lock(arrivals);
+      arrived.wait(lock, [this] { return !waiting.empty(); });
+      arrival = std::move(waiting.front());
+      waiting.pop_front();
+    }
+    if (arrival.client == launcher && !arrival.line)
+      return false;
+    if (admit(arrival, request))
+      return true;
+  }
+}
+
+bool Clients::admit(Arrival &arrival, Request &request) {
+  const auto client = arrival.client;
+  if (!arrival.line) {
+    lock_guard lock(guard);
+    following.erase(client);
+    erase_if(asked, [&](auto &one) { return one.second.first == client; });
+    return false;
+  }
+  auto message = json::parse(*arrival.line, nullptr, false);
+  if (client != launcher) {
+    if (!message.is_object())
+      return false;
+    const json id = message.value("id", json());
+    if (!id.is_null() && !id.is_string() && !id.is_number_integer())
+      return false;
+    if (!allowed(message)) {
+      if (!id.is_null())
+        refuse(client, id, -32601);
+      return false;
+    }
+    if (message.contains("method") && !id.is_null()) {
+      lock_guard lock(guard);
+      auto mine = "client-" + to_string(client) + "-" + to_string(++serial);
+      asked[mine] = {client, id};
+      message["id"] = std::move(mine);
+    }
+  }
+  request = {client, std::move(message)};
+  return true;
+}
+
+void Clients::refuse(uint64_t client, const json &id, int code) {
+  listener.send(client, json{{"jsonrpc", "2.0"},
+                             {"id", id},
+                             {"error",
+                              {{"code", code},
+                               {"message", "Not available to this client"}}}}
+                            .dump());
+}
+
+void Clients::send(const json &message) {
+  lock_guard lock(guard);
+  const string line = message.dump();
+  if (!message.contains("method")) {
+    const auto &id = message.at("id");
+    const auto found =
+        id.is_string() ? asked.find(id.get<string>()) : asked.end();
+    if (found != asked.end()) {
+      auto reply = message;
+      reply["id"] = found->second.second;
+      listener.send(found->second.first, reply.dump());
+      asked.erase(found);
+      return;
+    }
+    // A reply to a client that has gone.
+    if (id.is_string() && id.get_ref<const string &>().starts_with("client-"))
+      return;
+    cout << line << endl;
+    return;
+  }
+  if (!only || *only == launcher)
+    cout << line << endl;
+  if (!shown(message.at("method")))
+    return;
+  const string chat = message.at("params").at("sessionId");
+  for (const auto &[client, chats] : following)
+    if (chats.contains(chat) && (!only || *only == client))
+      listener.send(client, line);
+}
+
+bool Clients::follows(uint64_t client, const string &chat) {
+  lock_guard lock(guard);
+  const auto found = following.find(client);
+  return client == launcher ||
+         (found != following.end() && found->second.contains(chat));
+}
+
+void Clients::follow(const string &chat) {
+  if (!only || *only == launcher)
+    return;
+  lock_guard lock(guard);
+  following[*only].insert(chat);
+}
+
+void Clients::unfollow(uint64_t client, const string &chat) {
+  lock_guard lock(guard);
+  if (const auto found = following.find(client); found != following.end())
+    found->second.erase(chat);
+}
