@@ -175,6 +175,7 @@ void Session::closeMemory() {
   refuseMemory(guard);
   guard.lock();
   memoryWork.clear();
+  unjudged.clear();
   memoryStopped = false;
 }
 
@@ -234,7 +235,7 @@ bool Session::doMemoryWork() {
         putBack(std::move(next));
         next = std::move(first);
       } catch (...) {
-        // No model: the service keeps the message by its own rules.
+        // No model: the service says so, and it's asked again later.
       }
     }
     const auto service = currentMemory();
@@ -313,8 +314,9 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(action == "call");
   const string tool = p.at("name");
-  // The memory_ ones are the person's own list of what Skink remembers. They
-  // never sample the model, but aren't put ahead of a save asked for earlier,
+  // The memory_ ones are the person's own list of what Skink remembers. Only
+  // memory_edit asks the model anything: whether the new words tell a password.
+  // It saves them without an answer too. None goes ahead of an earlier save,
   // which could undo them. Only when the computer is short of memory do they
   // go first, as every request does: such a save can wait a long time.
   static const set<string> allowed{
@@ -713,8 +715,39 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     beginMemory(guard);
 }
 
-void Session::retain(MemoryService &service, const MemoryWork &save,
+// A message its AI didn't judge is asked about again once that AI has judged a
+// later one: it works then, and no other AI is sent the words.
+void Session::retain(MemoryService &service, MemoryWork &save,
                      const atomic_bool &stop, bool inTurn) {
-  service.call(*save.judge, stop, "retain", {{"content", save.text}},
-               {{"skink/provenance", save.provenance}}, inTurn);
+  const auto later = [&] {
+    lock_guard guard(memoryGuard);
+    if (memoryEnabled && ++save.asked < 3 && unjudged.size() < 100)
+      unjudged.push_back(std::move(save));
+  };
+  json result;
+  try {
+    result = service.call(*save.judge, stop, "retain", {{"content", save.text}},
+                          {{"skink/provenance", save.provenance}}, inTurn);
+  } catch (const CallUnsent &) {
+    throw;
+  } catch (...) {
+    // Stopped by the person. Any other failure could be this message's doing.
+    if (stop && !memoryStopped)
+      later();
+    throw;
+  }
+  if (!result.value("stored", true) &&
+      result.value("reason", "").starts_with("Not judged yet"))
+    return later();
+  lock_guard guard(memoryGuard);
+  for (auto it = unjudged.begin(); it != unjudged.end();) {
+    if (it->judge->id != save.judge->id) {
+      ++it;
+      continue;
+    }
+    // The same AI, but perhaps signed in again since.
+    it->judge = save.judge;
+    memoryWork.push_back(std::move(*it));
+    it = unjudged.erase(it);
+  }
 }
