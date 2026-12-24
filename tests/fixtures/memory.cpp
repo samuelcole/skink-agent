@@ -19,7 +19,7 @@ public:
       --user;
     const string words = user ? step.messages[user - 1].content : "";
     if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW") ||
-        words.contains("[You left this step")) {
+        words.find("[You left this step") != string::npos) {
       reply.content = words;
       if (step.chunk)
         step.chunk(reply.content);
