@@ -292,9 +292,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if then:
             if then_free:
                 server.taken = None
-            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)], **handed(then))
+            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)], **handed(then, bool(memories)))
         if again:
-            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=again)], **handed(again))
+            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=again)], **handed(again, bool(memories)))
         if moved:
             asked.clear()
             ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
@@ -305,20 +305,25 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         assert proc.wait(20) == 0
         seen = [json.loads(line) for line in requests.read_text(encoding="utf-8").splitlines()]
         log = "".join(p.read_text(encoding="utf-8") for p in Path(root, "store").rglob("*.jsonl"))
+        kept = Path(root, "store/memory/records")
+        kept = [r["content"] for r in json.loads(kept.read_text(encoding="utf-8"))] if memories else []
+        asked_memory = Path(root, "store/memory/queries")
+        asked_memory = [json.loads(line) for line in asked_memory.read_text(encoding="utf-8").splitlines()] if asked_memory.exists() else []
         guides = {p.name: json.loads(p.read_text(encoding="utf-8"))["searches"]
                   for p in Path(root, "store/site-guides").glob("*.json")}
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
-                online=server.online_seen, guides=guides, told=told, reopened=reopened)
+                online=server.online_seen, guides=guides, told=told, reopened=reopened,
+                kept=kept, asked_memory=asked_memory)
 
 
 HANDED = "Handed back the page"  # what the window's button sends, for the model only
 
 
-def handed(words):
-    return dict(_meta=dict(skinkHandBack=True)) if words == HANDED else {}
+def handed(words, typed=False):
+    return dict(_meta=dict(skinkHandBack=True)) if words == HANDED else dict(_meta=dict(skinkTyped=True)) if typed else {}
 
 
 def steps(updates):
@@ -1832,6 +1837,44 @@ def _():
         assert "half past three" not in r["log"] + json.dumps(r["replay"]), "the guess was shown"
         assert len(r["searches"]) == 1 and r["searches"][0][0]["query"] == asked, r["searches"]
         assert r["calls"][3:] == [("webpane_open", OAK["args"]), ("webpane_read", {}), ("webpane_point", FOUND["args"])], r["calls"]
+
+
+@check("going on, memory is asked about the question, and never keeps words that only say to go on")
+def _():
+    asked, part = "when do the central library and oak hill close on tuesday?", {"text": "The Central Library closes at 8 p.m."}
+    ask = dict(mode="gecko", memories=["The user lives near Oak Hill."], taken=2, then_free=True, question=asked)
+    rest = [OAK, READ_IT, FOUND, ANSWER]
+    for words, judged in ((HANDED, [YES]), ("keep going", [YES, NO, YES])):
+        r = run([GOOD, READ_IT, FOUND, part] + judged + rest, then=words, **ask)
+        assert r["asked_memory"] == [asked] * 2, (words, r["asked_memory"])
+        assert words not in r["kept"] and asked in r["kept"], (words, r["kept"])
+    more = "go on, and I need step-free access"
+    r = run([GOOD, READ_IT, FOUND, part, YES, YES, YES] + rest, then=more, **ask)
+    assert more in r["kept"] and r["asked_memory"][-1] == asked + "\n" + more, (r["kept"], r["asked_memory"])
+
+
+@check("on a machine too busy to say what's meant, the message is answered anyway, and nothing goes on for long")
+def _():
+    asked, slow = "when do the central library and oak hill close on tuesday?", {"text": "Yes.", "slow": True}
+    part = {"text": "The Central Library closes at 8 p.m."}
+    began = datetime.datetime.now()
+    r = run([GOOD, READ_IT, FOUND, part, slow, ANSWER], taken=2, then_free=True, question=asked, then="keep going")
+    assert (datetime.datetime.now() - began).total_seconds() < 25, "it waited too long"
+    told = asked_with(r["seen"][5])
+    assert "was cut short" in told and told.endswith("keep going") and len(r["seen"]) == 6, told[-600:]
+    # Handed back, it goes on without knowing whether anything is left.
+    r = run([GOOD, READ_IT, FOUND, part, slow, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=HANDED)
+    assert r["calls"][3] == ("webpane_open", OAK["args"]), r["calls"]
+
+
+@check("typed words never have an action done again by themselves")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    for words, order in ((HANDED, "If not, do it now."), ("keep going", 'They now wrote: "keep going". If it isn\'t done, do it only if that still asks for it.')):
+        r = run([buy, {"text": "I haven't bought it yet."}] + ([] if words == HANDED else [YES, NO]) + [READ_IT, {"text": "It's still in the cart."}],
+                tools=(OPEN, READ, POINT, act), taken=0, then_free=True, recall="allow", question="buy the lamp", then=words)
+        assert [c[0] for c in r["calls"]] == ["shop_example_page__buy", "webpane_read"], (words, r["calls"])
+        assert any(order in asked_with(m) for m in r["seen"]), (words, asked_with(r["seen"][-1])[-700:])
 
 
 @check("asked to go on and for something more, both are the question")

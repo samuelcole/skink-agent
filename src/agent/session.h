@@ -110,6 +110,8 @@ private:
     bool pageTaken = false;
     std::string leftNote;
     std::string searchText; // what this turn's searches returned
+    // When the yes-or-no questions about going on have to be answered by.
+    std::chrono::steady_clock::time_point judgeBy;
     // hasRead: since the turn began, or the last yes, after which it may differ.
     bool hasRead = false, searchedWhileTaken = false, leftOnly = false;
     std::vector<std::string> readPages; // what this turn read, oldest first
@@ -318,6 +320,7 @@ private:
     // Whether the window was told so. A turn that was stopped or failed ends
     // before that, and then there's nothing to take up.
     bool leftOffered = false;
+    bool leftTyped = false; // leftAsked is the person's own words
     // Addresses the person typed in this task, oldest first, and sites that
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
@@ -366,7 +369,7 @@ private:
   void replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
   std::string yesOrNo(Turn &turn, Provider &provider, const std::string &question);
-  bool meansGoOn(Turn &turn, Provider &provider, const std::string &message,
+  std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,
                  const std::string &asked);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
