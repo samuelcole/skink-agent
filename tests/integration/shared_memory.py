@@ -59,8 +59,11 @@ def call(req):
     elif "vanish" in p["arguments"].get("query", ""):
         time.sleep(1.5)
         os._exit(1)
-    send(id=req["id"], result={"structuredContent": {"memories": [
-        dict(content=f["content"], provenance=f["provenance"]) for f in reversed(facts)]}})
+    result = {"structuredContent": {"memories": [
+        dict(content=f["content"], provenance=f["provenance"]) for f in reversed(facts)]}}
+    if p["name"].startswith("memory_"):
+        result = {"structuredContent": dict(did=p["name"], given=p["arguments"], meta=p.get("_meta"))}
+    send(id=req["id"], result=result)
 for line in sys.stdin:
     req = json.loads(line)
     if "id" not in req:
@@ -73,7 +76,8 @@ for line in sys.stdin:
         threading.Thread(target=call, args=(req,), daemon=True).start()
     else:
         send(id=req["id"], result={"tools": [
-            {"name": n} for n in ["retain", "recall", "delete", "consolidate"]]})
+            {"name": n} for n in ["retain", "recall", "delete", "consolidate",
+            "memory_list", "memory_edit", "memory_forget", "memory_restore"]]})
 '''
 
 
@@ -496,6 +500,43 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "Which bells?")
         assert starting in json.dumps(received("first"))
         slow.unlink()
+    # The person's own list of what Skink remembers. Only the window can see it
+    # or change it: no AI is offered these, asked about them or told of them.
+    slow.unlink(missing_ok=True)
+    now = dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)
+    listing = [("memory_list", dict(query="hats", limit=2)), ("memory_edit", dict(id="m1", content="I like straw hats.")),
+               ("memory_forget", dict(id="m1")), ("memory_restore", dict(id="m1"))]
+    for online in ("first", None):
+        with start(online) as rpc:
+            assert "result" in rpc(CONTROL, action="connect")[0]
+            server.requests.clear()
+            for name, arguments in listing:
+                meta = {"skink/provenance": now} if name == "memory_edit" else {}
+                reply = rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
+                assert reply.get("result") == dict(did=name, given=arguments, meta=meta), (online, reply)
+            assert not server.requests
+            assert "error" in rpc(CONTROL, action="call", name="consolidate", arguments={})[0]
+            if online:
+                pages = dict(name="pages", url=f"http://127.0.0.1:{server.server_port}/mcp",
+                             headers=[dict(name="Authorization", value="Bearer fixture")])
+                sid = rpc("session/new", cwd="/", mcpServers=[pages])[0]["result"]["sessionId"]
+                say(rpc, "What is on my list?", sid=sid)
+                sent, = received(online)
+                assert "pages__web_search" in json.dumps(sent["tools"]), sent
+                assert not any(name in json.dumps(sent) for name, _ in listing), sent
+    # In turn: forgetting something comes after a save asked for before it, so
+    # that save can't bring it back.
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        (root / "memory/calls").unlink()
+        slow_save = dict(action="call", name="retain", arguments=dict(content="I like wool hats."),
+                         _meta={"skink/provenance": now})
+        rpc.write(id=2, method=CONTROL, params=recall)
+        rpc.write(id=3, method=CONTROL, params=slow_save)
+        rpc.write(id=4, method=CONTROL, params=dict(action="call", name="memory_forget", arguments=dict(id="m1")))
+        for n in (2, 3, 4):
+            assert "result" in rpc.answered(n)[0]
+        assert [name for name, _ in called()] == ["recall", "retain", "memory_forget"]
 
     # What the user said in a chat stays out of a site's map, also when the
     # chat is deleted before the map is saved.
