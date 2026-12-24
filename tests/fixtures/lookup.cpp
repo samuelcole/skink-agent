@@ -1,7 +1,7 @@
 // Script generation only, like fixtures/tasks.cpp: production session, tool
 // and search code with a model that says exactly what the test wrote.
 // SKINK_TEST_SCRIPT is a JSON list of replies, {"text": …} or {"tool": …,
-// "args": …}, used in order. "pieces" sends the text a few letters at a time,
+// "args": …}, used in order. "also" is a second such call in the same reply. "pieces" sends the text a few letters at a time,
 // as a real model does, and "fails" breaks off without a reply. Each request
 // the model got is appended to SKINK_TEST_REQUESTS, one JSON object per line.
 // SKINK_TEST_ONLINE makes it stand in for an online model.
@@ -41,6 +41,12 @@ public:
       call.id = "call-" + to_string(next);
       call.name = turn.at("tool");
       call.arguments = turn.at("args").dump();
+      if (turn.contains("also")) {
+        auto &second = reply.tool_calls.emplace_back();
+        second.id = "also-" + to_string(next);
+        second.name = turn.at("also").at("tool");
+        second.arguments = turn.at("also").at("args").dump();
+      }
     }
     if (turn.contains("text")) {
       reply.content = turn.at("text");
