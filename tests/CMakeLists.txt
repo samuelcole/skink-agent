@@ -111,6 +111,11 @@ add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(shared-memory PROPERTIES TIMEOUT 120)
+add_executable(site-guides-test unit/site_guides.cpp)
+target_link_libraries(site-guides-test PRIVATE skink-core)
+add_dependencies(agent-tests site-guides-test)
+add_test(NAME site-guides COMMAND site-guides-test)
+
 add_executable(page-safety-test unit/page_safety.cpp)
 target_link_libraries(page-safety-test PRIVATE skink-core)
 add_dependencies(agent-tests page-safety-test)

@@ -146,7 +146,7 @@ std::string noToolSummaryReply(const common_chat_msg &lastTool) {
 common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
-                               Inference *local) {
+                               Inference *local, bool background) {
   ChatPayload payload(step);
   Stream stream;
   stream.on_chunk = step.chunk;
@@ -164,7 +164,7 @@ common_chat_msg chatCompletion(const Generation &step,
   }
   auto line = [&](string part) { stream.line(std::move(part)); };
   if (local)
-    local->complete(request.dump(), stopped, line);
+    local->complete(request.dump(), stopped, line, background);
   else
     postJson(url, "Bearer " + key, request, &stopped, line);
   require(stream.done);
