@@ -539,8 +539,13 @@ string Session::execute(const string &name, const json &given) {
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
   }
-  if (!failed && !sentBack)
-    noteSites(text, chat.seenSites);
+  if (!failed && !sentBack) {
+    // A page that names thousands of sites mustn't crowd out what a search
+    // finds later.
+    constexpr size_t each = 1000, most = 20'000;
+    if (name == kSearchTool || chat.seenSites.size() < most)
+      noteSites(text, chat.seenSites, each);
+  }
   // They named this page. Looking for another could end on a site that only
   // resembles it. Asked to look for it, the next turn may.
   if (failed && !sentBack && !chat.denied && terminalReply.empty() &&

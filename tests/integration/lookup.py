@@ -1279,6 +1279,96 @@ def _():
         assert opened(r) == ["https://" + TYPED, opens], (wrote, r["calls"])
 
 
+@check("a typo in the newest message isn't put right from an earlier one")
+def _():
+    good, typo = "https://library.example/hours", "https://dead-libary.example/hours"
+    r = run([GOOD, READ_IT, FOUND, ANSWER, call("webpane_open", url="https://dead-library.example/hours"), GOOD, ANSWER],
+            question=f"when does {good} say it closes?", then=f"and what about {typo}?")
+    assert opened(r) == [good, typo], r["calls"]
+    good, typo = "https://library.example/hours", "https://libary.example/hours"
+    r = run([GOOD, READ_IT, FOUND, ANSWER, GOOD, READ_IT, FOUND, ANSWER], question=f"when does {good} say it closes?", then=f"and what about {typo}?")
+    assert opened(r) == [good, typo], r["calls"]
+
+
+@check("the same name with another ending is another site once the typed one has opened")
+def _():
+    # The browser here is a stand-in, so none of these is ever looked up.
+    shop = "https://made-up-lantern-shop"
+    for typed, other in ((shop + ".co.uk/dp/1", shop + ".com/dp/2"), (shop + ".com/itm/1", shop + ".co.uk/itm/2"), (shop + ".co.uk/a", shop + ".org.uk/a"),
+                         (shop + ".com/a", shop + ".com.au/a"), (shop + ".example/itm/1", shop + ".test/itm/2"),
+                         ("https://shop.lantern.example/orchard", "https://shop.lantern.test/orchard")):
+        r = run([call("webpane_open", url=typed), READ_IT, call("webpane_open", url=other), READ_IT, PRICE], question=f"is it cheaper abroad than at {typed}?")
+        assert opened(r) == [typed, other], (typed, r["calls"])
+
+
+@check("two pages named on one site each open, and so does a third the model picks")
+def _():
+    one, two = "https://lantern.example/long-orchard", "https://lantern.example/low-tide"
+    cart = "https://lantern.example/basket"
+    ask = f"compare the prices of {one} and {two}"
+    r = run([call("webpane_open", url=one), READ_IT, call("webpane_open", url=cart), READ_IT, call("webpane_open", url="https://lantern.example/low-tid"), READ_IT, PRICE], question=ask)
+    assert opened(r) == [one, cart, two], r["calls"]
+
+
+@check("a search result on a part of the named site opens as it was found")
+def _():
+    for found in ("https://sports.lantern.example/scores", "https://lantern.example/scores/today"):
+        r = run([call("web_search", query="scores"), call("webpane_open", url=found), READ_IT, ANSWER], question="find the scores on lantern.example",
+                results=[{"title": "Scores", "url": found, "snippet": "Scores"}])
+        assert opened(r) == [found], r["calls"]
+    # From memory instead, the address they named comes first.
+    r = run([call("webpane_open", url="https://sports.lantern.example/scores"), READ_IT, call("webpane_open", url="https://sports.lantern.example/scores"), READ_IT, ANSWER],
+            question="find the scores on lantern.example")
+    assert opened(r) == ["https://lantern.example", "https://sports.lantern.example/scores"], r["calls"]
+
+
+@check("a page that names thousands of sites doesn't hide what a search finds")
+def _():
+    similar = "https://copperkettlebookshop.example/hours"
+    r = run([call("webpane_open", url=TYPED), READ_IT, call("web_search", query="hours"), call("webpane_open", url=similar), READ_IT, PRICE],
+            question=f"does {TYPED} have a branch with other hours?", results=[{"title": "Hours", "url": similar, "snippet": "Hours"}],
+            page=" ".join(f"s{i}.example" for i in range(25_000)))
+    assert opened(r) == ["https://" + TYPED, similar], r["calls"]
+
+
+@check("addresses in pasted text end where the address does")
+def _():
+    typo, wrote = "https://dead-libary.example", "https://dead-library.example"
+    for ask in (f"when does {typo}\u00a0say it closes?", f"when does {typo}\u200b say it closes?", f"when does {typo}\u2014the old one\u2014close?", f"see:{typo}: when does it close?",
+                f"[here]({typo}) when does it close?"):
+        r = run([call("webpane_open", url=wrote), GOOD, ANSWER], question=ask)
+        assert opened(r) == [typo], (ask, r["calls"])
+    for ask in (f"which closes first, {typo},https://library.example/hours?", "which closes first, dead-libary.example,library.example/hours?"):
+        r = run([call("webpane_open", url=wrote), GOOD, READ_IT, FOUND, ANSWER], question=ask)
+        assert opened(r) == [typo, "https://library.example/hours"], (ask, r["calls"])
+    # A comma further on is part of the address.
+    r = run([call("webpane_open", url="https://lantern.example/a"), READ_IT, ANSWER], question="what is https://lantern.example/a,b;c?")
+    assert opened(r) == ["https://lantern.example/a,b;c"], r["calls"]
+    # Nothing to find in it, so nothing to wait for.
+    began = datetime.datetime.now()
+    run([ANSWER], question="(" * 200_000 + "a.example")
+    assert (datetime.datetime.now() - began).total_seconds() < 5
+
+
+@check("a sign-in inside an address is never added to the model's own")
+def _():
+    r = run([call("webpane_open", url="https://lantern.example/a"), READ_IT, ANSWER], question="what's on https://me:secret@lantern.example/a?")
+    assert opened(r) == ["https://lantern.example/a"] and "secret" not in json.dumps([u for u in r["updates"] if u["sessionUpdate"].startswith("tool_call")]), r["calls"]
+
+
+@check("typed addresses survive a reload, stay in their own task, and are what permission is asked for")
+def _():
+    # The other chat's question asks for the same miscopy, which nobody typed there.
+    r = run([GOOD, READ_IT, FOUND, ANSWER, call("webpane_open", url="https://libary.example/hours"), READ_IT, FOUND, ANSWER,
+             call("webpane_open", url="https://libary.example/hours"), READ_IT, FOUND, ANSWER],
+            question="when does https://library.example/hours say it closes?", other="is the library open?", then="check that page again")
+    assert opened(r) == ["https://library.example/hours", "https://libary.example/hours", "https://library.example/hours"], r["calls"]
+    for old_ui in (False, True):
+        r = run([call("webpane_open", url=MISCOPIED), READ_IT, PRICE], question=f"how much is The Long Orchard at {TYPED}?", old_ui=old_ui)
+        shown = [u["rawInput"]["url"] for u in r["updates"] if u["sessionUpdate"] == "tool_call" and "url" in u.get("rawInput", {})]
+        assert opened(r) == shown == ["https://" + TYPED], (old_ui, shown, r["calls"])
+
+
 # Each check has its own agents, servers and folders.
 with ThreadPoolExecutor(4) as pool:
     results = list(pool.map(result, checks))

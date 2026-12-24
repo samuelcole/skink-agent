@@ -52,8 +52,10 @@ OpenRequest openRequest(const std::string &message);
 // Every web address in a message, in order, each once and as it was written,
 // with https:// in front of one that has no scheme. Not email addresses.
 std::vector<std::string> addressesIn(const std::string &message);
-// Adds every site that a page or a list of search results mentions.
-void noteSites(const std::string &text, std::set<std::string> &sites);
+// Adds the sites and full addresses that a page or a list of search results
+// mentions, up to most new ones.
+void noteSites(const std::string &text, std::set<std::string> &sites,
+               std::size_t most);
 // The address to open when the model asks for url. A model writes an address
 // out again and can get it wrong, so one that the person typed is opened as
 // they typed it. Correction only ever goes towards what they typed.
