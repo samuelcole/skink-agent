@@ -197,10 +197,14 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
   string missing;
   const json empties = found.value("empty", json());
   const json arounds = found.value("around", json());
+  const json holding = found.value("holds", json());
   for (size_t i = 0; i < steps.size(); ++i) {
     const auto &target = (*targets)[i];
     auto &step = steps[i];
     step.empty.clear();
+    step.holds = holding.is_array() && i < holding.size() && holding[i].is_string()
+                     ? siteText(holding[i].get<string>(), 60)
+                     : "";
     step.around = arounds.is_array() && i < arounds.size() && arounds[i].is_string()
                       ? siteText(arounds[i].get<string>(), 400)
                       : "";
@@ -275,6 +279,8 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
         {"role", step.role}, {"name", step.name}, {"under", step.under}};
     one["agent"] = {{"why", step.why}, {"effect", step.effect}};
     one["page"]["ref"] = step.ref; // for the window, to outline it
+    if (!step.holds.empty())
+      one["page"]["holds"] = step.holds;
     if (step.alike > 1) {
       one["page"]["alike"] = step.alike;
       one["page"]["nth"] = step.nth;

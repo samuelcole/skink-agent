@@ -41,7 +41,7 @@ class Window(BaseHTTPRequestHandler):
                     reply = dict(error=dict(code=-32601, message="no such tool"))
                 else:
                     reply = dict(result=dict(content=[], structuredContent=dict(s.page, targets=[
-                        s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
+                        s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), holds=[s.holds] * len(p["arguments"]["refs"]), **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
@@ -139,7 +139,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
         window.empty = {}
-        window.around = "Your list. Blue tent Remove"
+        window.around, window.holds = "Your list. Blue tent Remove", ""
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
                               card=dict(PLAIN, role="textbox", secret=True, clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
@@ -823,6 +823,18 @@ def which_of_several_is_said():
         assert "alike" not in c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"], "the only one needs no telling apart"
 
 
+def a_field_without_a_name_is_told_by_what_it_holds():
+    """In the question only: it can be somebody's address, so neither the AI
+    nor the saved chat gets it."""
+    with chat() as c:
+        c.window.targets["e2"] = dict(PLAIN, role="textbox", name="")
+        c.window.holds = "9:41 AM"
+        c.act(dict(ref="e2", do="type", text="10:00 AM", **WHY))
+        assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]["holds"] == "9:41 AM", c.asked
+        assert "9:41" not in json.dumps([c.said, c.lines, c.reply]), (c.said, c.lines)
+        assert "9:41" not in "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
+
+
 def nothing_more_after_a_no():
     """Whatever the AI tries next, until the person writes again."""
     with chat() as c:
@@ -993,7 +1005,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

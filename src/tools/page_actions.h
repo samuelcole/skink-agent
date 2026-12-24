@@ -27,6 +27,8 @@ struct PageStep {
   std::string around; // the words on the page beside it
   // How many things to press have its name, which it is, and the words in its row if several.
   int alike = 1, nth = 1;
+  // What a field without a name has in it, for the person's question only.
+  std::string holds;
   std::string near;
   nlohmann::json target; // the window's whole answer, to be sent back as it was
 
