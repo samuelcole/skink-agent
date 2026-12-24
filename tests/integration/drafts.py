@@ -25,6 +25,7 @@ class Agent:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
         )
         self.serial = 0
+        self.told = []  # every notification, as it came
         if config:
             self.write(config)
         self.call("initialize", protocolVersion=1)
@@ -51,6 +52,7 @@ class Agent:
             message = json.loads(line)
             if message.get("id") == serial and "method" not in message:
                 return message
+            self.told.append(line)
 
     def call(self, method, **params):
         reply = self.answer(self.ask(method, **params))
@@ -145,11 +147,31 @@ with tempfile.TemporaryDirectory() as root:
         agent.save("child words", child)
         agent.save("other words", other)
         agent.save("new words")
+        # The task under it has a chat, which goes too.
+        sid = agent.call("session/new", cwd=str(store), mcpServers=[])["sessionId"]
+        agent.call("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": "hello"}])
+        agent.call("skink/items", action="update", id=child, sessionId=sid)
+        log = store / "tasks" / f"{sid}.jsonl"
+        assert log.is_file()
         for state in ("done", "archived", "open"):
             agent.call("skink/items", action="update", id=top, state=state)
             assert agent.drafts()["items"][top] == "top words", state
         agent.call("skink/items", action="remove", id=top)
         assert agent.drafts() == {"new": "new words", "items": {other: "other words"}}
+        assert not log.exists()
+        # When its words can't be deleted, nothing else is.
+        blocked = store / "items" / "drafts.json.tmp"
+        (blocked / "x").mkdir(parents=True)
+        sid = agent.call("session/new", cwd=str(store), mcpServers=[])["sessionId"]
+        agent.call("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": "hello"}])
+        agent.call("skink/items", action="update", id=other, sessionId=sid)
+        agent.refuse("skink/items", action="remove", id=other)
+        assert agent.call("skink/items")["items"][0]["sessionId"] == sid
+        assert (store / "tasks" / f"{sid}.jsonl").is_file()
+        (blocked / "x").rmdir()
+        blocked.rmdir()
+        agent.call("skink/items", action="remove", id=other)
+        assert agent.drafts() == {"new": "new words", "items": {}}
     kept = (store / "items" / "drafts.json").read_text(encoding="utf-8")
     assert "top words" not in kept and "child words" not in kept
 print("PASS (c) words go with a deleted task, not with a completed one")
@@ -234,6 +256,7 @@ with tempfile.TemporaryDirectory() as root:
         assert "result" in agent.answer(turn)
         assert "result" in agent.answer(prompt("and again"))
         assert agent.drafts() == {"new": "marzipan for a new task", "items": {ident: "marzipan as a reply"}}
+        assert "Hello." in "".join(agent.told) and "marzipan" not in "".join(agent.told)
     assert len(server.sent) >= 2 and "say hello" in server.sent[0], server.sent
     assert "marzipan" not in "".join(server.sent)
     holding = [p.name for p in store.rglob("*") if p.is_file() and "marzipan" in p.read_text(encoding="utf-8", errors="ignore")]

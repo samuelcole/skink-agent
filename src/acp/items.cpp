@@ -125,11 +125,11 @@ void Session::removeItem(const json &id, const string &target) {
     worker.join();
   if (preview)
     discardPreview();
-  // Chats first: stopping part way leaves an item to remove again, never a
-  // transcript with no item.
+  // The item last: stopping part way leaves one to remove again, never a
+  // transcript or words with no item.
+  drafts.remove(ids);
   for (const auto &key : sessions)
     eraseChat(key);
-  drafts.remove(ids);
   items.remove(target);
   result(id);
 }
