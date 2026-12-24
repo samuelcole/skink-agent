@@ -1474,7 +1474,7 @@ def _():
     line = "Answer in the language of the user's question, even if the page is in another."
     after = lambda r: [m["content"] for q in r["seen"] for m in q["messages"] if m["role"] == "tool"]
     for script, question in (([GOOD, READ_IT, FOUND, ANSWER], "Wann schließt https://library.example/hours heute?"),
-                             ([SEARCH, GOOD, READ_IT, FOUND, ANSWER], "Wann schließt die Bibliothek heute?")):
+                             ([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], "Wann schließt die Bibliothek heute?")):
         r = run(script, question=question)
         told = after(r)
         assert told[-1].endswith(line), told[-1]
