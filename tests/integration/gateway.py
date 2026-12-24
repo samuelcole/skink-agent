@@ -26,7 +26,9 @@ class Fixture(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization")
         if self.path == "/mcp":
             assert auth == "Bearer " + PAGE
-            if request["method"] == "tools/list":
+            if request["method"] == "skink/page_used":
+                result = {"used": False}
+            elif request["method"] == "tools/list":
                 result = {
                     "tools": [
                         {

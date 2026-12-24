@@ -105,6 +105,16 @@ private:
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
+    // The person used the page while this turn ran, so the browser refused to
+    // open, point at or act on one. leftNote is what they're told at the end.
+    bool pageTaken = false;
+    std::string leftNote;
+    std::string searchText; // what this turn's searches returned
+    // When the yes-or-no questions about going on have to be answered by.
+    std::chrono::steady_clock::time_point judgeBy;
+    // hasRead: since the turn began, or the last yes, after which it may differ.
+    bool hasRead = false, searchedWhileTaken = false, leftOnly = false;
+    std::vector<std::string> readPages; // what this turn read, oldest first
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
@@ -301,6 +311,16 @@ private:
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // The call that was left because the person was using the page, and what
+    // they had asked for. If they hand the page back next, a local model gets
+    // both again, since its history keeps no calls. The task log keeps what a
+    // restart needs: see TaskLog::handBack.
+    json leftUndone;
+    std::string leftAsked;
+    // Whether the window was told so. A turn that was stopped or failed ends
+    // before that, and then there's nothing to take up.
+    bool leftOffered = false;
+    bool leftTyped = false; // leftAsked is the person's own words
     // Addresses the person typed in this task, oldest first, and sites that
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
@@ -347,6 +367,20 @@ private:
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
   void replayTask(const std::string &key);
+  void restoreLeft(const std::string &key);
+  std::string yesOrNo(Turn &turn, Provider &provider,
+                      const std::string &question, bool plain = false);
+  std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,
+                 const std::string &asked);
+  std::string corrects(Turn &turn, Provider &provider,
+                       const std::string &message, const std::string &asked);
+  void offerHandBack(Turn &turn, const std::string &note);
+  bool asksMore(Turn &turn, Provider &provider, const std::string &message);
+  bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
+                   const std::string &answer);
+  bool pageUsed(Turn &turn);
+  std::string openSite(const Turn &turn) const;
+  static json handBackMeta(const std::string &tool, const std::string &site);
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still
   // inside that same critical section - re-sends the exact same pending
@@ -397,7 +431,7 @@ private:
                json id, const std::string &modelName);
   void run(Turn &turn, std::shared_ptr<Provider> judge, json id, std::string question,
            std::string visible, std::string recall, bool typed,
-           bool userTyped);
+           bool userTyped, bool handedBack);
   void stop();
   void registerRecall(Turn &turn, const std::vector<std::string> &contents,
                       const json &receipts = json::array());

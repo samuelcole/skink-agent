@@ -104,7 +104,9 @@ public:
   // Opens an existing log for further appends, continuing its sequence.
   void open(const std::string &root, const std::string &session);
 
-  void turnStart(const std::string &question);
+  // handedBack: the person pressed a button, so question is only for the model
+  // and the log. The window is never sent it.
+  void turnStart(const std::string &question, bool handedBack = false);
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
@@ -116,8 +118,17 @@ public:
                const std::string &kind, const std::string &site = "");
   // passage: already sanitized by the caller (see tools/passage.h); null
   // (the default) logs no "passage" field at all.
+  // left: it wasn't done because the person was using the page.
   void toolStatus(const std::string &toolCallId, const std::string &status,
-                 const nlohmann::json &passage = nlohmann::json());
+                  const nlohmann::json &passage = nlohmann::json(),
+                  bool left = false);
+  // The end of an answer that left a step to the person, and what is taken up
+  // again when they hand the page back: the tool, and the address of a page
+  // that was to be opened, if it holds no secret. Nothing else the call was
+  // given is kept but its site: see toolCall.
+  void handBack(const std::string &text, const std::string &asked,
+            const std::string &tool, const std::string &url,
+            const std::string &site);
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
