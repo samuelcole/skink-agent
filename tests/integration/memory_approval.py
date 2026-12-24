@@ -188,7 +188,7 @@ for memories, leads, reminded in (([party, forget], True, True), ([party, claim]
                                   ([forget, claim, party], False, False), ([forget], False, False),
                                   ([cat, forget], True, False), ([party, long], True, False),
                                   ([curly, forget], True, True), ([claim, later], False, False),
-                                  # Asked to be forgotten: given, and said to be.
+                                  # The service's mark on what was asked to be forgotten changes nothing here.
                                   ([marked, forget, cat], True, True), ([marked], False, False)):
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
@@ -219,11 +219,9 @@ for memories, leads, reminded in (([party, forget], True, True), ([party, claim]
                 assert ("The newest is how things stand now" in heading) == leads, (leads, heading)
                 newest = sorted(memories, reverse=True, key=lambda m: datetime.fromisoformat(
                     m["provenance"]["at"].replace("Z", "+00:00")))
-                newest = [dict(content="The user asked to forget this: " + m["content"], provenance=m["provenance"])
-                          if m.get("forgotten") else m for m in newest]
+                newest = [dict(content=m["content"], provenance=m["provenance"]) for m in newest]
                 assert [json.loads(line) for line in lines[:len(memories)]] == newest, lines
-                assert any("Don't bring up or use what the user asked to forget" in line for line in lines) == any(
-                    m.get("forgotten") for m in memories), lines
+                assert "forgotten" not in sent and "asked to forget this" not in sent, sent
                 assert ('("The user asked to forget Julie.")' in " ".join(lines[len(memories):])) == reminded, lines
             finally:
                 proc.stdin.close()
