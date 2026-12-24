@@ -128,6 +128,8 @@ void Session::replayTaskLocked(const string &key) {
       latestStatus[*toolCallId] = *status;
       if (eventField<bool>(e, "left", false))
         leftSteps.insert(*toolCallId);
+      else
+        leftSteps.erase(*toolCallId); // the latest one counts, as above
     } else if (type == "permission_open") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto requestId = requiredField<string>(e, "requestId");
@@ -188,6 +190,14 @@ void Session::replayTaskLocked(const string &key) {
         update("agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *text}}}});
       }
+    } else if (type == "hand_back") {
+      if (auto text = requiredField<string>(e, "text"); text && !text->empty())
+        update("agent_message_chunk",
+              {{"content",
+                {{"type", "text"},
+                 {"text", (replied ? "\n\n" : "") + *text}}},
+               {"_meta", handBackMeta(eventField<string>(e, "tool", ""))}});
+      replied = true;
     } else if (type == "tool_call") {
       auto toolCallIdField = requiredField<string>(e, "toolCallId");
       if (!toolCallIdField || toolCallIdField->empty())
@@ -203,10 +213,12 @@ void Session::replayTaskLocked(const string &key) {
                    {"title", title},
                    {"kind", eventField<string>(e, "kind", "other")},
                    {"status", status}};
-      const auto step =
-          stepText(title, site, leftSteps.contains(id) ? "left" : status);
+      const bool left = leftSteps.contains(id);
+      const auto step = stepText(title, site, left ? "left" : status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
+      if (left)
+        call["_meta"]["skink"]["left"] = true;
       update("tool_call", call);
       if (status == "completed" || status == "failed") {
         json upd = {{"toolCallId", id}, {"status", status}};
@@ -217,6 +229,8 @@ void Session::replayTaskLocked(const string &key) {
         }
         if (!step.empty())
           upd["_meta"]["skink"]["step"] = step;
+        if (left)
+          upd["_meta"]["skink"]["left"] = true;
         update("tool_call_update", upd);
       }
     } else if (type == "tool_status") {
@@ -259,6 +273,35 @@ void Session::replayTaskLocked(const string &key) {
     // tool_status, permission_open and permission_close have no ACP
     // update of their own: they're already folded into the tool_call and
     // tool_call_update above, and the status the caller sends next.
+  }
+}
+
+// What the window needs to offer "Hand back": for an action on a site, the start
+// of its tool's name, so the offer can go when that site isn't on show.
+json Session::handBackMeta(const string &tool) {
+  json offer = json::object();
+  if (siteTool(tool))
+    offer["page"] = tool.substr(7, tool.rfind("_page__") - 7);
+  return {{"skink", {{"handBack", offer}}}};
+}
+
+// A step left at the end of the last turn can be taken up after a restart too.
+void Session::restoreLeft(const string &key) {
+  auto &chat = live.at(key);
+  for (const auto &e : chat.task.readEvents()) {
+    const auto type = eventField<string>(e, "type", "");
+    if (type == "turn_start") {
+      chat.leftUndone = nullptr;
+      chat.leftAsked.clear();
+    } else if (type == "hand_back") {
+      const auto tool = eventField<string>(e, "tool", "");
+      const auto url = eventField<string>(e, "url", "");
+      json args = json::object();
+      if (!url.empty())
+        args["url"] = url;
+      chat.leftUndone = {{"name", tool}, {"arguments", args}, {"shown", tool}};
+      chat.leftAsked = eventField<string>(e, "asked", "");
+    }
   }
 }
 
@@ -544,6 +587,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         live[key].task.receiptTurn(controlId, words, answer);
         storeFor(key).markStarted(key);
       }
+    restoreLeft(key);
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);
     sendTask(key, status, stopReason);

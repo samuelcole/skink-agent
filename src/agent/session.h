@@ -111,6 +111,7 @@ private:
   // open, point at or act on one. leftNote is what they're told at the end.
   bool pageTaken = false;
   std::string leftNote;
+  bool readWhileTaken = false, leftOnly = false;
   bool unpointedRead = false;
   bool sentBackPoint = false;
   bool searched = false;
@@ -177,9 +178,11 @@ private:
     // words must never pick another's excerpt.
     std::string priorVisible;
     // The call that was left because the person was using the page, and what
-    // they had asked for. Told to a local model with their next message only,
-    // since its history keeps no calls: "go on" would mean nothing to it.
-    std::string leftUndone, leftAsked;
+    // they had asked for. If they hand the page back next, a local model gets
+    // both again, since its history keeps no calls. The task log keeps what a
+    // restart needs: see TaskLog::handBack.
+    json leftUndone;
+    std::string leftAsked;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
@@ -257,6 +260,8 @@ private:
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
   void replayTask(const std::string &key);
+  void restoreLeft(const std::string &key);
+  static json handBackMeta(const std::string &tool);
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still
   // inside that same critical section - re-sends the exact same pending
@@ -307,7 +312,7 @@ private:
                json id, const std::string &modelName);
   void run(Provider &provider, json id, std::string question,
            std::string visible, std::string recall, bool typed,
-           bool userTyped);
+           bool userTyped, bool handedBack);
   void stop();
   void registerRecall(const std::vector<std::string> &contents,
                       const json &receipts = json::array());

@@ -163,14 +163,19 @@ vector<json> TaskLog::readEventsFor(const string &root,
 
 string TaskLog::lastAnswer(const string &root, const string &session) {
   string answer;
+  // Skink's own line isn't the result, unless there's no other.
+  string line;
   for (const auto &event : readEventsFor(root, session)) {
     auto type = eventField<string>(event, "type", "");
-    if (type == "turn_start")
+    if (type == "turn_start") {
       answer.clear();
-    else if (type == "text")
+      line.clear();
+    } else if (type == "text")
       answer += eventField<string>(event, "text", "");
+    else if (type == "hand_back")
+      line = eventField<string>(event, "text", "");
   }
-  return utf8SafeTruncate(answer, 500);
+  return utf8SafeTruncate(answer.empty() ? line : answer, 500);
 }
 
 void TaskLog::create(const string &root, const string &session,
@@ -320,6 +325,18 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status,
       {"type", "tool_status"}, {"toolCallId", toolCallId}, {"status", status}};
   if (left)
     event["left"] = true;
+  append(std::move(event));
+}
+
+void TaskLog::handBack(const string &text, const string &asked, const string &tool,
+                   const string &url) {
+  flushText();
+  json event = {{"type", "hand_back"},
+                {"text", text},
+                {"asked", asked},
+                {"tool", utf8SafeTruncate(tool, kMaxTitle)}};
+  if (!url.empty() && url.find_first_of("?#@") == string::npos)
+    event["url"] = url;
   append(std::move(event));
 }
 

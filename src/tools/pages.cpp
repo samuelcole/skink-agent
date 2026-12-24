@@ -178,7 +178,11 @@ json Session::tools() {
   json rest = json::array();
   for (auto &t : list)
     if (t.at("name") != "pages__webpane_open" &&
-        t.at("name") != "pages__webpane_point")
+        t.at("name") != "pages__webpane_point" &&
+        // Once is enough: a small model read the same page seven times,
+        // looking for what's on another one.
+        !(readWhileTaken && (t.at("name") == "pages__webpane_read" ||
+                             t.at("name") == "pages__webpane_snapshot")))
       rest.push_back(std::move(t));
   return rest;
 }
@@ -403,7 +407,7 @@ string Session::execute(const string &name, const json &given) {
           return false;
         pageTaken = false; // a yes hands the page back
         leftNote.clear();
-        live.at(sid).leftUndone.clear();
+        live.at(sid).leftUndone = nullptr;
         return true;
       };
       if (browserApprovals || !siteTool(name))
@@ -470,21 +474,23 @@ string Session::execute(const string &name, const json &given) {
         pageTaken = true;
         if (name != "pages__webpane_point") {
           leftNote = name == "pages__webpane_open"
-                         ? "You're using this page, so Skink stopped opening "
-                           "others. Say \"go on\" for more."
-                         : "You're using this page, so Skink left it alone. "
-                           "Say \"go on\" when you're ready.";
-          // A cut address or argument would be a wrong one.
-          const string undone = name + " with " + args.dump();
-          live.at(sid).leftUndone =
-              undone.size() > 600 ? "" : siteText(undone, 600);
+                         ? "You have the page, so Skink stopped opening "
+                           "others."
+                         : "You have the page, so Skink left it alone.";
+          // shown goes beside the person's words. Cut, it would be wrong.
+          const string all = name + " with " + args.dump();
+          live.at(sid).leftUndone = {
+              {"name", name},
+              {"arguments", args},
+              {"shown", siteText(all.size() > 600 ? name : all, 600)}};
         }
         if (localTurn)
           text = "Not done: the user is using the page now, so it was left to "
                  "them. Nothing is wrong with any page. Answer now from what "
                  "you already have. If they asked about several things, name "
-                 "each one you haven't checked yet. Don't give a reason: they "
-                 "are told it after your answer.";
+                 "each one you haven't checked yet, and don't say it wasn't "
+                 "found. Don't give a reason: they are told it after your "
+                 "answer.";
       }
       if (const auto check = showsBotCheck(name, text)) {
         if (!*check) {
@@ -537,6 +543,8 @@ string Session::execute(const string &name, const json &given) {
   if (!permissionOutcome.empty())
     done["_meta"]["skink"]["permission"] = permissionOutcome;
   describe(done, left ? "left" : failed ? "failed" : "completed");
+  if (left) // not a failure, though its status says so: the window shows it
+    done["_meta"]["skink"]["left"] = true;
   {
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen())
@@ -549,8 +557,7 @@ string Session::execute(const string &name, const json &given) {
     // The reply is already set, or the model may look at the page again.
   } else if (left) {
     // Nothing failed, so there's nothing to try another way.
-    if (onlyOpening && localTurn)
-      terminalReply = exchange(leftNote, "");
+    leftOnly = onlyOpening; // nothing else was asked, so leftNote says it all
     onlyOpening = false;
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
@@ -654,6 +661,9 @@ string Session::execute(const string &name, const json &given) {
     else // its host isn't plain enough to repeat
       terminalReply = "Opened that page.";
   }
+  if (localTurn && pageTaken && !failed &&
+      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
+    readWhileTaken = true;
   catalog = tools();
   if (!localTurn)
     return text;
@@ -672,9 +682,15 @@ string Session::execute(const string &name, const json &given) {
                "tool. Otherwise read the page. Never change anything they "
                "didn't ask to change.]";
   // Added after a long page is cut to fit, so it's never what's cut.
-  if (searched && !failed && terminalReply.empty() &&
+  if ((searched || pageTaken) && !failed && terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
-    context += checkPage(quotedQuestion);
+    context += pageTaken
+                   ? "\n\n[Skink's note, not the page's. " + quotedQuestion +
+                         "Answer now from what you've read. You can't open "
+                         "more pages yet, so for anything that's on another "
+                         "page say you haven't checked it yet, not that it "
+                         "wasn't found.]"
+                   : checkPage(quotedQuestion);
   return context;
 }
 pair<string, string> Session::endpoint(const json &server) {
