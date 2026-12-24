@@ -9,6 +9,8 @@ std::string utf8(std::u32string_view text);
 bool isSpace(char32_t c);
 // A letter or a digit in any script.
 bool isWord(char32_t c);
+// Written on or beside the letter before it: an accent, or a vowel sign.
+bool isMark(char32_t c);
 char32_t lower(char32_t c);
 std::u32string lower(std::u32string text);
 // One spelling for text that reads the same: lowercase, single spaces, plain

@@ -115,3 +115,8 @@ add_executable(page-safety-test unit/page_safety.cpp)
 target_link_libraries(page-safety-test PRIVATE skink-core)
 add_dependencies(agent-tests page-safety-test)
 add_test(NAME page-safety-rules COMMAND page-safety-test)
+
+add_executable(addresses-test unit/addresses.cpp)
+target_link_libraries(addresses-test PRIVATE skink-core)
+add_dependencies(agent-tests addresses-test)
+add_test(NAME addresses COMMAND addresses-test)

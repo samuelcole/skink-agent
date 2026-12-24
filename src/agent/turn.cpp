@@ -611,6 +611,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.terminalReply.clear();
     turn.failedOpens = 0;
     turn.typedNow = addressesIn(visible);
+    turn.asked = visible;
     turn.typedOpened.clear();
     turn.chat->noteTyped(turn.typedNow);
     turn.unpointedRead = false;
