@@ -1834,6 +1834,33 @@ def _():
         assert r["calls"][3:] == [("webpane_open", OAK["args"]), ("webpane_read", {}), ("webpane_point", FOUND["args"])], r["calls"]
 
 
+@check("asked to go on and for something more, the model gets both")
+def _():
+    asked, more = "when do the central library and oak hill close on tuesday?", "go on, and check pine road too"
+    part = {"text": "The Central Library closes at 8 p.m."}
+    r = run([GOOD, READ_IT, FOUND, part, YES, YES, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=more)
+    judged, told = asked_with(r["seen"][5]), asked_with(r["seen"][6])
+    assert asked in judged and more in judged, judged
+    assert f'They now wrote: "{more}"' in told and told.endswith(asked), told[-900:]
+
+
+@check("online, handing back keeps the person's question as what was asked, not the button's words")
+def _():
+    asked = "compare the central library and oak hill"
+    r = run([OAK, ANSWER, OAK, ANSWER], taken=0, question=asked, then=HANDED, **ONLINE)
+    offered = [json.loads(line)["asked"] for line in r["log"].splitlines() if '"hand_back"' in line]
+    assert offered == [asked, asked], offered
+
+
+@check("a message for the model alone leaves what was cut short to be handed back")
+def _():
+    asked = "when do the central library and oak hill close on tuesday?"
+    part = {"text": "The Central Library closes at 8 p.m."}
+    r = run([GOOD, READ_IT, OAK, part, ANSWER, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, nudge="Point at it.", then=HANDED)
+    assert r["calls"][3][0] == "webpane_open" and r["calls"][3][1] == OAK["args"], r["calls"]
+    assert any(asked_with(m).endswith(asked) and GOES_ON in asked_with(m) for m in r["seen"][5:]), r["seen"][-1]
+
+
 @check("an action left to the person never ran, so an online model isn't told that it may have worked")
 def _():
     said = {"text": "I haven't looked up your order yet."}
