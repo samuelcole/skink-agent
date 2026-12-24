@@ -1608,21 +1608,21 @@ def _():
 def _():
     site = "https://copperkettlebookshop.example"
     search = lambda words: call("web_search", query=words)
-    for online in (False, True):
+    for online, mode in ((False, "acp"), (False, "gecko"), (True, "gecko")):  # an online model can search only in the new window
         for words in ("Low Tide at copperkettlebookshop.example price", "low tide copperkettlebookshop", "Low Tide price Copper Kettle Bookshop"):
-            r = run([search(words), READ_IT, FOUND, ANSWER], question="How much is Low Tide at copperkettlebookshop.example?", online=online)
+            r = run([search(words), READ_IT, FOUND, ANSWER], question="How much is Low Tide at copperkettlebookshop.example?", online=online, mode=mode)
             assert opened(r) == [site] and not r["searches"], (words, online, r["calls"], r["searches"])
         # It can still search after that.
         r = run([search("copperkettlebookshop.example"), READ_IT, search("copperkettlebookshop.example reviews"), GOOD, READ_IT, FOUND, ANSWER],
-                question="What do people say about copperkettlebookshop.example?", online=online)
+                question="What do people say about copperkettlebookshop.example?", online=online, mode=mode)
         assert opened(r) == [site, "https://library.example/hours"] and len(r["searches"]) == 1, (r["calls"], r["searches"])
         # It doesn't open: that's the answer, and no other shop's price.
-        r = run([search("Low Tide dead-kettle.example"), GOOD, READ_IT, ANSWER], question="How much is Low Tide at dead-kettle.example?", online=online)
+        r = run([search("Low Tide dead-kettle.example"), GOOD, READ_IT, ANSWER], question="How much is Low Tide at dead-kettle.example?", online=online, mode=mode)
         assert opened(r) == ["https://dead-kettle.example"] and not r["searches"] and r["said"] == "That page didn't open.", (r["calls"], r["said"])
         # Two addresses, or one that's only in what they pasted: the model decides.
         mail = "What's a good reply to this?\n\nHi! The reading is on Friday at 7. Bring Low Tide.\nAna\nSent from https://mailfeather.example/app"
-        for question, words in (("Is copperkettlebookshop.example or library.example open later?", "copperkettlebookshop.example hours"), (mail, "Low Tide book club reading")):
-            r = run([search(words), GOOD, READ_IT, FOUND, ANSWER], question=question, online=online)
+        for question, words in (("Is copperkettlebookshop.example or fernhillbooks.example open later?", "copperkettlebookshop.example hours"), (mail, "Low Tide book club reading")):
+            r = run([search(words), GOOD, READ_IT, FOUND, ANSWER], question=question, online=online, mode=mode)
             assert len(r["searches"]) == 1 and opened(r) == ["https://library.example/hours"], (question, r["calls"], r["searches"])
 
 
