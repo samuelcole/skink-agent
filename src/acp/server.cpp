@@ -135,48 +135,17 @@ void Session::serve(Provider *provider, const string &modelName) {
           result(id, body);
         }
       } else if (m == "_skink/memory") {
-        require(browserClient && provider && remembers(*provider));
-        // A page tool can need the site's saved guide while generation is
-        // waiting for that very tool. These operations never sample the model.
-        auto tool = p.value("name", "");
-        if (busy && p.at("action") == "call" &&
-            (tool.starts_with("map_") || tool.starts_with("site_tool_"))) {
-          unique_lock access(memoryAccess, try_to_lock);
-          require(access.owns_lock() && memory);
-          result(id, memoryControl(*provider, p));
-          continue;
+        // The session's own providers outlive every use of them.
+        auto rest = memoryRequest(
+            shared_ptr<Provider>(shared_ptr<void>(), provider), id, p);
+        if (rest) {
+          sampling = false;
+          if (worker.joinable())
+            worker.join();
+          stopped = false;
+          busy = true;
+          worker = thread(std::move(rest));
         }
-        // Revocation must not queue behind inference or a long retain.
-        if (p.at("action") == "disable" && busy)
-          stop();
-        else
-          require(!busy);
-        sampling = false;
-        if (worker.joinable())
-          worker.join();
-        stopped = false;
-        busy = true;
-        worker = thread([this, provider, id, p] {
-          lock_guard access(memoryAccess);
-          try {
-            auto response = memoryControl(*provider, p);
-            busy = false;
-            result(id, response);
-          } catch (const MemoryRefusal &refusal) {
-            busy = false;
-            errorReply(id, -32603, memoryErrorData(refusal));
-          } catch (const ModelMissing &) {
-            busy = false;
-            errorReply(id, -32603, {{"reason", "model_missing"}});
-          } catch (const PersonalRecord &) {
-            busy = false;
-            errorReply(id, -32603, {{"reason", "personal_details"}});
-          } catch (...) {
-            memory.reset();
-            busy = false;
-            errorReply(id, -32603);
-          }
-        });
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
         // nor a page tool can submit a grant.
@@ -391,8 +360,8 @@ void Session::serve(Provider *provider, const string &modelName) {
              p.value("_meta", json::object()).value("skinkTyped", false));
         // Only browser chrome writes this private method. Public prompts
         // ignore route fields, even in a Gecko process.
-        unique_ptr<Provider> remote;
-        Provider *target = provider;
+        // The session's own providers outlive every use of them.
+        shared_ptr<Provider> target(shared_ptr<void>(), provider);
         if (routed) {
           const auto &route = p.at("route");
           if (route == "local") {
@@ -421,10 +390,9 @@ void Session::serve(Provider *provider, const string &modelName) {
                 continue;
               }
             }
-            target = alternateLocal.get();
+            target = {shared_ptr<void>(), alternateLocal.get()};
           } else {
-            remote = configuredGateway(storeRoot, stopped, route);
-            target = remote.get();
+            target = configuredGateway(storeRoot, stopped, route);
           }
         }
         turn.localTurn = target->id == "native";
@@ -439,9 +407,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         // decision reads it immediately after, with no window where busy
         // is already true for this turn but turnRunning still isn't.
         turnRunning = true;
-        worker = thread([this, &turn, target, keep = std::move(remote), id,
-                         prompt, visible, recall, typed, userTyped] {
-          run(turn, *target, id, prompt, visible, recall, typed, userTyped);
+        worker = thread([this, &turn, target, id, prompt, visible, recall,
+                         typed, userTyped] {
+          run(turn, target, id, prompt, visible, recall, typed, userTyped);
         });
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
@@ -563,6 +531,7 @@ void Session::serve(Provider *provider, const string &modelName) {
   if (worker.joinable())
     worker.join();
   discardPreview();
+  closeMemory();
 }
 
 void Session::start(const string &source, const string &root, bool gecko) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "memory/service.h"
+#include <functional>
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
@@ -12,6 +13,7 @@
 #include "tools/tool_context.h"
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <future>
 #include <map>
 #include <mutex>
@@ -129,7 +131,7 @@ private:
   // peek's own "is this session running" check must not report
   // "running" for unrelated busy work that happens to share the process.
   std::atomic_bool turnRunning{false};
-  std::mutex output, approval, memoryAccess;
+  std::mutex output, approval;
   // Ordering: approval, then taskStream, then pendingPermissionGuard
   // (never the reverse of any pair), and always outside output (which
   // send()/update() takes inside it). Not a leaf itself - it nests
@@ -160,20 +162,56 @@ private:
   std::mutex modelStatusGuard;
   json modelStatus;
   void onModelLoadDone(const ModelLoadOutcome &outcome);
-  bool browserClient = false, memoryEnabled = false;
+  bool browserClient = false;
+  std::atomic_bool memoryEnabled{false};
+  // The service, once it has started. A save holds memoryAccess throughout.
+  // Taken before memoryGuard, never the reverse.
   std::unique_ptr<MemoryService> memory;
+  std::timed_mutex memoryAccess;
+  // One thread of its own starts the service, which can take a minute, and
+  // does what came meanwhile and what the client asks for. memoryGuard holds
+  // these.
+  struct MemoryWork {
+    std::shared_ptr<Provider> judge; // the AI the message went to, and no other
+    std::string text;                // to save
+    json provenance;
+    json id = nullptr, call = nullptr; // or the client's own request
+    PersonalTerms terms = {}; // what the user said, for a site's record
+    bool guide = false;
+  };
+  std::mutex memoryGuard;
+  std::condition_variable memoryChanged;
+  std::thread memoryWorker;
+  std::atomic_bool memoryStopped{false};
+  bool memoryStarting = false, memoryBusy = false;
+  bool memoryAgain = false; // asked for during a start: if it fails, try again
+  json memoryTools;                 // null until it has started
+  std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
+  std::deque<MemoryWork> memoryWork;
+  void beginMemory(std::unique_lock<std::mutex> &guard);
+  void runMemory();
+  bool startMemory();
+  bool doMemoryWork();
+  void refuseMemory(std::unique_lock<std::mutex> &guard);
+  void closeMemory();
+  void dropMemory();
   // One memory for every provider, at STORE/memory.
-  MemoryService &service();
   // Whether an online model may be given memories and judge what to keep. Only
   // the client can say so, because it's the one that tells the user what goes
   // online. Set once in start().
   bool onlineMemory = false;
   bool remembers(const Provider &provider) const;
   void openMemory(const Provider &provider);
-  json memoryControl(Provider &provider, const json &params);
+  std::function<void()> memoryRequest(const std::shared_ptr<Provider> &provider,
+                                      const json &id, const json &params);
+  json memoryCall(const MemoryWork &work);
+  void answerMemoryCall(const MemoryWork &work);
   std::string recallTurn(Turn &turn, Provider &provider,
-                         const std::string &text);
-  void retainTurn(Turn &turn, Provider &provider, const std::string &text);
+                         const std::string &text, std::string &note);
+  std::string recalled(Turn &turn, Provider &provider, const std::string &text);
+  void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
+                  const std::string &text);
+  void retain(const MemoryWork &save, const std::atomic_bool &stop);
   Permissions permissions;
   Preferences preferences;
   Items items;
@@ -273,8 +311,9 @@ private:
   std::string refusal(Turn &turn, const std::string &name, const json &args);
   // Strips what's about the user from a site's saved map or tool.
   // stored is the site's current map, or null.
+  PersonalTerms personalTerms(const json &meta);
   json siteRecord(const std::string &tool, json arguments, json &meta,
-                  const json &stored);
+                  const json &stored, PersonalTerms terms);
 
   void sendTask(const std::string &key, const std::string &status,
                const std::optional<std::string> &stopReason = std::nullopt,
@@ -334,7 +373,7 @@ private:
   // and busy must already have been refused before this is called.
   void openChat(Provider &provider, const json &p, bool load, bool peek,
                json id, const std::string &modelName);
-  void run(Turn &turn, Provider &provider, json id, std::string question,
+  void run(Turn &turn, std::shared_ptr<Provider> judge, json id, std::string question,
            std::string visible, std::string recall, bool typed,
            bool userTyped);
   void stop();
