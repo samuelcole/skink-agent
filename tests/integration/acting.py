@@ -62,7 +62,7 @@ class Window(BaseHTTPRequestHandler):
 
 
 class Chat:
-    serial, reply, answers = 0, "", ()
+    serial, reply, answers, lines_of = 0, "", (), None
 
     def rpc(self, method, **params):
         self.serial += 1
@@ -81,8 +81,10 @@ class Chat:
                           if said == "reply" else dict(outcome=dict(outcome="selected", optionId=said)))
             update = msg.get("params", {}).get("update", {})
             if (steps := update.get("_meta", {}).get("skink", {}).get("steps")) is not None:
-                assert update["sessionUpdate"] == "tool_call_update" and steps[:len(self.lines)] == self.lines, (self.lines, steps)
-                self.lines = steps
+                # Each call has a list of its own, which only grows.
+                before = self.lines if update["toolCallId"] == self.lines_of else []
+                assert update["sessionUpdate"] == "tool_call_update" and steps[:len(before)] == before, (before, steps)
+                self.lines, self.lines_of = steps, update["toolCallId"]
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.reply += update["content"]["text"]
             if update.get("sessionUpdate") == "tool_call_update" and "content" in update:
