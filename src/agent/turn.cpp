@@ -23,6 +23,15 @@ struct Limit : Callback {
       throw Refresh{};
     require(left-- > 0);
   }
+  // A step can take away what the model was about to use next: the person took
+  // the page, or it changed. Calling it anyway once failed the whole answer.
+  void after_tool_execution(string &name, ToolResult &result) override {
+    if (result.has_error() && !stopped &&
+        none_of(initial.begin(), initial.end(),
+                [&](const auto &t) { return t.at("name") == name; }))
+      result = ToolResult("Not done: this tool isn't available now. Use another "
+                          "one you're offered, or answer from what you have.");
+  }
 };
 
 bool silent(const string &text) {

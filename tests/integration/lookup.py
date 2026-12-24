@@ -1586,6 +1586,20 @@ def _():
     assert r["calls"][3] == ("webpane_open", OAK["args"]) and asked_with(r["seen"][5]).strip().endswith(asked.strip()), asked_with(r["seen"][5])[-300:]
 
 
+@check("calling what was just taken away doesn't fail the answer")
+def _():
+    some = {"text": "I haven't checked them yet."}
+    for where in ({}, ONLINE):
+        for gone in (OAK, FOUND):
+            # Nothing read yet, so other tools are still offered.
+            r = run([GOOD, OAK, gone, some], taken=1, question="compare the central library and oak hill", **where)
+            assert len(r["calls"]) == 2 and r["said"] == some["text"] + "\n\n" + LEFT, (where, r["calls"], r["said"])
+            assert "isn't available now" in json.dumps(r["seen"][-1]), r["seen"][-1]["messages"][-1]
+    # Asked again and again, it still ends.
+    r = run([GOOD] + [OAK] * 11 + [some], taken=1, question="compare the central library and oak hill")
+    assert r["said"].endswith(LEFT) and len(r["calls"]) == 2, (r["said"], len(r["calls"]))
+
+
 @check("going on, an answer that nothing was looked up for is never shown: it's a guess")
 def _():
     asked = "when do the central library and oak hill close on tuesday?"
