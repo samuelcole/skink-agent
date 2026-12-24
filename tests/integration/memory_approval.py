@@ -217,10 +217,10 @@ for memories, leads, reminded in (([party, forget], True, True), ([party, claim]
                 assert ("The newest is how things stand now" in heading) == leads, (leads, heading)
                 newest = sorted(memories, reverse=True, key=lambda m: datetime.fromisoformat(
                     m["provenance"]["at"].replace("Z", "+00:00")))
-                newest = [dict(m, forgotten="the user asked you to forget this") if m.get("forgotten") else m
-                          for m in newest]
+                newest = [dict(content="The user asked to forget this: " + m["content"], provenance=m["provenance"])
+                          if m.get("forgotten") else m for m in newest]
                 assert [json.loads(line) for line in lines[:len(memories)]] == newest, lines
-                assert any("Don't bring up or use a memory marked" in line for line in lines) == any(
+                assert any("Don't bring up or use what the user asked to forget" in line for line in lines) == any(
                     m.get("forgotten") for m in memories), lines
                 assert ('("The user asked to forget Julie.")' in " ".join(lines[len(memories):])) == reminded, lines
             finally:

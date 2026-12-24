@@ -573,14 +573,15 @@ string Session::recalled(Turn &turn, Provider &provider, const string &text) {
   json receipts = json::array();
   for (const auto &record : records) {
     json shown = record.second;
-    if (forgotten.contains(shown.at("content").get<string>()))
-      shown["forgotten"] = "the user asked you to forget this";
+    const string content = shown.at("content");
+    if (forgotten.contains(content))
+      shown["content"] = "The user asked to forget this: " + content;
     context += shown.dump() + "\n";
     receipts.push_back(record.second);
   }
   if (!forgotten.empty())
-    context += "Don't bring up or use a memory marked \"forgotten\" unless the "
-               "user would clearly want to know.\n";
+    context += "Don't bring up or use what the user asked to forget unless they "
+               "would clearly want to know.\n";
   if (browserClient)
     registerRecall(turn, contents, receipts);
   noteRecalled(turn.sid, contents);
