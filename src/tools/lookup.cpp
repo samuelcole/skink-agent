@@ -335,8 +335,9 @@ vector<string> addressesIn(const string &pasted) {
   constexpr size_t most = 50;
   // Spaces and marks from beyond ASCII that end an address in pasted text.
   static const vector<string> breaks = {
-      "\u00a0", "\u2002", "\u2003", "\u2009", "\u200a", "\u200b", "\u2028",
-      "\u202f", "\u2060", "\u3000", "\ufeff", "\u2014", "\u3001", "\u3002", "\uff0c"};
+      "\u0085", "\u00a0", "\u1680", "\u2000", "\u2001", "\u2002", "\u2003",
+      "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
+      "\u200b", "\u2028", "\u2029", "\u202f", "\u205f", "\u2060", "\u3000", "\ufeff", "\u2014", "\u3001", "\u3002", "\uff0c"};
   string message = pasted;
   for (const auto &mark : breaks)
     for (size_t at = 0; (at = message.find(mark, at)) != string::npos; ++at)
@@ -350,22 +351,25 @@ vector<string> addressesIn(const string &pasted) {
     const size_t from = message.find_first_not_of(" \t\r\n", at);
     if (from == string::npos)
       break;
-    at = min(message.find_first_of(" \t\r\n", from), message.size());
+    // It ends at a space, or at a comma with another address after it. A site's
+    // name has no comma, but the rest of an address may.
+    bool path = false;
+    for (at = from; at < message.size(); ++at) {
+      const char c = message[at];
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        break;
+      if (message.compare(at, 3, "://") == 0)
+        at += 2;
+      else if (c == '/' || c == '\\' || c == '?' || c == '#')
+        path = true;
+      else if ((c == ',' || c == ';') && (!path || message.compare(at + 1, 4, "http") == 0))
+        break;
+    }
     string word = message.substr(from, at - from);
+    if (at < message.size())
+      ++at;
     if (word.find('.') == string::npos && word.find("://") == string::npos)
       continue;
-    // Two with only a comma between them. A site's name has none, but the rest
-    // of an address may.
-    const auto scheme = word.find("://");
-    const auto name = scheme == string::npos ? 0 : scheme + 3;
-    size_t comma = word.find_first_of(",;");
-    if (scheme != string::npos && comma != string::npos && comma > name &&
-        word.find_first_of("/\\?#", name) < comma)
-      comma = min(word.find(",http", name), word.find(";http", name));
-    if (comma != string::npos) {
-      at = from + comma + 1;
-      word.erase(comma);
-    }
     if (word.size() > 2 * kAddress)
       continue; // no address, and slow to pick apart
     // "see:https://example.org" and "[here](https://example.org)"
@@ -418,7 +422,8 @@ void noteSites(const string &text, set<string> &sites, size_t most) {
                                                                            : string::npos;
     if (from == string::npos)
       continue;
-    const string url = text.substr(from, min(text.find_first_of(" \t\r\n\"'<>\\", at) - from, kAddress + 1));
+    const string near = text.substr(from, kAddress + 1);
+    const string url = near.substr(0, near.find_first_of(" \t\r\n\"<>\\"));
     if (url.size() <= kAddress && !placeOf(url).empty())
       sites.insert(sameAddress(url));
   }
@@ -472,7 +477,7 @@ string asTyped(const string &url, const TypedAddresses &typed,
       const int apart = miscopied(other, place, !unopened);
       if (apart == INT_MAX || apart > least)
         continue;
-      tie = apart == least && other != placeOf(*best);
+      tie = apart == least && (tie || other != placeOf(*best));
       if (apart < least)
         best = &address;
       least = apart;
@@ -511,7 +516,7 @@ string asTyped(const string &url, const TypedAddresses &typed,
       return url;
     // One of theirs has opened, so only a miscopy of another is put right.
     const size_t path = max(wanted.size(), sameAddress(*next).size()) - min(place.size(), wanted.size());
-    return !tried || (placeOf(*next) == place && least <= slips(path)) ? *next : url;
+    return !tried || (placeOf(*next) == place && least <= min(2, slips(path))) ? *next : url;
   }
   for (auto it = typed.earlier.rbegin(); it != typed.earlier.rend(); ++it)
     if (sameAddress(*it) == wanted)

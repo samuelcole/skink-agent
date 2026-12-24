@@ -1308,11 +1308,14 @@ def _():
     ask = f"compare the prices of {one} and {two}"
     r = run([call("webpane_open", url=one), READ_IT, call("webpane_open", url=cart), READ_IT, call("webpane_open", url="https://lantern.example/low-tid"), READ_IT, PRICE], question=ask)
     assert opened(r) == [one, cart, two], r["calls"]
+    dogs, cats = "https://lantern.example/a-long-page-about-dogs", "https://lantern.example/a-long-page-about-cats"
+    r = run([call("webpane_open", url=one), READ_IT, call("webpane_open", url=cats), READ_IT, PRICE], question=f"compare {one} and {dogs}")
+    assert opened(r) == [one, cats], r["calls"]
 
 
 @check("a search result on a part of the named site opens as it was found")
 def _():
-    for found in ("https://sports.lantern.example/scores", "https://lantern.example/scores/today"):
+    for found in ("https://sports.lantern.example/scores", "https://lantern.example/scores/today", "https://lantern.example/it's-the-scores"):
         r = run([call("web_search", query="scores"), call("webpane_open", url=found), READ_IT, ANSWER], question="find the scores on lantern.example",
                 results=[{"title": "Scores", "url": found, "snippet": "Scores"}])
         assert opened(r) == [found], r["calls"]
@@ -1341,13 +1344,31 @@ def _():
     for ask in (f"which closes first, {typo},https://library.example/hours?", "which closes first, dead-libary.example,library.example/hours?"):
         r = run([call("webpane_open", url=wrote), GOOD, READ_IT, FOUND, ANSWER], question=ask)
         assert opened(r) == [typo, "https://library.example/hours"], (ask, r["calls"])
+    r = run([call("webpane_open", url=wrote), GOOD, ANSWER], question=f"when does {typo}\u2005close?")
+    assert opened(r) == [typo], r["calls"]
     # A comma further on is part of the address.
-    r = run([call("webpane_open", url="https://lantern.example/a"), READ_IT, ANSWER], question="what is https://lantern.example/a,b;c?")
-    assert opened(r) == ["https://lantern.example/a,b;c"], r["calls"]
-    # Nothing to find in it, so nothing to wait for.
+    for typed in ("https://lantern.example/a,b;c", "lantern.example/a,b", "lantern.example/q?x=1,2"):
+        r = run([call("webpane_open", url="https://lantern.example/a"), READ_IT, ANSWER], question=f"what is {typed}?")
+        assert opened(r) == ["https://" + typed.removeprefix("https://")], (typed, r["calls"])
+
+
+@check("a flood of addresses, pasted or on a page, doesn't hold up the answer")
+def _():
+    for flood in ("(" * 200_000 + "a.example", "a.b," * 60_000, "http://a.b/," * 20_000):
+        began = datetime.datetime.now()
+        run([ANSWER], question=flood)
+        assert (datetime.datetime.now() - began).total_seconds() < 5, flood[:20]
     began = datetime.datetime.now()
-    run([ANSWER], question="(" * 200_000 + "a.example")
-    assert (datetime.datetime.now() - began).total_seconds() < 5
+    run([GOOD, READ_IT, FOUND, ANSWER], page="http://" * 60_000)
+    assert (datetime.datetime.now() - began).total_seconds() < 5, "page"
+
+
+@check("as near to two typed sites, an address is left as the model wrote it")
+def _():
+    typed = ["https://libary.example/a", "https://librarry.example/b", "https://libary.example/c"]
+    for ask in (typed, typed[::-1], typed[1:] + typed[:1]):
+        r = run([call("webpane_open", url="https://library.example/x"), READ_IT, ANSWER], question="compare " + " and ".join(ask))
+        assert opened(r) == ["https://library.example/x"], (ask, r["calls"])
 
 
 @check("a sign-in inside an address is never added to the model's own")
