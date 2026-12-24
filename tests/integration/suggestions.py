@@ -1,6 +1,7 @@
 """The suggestions the agent keeps for the to-do list: the first-day ones seeded
 once on a store nothing has been written to, listed, accepted onto the list,
-dismissed for good, and what a damaged file does to them. Uses tasks-agent, the
+dismissed for good, the record of which were picked and which cleared, and what
+a damaged file does to them. Uses tasks-agent, the
 scripted local provider items.py also uses."""
 import json
 import os
@@ -274,6 +275,12 @@ with tempfile.TemporaryDirectory() as root:
         json.dumps({**good, "suggestions": [{**first, "reason": 3}]}).encode(),
         json.dumps({**good, "suggestions": [{**first, "key": ""}]}).encode(),
         json.dumps({**good, "dismissed": [{"source": "first_day"}]}).encode(),
+        json.dumps({**good, "decided": {}}).encode(),
+        json.dumps({**good, "decided": [{"source": "first_day", "outcome": "picked"}]}).encode(),
+        json.dumps({**good, "decided": [{"source": "first_day", "outcome": "ignored",
+                                         "at": "2030-01-01T00:00:00Z"}]}).encode(),
+        json.dumps({**good, "decided": [{"source": "first_day", "outcome": "picked", "text": 3,
+                                         "at": "2030-01-01T00:00:00Z"}]}).encode(),
     ]
     for raw in damaged:
         path.write_bytes(raw)
@@ -311,3 +318,106 @@ with tempfile.TemporaryDirectory() as root:
         assert item["text"] == RECIPE, item
         assert RECIPE not in texts(agent.suggestions())
 print("PASS (g) an accept that can't add the item keeps the suggestion listed")
+
+
+def decided(store):
+    """The record without its times, each checked to be one."""
+    rows = json.loads(store_file(store).read_text(encoding="utf-8")).get("decided", [])
+    for row in rows:
+        assert STAMP.fullmatch(row["at"]), row
+    return [{k: v for k, v in row.items() if k != "at"} for row in rows]
+
+
+def row(number, **fields):
+    return {"identifier": f"0196f4c0-0000-7000-8000-{number:012}", "source": "later",
+            "key": f"idea-{number}", "created_at": "2030-01-01T00:00:00Z", **fields}
+
+
+# (h) Picking and clearing are both on record, in order, after a restart. One
+# nobody answered isn't, and no reply ever carries the record.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "record"
+    said = []
+    with Agent(store) as agent:
+        ids = {r["text"]: r["identifier"] for r in agent.suggestions()}
+        assert decided(store) == []
+        said.append(agent.reply("skink/suggestions", action="dismiss", id=ids[NEWS]))
+    with Agent(store) as agent:
+        said.append(agent.reply("skink/suggestions", action="accept", id=ids[RECIPE]))
+        # Neither a second try nor a bad one is another decision.
+        agent.refuse("skink/suggestions", action="accept", id=ids[RECIPE])
+        agent.refuse("skink/suggestions", action="dismiss", id=ids[NEWS])
+    expected = [{"source": "first_day", "text": NEWS, "outcome": "cleared"},
+                {"source": "first_day", "text": RECIPE, "outcome": "picked"}]
+    with Agent(store) as agent:
+        said += [agent.reply("skink/suggestions"), agent.reply("skink/items")]
+        assert texts(said[2]["result"]["suggestions"]) == [BOOK], said
+        assert decided(store) == expected, decided(store)
+        # What becomes of the task afterwards doesn't change what was picked.
+        agent.call("skink/items", action="remove", id=agent.items()[0]["identifier"])
+    assert decided(store) == expected, decided(store)
+    for reply in said:
+        assert not any(word in json.dumps(reply) for word in ("decided", "cleared", "picked")), reply
+    assert NEWS not in json.dumps(said), said
+print("PASS (h) what was picked and what was cleared are on record after a restart")
+
+# (h2) A pick or a clear that can't be saved isn't on record either.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "record-half"
+    with Agent(store) as agent:
+        first = agent.suggestions()[0]["identifier"]
+        blocked = store / "items" / "suggestions.json.tmp"
+        (blocked / "x").mkdir(parents=True)
+        for action in ("accept", "dismiss"):
+            agent.refuse("skink/suggestions", action=action, id=first)
+            assert decided(store) == [], action
+        (blocked / "x").rmdir()
+        blocked.rmdir()
+        agent.call("skink/suggestions", action="accept", id=first)
+        assert [r["outcome"] for r in decided(store)] == ["picked"]
+print("PASS (h2) a decision that wasn't saved isn't on record")
+
+# (i) The words are kept only when they're known to hold no password: Skink's
+# own, or checked by whoever proposed them. Otherwise only the rest is kept.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "secrets"
+    with Agent(store) as agent:
+        agent.suggestions()
+    path = store_file(store)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    secret = "Log in to the pool with otter-lamp-42."
+    link = "https://pool.example/in?code=otter-lamp-42"
+    saved["suggestions"] = [
+        row(1, text=secret), row(2, url=link), row(3, text=secret, checked=False),
+        row(4, text="Find a swimming class.", checked=True),
+        row(5, url="https://pool.example/hours", checked=True)]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    with Agent(store) as agent:
+        for number, action in enumerate(("dismiss", "accept", "accept", "dismiss", "accept"), 1):
+            agent.call("skink/suggestions", action=action, id=row(number)["identifier"])
+    assert decided(store) == [
+        {"source": "later", "outcome": "cleared"},
+        {"source": "later", "outcome": "picked"},
+        {"source": "later", "outcome": "picked"},
+        {"source": "later", "text": "Find a swimming class.", "outcome": "cleared"},
+        {"source": "later", "url": "https://pool.example/hours", "outcome": "picked"},
+    ], decided(store)
+    assert "otter-lamp" not in path.read_text(encoding="utf-8")
+print("PASS (i) words that may hold a password are never on record")
+
+# (j) Only the newest 200 are kept: older ones say little about now.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "many"
+    with Agent(store) as agent:
+        first = agent.suggestions()[0]["identifier"]
+    path = store_file(store)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["decided"] = [{"source": "later", "text": f"Idea {n}", "outcome": "cleared",
+                         "at": "2030-01-01T00:00:00Z"} for n in range(200)]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    with Agent(store) as agent:
+        agent.call("skink/suggestions", action="accept", id=first)
+    kept = decided(store)
+    assert len(kept) == 200 and kept[0]["text"] == "Idea 1", (len(kept), kept[0])
+    assert kept[-1] == {"source": "first_day", "text": RECIPE, "outcome": "picked"}, kept[-1]
+print("PASS (j) the record keeps the newest 200")
