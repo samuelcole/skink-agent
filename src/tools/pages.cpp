@@ -6,6 +6,7 @@
 #include "tool_context.h"
 #include "providers/completion.h"
 #include "tools/lookup.h"
+#include "tools/passage.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -195,7 +196,7 @@ json Session::tools() {
 }
 string Session::approve(json tool) {
   unique_lock lock(approval);
-  pending = "approval-" + to_string(++serial);
+  pending = "approval-" + TaskLog::mintIdentifier();
   decision.reset();
   json options = json::array(
       {{{"optionId", "allow"}, {"name", "Allow once"}, {"kind", "allow_once"}},
@@ -363,7 +364,7 @@ string Session::execute(const string &name, const json &given) {
   if (name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string())
     args["url"] = fullAddress(args.at("url"));
-  string key = "tool-" + to_string(++serial);
+  string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
                {"title", name},
                {"kind", "other"},
@@ -396,6 +397,7 @@ string Session::execute(const string &name, const json &given) {
   string text;
   bool failed = true, sentBack = false;
   json done = {{"toolCallId", key}};
+  json capturedPassage; // see tools/passage.h
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
   // the same _meta.skink.permission a later replay computes from the log.
@@ -467,6 +469,24 @@ string Session::execute(const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      // Only the browser's own words for this one call, equal to its own
+      // "text" argument; site and anything else it sends is ignored here.
+      if (!failed && name == "pages__webpane_point" &&
+          r.contains("structuredContent") && r.at("structuredContent").is_object()) {
+        const auto &sc = r.at("structuredContent");
+        if (sc.contains("passage") && sc.at("passage").is_object()) {
+          const auto &raw = sc.at("passage");
+          if (raw.contains("text") && raw.at("text").is_string() &&
+              args.contains("text") && args.at("text").is_string() &&
+              raw.at("text").get<string>() == args.at("text").get<string>()) {
+            json candidate = {{"text", raw.at("text")}};
+            if (raw.contains("url") && raw.at("url").is_string())
+              candidate["url"] = raw.at("url");
+            if (auto sanitized = passage::sanitize(candidate))
+              capturedPassage = *sanitized;
+          }
+        }
+      }
       if (const auto check = showsBotCheck(name, text)) {
         if (!*check) {
           botChecks.erase(sid);
@@ -517,11 +537,13 @@ string Session::execute(const string &name, const json &given) {
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
   if (!permissionOutcome.empty())
     done["_meta"]["skink"]["permission"] = permissionOutcome;
+  if (!capturedPassage.is_null())
+    done["_meta"]["skink"]["passage"] = capturedPassage;
   describe(done, failed ? "failed" : "completed");
   {
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen())
-      chat.task.toolStatus(key, failed ? "failed" : "completed");
+      chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage);
     update("tool_call_update", done);
   }
   // A refused or unverified action is terminal. The local model may
