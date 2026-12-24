@@ -708,7 +708,8 @@ with tempfile.TemporaryDirectory() as root:
             assert time.monotonic() - began < 4, "requests waited for the save"
             assert calls.read_text().split() == ["map_get", "site_tool_get", "map_list"], calls.read_text()
             memory_state_file(root, 64 * GiB)
-            deadline = time.monotonic() + 40
+            # The judge writes hundreds of words, at a few a second on a busy machine.
+            deadline = time.monotonic() + 80
             while not calls.read_text().endswith("retain\njudged\n"):
                 assert time.monotonic() < deadline, calls.read_text()
                 time.sleep(0.2)
