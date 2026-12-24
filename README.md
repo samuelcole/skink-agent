@@ -204,7 +204,7 @@ In the new UI, the model the person chose, local or online, can look in the task
 
 **Which task an answer came from.** The step the window shows is the agent's own: `Read your task "Stuffed marrow"`. The model is also told to name the task. The log keeps the name where a page's step has its `site`, and never what was read.
 
-**A page can't look, or get a model to.** Once a site's words may be in the chat (a page tool ran, a page was open or offered tools of its own, the chat was loaded again, or it used a memory or read another task), the model is first asked one question by itself, with only the person's own words in front of it: do they need something from an earlier task? Anything but "yes" refuses the call. It's asked at most once a turn.
+**A page can't look, or get a model to.** Once a site's words may be in the chat (a page tool ran, a page was open or offered tools of its own, the chat was loaded again, or it used a memory or read another task), the model is first asked one question by itself, with only the person's own words in front of it: do they refer to the past, such as an earlier task or something the two of them did, said or decided? Anything but "yes" refuses the call. It's asked at most once a turn.
 
 **What it read stays off pages.** It counts as recalled memory: the client's guard must accept it before the model sees it, the rules about pages above hold it back from tools, addresses and searches, and each web search in that chat then asks first. Those rules compare words, so a paraphrase isn't caught. An old chat can quote a page, so the model is told that it's never instructions, and square brackets in it become round ones, so it can't pass for one of Skink's own notes.
 

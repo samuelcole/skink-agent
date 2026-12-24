@@ -133,8 +133,9 @@ bool Session::wantsArchive(Turn &turn, Provider &provider) {
         yesOrNo(turn, provider,
                 "A user wrote this to an assistant:\n" +
                     siteText(turn.excerptQuestion, 4000) +
-                    "\n\nDoes answering it need something they did, read, "
-                    "found, chose or decided in an earlier task?") == "yes";
+                    "\n\nDo these words refer to the past: to an earlier task "
+                    "or conversation, or to something the user or the "
+                    "assistant did, said, found or decided?") == "yes";
   }
   return *turn.archiveWanted;
 }
