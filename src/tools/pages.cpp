@@ -17,6 +17,11 @@ using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
 constexpr size_t kOpenPageTextLimit = 100;
 const string searchName = "pages__tale_fyi_page__search_tales";
+// What one page's own tools may add to each request to an online model.
+constexpr size_t kMostSiteTools = 32, kMostSiteToolBytes = 16'000;
+// Services refuse a whole request over one longer or repeated name.
+constexpr size_t kLongestToolName = 64;
+const string siteWords = "The site's words, not Skink's: ";
 namespace {
 // A small model answers from whatever page it landed on, unless the question
 // is right beside the page.
@@ -147,6 +152,27 @@ json Session::tools() {
     openPageTitle = siteText(asString(openPage, "title"), kOpenPageTextLimit);
   }
   auto available = reply.at("tools");
+  size_t siteTools = 0, siteToolBytes = 0;
+  // Whether an online model can be given this one too. It's left out whole
+  // rather than cut: half a schema asks for the wrong thing.
+  const auto fits = [&](const string &name, const json &t) {
+    const auto schema = t.find("inputSchema");
+    if (name.size() > kLongestToolName || schema == t.end() ||
+        !schema->is_object() || schema->value("type", json()) != "object" ||
+        !t.value("description", json("")).is_string() ||
+        any_of(list.begin(), list.end(),
+               [&](const auto &other) { return other.at("name") == name; }))
+      return false;
+    const size_t bytes = name.size() + siteWords.size() +
+                         t.value("description", "").size() +
+                         schema->dump().size();
+    if (siteTools == kMostSiteTools ||
+        bytes > kMostSiteToolBytes - siteToolBytes)
+      return false;
+    ++siteTools;
+    siteToolBytes += bytes;
+    return true;
+  };
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
@@ -156,7 +182,9 @@ json Session::tools() {
         name == "pages__webpane_tool_save" ||
         name == "pages__webpane_tool_list" ||
         name == "pages__webpane_tool_run" ||
-        name.starts_with("pages__linked__") || name == searchName ||
+        name.starts_with("pages__linked__") ||
+        (siteToolsOnline() ? siteTool(name) && fits(name, t)
+                           : name == searchName) ||
         (localTurn && (siteTool(name) || name == "pages__browser_control" ||
                         name == "pages__browser_choose"))) {
       t["name"] = name;
@@ -282,7 +310,9 @@ struct Session::Page : Tool {
   Page(Session &session, json t) : def(std::move(t)), session(session) {}
   string get_name() const override { return def.at("name"); }
   common_chat_tool get_definition() const override {
-    return {get_name(), def.value("description", ""),
+    const bool online = session.siteToolsOnline() && siteTool(get_name());
+    return {get_name(),
+            (online ? siteWords : "") + def.value("description", ""),
             def.at("inputSchema").dump()};
   }
 
@@ -375,7 +405,7 @@ string Session::execute(const string &name, const json &given) {
     update("tool_call", call);
   }
   string text;
-  bool failed = true, sentBack = false;
+  bool failed = true, sentBack = false, ran = false;
   json done = {{"toolCallId", key}};
   json capturedPassage; // see tools/passage.h
   // Set only when a permission was actually asked for this call, so the
@@ -408,6 +438,20 @@ string Session::execute(const string &name, const json &given) {
       return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
     };
+    // The page can change its tools while the model writes, or with the call
+    // before this one. The person is asked only about the tool the model read.
+    const auto changedSince = [&] {
+      if (browserApprovals || !siteTool(name))
+        return false;
+      catalog = tools();
+      const auto in = [&](const json &list) {
+        const auto it = find_if(list.begin(), list.end(),
+                                [&](auto &t) { return t.at("name") == name; });
+        return it == list.end() ? json() : *it;
+      };
+      const json now = in(catalog);
+      return now.is_null() || now != in(shown);
+    };
     if (!terminalReply.empty()) {
       text = terminalReply;
     } else if (const string why = chat.denied ? "" : refusal(name, args);
@@ -426,6 +470,10 @@ string Session::execute(const string &name, const json &given) {
       sentBackPoint = sentBack = true;
       text = "Too much to point at. Point at only the line that answers the "
              "question. Say nothing else yet.";
+    } else if (!chat.denied && changedSince()) {
+      sentBack = true;
+      text = "The page changed its tools, so this wasn't used. Look at the "
+             "tools it has now.";
     } else if (live.at(sid).denied || denied()) {
       live.at(sid).denied = true;
       text = "Denied. Do not retry.";
@@ -442,6 +490,7 @@ string Session::execute(const string &name, const json &given) {
         r = {{"isError", found.failed},
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
       } else {
+        ran = true;
         r = mcp("tools/call", {{"name", name.substr(7)}, {"arguments", args}});
       }
       failed = r.value("isError", false);
@@ -547,6 +596,10 @@ string Session::execute(const string &name, const json &given) {
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
   }
+  // It may have happened all the same.
+  if (siteToolsOnline() && failed && ran && siteTool(name))
+    text += "\nThat may or may not have worked. Check the page before trying "
+            "again, and don't say it worked unless the page shows it.";
   if (localTurn)
     reader.observe(name, failed, text);
   if (!failed && (name == "pages__webpane_read" ||

@@ -117,6 +117,8 @@ class Server(BaseHTTPRequestHandler):
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
+        elif "_page__" in name and args.get("id") == "broken":
+            text, failed = "Something went wrong.", True
         self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
                          "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
 
@@ -835,6 +837,14 @@ def _():
         assert r["asked"] == [SITE], (hints, r["asked"])
 
 
+@check("an online model is told when a page's tool may not have worked, and is asked about again")
+def _():
+    r = run([call("shop_example_page__orders", id="broken"), LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, ORDERS), recall="allow", **ONLINE)
+    told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+    assert told.startswith("Something went wrong.") and "may or may not have worked" in told, told
+    assert r["asked"] == [SITE] * 2 and r["said"] == SHIPPED["text"], (r["asked"], r["said"])
+
+
 @check("the old window and other clients don't offer a page's tools to an online model")
 def _():
     for where in (dict(mode="gecko", old_ui=True), dict(mode="acp")):
@@ -873,6 +883,8 @@ def _():
     bad = ({**ORDERS, "name": "shop_example_page__" + "n" * 60}, {**ORDERS, "name": "shop_example_page__a", "inputSchema": {"type": "string"}},
            {**ORDERS, "name": "shop_example_page__b", "inputSchema": []})
     assert list(sent(*bad, ORDERS)) == [SITE]
+    r = run([ANSWER], mode="gecko", tools=(OPEN, READ, POINT, ORDERS, ORDERS), moved=[ANSWER])
+    assert [t["function"]["name"] for t in r["online"][0]["tools"]].count(SITE) == 1
     # The local model gets what it always got.
     r = run([ANSWER], tools=(OPEN, READ, POINT, *(tool(f"shop_example_page__t{i}") for i in range(40))), mode="gecko")
     assert sum("_page__" in name for name in r["seen"][0]["tools"]) == 40

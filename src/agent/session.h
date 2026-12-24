@@ -58,6 +58,9 @@ private:
   std::optional<bool> decision;
   int serial = 0;
   json catalog;
+  // The catalog as the model was last given it. A page's tool that isn't the
+  // same any more is never used as the one the model read about.
+  json shown;
   bool localTools = false;
   bool localTurn = false;
   std::string storeRoot;
@@ -118,6 +121,9 @@ private:
   bool searches() const {
     return localTurn || (browserClient && !browserApprovals);
   }
+  // A page's own tools go to an online model only in the new UI, where the
+  // agent asks before each use.
+  bool siteToolsOnline() const { return !localTurn && searches(); }
   // For picking which part of a long page answers the question: this turn's
   // own words, plus the turn before it when this one has few of its own (a
   // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
