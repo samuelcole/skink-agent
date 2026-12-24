@@ -1310,8 +1310,10 @@ def _():
     # Nor is it sent to look elsewhere beside the page: what it was told may be the answer.
     another = "If this page is about another one than they mean"
     assert another not in json.dumps(r["seen"]), r["seen"][1]["messages"][-1]
+    weigh = "It helps only if it has what this question means"
+    assert weigh not in asked(r)[0] and "If this question is about that page, don't search" in asked(r)[0], asked(r)[0][-1500:]
     r = run([READ_IT, call("webpane_point", text="Doors open at 7:30 p.m."), {"text": "At 7:30."}], open_page=PARTY, **{**ask, "memories": []})
-    assert another in json.dumps(r["seen"]), r["seen"][1]["messages"][-1]
+    assert another in json.dumps(r["seen"]) and weigh in asked(r)[0], r["seen"][1]["messages"][-1]
     # Neither is an answer about something else.
     r = run([{"text": "I don't know."}], open_page=PARTY, **ask)
     assert r["said"] == "I don't know." and len(r["seen"]) == 1, r["said"]

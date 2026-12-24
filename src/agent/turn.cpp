@@ -280,14 +280,25 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
     if (!turn.openPageHost.empty())
       prefix =
           openPageNote(turn) +
-          "It helps only if it has what this question means: the same thing, "
-          "place and time, going by the whole conversation. If it does, don't "
-          "search: read it with pages__webpane_read, point at the shortest "
-          "exact words that answer with pages__webpane_point, then answer in "
-          "one or two sentences from it, without describing your steps. If "
-          "they mean another one, or say your last answer wasn't what they "
-          "meant, this page is the wrong one: search as below, naming the one "
-          "they mean.]\n";
+          // Told to weigh the page against what they mean, a small model reads
+          // it even when the answer is in the newest memory, such as "The user
+          // asked to forget Julie", and then never mentions that.
+          (turn.heldReminder.empty()
+               ? "It helps only if it has what this question means: the same "
+                 "thing, place and time, going by the whole conversation. If "
+                 "it does, don't search: read it with pages__webpane_read, "
+                 "point at the shortest exact words that answer with "
+                 "pages__webpane_point, then answer in one or two sentences "
+                 "from it, without describing your steps. If they mean another "
+                 "one, or say your last answer wasn't what they meant, this "
+                 "page is the wrong one: search as below, naming the one they "
+                 "mean.]\n"
+               : "If this question is "
+                 "about that page, don't search: read it with "
+                 "pages__webpane_read, point at the shortest exact words that "
+                 "answer with pages__webpane_point, then answer in one or two "
+                 "sentences from it, without describing your steps. If it "
+                 "doesn't say, tell them so, or look it up as below.]\n");
     prefix +=
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
@@ -1245,11 +1256,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     !quiet && !promised && !offered && !wroteCall &&
                     !streaming && !acted && !denied && !askedToAct &&
                     !turn.pageTaken && (corrected || !undone.is_object()) &&
-                    !usedSearch && !ranNothing && left > 0 && canLookUp(turn);
-                // While a reminder is held, the word may come from memory. And
-                // only a page read for this message shows what isn't on it.
+                    !usedSearch && !ranNothing && left > 0 && canLookUp(turn) &&
+                    turn.heldReminder.empty(); // it may come from memory
+                // Only a page read for this message shows what isn't on it.
                 const string borrowed =
-                    mayRepeat && turn.hasRead && turn.heldReminder.empty()
+                    mayRepeat && turn.hasRead
                         ? borrowedWords(lastAnswer, got.content, visible, sent)
                         : string{};
                 const bool repeated =
