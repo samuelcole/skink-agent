@@ -116,12 +116,20 @@ void lockStore(const std::filesystem::path &directory) {
 #ifdef _WIN32
   if (CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                  nullptr) == INVALID_HANDLE_VALUE)
+                  nullptr) == INVALID_HANDLE_VALUE) {
+    if (GetLastError() == ERROR_SHARING_VIOLATION)
+      throw StoreInUse();
     throw std::runtime_error("Cannot secure or lock chat store");
+  }
 #else
   int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) != 0)
+  if (fd < 0)
+    throw std::runtime_error("Cannot open chat store lock");
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    if (errno == EWOULDBLOCK)
+      throw StoreInUse();
     throw std::runtime_error("Cannot lock chat store");
+  }
 #endif
 }
 
