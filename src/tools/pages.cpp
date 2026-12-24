@@ -471,7 +471,7 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   return siteGuides.shown(site);
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
-  require(!turn.stopped && given.is_object());
+  require(!turn.stopped && !turn.looks && given.is_object());
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
   if (name == "pages__webpane_open" && args.contains("url") &&

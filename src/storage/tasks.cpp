@@ -297,11 +297,13 @@ void TaskLog::flushText() {
     append({{"type", "text"}, {"text", pending}});
 }
 
-void TaskLog::turnStart(const string &question, bool handedBack) {
+void TaskLog::turnStart(const string &question, bool handedBack, bool looked) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
   if (handedBack)
     event["handedBack"] = true;
+  if (looked)
+    event["looked"] = true;
   append(std::move(event));
 }
 

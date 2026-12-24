@@ -175,9 +175,10 @@ void Session::replayTaskLocked(const string &key) {
       bool echo = true; // absent: an ordinary turn, show it as usual.
       if (e.contains("echo"))
         echo = requiredField<bool>(e, "echo").value_or(false);
-      asked = question && !question->empty() && echo;
+      const bool looked = eventField<bool>(e, "looked", false);
+      asked = question && (!question->empty() || looked) && echo;
       replied = false;
-      pointing = unpointed && question && question->empty();
+      pointing = unpointed && question && question->empty() && !looked;
       unpointed = false;
       directions.reset();
       if (!pointing)
