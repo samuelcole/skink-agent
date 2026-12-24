@@ -205,6 +205,7 @@ bool shareSubject(const string &a, const string &b) {
 }
 
 string Session::recallTurn(Provider &provider, const string &text) {
+  require(remembers(provider));
   if (characters(text) > 1000)
     return {};
   auto &svc = service();
@@ -326,6 +327,7 @@ void Session::registerRecall(const vector<string> &contents,
 }
 
 void Session::retainTurn(Provider &provider, const string &text) {
+  require(remembers(provider));
   if (characters(text) > 4000)
     return;
   json provenance = {{"source", "user_turn"},

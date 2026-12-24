@@ -431,7 +431,7 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
-          // The memory service never sends data to a hosted provider.
+          // Only the old UI asks this, and its memory stays with the local model.
           require(provider && provider->id == "native" && !busy);
           if (worker.joinable())
             worker.join();

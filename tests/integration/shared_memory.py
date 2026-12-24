@@ -107,14 +107,14 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                     model="stand-in", key="key-" + name)
 
     @contextmanager
-    def start(online=None, allowed=True):
+    def start(online=None, allowed="1", mode="gecko"):
         """The local AI, or the online one named. allowed: the window says
         that online AIs may be given what Skink remembers."""
         env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
         env.pop("SKINK_ONLINE_MEMORY", None)
         if allowed:
-            env["SKINK_ONLINE_MEMORY"] = "1"
-        command = [agent, "gecko", "--gateway"] if online else [scripted, "gecko", "unused"]
+            env["SKINK_ONLINE_MEMORY"] = allowed
+        command = [agent, mode, "--gateway"] if online else [scripted, mode, "unused"]
         with subprocess.Popen([*command, str(root)], stdin=-1, stdout=-1,
                               encoding="utf-8", env=env) as proc:
             def write(**message):
@@ -140,7 +140,8 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             try:
                 if online:
                     print(json.dumps(route(online)), file=proc.stdin, flush=True)
-                assert proc.stdout.readline().strip() == "skink-agent 0.2.0"
+                if mode == "gecko":
+                    assert proc.stdout.readline().strip() == "skink-agent 0.2.0"
                 yield rpc
             finally:
                 proc.stdin.close()
@@ -237,7 +238,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # A window that doesn't say an online AI may have memory: one that tells
     # people it stays private. Only the local AI has it then, also when a
     # message goes online from the local AI's own agent.
-    with start(allowed=False) as rpc:
+    with start(allowed=None) as rpc:
         say(rpc, "I like pewter mugs.")
         assert "I like pewter mugs." in say(rpc, "What mugs do I like? SHOW")[1]
         server.requests.clear()
@@ -247,10 +248,14 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert facts() == before
         say(rpc, "I like walnut bowls.")
         assert facts().keys() - before.keys() == {"I like walnut bowls."}
-    with start("first", allowed=False) as rpc:
-        server.requests.clear()
-        before = facts()
-        assert "error" in rpc(CONTROL, action="connect")[0]
-        say(rpc, "Which bowls do I like?")
-        assert len(server.requests) == 1 and "walnut" not in json.dumps(server.requests), server.requests
-        assert facts() == before
+    # Nor when it says no, nor for a client that isn't a window.
+    for options in (dict(allowed=None), dict(allowed="0"), dict(mode="acp")):
+        with start("first", **options) as rpc:
+            server.requests.clear()
+            before = facts()
+            for control in (dict(action="connect"), dict(action="enable"),
+                            dict(action="call", name="recall", arguments=dict(query="bowls"))):
+                assert "error" in rpc(CONTROL, **control)[0], (options, control)
+            say(rpc, "Which bowls do I like?")
+            assert len(server.requests) == 1 and "walnut" not in json.dumps(server.requests), (options, server.requests)
+            assert facts() == before
