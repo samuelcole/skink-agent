@@ -58,8 +58,8 @@ private:
   std::optional<bool> decision;
   int serial = 0;
   json catalog;
-  // The catalog as the model was last given it. A page's tool that isn't the
-  // same any more is never used as the one the model read about.
+  // The catalog as the model was last given it. A page's tool that reads
+  // differently now is never used as the one the model read about.
   json shown;
   bool localTools = false;
   bool localTurn = false;

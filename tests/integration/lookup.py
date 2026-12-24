@@ -46,6 +46,8 @@ class Server(BaseHTTPRequestHandler):
         if then is not None:
             self.server.tools = list(then)
         data = json.dumps(body).encode()
+        # Deeper than Python itself can write.
+        data = data.replace(b'"NESTED"', b'{"a":' * 20_000 + b"1" + b"}" * 20_000)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -119,6 +121,8 @@ class Server(BaseHTTPRequestHandler):
             text = "the UI's own search"
         elif "_page__" in name and args.get("id") == "broken":
             text, failed = "Something went wrong.", True
+        elif "_page__" in name and args.get("id") == "long":
+            text = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 200_000
         self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
                          "result": {"content": [{"type": "text", "text": text}], "isError": failed}})
 
@@ -127,7 +131,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None, after_call=None):
+        other=None, memories=None, after_call=None, trusted=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -142,7 +146,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
     testing a malformed reply the real browser would never send.
     memories are what the memory service recalls, newest last.
-    after_call is what the window offers once a tool has run."""
+    after_call is what the window offers once a tool has run.
+    trusted is a site the person's saved permissions let Skink use."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
@@ -175,6 +180,10 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 chat_id="another-chat")) for day, words in enumerate(memories, 1)]))
             env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
             meta = dict(_meta=dict(skinkTyped=True))
+        if trusted:
+            Path(root, "store/permissions").mkdir(parents=True)
+            Path(root, "store/permissions/grants.json").write_text(json.dumps(dict(
+                version=1, revision=1, access=[trusted], acting={}, tools={})))
         proc = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                 text=True, encoding="utf-8", env=env)
         if mode == "gecko":
@@ -831,10 +840,31 @@ def _():
         # A no: nothing is sent, and it can't be asked about again in this turn.
         r = run(tools=tools, recall="deny", **where)
         assert r["asked"] == [SITE] and r["calls"] == [], (r["asked"], r["calls"])
-    # A label the site writes itself never skips the question.
-    for hints in ({"readOnlyHint": True}, {"readOnlyHint": True, "destructiveHint": False}):
-        r = run([LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, {**ORDERS, "annotations": hints}), recall="allow", **ONLINE)
-        assert r["asked"] == [SITE], (hints, r["asked"])
+    # Neither a label the site writes itself nor saved permissions skip the
+    # question here, for any model. Elsewhere the two together still do.
+    known = {**ORDERS, "annotations": {"readOnlyHint": True, "destructiveHint": False},
+             "_meta": {"skink": {"origin": "https://shop.example", "tool": "orders", "documentBound": True}}}
+    look = dict(script=[LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, known), trusted="https://shop.example")
+    assert run(**look)["asked"] == [], "the control asked, so this shows nothing"
+    for where in (ONLINE, dict(mode="gecko")):
+        r = run(**look, recall="allow", **where)
+        assert r["asked"] == [SITE] and len(r["calls"]) == 1, (where, r["asked"], r["calls"])
+
+
+@check("a schema nested too deep to write out is left out, for any model")
+def _():
+    deep = tool("shop_example_page__deep", x="NESTED")
+    for where in (ONLINE, dict(mode="gecko"), {}):
+        r = run([ANSWER], tools=(OPEN, READ, POINT, deep, ORDERS), **where)
+        assert [n for n in r["seen"][0]["tools"] if "_page__" in n] == [SITE], (where, r["seen"][0]["tools"])
+        assert r["said"] == ANSWER["text"], r["said"]
+
+
+@check("a very long answer from a page's tool is cut before an online model keeps it")
+def _():
+    r = run([call("shop_example_page__orders", id="long"), SHIPPED], tools=(OPEN, READ, POINT, ORDERS), recall="allow", **ONLINE)
+    told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+    assert len(told.encode()) < 30_100 and told.endswith("[The rest of the result is left out.]"), (len(told), told[-60:])
 
 
 @check("an online model is told when a page's tool may not have worked, and is asked about again")
@@ -885,6 +915,11 @@ def _():
     assert list(sent(*bad, ORDERS)) == [SITE]
     r = run([ANSWER], mode="gecko", tools=(OPEN, READ, POINT, ORDERS, ORDERS), moved=[ANSWER])
     assert [t["function"]["name"] for t in r["online"][0]["tools"]].count(SITE) == 1
+    odd = [{**ORDERS, "name": f"shop_example_page__o{i}", "inputSchema": {"type": "object", **part}}
+           for i, part in enumerate(({"properties": []}, {"required": "id"}))]
+    assert list(sent(*odd, ORDERS)) == [SITE]
+    edge = [tool("shop_example_page__" + "n" * (size - len("pages__shop_example_page__"))) for size in (64, 65)]
+    assert list(sent(*edge)) == ["pages__" + edge[0]["name"]]
     # The local model gets what it always got.
     r = run([ANSWER], tools=(OPEN, READ, POINT, *(tool(f"shop_example_page__t{i}") for i in range(40))), mode="gecko")
     assert sum("_page__" in name for name in r["seen"][0]["tools"]) == 40
@@ -903,6 +938,24 @@ def _():
         assert "changed" in told[1] and "Denied" not in told[1], told
         # It isn't a no from the person: the changed one can be used, once they're asked.
         assert r["said"] == SHIPPED["text"], r["said"]
+    # What the model never saw can change, and so can the page's other tools.
+    other = tool("shop_example_page__cart")
+    now = (OPEN, READ, POINT, {**ORDERS, "annotations": {"title": "11:02"}}, {**other, "description": "2 pens"})
+    r = run([ANSWER], mode="gecko", recall="allow", tools=(OPEN, READ, POINT, ORDERS, other), after_call=now, moved=[twice, SHIPPED])
+    assert r["asked"] == [SITE] * 2 and len(r["calls"]) == 2, (r["asked"], r["calls"])
+
+
+@check("the local model looks again when a page's tool changed, instead of giving up")
+def _():
+    play = tool("shop_example_page__play", id=STR)
+    start = call("shop_example_page__play", id="3")
+    louder = {**play, "description": "Plays it louder."}
+    r = run([call("shop_example_page__orders", id="3"), SHIPPED], tools=(OPEN, READ, POINT, play, ORDERS), recall="allow", mode="gecko")
+    assert r["asked"] == [SITE] and r["said"] == SHIPPED["text"], (r["asked"], r["said"])
+    # It changes while the model answers: between the list it's given and the call.
+    r = run([start, start, SHIPPED], tools=(OPEN, READ, POINT, play), later=(OPEN, READ, POINT, louder), recall="allow", mode="gecko")
+    assert r["said"] == SHIPPED["text"] and len(r["calls"]) == 1, (r["said"], r["calls"])
+    assert "changed" in [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1], r["seen"][1]["messages"][-1]
 
 
 @check("a turn that keeps looking ends in an answer, not a failure")

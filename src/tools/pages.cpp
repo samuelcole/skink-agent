@@ -22,7 +22,19 @@ constexpr size_t kMostSiteTools = 32, kMostSiteToolBytes = 16'000;
 // Services refuse a whole request over one longer or repeated name.
 constexpr size_t kLongestToolName = 64;
 const string siteWords = "The site's words, not Skink's: ";
+// What one of them may answer to an online model, which keeps the whole answer
+// for the rest of the chat. As much as reading a page gives.
+constexpr size_t kMostSiteResult = 30'000;
 namespace {
+// Copying or writing out JSON recurses, so a page could nest its schema until
+// the agent runs out of stack. Look before doing either.
+bool shallow(const json &value, int left = 32) {
+  if (!value.is_structured())
+    return true;
+  return left > 0 && all_of(value.begin(), value.end(), [&](const auto &part) {
+           return shallow(part, left - 1);
+         });
+}
 // A small model answers from whatever page it landed on, unless the question
 // is right beside the page.
 string checkPage(const string &question) {
@@ -108,7 +120,7 @@ json Session::mcp(string method, json params) {
                                        {"params", params}},
                                       &stopped));
     require(reply.at("id") == key);
-    return reply.at("result");
+    return std::move(reply.at("result")); // never copied: see shallow()
   } catch (...) {
     if (method == "tools/call")
       postJson(pageUrl, pageAuth,
@@ -151,7 +163,7 @@ json Session::tools() {
     openPageHost = siteText(host, kOpenPageTextLimit);
     openPageTitle = siteText(asString(openPage, "title"), kOpenPageTextLimit);
   }
-  auto available = reply.at("tools");
+  auto available = std::move(reply.at("tools"));
   size_t siteTools = 0, siteToolBytes = 0;
   // Whether an online model can be given this one too. It's left out whole
   // rather than cut: half a schema asks for the wrong thing.
@@ -159,6 +171,8 @@ json Session::tools() {
     const auto schema = t.find("inputSchema");
     if (name.size() > kLongestToolName || schema == t.end() ||
         !schema->is_object() || schema->value("type", json()) != "object" ||
+        !schema->value("properties", json::object()).is_object() ||
+        !schema->value("required", json::array()).is_array() ||
         !t.value("description", json("")).is_string() ||
         any_of(list.begin(), list.end(),
                [&](const auto &other) { return other.at("name") == name; }))
@@ -175,6 +189,8 @@ json Session::tools() {
   };
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
+    if (siteTool(name) && !shallow(t))
+      continue;
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
         name == "pages__webpane_snapshot" || name == "pages__webpane_act" ||
         name == "pages__set_site_level" || name == "pages__webpane_point" ||
@@ -433,7 +449,9 @@ string Session::execute(const string &name, const json &given) {
       const auto decision = permissions.decide(*it);
       if (decision == Permissions::Decision::Refuse)
         return true;
-      if (!disclosure && decision == Permissions::Decision::Allow)
+      // In the new UI every use asks, for any model, whatever was saved.
+      if (!disclosure && !browserClient &&
+          decision == Permissions::Decision::Allow)
         return false;
       return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
@@ -444,10 +462,14 @@ string Session::execute(const string &name, const json &given) {
       if (browserApprovals || !siteTool(name))
         return false;
       catalog = tools();
+      // Only what the model was given: a page may say the rest anew each time.
       const auto in = [&](const json &list) {
         const auto it = find_if(list.begin(), list.end(),
                                 [&](auto &t) { return t.at("name") == name; });
-        return it == list.end() ? json() : *it;
+        return it == list.end()
+                   ? json()
+                   : json{it->value("description", json()),
+                          it->value("inputSchema", json())};
       };
       const json now = in(catalog);
       return now.is_null() || now != in(shown);
@@ -589,12 +611,19 @@ string Session::execute(const string &name, const json &given) {
               name == "pages__browser_choose")) {
     terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (localTurn && failed &&
+  } else if (localTurn && failed && !sentBack &&
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
     terminalReply = text == "Stopped" ? "Stopped."
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
+  }
+  if (siteToolsOnline() && ran && siteTool(name) &&
+      text.size() > kMostSiteResult) {
+    size_t cut = kMostSiteResult;
+    while (cut > 0 && (text[cut] & 0xC0) == 0x80) // mid UTF-8 sequence
+      --cut;
+    text = text.substr(0, cut) + "\n[The rest of the result is left out.]";
   }
   // It may have happened all the same.
   if (siteToolsOnline() && failed && ran && siteTool(name))
