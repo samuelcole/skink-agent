@@ -1,4 +1,5 @@
 #pragma once
+#include "learning/site_guides.h"
 #include "memory/service.h"
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
@@ -19,6 +20,10 @@
 #include <set>
 #include <thread>
 #include <utility>
+
+// Site guides are on trial. Off, nothing is learned, shown or changed, though a
+// site can still be forgotten.
+bool siteGuidesOn();
 
 class Session {
   using json = nlohmann::json;
@@ -97,8 +102,11 @@ private:
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
+    // The window stopped saying what it offers, so nothing more is done.
+    bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.
     std::vector<std::string> typedNow, typedOpened;
+    std::string asked; // the message being answered, as the person sees it
     // Repeated beside what a search led to. Empty if it's too long for that.
     std::string quotedQuestion;
     // For picking which part of a long page answers the question: this turn's
@@ -109,6 +117,7 @@ private:
     ReaderOutcome reader;
     std::string quickControl;
     bool onlyOpening = false; // the turn asked to open an address, and no more
+    std::string guidedSite; // the last site this turn's model saw a guide for
   };
   std::map<std::string, Turn> turns;
   // Runs one turn or memory call. Only the thread that reads requests uses it.
@@ -174,6 +183,10 @@ private:
   void retainTurn(Turn &turn, Provider &provider, const std::string &text);
   Permissions permissions;
   Preferences preferences;
+  SiteGuides siteGuides; // shared by every task; it locks itself
+  // What's known about the site that just opened, once for each visit.
+  std::string siteNotes(Turn &turn, const std::string &tool,
+                        const std::string &text);
   Items items;
   void itemRequest(const json &id, const json &p);
   Suggestions suggestions;
@@ -184,6 +197,7 @@ private:
   void removeItem(const json &id, const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
+  void openNamed(const Turn &turn, common_chat_msg &reply) const;
   std::string openPageNote(const Turn &turn) const;
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model

@@ -334,6 +334,32 @@ std::string Session::instructions(const Turn &turn) const {
                          "directly."
                        : kOnlineLookUp);
 }
+// Asked about the one address in the message, a model sometimes searches for
+// the site and answers from another. The address opens first, and the search
+// can follow. An address that's only in something they pasted isn't what a
+// search is about.
+void Session::openNamed(const Turn &turn, common_chat_msg &reply) const {
+  if (turn.typedNow.size() != 1 || !turn.typedOpened.empty() || turn.searched ||
+      none_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+        return t.at("name") == "pages__webpane_open";
+      }))
+    return;
+  auto &calls = reply.tool_calls;
+  const auto search = find_if(calls.begin(), calls.end(), [&](const auto &call) {
+    if (call.name != kSearchTool)
+      return false;
+    const auto args = json::parse(call.arguments, nullptr, false);
+    return args.is_object() && args.contains("query") &&
+           args.at("query").is_string() &&
+           searchNames(args.at("query"), turn.typedNow.front());
+  });
+  if (search == calls.end())
+    return;
+  auto open = *search;
+  open.name = "pages__webpane_open";
+  open.arguments = json{{"url", turn.typedNow.front()}}.dump();
+  calls = {open};
+}
 // The answer is already said. If it came from a page and nothing there is
 // pointed out, ask once for the passage, so the person sees where it came
 // from. Only pointing is possible here, and a failure costs nothing.
@@ -553,6 +579,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
       registerRecall(turn, guard);
       guard.clear();
     }
+    turn.toolsLost = false;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();
     if (typed && memoryEnabled) {
@@ -571,6 +598,15 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     // in its instructions.
     user.content = (turn.localTurn ? hint(turn, visible) : onlineHint(turn)) +
                    recall + question;
+    // Known before the first step, a guide can save the way there. Here only
+    // for a site the person names. Any other is told of once it's open.
+    turn.guidedSite.clear();
+    if (const string site = siteGuidesOn() ? siteGuides.named(visible) : "";
+        !site.empty())
+      if (const string known = siteGuides.shown(site); !known.empty()) {
+        user.content += known;
+        turn.guidedSite = site;
+      }
     next.push_back(user);
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
@@ -584,6 +620,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     turn.terminalReply.clear();
     turn.failedOpens = 0;
     turn.typedNow = addressesIn(visible);
+    turn.asked = visible;
     turn.typedOpened.clear();
     live.at(turn.sid).noteTyped(turn.typedNow);
     turn.unpointedRead = false;
@@ -604,7 +641,9 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
                               excerpt_detail::words(visible).size() >= kFewWords
                           ? visible
                           : priorVisible + " " + visible;
-    priorVisible = visible;
+    // A message meant for the model alone isn't their last question.
+    if (!visible.empty())
+      priorVisible = visible;
     turn.reader = {};
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
@@ -974,6 +1013,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
             if (left != 11 || reply.tool_calls.size() != 1 ||
                 reply.tool_calls.front().name != "pages__browser_control")
               turn.quickControl.clear();
+            openNamed(turn, reply);
             return reply;
           },
           std::move(pages), std::move(callbacks), instructions(turn));
@@ -1003,6 +1043,9 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
       next.erase(next.begin());
       break;
     }
+    // Before the lock, as in the last catch below. The first pass above has
+    // always used the preview up, so there's nothing to wait for today.
+    plan.reset();
     unique_lock lock(approval);
     require(!stopped);
     if (!visible.empty())
@@ -1027,7 +1070,6 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;
-    plan.reset();
     if (typed && memoryEnabled) {
       lock.unlock();
       lock_guard access(memoryAccess);
@@ -1045,6 +1087,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
       response["_meta"] = {{"skinkPreviewUsed", true}};
     result(id, response);
   } catch (Truncated &) {
+    plan.reset();
     lock_guard lock(approval);
     bool cancelled = stopped;
     // Quiet record only: the client already has its own handling for
@@ -1059,7 +1102,6 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     } catch (...) {
     }
     closeTurn(reason);
-    plan.reset();
     busy = false;
     result(id, {{"stopReason", reason}});
   } catch (const MemoryRefusal &refusal) {
