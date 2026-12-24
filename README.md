@@ -74,7 +74,7 @@ A page is the person's once they use it while Skink is answering. The browser de
 
 ## Verification
 
-`python3 tests/tsan.py build/cpu` runs `tests/integration/together.py`, the test of several tasks at once, with Clang's thread checker. It needs a finished build and Ninja, and isn't part of CTest.
+`python3 tests/tsan.py build/cpu` runs `tests/integration/together.py`, the test of several tasks at once, with Clang's thread checker. It needs a finished build and Ninja, and CTest doesn't run it.
 
 CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local, lifecycle, memory-fit and tasks suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
 
@@ -130,7 +130,7 @@ The pinned renderer also calls methods under `_goose/unstable/`. defaults/read a
 
 A client that can show several tasks at work says so in `initialize`: `_meta: {skink: {severalTasks: true}}`, and the result's `_meta.skink.severalTasks` repeats it. Without that, one turn runs at a time, and every request that has to wait for it is refused, as before. With it:
 
-- A prompt is refused only while its own chat has a turn. `session/new`, and loading, closing, deleting or removing any other chat, work while tasks run.
+- A prompt is refused only while its own chat has a turn. `session/new`, and loading, closing, deleting or removing any other chat, work while tasks run. Turning memory off stops every task, and new prompts are refused until it's off, a moment later.
 - Up to four tasks use an online AI at a time. The AI on this computer, and Codex, take one at a time. The rest wait in line (`src/agent/line.h`). A task keeps its place until its turn ends or it asks the person something. Then the next one goes on. What the person allows is done at once, and only the next question to the AI waits for a place again, behind those already waiting.
 - A task that waits has the status `queued`, in `_skink/task`, `session/list` and the to-do list. What was asked is already in its task record, so after a crash it's still there, as `failed`.
 - `_meta: {skinkReply: true}` on a prompt puts it ahead of everyone who waits, for a reply the person typed to a task's question.

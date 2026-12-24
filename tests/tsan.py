@@ -36,14 +36,17 @@ commands = [e for e in json.loads(ninja("compdb"))
 assert commands
 with ThreadPoolExecutor(6) as pool:
     objects = dict(pool.map(compile_one, commands))
-core = [mine for built, mine in objects.items() if built.startswith("src/CMakeFiles/skink-core.dir/")]
+# As a library: the scripted agent's own provider takes the place of one in it.
+core = out / "libskink-core.a"
+core.unlink(missing_ok=True)
+subprocess.run(["ar", "rcs", core, *(mine for built, mine in objects.items()
+                                     if built.startswith("src/CMakeFiles/skink-core.dir/"))], check=True)
 agents = []
 for target in ("skink-agent", "tests/tasks-agent"):
     steps = ninja("commands", target).splitlines()
     link = steps[-1].split("&&")[1] if "&&" in steps[-1] else steps[-1]
-    words = []
-    for word in shlex.split(link):
-        words += core if word.endswith("libskink-core.a") else [objects.get(word, word)]
+    words = [str(core) if word.endswith("libskink-core.a") else objects.get(word, word)
+             for word in shlex.split(link)]
     words[words.index("-o") + 1] = str(out / Path(target).name)
     subprocess.run([*words, *FLAGS], cwd=build, check=True)
     agents.append(str(out / Path(target).name))
