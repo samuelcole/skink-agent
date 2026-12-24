@@ -544,6 +544,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
       const auto ask = [&] {
         permissionOutcome = approve(turn, call);
+        turn.stoppedAsking = permissionOutcome == "cancelled";
         if (permissionOutcome != "allowed")
           return false;
         // A yes hands the page back.
@@ -644,6 +645,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
       } else {
         ran = true;
+        // It may have worked even if the turn is stopped before saying so.
+        if (siteTool(name))
+          for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
+            if (step->is_object() && step->at("name") == name)
+              *step = unnamed(*step);
         json asked = {{"name", name.substr(7)}, {"arguments", args}};
         // The window opens a local address only if the person typed it.
         if (name == "pages__webpane_open" && args.contains("url") &&
@@ -665,6 +671,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
       if (!failed && name == "pages__webpane_open") {
+        if (turn.takingUp.is_object() && turn.takingUp.at("name") == name &&
+            turn.takingUp.at("arguments") == args)
+          turn.takingUp = unnamed(turn.takingUp);
         const auto &undone = turn.chat->leftUndone;
         if (undone.is_object() && undone.at("name") == name &&
             undone.at("arguments") == args) {
