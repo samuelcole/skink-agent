@@ -14,7 +14,11 @@
 
 // Only this call ended. The service goes on.
 struct CallStopped : std::runtime_error {
-  CallStopped() : runtime_error("stopped") {}
+  // Whether the AI had answered a question of this call's. If not, a save
+  // stored nothing. If so, the service may still store it.
+  bool judged;
+  explicit CallStopped(bool judged = false)
+      : runtime_error("stopped"), judged(judged) {}
 };
 struct CallLate : std::runtime_error {
   CallLate() : runtime_error("no answer in time") {}
@@ -32,6 +36,7 @@ class MemoryService {
   struct Call {
     bool judges = false;    // the service asks an AI during this one
     bool abandoned = false; // nobody waits for it now
+    bool judged = false;    // the AI has answered a question of its
     Clock::time_point giveUp;
     std::deque<json> questions;
     json reply;
