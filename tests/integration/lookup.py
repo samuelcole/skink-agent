@@ -1330,7 +1330,7 @@ def _():
 @check("pages that keep failing end the turn in plain words")
 def _():
     r = run([DEAD] * 8)
-    assert len(r["calls"]) == 3 and r["said"] == "None of those pages opened.", (r["calls"], r["said"])
+    assert len(r["calls"]) == 3 and r["said"] == "The last page didn't open either.", (r["calls"], r["said"])
 
 
 @check("an answer that didn't point gets one reminder, which may only point")
@@ -1402,7 +1402,7 @@ def _():
     assert r["said"] == told + "\n\nIt's open.", r["said"]
     # So does a message the agent writes itself.
     r = run([{"text": told, **DEAD}] + [DEAD] * 5, tools=(OPEN,))
-    assert r["said"].startswith(told + "\n\nNone of those pages opened."), r["said"]
+    assert r["said"].startswith(told + "\n\nThe last page didn't open either."), r["said"]
 
 
 @check("after a search, the model is told to check the place and the question before it answers")

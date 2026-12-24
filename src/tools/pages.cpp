@@ -1469,7 +1469,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     } else if (name == "pages__webpane_open") {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
-                            ? "None of those pages opened."
+                            ? "The last page didn't open either."
                             : "That page didn't open.";
       else if (!sentBack && typedInstead.empty())
         text += "\nThis page didn't open, and the user can't see it. If you "
