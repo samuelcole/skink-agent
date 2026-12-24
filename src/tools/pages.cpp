@@ -7,6 +7,7 @@
 #include "providers/completion.h"
 #include "tools/lookup.h"
 #include "tools/page_actions.h"
+#include "tools/passage.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -15,7 +16,10 @@ using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
-constexpr size_t kOpenPageTextLimit = 100;
+// In bytes. The browser cuts a title at 200 characters itself; this is the
+// backstop, with room for ones that take several bytes each.
+constexpr size_t kOpenPageHostLimit = 260, kOpenPagePathLimit = 500,
+                 kOpenPageTitleLimit = 800;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 // A small model answers from whatever page it landed on, unless the question
@@ -42,36 +46,41 @@ string checkPage(const string &question) {
          "address you were given, exactly as it was: one with a part changed "
          "is a guess.]";
 }
-// A page's host or title, written by the site. Strip the hint's own "["/"]"
-// delimiters, straight and curly quotes (so a title can't close the quote
-// hint() puts around it early and have the rest read as our own words),
-// and every control character, collapse whitespace, and cap the length so
-// a long one can't crowd the rest of the hint out. Never treated as
-// instructions: hint() only names it as a fact beside the page, inside the
-// "site's own words" note.
+// A page's host, path or title, written by the site. Strip the note's own
+// "["/"]" delimiters, double quotes and curly ones, and their closest
+// lookalikes (not every one: other writing uses some of them), so a
+// title can't close the quote openPageNote() puts around it early and have the
+// rest read as our own words. Strip characters that can't be seen or that turn
+// the text around, make every control character and line break a space,
+// collapse spaces, and cap the length so a long one can't crowd the rest out.
+// Never treated as instructions: openPageNote() only names it as a fact, inside
+// the "site's own words" note.
 string siteText(const string &text, size_t limit) {
-  static const char *curlyQuotes[] = {"\xE2\x80\x98", "\xE2\x80\x99",
-                                       "\xE2\x80\x9C", "\xE2\x80\x9D"};
-  string withoutCurly = text;
-  for (const char *quote : curlyQuotes) {
-    for (size_t pos; (pos = withoutCurly.find(quote)) != string::npos;)
-      withoutCurly.erase(pos, strlen(quote));
-  }
   string stripped;
-  stripped.reserve(min(withoutCurly.size(), limit));
   bool space = true;
-  for (unsigned char c : withoutCurly) {
-    if (c == '[' || c == ']' || c == '"')
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char first = text[i];
+    const size_t length = min<size_t>(
+        text.size() - i, first < 0xC0 ? 1 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4);
+    char32_t c = length == 1 ? first : first & (0x7F >> length);
+    for (size_t k = 1; k < length; ++k)
+      c = c << 6 | (text[i + k] & 0x3F);
+    const string character = text.substr(i, length);
+    i += length;
+    static const u32string marks = U"[]\"\u2018\u2019\u201A\u201B\u201C\u201D"
+                                   U"\u201E\u201F\uFF02\uFF3B\uFF3D";
+    if (marks.find(c) != u32string::npos || c == 0x200B || c == 0x200E ||
+        c == 0x200F || (c >= 0x202A && c <= 0x202E) ||
+        (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF)
       continue;
-    char out = (c < 0x20 || c == 0x7F) ? ' ' : static_cast<char>(c);
-    if (out == ' ') {
-      if (space)
-        continue;
+    if (c <= 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x2028 || c == 0x2029) {
+      if (!space)
+        stripped += ' ';
       space = true;
     } else {
+      stripped += character;
       space = false;
     }
-    stripped += out;
   }
   while (!stripped.empty() && stripped.back() == ' ')
     stripped.pop_back();
@@ -122,6 +131,7 @@ json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
   turn.openPageHost.clear();
+  turn.openPagePath.clear();
   turn.openPageTitle.clear();
   if (live.at(turn.sid).endpoint.first.empty())
     return list;
@@ -143,9 +153,23 @@ json Session::tools(Turn &turn) {
   const json openPage =
       asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
   if (const string host = asString(openPage, "host"); !host.empty()) {
-    turn.openPageHost = siteText(host, kOpenPageTextLimit);
+    turn.openPageHost = siteText(host, kOpenPageHostLimit);
+    // Never a query or a fragment, which can hold what someone typed or a key.
+    // The browser leaves them out too.
+    string path = asString(openPage, "path");
+    path.resize(min(path.size(), path.find_first_of("?#")));
+    // A path arrives escaped, and a model can read "%5D" as the bracket it is.
+    // A space in its place, so that what's left can't join up into another.
+    static const regex marks("%(5b|5d|22|7f|[01][0-9a-f])", regex::icase);
+    if (path.starts_with('/'))
+      turn.openPagePath =
+          siteText(regex_replace(path.substr(0, 4 * kOpenPagePathLimit), marks, " "),
+                   kOpenPagePathLimit);
     turn.openPageTitle =
-        siteText(asString(openPage, "title"), kOpenPageTextLimit);
+        siteText(asString(openPage, "title"), kOpenPageTitleLimit);
+    // The model is told this address, so it's no miscopy of a typed one.
+    noteSites("https://" + turn.openPageHost + turn.openPagePath,
+              live.at(turn.sid).seenSites, 2);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
@@ -180,7 +204,7 @@ json Session::tools(Turn &turn) {
 }
 string Session::approve(Turn &turn, json tool) {
   unique_lock lock(approval);
-  turn.pending = "approval-" + to_string(++serial);
+  turn.pending = "approval-" + TaskLog::mintIdentifier();
   turn.decision.reset();
   json options = json::array(
       {{{"optionId", "allow"}, {"name", "Allow once"}, {"kind", "allow_once"}},
@@ -340,6 +364,12 @@ void Session::noteUserWords(const string &key, const string &visible,
   words.messages.push_back(visible);
   if (words.messages.size() > most)
     words.messages.erase(words.messages.begin());
+}
+void Session::LiveChat::noteTyped(const vector<string> &addresses) {
+  constexpr size_t most = 50;
+  typedAddresses.insert(typedAddresses.end(), addresses.begin(), addresses.end());
+  if (typedAddresses.size() > most)
+    typedAddresses.erase(typedAddresses.begin(), typedAddresses.end() - most);
 }
 void Session::noteTypedIntoPage(Turn &turn, const json &args) {
   const auto actions = args.find("actions");
@@ -756,9 +786,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!stopped && given.is_object());
   json args = given;
   if (name == "pages__webpane_open" && args.contains("url") &&
-      args.at("url").is_string())
-    args["url"] = fullAddress(args.at("url"));
-  string key = "tool-" + to_string(++serial);
+      args.at("url").is_string()) {
+    // Before anything is shown, logged, asked or opened, so all of it is about
+    // the address that opens.
+    const auto &task = live.at(turn.sid);
+    const string address = asTyped(fullAddress(args.at("url")),
+                                   {turn.typedNow, task.typedAddresses,
+                                    turn.typedOpened},
+                                   task.seenSites);
+    args["url"] = address;
+    turn.typedOpened.push_back(address);
+  }
+  string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
                {"title", name},
                {"kind", "other"},
@@ -792,6 +831,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   bool failed = true, sentBack = false, unmade = false;
   json done = {{"toolCallId", key}};
   turn.stepLines = json::array();
+  json capturedPassage; // see tools/passage.h
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
   // the same _meta.skink.permission a later replay computes from the log.
@@ -899,6 +939,24 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      // Only the browser's own words for this one call, equal to its own
+      // "text" argument; site and anything else it sends is ignored here.
+      if (!failed && name == "pages__webpane_point" &&
+          r.contains("structuredContent") && r.at("structuredContent").is_object()) {
+        const auto &sc = r.at("structuredContent");
+        if (sc.contains("passage") && sc.at("passage").is_object()) {
+          const auto &raw = sc.at("passage");
+          if (raw.contains("text") && raw.at("text").is_string() &&
+              args.contains("text") && args.at("text").is_string() &&
+              raw.at("text").get<string>() == args.at("text").get<string>()) {
+            json candidate = {{"text", raw.at("text")}};
+            if (raw.contains("url") && raw.at("url").is_string())
+              candidate["url"] = raw.at("url");
+            if (auto sanitized = passage::sanitize(candidate))
+              capturedPassage = *sanitized;
+          }
+        }
+      }
       noteCheck(text);
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
@@ -943,11 +1001,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     done["_meta"]["skink"]["permission"] = permissionOutcome;
   if (!turn.stepLines.empty())
     done["_meta"]["skink"]["steps"] = turn.stepLines;
+  if (!capturedPassage.is_null())
+    done["_meta"]["skink"]["passage"] = capturedPassage;
   describe(done, failed ? "failed" : "completed");
   {
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen())
-      chat.task.toolStatus(key, failed ? "failed" : "completed");
+      chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage);
     update(turn.sid, "tool_call_update", done);
   }
   // A refused or unverified action is terminal. The local model may
@@ -971,6 +1031,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
   }
+  if (!failed && !sentBack) {
+    // A page that names thousands of sites mustn't crowd out what a search
+    // finds later.
+    constexpr size_t each = 1000, most = 20'000;
+    if (name == kSearchTool || chat.seenSites.size() < most)
+      noteSites(text, chat.seenSites, each);
+  }
+  // They named this page. Looking for another could end on a site that only
+  // resembles it. Asked to look for it, the next turn may.
+  if (failed && !sentBack && !chat.denied && turn.terminalReply.empty() &&
+      name == "pages__webpane_open" && turn.typedNow.size() == 1 &&
+      args.value("url", json()) == turn.typedNow.front())
+    turn.terminalReply = "That page didn't open.";
   if (turn.localTurn)
     turn.reader.observe(name, failed, text);
   if (!failed && (name == "pages__webpane_read" ||
@@ -995,7 +1068,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
                             ? "I couldn't open any of the pages I tried."
-                            : "I couldn't open that page.";
+                            : "That page didn't open.";
       else if (!sentBack)
         text += "\nThis page didn't open, and the user can't see it. If you "
                 "are answering a question, open another search result or "
@@ -1047,11 +1120,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     if (live.at(turn.sid).denied)
       turn.terminalReply = "Okay, I didn't open it.";
     else if (failed)
-      turn.terminalReply = "I couldn't open that page.";
+      turn.terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)
       turn.terminalReply = opened;
     else if (!body.is_object() || !body.contains("title"))
-      turn.terminalReply = "I couldn't open that page.";
+      turn.terminalReply = "That page didn't open.";
     else if (const auto status = body.find("status");
              status != body.end() && status->is_number() &&
              status->get<double>() >= 400)

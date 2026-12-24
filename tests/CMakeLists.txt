@@ -25,6 +25,11 @@ target_link_libraries(core-test PRIVATE skink-core)
 add_dependencies(agent-tests core-test)
 add_test(NAME core COMMAND core-test)
 
+add_executable(passage-test unit/passage.cpp)
+target_link_libraries(passage-test PRIVATE skink-core)
+add_dependencies(agent-tests passage-test)
+add_test(NAME passage COMMAND passage-test)
+
 set(SKINK_TEST_MODEL "" CACHE FILEPATH "GGUF for local inference and lifecycle checks")
 function(agent_test name script)
   add_test(NAME ${name} COMMAND Python3::Interpreter

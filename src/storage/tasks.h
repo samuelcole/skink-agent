@@ -114,7 +114,10 @@ public:
   // site is the host a step opens, never its full address.
   void toolCall(const std::string &toolCallId, const std::string &title,
                const std::string &kind, const std::string &site = "");
-  void toolStatus(const std::string &toolCallId, const std::string &status);
+  // passage: already sanitized by the caller (see tools/passage.h); null
+  // (the default) logs no "passage" field at all.
+  void toolStatus(const std::string &toolCallId, const std::string &status,
+                 const nlohmann::json &passage = nlohmann::json());
   // One of the things a call did, such as a click. text names what it was
   // done to, never what was typed.
   void toolStep(const std::string &toolCallId, const std::string &text,

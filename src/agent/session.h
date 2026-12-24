@@ -91,9 +91,9 @@ private:
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
-    // before hint() reads it: never treated as instructions. Empty host means
-    // no page is open.
-    std::string openPageHost, openPageTitle;
+    // before openPageNote() reads it: never treated as instructions. Empty
+    // host means no page is open.
+    std::string openPageHost, openPagePath, openPageTitle;
     std::string terminalReply;
     // What became of each step of the call under way, for the chat.
     json stepLines = json::array();
@@ -104,6 +104,8 @@ private:
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
+    // Addresses in this turn's message, and which of them were tried.
+    std::vector<std::string> typedNow, typedOpened;
     // Repeated beside what a search led to. Empty if it's too long for that.
     std::string quotedQuestion;
     // For picking which part of a long page answers the question: this turn's
@@ -164,7 +166,11 @@ private:
   std::unique_ptr<MemoryService> memory;
   // One memory for every provider, at STORE/memory.
   MemoryService &service();
-  static bool remembers(const Provider &provider);
+  // Whether an online model may be given memories and judge what to keep. Only
+  // the client can say so, because it's the one that tells the user what goes
+  // online. Set once in start().
+  bool onlineMemory = false;
+  bool remembers(const Provider &provider) const;
   void openMemory(const Provider &provider);
   json memoryControl(Provider &provider, const json &params);
   std::string recallTurn(Turn &turn, Provider &provider,
@@ -182,6 +188,8 @@ private:
   void removeItem(const json &id, const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
+  std::string openPageNote(const Turn &turn) const;
+  std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
   // actions itself, has its own search and its own rule for online models.
@@ -245,6 +253,11 @@ private:
     // What Skink asked about when the person wrote back instead of answering,
     // for their next message only: a small model forgets its own calls.
     std::string proposed;
+    // Addresses the person typed in this task, oldest first, and sites that
+    // its searches and pages have mentioned. See asTyped().
+    std::vector<std::string> typedAddresses;
+    std::set<std::string> seenSites;
+    void noteTyped(const std::vector<std::string> &addresses);
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can

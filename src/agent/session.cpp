@@ -1,6 +1,7 @@
 #include "agent/session.h"
 #include "agent/check.h"
 #include "tools/lookup.h"
+#include "tools/passage.h"
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -108,6 +109,7 @@ void Session::replayTaskLocked(const string &key) {
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
   map<string, json> stepLines; // toolCallId -> what became of its steps
+  map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
   // string "type" (see parseLine), but a field beyond that can still be
   // the wrong JSON type or missing - a hand-edited or partly-written
@@ -126,6 +128,9 @@ void Session::replayTaskLocked(const string &key) {
       if (!toolCallId || toolCallId->empty() || !status)
         continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
+      if (*status == "completed" && e.contains("passage"))
+        if (auto sanitized = passage::sanitize(e.at("passage")))
+          latestPassage[*toolCallId] = *sanitized;
     } else if (type == "tool_step") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto text = requiredField<string>(e, "text");
@@ -226,6 +231,9 @@ void Session::replayTaskLocked(const string &key) {
         }
         if (!step.empty())
           upd["_meta"]["skink"]["step"] = step;
+        if (status == "completed" && title == "pages__webpane_point" &&
+            latestPassage.contains(id))
+          upd["_meta"]["skink"]["passage"] = latestPassage.at(id);
         update(key, "tool_call_update", upd);
       }
     } else if (type == "tool_status") {
@@ -495,6 +503,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   vector<common_chat_msg> restored;
   bool recalled = false;
   vector<string> guard, recalledTexts;
+  vector<vector<string>> typedBefore;
   PersonalTerms said;
   const json *offline = nullptr;
   if (load) {
@@ -514,6 +523,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
           guard.push_back(turn.at("assistant"));
       }
       said.hear(turn.at("user"));
+      typedBefore.push_back(addressesIn(turn.at("user").get<string>()));
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -535,6 +545,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   live[key].levels = std::move(levels);
   live[key].raisesDenied = std::move(raisesDenied);
   sid = key;
+  for (const auto &addresses : typedBefore)
+    live.at(key).noteTyped(addresses);
   noteRecalled(key, recalledTexts);
   {
     lock_guard<mutex> guard(userWordsGuard);

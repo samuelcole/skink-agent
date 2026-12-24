@@ -441,7 +441,7 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
-          // The memory service never sends data to a hosted provider.
+          // Only the old UI asks this, and its memory stays with the local model.
           require(provider && provider->id == "native" && !busy);
           if (worker.joinable())
             worker.join();
@@ -569,6 +569,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
+  onlineMemory = gecko && environmentVariable("SKINK_ONLINE_MEMORY") == "1";
   auto provider = selectProvider(source, root, stopped);
   // Opt-in, gecko mode with the local provider only; everything else
   // loads exactly as before.

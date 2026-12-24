@@ -313,10 +313,14 @@ void TaskLog::toolCall(const string &toolCallId, const string &title,
   append(std::move(event));
 }
 
-void TaskLog::toolStatus(const string &toolCallId, const string &status) {
+void TaskLog::toolStatus(const string &toolCallId, const string &status,
+                         const json &passage) {
   flushText();
-  append(
-      {{"type", "tool_status"}, {"toolCallId", toolCallId}, {"status", status}});
+  json event = {
+      {"type", "tool_status"}, {"toolCallId", toolCallId}, {"status", status}};
+  if (!passage.is_null())
+    event["passage"] = passage;
+  append(std::move(event));
 }
 
 void TaskLog::toolStep(const string &toolCallId, const string &text,

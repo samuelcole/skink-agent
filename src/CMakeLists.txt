@@ -9,6 +9,7 @@ add_library(skink-core STATIC
   memory/site_privacy.cpp
   tools/frames.cpp
   tools/lookup.cpp
+  tools/passage.cpp
   tools/pages.cpp
   tools/page_actions.cpp
   tools/disclosure.cpp
