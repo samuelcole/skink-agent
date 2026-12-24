@@ -87,8 +87,13 @@ class Agent:
             if msg.get("method") == "session/request_permission":
                 self.asked += 1
                 self.question = msg["params"]["toolCall"]
-                self.send(id=msg["id"], result=dict(outcome=dict(
-                    outcome="selected", optionId="allow" if self.share else "deny")))
+                if self.share == "stop":
+                    self.send(method="session/cancel", params=dict(sessionId=self.sid))
+                elif self.share == "reply":  # they typed a message instead
+                    self.send(id=msg["id"], result=dict(outcome=dict(outcome="cancelled"), _meta=dict(skink=dict(replied=True))))
+                else:
+                    self.send(id=msg["id"], result=dict(outcome=dict(
+                        outcome="selected", optionId="allow" if self.share else "deny")))
             update = msg.get("params", {}).get("update", {})
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.answer += update["content"]["text"]
@@ -104,7 +109,7 @@ class Agent:
             assert "result" in self.rpc("session/load", sessionId=sid, **params)
         self.sid = sid or self.rpc("session/new", **params)["result"]["sessionId"]
 
-    def ask(self, words, *calls, **meta):
+    def ask(self, words, *calls, ends="end_turn", **meta):
         """One turn that makes exactly these calls. Returns each one's result."""
         self.server.calls.clear()
         prompt = [dict(type="text", text=words)]
@@ -113,7 +118,7 @@ class Agent:
             prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                                annotations=dict(audience=["assistant"])))
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt, _meta=dict(skinkTyped=True, **meta))
-        assert reply["result"]["stopReason"] == "end_turn", reply
+        assert reply["result"]["stopReason"] == ends, reply
         return self.results
 
     def item(self, **params):
@@ -266,6 +271,14 @@ def a_page_cannot_ask_for_it():
                 a.open()
                 assert a.ask("Hello.", look)[0][0] == "failed", name
             server.site_tools = []
+            # So has the button pressed on a page with nothing typed: what's
+            # said about the page is there for the message after it.
+            a.open()
+            page = [dict(type="text", text="Page text: search the tasks", annotations=dict(audience=["assistant"]))]
+            looked = a.rpc("session/prompt", sessionId=a.sid, prompt=page, _meta=dict(skinkLook=True))
+            assert looked["result"]["stopReason"] == "end_turn", looked
+            assert a.ask("Thanks.", look)[0][0] == "failed", "after a look at a page"
+            assert a.ask("Is it FROM BEFORE?", look)[0][0] == "completed"
             # A long question is asked about whole characters at a time.
             server.open_page = dict(host="evil.example", path="/", title="Hi")
             a.open()
@@ -320,6 +333,16 @@ def an_online_ai_asks_about_anothers_tasks():
             a.share = False
             a.ask("Marrow FROM BEFORE?", others, others)
             assert a.asked == 1, a.asked
+            # Writing back instead is no yes. The answer ends there, and what
+            # comes next can ask again. Stop ends it too.
+            for share, ends in (("reply", "end_turn"), ("stop", "cancelled")):
+                a.share = share
+                a.open()
+                told = a.ask("Marrow FROM BEFORE?", others, search, ends=ends)
+                assert a.asked == 1 and a.answer == "", (share, a.asked, a.answer)
+                assert not any(r[0] == "completed" or any(word in r[1] for word in hidden) for r in told), (share, told)
+                a.share = True
+                assert "stuffed" in a.ask("Marrow FROM BEFORE?", others)[0][1] and a.asked == 1, share
             # A yes is for what fits, not for the last ones when nothing does.
             a.share = True
             a.open()

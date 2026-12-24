@@ -297,7 +297,7 @@ void TaskLog::flushText() {
     append({{"type", "text"}, {"text", pending}});
 }
 
-void TaskLog::turnStart(const string &question, bool handedBack,
+void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
                         const string &provider) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
@@ -305,6 +305,8 @@ void TaskLog::turnStart(const string &question, bool handedBack,
     event["handedBack"] = true;
   if (!provider.empty())
     event["provider"] = provider;
+  if (looked)
+    event["looked"] = true;
   append(std::move(event));
 }
 
@@ -337,7 +339,8 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status,
 }
 
 void TaskLog::handBack(const string &text, const string &asked, const string &tool,
-                   const string &url, const string &site) {
+                   const string &url, const string &site,
+                   const string &page) {
   flushText();
   json event = {{"type", "hand_back"},
                 {"text", text},
@@ -347,7 +350,18 @@ void TaskLog::handBack(const string &text, const string &asked, const string &to
     event["url"] = url;
   if (!site.empty())
     event["site"] = utf8SafeTruncate(site, kMaxTitle);
+  if (!page.empty())
+    event["page"] = utf8SafeTruncate(page, kMaxTitle);
   append(std::move(event));
+}
+
+void TaskLog::toolStep(const string &toolCallId, const string &text,
+                       const string &status) {
+  flushText();
+  append({{"type", "tool_step"},
+          {"toolCallId", toolCallId},
+          {"text", text},
+          {"status", status}});
 }
 
 void TaskLog::permissionOpen(const string &requestId,

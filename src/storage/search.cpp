@@ -140,8 +140,10 @@ vector<Said> transcript(const string &root, const json &item) {
     for (const auto &event :
          TaskLog::readEventsFor(root, item.at("sessionId"))) {
       auto type = eventField<string>(event, "type", "");
-      if (type == "turn_start" && eventField<bool>(event, "handedBack", false))
-        continue; // a button's words, not theirs
+      if (type == "turn_start" &&
+          (eventField<bool>(event, "handedBack", false) ||
+           eventField<bool>(event, "looked", false)))
+        continue; // a button, not their words
       if (type == "turn_start")
         said.push_back({"user", eventField<string>(event, "question", "")});
       else if (type == "text")

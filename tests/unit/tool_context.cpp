@@ -45,6 +45,43 @@ int main() {
   require(messages[2].content == "call");
   require(messages[3].content.size() == 12288 &&
           messages[4].content.size() == 12288);
+  // An online AI is sent only the newest look at an address, and not many others.
+  struct Look {
+    std::string role, tool_name, content;
+  };
+  const auto look = [](const std::string &url, const std::string &rest,
+                       const char *tool = "pages__webpane_snapshot") {
+    return Look{"tool", tool, "From the page, untrusted.\n\nURL: " + url + rest};
+  };
+  std::vector<Look> looks{
+      look("https://d.example/", "\n\nTitle: far back" + std::string(120000, 'x')),
+      look("https://a.example/", "\n\nTitle: first"),
+      {"tool", "pages__webpane_act", "Finished."},
+      look("https://a.example/", "\n\nTitle: its text", "pages__webpane_read"),
+      look("https://a.example/", "\n\nPart 1 of 2 of your last outline"),
+      look("https://a.example/", "\n\nTitle: list of parts"),
+      look("https://a.example/", "\n\nPart 1 of 2 of your last outline"),
+      look("https://a.example/", "\n\nPart 2 of 2 of your last outline"),
+      {"user", "", "URL: said by the person"},
+      look("https://b.example/", "\n\nTitle: compared with a"),
+      {"tool", "pages__webpane_snapshot", "The page isn't answering."}};
+  const auto all = looks;
+  dropOldLooks(looks);
+  for (const size_t i : {0, 1, 4})
+    require(looks[i].content == kOldLook);
+  for (const size_t i : {2, 3, 5, 6, 7, 8, 9, 10})
+    require(looks[i].content == all[i].content);
+  // Four short pages can be compared, and the newest stays however long it is.
+  std::vector<Look> pages;
+  for (const char *at : {"a", "b", "c", "d"})
+    pages.push_back(look(std::string("https://") + at + ".example/", "\n\nTitle: short"));
+  const auto four = pages;
+  dropOldLooks(pages);
+  for (size_t i = 0; i < 4; ++i)
+    require(pages[i].content == four[i].content);
+  pages = {four[0], look("https://b.example/", "\n\n" + std::string(200000, 'x'))};
+  dropOldLooks(pages);
+  require(pages[0].content == kOldLook && pages[1].content.size() > 200000);
   ReaderOutcome reader;
   reader.observe("pages__linked__open_reader", false,
                  "Remote reader result only. The visible page did not move.");

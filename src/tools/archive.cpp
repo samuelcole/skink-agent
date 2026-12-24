@@ -133,7 +133,7 @@ bool Session::offersArchive(const Turn &turn) const {
 bool Session::wantsArchive(Turn &turn, Provider &provider) {
   if (turn.asked.empty())
     return false;
-  if (!live.at(turn.sid).sawSite)
+  if (!turn.chat->sawSite)
     return true;
   if (!turn.archiveWanted) {
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
@@ -149,8 +149,8 @@ bool Session::wantsArchive(Turn &turn, Provider &provider) {
 }
 
 string Session::readArchive(Turn &turn, const string &name, const json &args) {
-  require(!stopped && args.is_object());
-  auto &chat = live.at(turn.sid);
+  require(!turn.stopped && args.is_object());
+  auto &chat = *turn.chat;
   const bool reading = name == kTaskRead;
   const size_t number = reading ? taskNumber(args) : 0;
   const json chosen = number && number <= turn.foundTasks.size()
@@ -180,11 +180,15 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   string asked; // what became of the question, if there was one
   vector<string> given; // what the model learns, which no page may be sent
   try {
-    if (!turn.terminalReply.empty()) {
+    if (turn.replied) {
+      text = "Not done. The user wrote back instead.";
+    } else if (turn.toolsLost) {
+      text = "Not done.";
+    } else if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;
     } else if (chat.denied) {
       text = "Denied. Do not retry.";
-    } else if (!wantsArchive(turn, *turn.provider)) {
+    } else if (!wantsArchive(turn, *turn.judge)) {
       text = "Not done: the user's own words don't ask about an earlier task. "
              "Answer without it.";
     } else if (!reading) {
@@ -196,7 +200,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       json tasks = completedTasks(turn), others = json::array(), own = tasks;
       if (!turn.localTurn) {
         const auto with = [&](const json &item) {
-          return saidTo(turn.provider->who(), storeRoot, item);
+          return saidTo(turn.judge->who(), storeRoot, item);
         };
         own = json::array();
         for (auto &item : tasks)
@@ -214,7 +218,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
                 return with(item) == SaidTo::Another;
               });
           asked = approve(turn, question);
-          require(!stopped);
+          turn.stoppedAsking = asked == "cancelled";
+          require(!turn.stopped);
           turn.othersShared = asked == "allowed";
         }
         const bool shared = turn.othersShared.value_or(false);
@@ -289,10 +294,16 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
                "\", and then the answer. If it doesn't say, tell them so.]";
       }
     }
+    if (asked == "replied") {
+      // They wrote back instead of answering, so the turn ends here.
+      chat.denied = failed = true;
+      turn.foundTasks = json::array();
+      text = repliedInstead(turn, "look in tasks done with another AI");
+    }
     if (!failed && !given.empty()) {
       // Before the model sees any of it.
       chat.recalled = true;
-      noteRecalled(turn.sid, given);
+      noteRecalled(chat, given);
       registerRecall(turn, given);
       chat.sawSite = true; // it can quote a page that asks for another task
     }
@@ -301,7 +312,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   } catch (const ModelMissing &) {
     ends = current_exception();
   } catch (...) {
-    require(!stopped);
+    require(!turn.stopped);
     failed = true;
     text = "The completed tasks couldn't be read. Tell the user so.";
   }
