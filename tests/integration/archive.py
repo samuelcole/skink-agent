@@ -171,7 +171,7 @@ def finds_and_reads_one():
             found, read = a.ask("How long did the marrow take?", (SEARCH, dict(query="marrow roasting time")),
                                 (READ, dict(task=1)))
             assert found[0] == read[0] == "completed", (found, read)
-            assert '1. "Cook a stuffed marrow now", completed 20' in found[1], found
+            assert '- "Cook a stuffed marrow now", completed 20' in found[1] and "(task 1)" in found[1], found
             assert "Still going" not in found[1] and "Allotment" not in found[1], found
             assert "User: How long does it roast?" in read[1], read
             assert f'Passage pointed at on https://recipes.example/marrow: "{PASSAGE}"' in read[1], read
@@ -180,10 +180,11 @@ def finds_and_reads_one():
                                'Read your task "Cook a stuffed marrow now"'], a.steps
             steps, sid = a.steps, a.sid
             # By what was said, and by nothing at all: the newest first.
-            assert '1. "Allotment notes"' in a.ask("Where's the key FROM BEFORE?", (SEARCH, dict(query="spare key shed")))[0][1]
+            assert '- "Allotment notes"' in a.ask("Where's the key FROM BEFORE?", (SEARCH, dict(query="spare key shed")))[0][1]
             newest = a.ask("What did I finish FROM BEFORE?", (SEARCH, dict(query="")))[0][1]
             assert 0 < newest.find("Allotment") < newest.find("marrow"), newest
-            assert "No completed task" in a.ask("Any walrus FROM BEFORE?", (SEARCH, dict(query="walrus")))[0][1]
+            other = a.ask("Any walrus FROM BEFORE?", (SEARCH, dict(query="walrus")))[0][1]
+            assert "No completed task has those words" in other and "Allotment" in other and SECRET not in other, other
             # Only a task the last search in this turn found.
             for number in (0, 9, -1, "x", None):
                 result = a.ask("Read it FROM BEFORE.", (SEARCH, dict(query="marrow")), (READ, dict(task=number)))[1]

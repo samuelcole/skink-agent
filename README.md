@@ -199,7 +199,7 @@ Only an ACP client can call `skink/items`. No page tool or model output reaches 
 
 In the new UI, the model the person chose, local or online, can look in the tasks they completed (`src/tools/archive.cpp`), so it can use what they already worked through. Task logs were first kept from every model; this is the one, deliberate exception. The tools are offered only once there's a completed task, never to an ACP client or the old UI, and they only read.
 
-- `tasks__search` `{query}`: at most five archived tasks, those holding the most of the query's words first, then the last finished, each with its name, date and some of the words said. An empty query gives the last finished. The chat's own task is left out.
+- `tasks__search` `{query}`: at most five archived tasks, those holding the most of the query's words first, then the last finished, each with its name, date and some of the words said. An empty query, or one that finds nothing, gives the last finished. The chat's own task is left out.
 - `tasks__read` `{task}`: the conversation of one that the last search in this turn found, by its number, with the passages pointed at then. It's cut to 12 KB for the local model and about 30 KB for an online one, around what the question is about.
 
 **Which task an answer came from.** The step the window shows is the agent's own: `Read your task "Stuffed marrow"`. The model is also told to name the task. The log keeps the name where a page's step has its `site`, and never what was read.

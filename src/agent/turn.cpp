@@ -285,10 +285,11 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
     return string{};
   };
   if (turn.localTurn && givenArchive(turn.catalog))
+    // What to do next is said beside the results, and only there. Said here as
+    // well, a small model weighed the two aloud instead of answering.
     prefix += "[If this asks about something they did, read, found or decided "
-              "with you before, call tasks__search first, then tasks__read, "
-              "and name that task in your answer. Don't search the web for "
-              "it.]\n";
+              "with you before, call tasks__search first. Don't search the "
+              "web for it.]\n";
   if (hasControls())
     prefix += "[Open named items with pages__browser_choose. Page zoom "
              "and scrolling are available via pages__browser_control.]\n";
