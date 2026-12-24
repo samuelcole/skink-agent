@@ -2,11 +2,15 @@
 // A user message ending in "CALL [{"name":…,"arguments":{…}},…]" makes exactly
 // those calls, one model step each. One ending in "SHOW" or "REPORT_PROMPT"
 // gets back the whole user message the model was sent, hint() and recalled
-// text included. A request with "WAIT FOR STOP" anywhere in the user message,
-// also in a question about it, gets no answer until it's ended: by Stop, or by
-// that question's own time limit. Asked by the memory service whether to keep a
-// message, it says yes, as typed, and that each word starting with "secret-" is
-// a password. Any other message opens a page twice.
+// text included, and so does one about a step that was left to the person,
+// unless it says REDO: then the calls are made again. With TELL in it, a CALL
+// message ends with the last tool's result. A yes-or-no question about a button
+// gets "No.", or something else for one called Remove, Hm or Broken. A request
+// with "WAIT FOR STOP" anywhere in the user message, also in a question about
+// it, gets no answer until it's ended: by Stop, or by that question's own time
+// limit. Asked by the memory service whether to keep a message, it says yes, as
+// typed, and that each word starting with "secret-" is a password. Any other
+// message opens a page twice.
 #include "providers/provider.h"
 #include <chrono>
 #include <regex>
@@ -42,7 +46,18 @@ public:
                           .dump();
       return reply;
     }
-    if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW")) {
+    if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
+      if (words.find("\"Broken\"") != string::npos)
+        throw runtime_error("no answer");
+      // "keep going" means go on; it corrects nothing and asks for no more.
+      const bool goesOn = words.find("keep going") != string::npos &&
+                          words.find("carry on with that request?") != string::npos;
+      reply.content = goesOn || words.find("\"Remove\"") != string::npos ? "Yes."
+                      : words.find("\"Hm\"") != string::npos   ? "No, unless it saves."
+                                                             : "No.";
+    } else if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW") ||
+        (words.find("[You left this step") != string::npos &&
+         words.find("REDO") == string::npos)) {
       reply.content = words;
       if (step.chunk)
         step.chunk(reply.content);
@@ -57,7 +72,10 @@ public:
         call.name = script[done].at("name");
         call.arguments = script[done].at("arguments").dump();
       } else {
-        reply.content = "OK";
+        // TELL: what the last tool gave the model, with Skink's own notes.
+        reply.content = words.find("TELL") != string::npos
+                            ? step.messages.back().content
+                            : "OK";
         if (step.chunk)
           step.chunk(reply.content);
       }

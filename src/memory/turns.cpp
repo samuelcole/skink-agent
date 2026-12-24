@@ -20,17 +20,39 @@ size_t characters(const string &text) {
   return count_if(text.begin(), text.end(),
                   [](unsigned char c) { return (c & 0xc0) != 0x80; });
 }
-string timestamp() {
-  auto now = time(nullptr);
+// UTC, to the millisecond.
+string timestamp(chrono::milliseconds at) {
+  const auto seconds = static_cast<time_t>(at.count() / 1000);
   tm utc{};
 #ifdef _WIN32
-  gmtime_s(&utc, &now);
+  gmtime_s(&utc, &seconds);
 #else
-  gmtime_r(&now, &utc);
+  gmtime_r(&seconds, &utc);
 #endif
-  char stamp[32];
-  strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
-  return stamp;
+  char stamp[32], full[40];
+  strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &utc);
+  snprintf(full, sizeof full, "%s.%03dZ", stamp,
+           static_cast<int>(at.count() % 1000));
+  return full;
+}
+// Whether a call of the window's, answered so, changed what Skink remembers.
+bool changedSomething(const string &tool, const json &answer) {
+  if (tool == "retain") // a question or small talk is stored, and not kept
+    return (answer.value("stored", true) && answer.value("kept", true)) ||
+           answer.value("forgot", false);
+  if (tool == "memory_edit" || tool == "memory_restore")
+    return !answer.value("memory", json()).is_null();
+  return tool == "delete" ||
+         (tool == "memory_forget" && answer.value("forgotten", true));
+}
+// Whether the service can be told that a message is late. An app has its own
+// download of it, so only one put together by hand has one that can't.
+bool takesLate(const MemoryService &service) {
+  for (const auto &tool : service.tools.at("tools"))
+    if (tool.at("name") == "retain")
+      return tool.value("/inputSchema/properties/late"_json_pointer, json())
+          .is_object();
+  return false;
 }
 } // namespace
 
@@ -387,6 +409,12 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       work.guide ? find_if(memoryWork.begin(), memoryWork.end(),
                            [](const auto &other) { return !other.guide; })
                  : memoryWork.end();
+  work.order = ++memoryOrder;
+  // An edit is dated by the same clock as what's typed.
+  if (const auto said = "/_meta/skink~1provenance"_json_pointer;
+      tool == "memory_edit" && work.call.contains(said) &&
+      work.call.at(said).is_object())
+    work.call[said]["at"] = nextTime();
   memoryWork.insert(place, std::move(work));
   memoryChanged.notify_all();
   beginMemory(guard);
@@ -431,7 +459,44 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
       stored = current.at("map").value("body", json());
   }
   auto arguments = siteRecord(tool, p.at("arguments"), meta, stored, work.terms);
-  return service.call(provider, memoryStopped, tool, arguments, meta);
+  const bool changes = tool == "retain" || tool == "delete" ||
+                       tool == "memory_edit" || tool == "memory_forget" ||
+                       tool == "memory_restore";
+  try {
+    const auto answer =
+        service.call(provider, memoryStopped, tool, arguments, meta);
+    if (changes && changedSomething(tool, answer))
+      changedMemories(work.order);
+    return answer;
+  } catch (const CallUnsent &) {
+    throw;
+  } catch (...) {
+    if (changes) // perhaps
+      changedMemories(work.order);
+    throw;
+  }
+}
+
+void Session::changedMemories(unsigned long order) {
+  lock_guard guard(memoryGuard);
+  newestMemory = max(newestMemory, order);
+}
+
+// Call as its message comes, on the thread that reads requests.
+void Session::takePlace(Turn &turn) {
+  lock_guard guard(memoryGuard);
+  turn.order = ++memoryOrder;
+  turn.typedAt = nextTime();
+}
+
+// When something was typed or changed, for the memory service. No two are the
+// same, and none is before an earlier one, also when the clock is set back:
+// several tasks save in another order than they were typed. With memoryGuard.
+string Session::nextTime() {
+  lastTime = max(lastTime + 1ms,
+                 chrono::duration_cast<chrono::milliseconds>(
+                     chrono::system_clock::now().time_since_epoch()));
+  return timestamp(lastTime);
 }
 
 // What the user said in the chat this site's record comes from.
@@ -727,9 +792,10 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   MemoryWork save{std::move(provider), text,
                   {{"source", "user_turn"},
                    {"chat_id", turn.sid},
-                   {"at", timestamp()},
+                   {"at", turn.typedAt},
                    {"site", nullptr},
                    {"fragment", nullptr}}};
+  save.order = turn.order;
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
@@ -739,9 +805,11 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     // One that has given up its place at the only AI doesn't wait for another.
+    // Nor does it wait for earlier messages to be asked about again.
     const bool noPlace = turn.line == &localLine && !turn.place;
-    if (!service || noPlace || memoryStarting || memoryBusy || memoryTools.is_null() ||
-        service->isJudging()) {
+    if (!service || noPlace || memoryStarting || memoryBusy ||
+        memoryTools.is_null() || service->isJudging() ||
+        nextUnjudged(*save.judge) != unjudged.end()) {
       memoryWork.push_back(std::move(save));
       beginMemory(guard);
       return;
@@ -766,39 +834,120 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     beginMemory(guard);
 }
 
-// A message its AI didn't judge is asked about again once that AI has judged a
-// later one: it works then, and no other AI is sent the words.
-void Session::retain(MemoryService &service, MemoryWork &save,
-                     const atomic_bool &stop, bool inTurn) {
-  const auto later = [&] {
+// The first of these that was said to this AI. Call with memoryGuard.
+deque<Session::MemoryWork>::iterator
+Session::nextUnjudged(const Provider &judge) {
+  return find_if(unjudged.begin(), unjudged.end(), [&](const auto &work) {
+    return work.judge->id == judge.id;
+  });
+}
+
+// To be asked about again right before the next message to the same AI. No
+// other AI is sent it.
+void Session::leaveUnjudged(MemoryWork &&work) {
+  lock_guard guard(memoryGuard);
+  if (!memoryEnabled || memoryStopped || work.failed >= 2)
+    return;
+  const auto place =
+      find_if(unjudged.begin(), unjudged.end(),
+              [&](const auto &other) { return other.order > work.order; });
+  unjudged.insert(place, std::move(work));
+  if (unjudged.size() > 100)
+    unjudged.pop_front();
+}
+
+// Saves one message, or leaves it for later. Returns false if its AI gave no
+// answer. Throws CallUnsent if the service never got it.
+//
+// The service takes a message it has had before as the person saying it again,
+// which undoes what they have corrected or forgotten since. So one that may
+// have been saved, or that something newer went ahead of, only goes as late.
+bool Session::saveMessage(MemoryService &service, MemoryWork &save,
+                          const atomic_bool &stop, bool inTurn) {
+  json words = {{"content", save.text}};
+  {
     lock_guard guard(memoryGuard);
-    if (memoryEnabled && ++save.asked < 3 && unjudged.size() < 100)
-      unjudged.push_back(std::move(save));
-  };
+    // Another AI's later message may be a "Forget ..." that's still waiting.
+    save.late = save.late || save.order < newestMemory ||
+                any_of(unjudged.begin(), unjudged.end(), [&](const auto &other) {
+                  return other.order > save.order &&
+                         other.judge->id != save.judge->id;
+                });
+  }
+  if (save.late) {
+    if (!takesLate(service))
+      return true;
+    words["late"] = true;
+  }
   json result;
   try {
-    result = service.call(*save.judge, stop, "retain", {{"content", save.text}},
+    result = service.call(*save.judge, stop, "retain", std::move(words),
                           {{"skink/provenance", save.provenance}}, inTurn);
   } catch (const CallUnsent &) {
     throw;
+  } catch (const CallStopped &stopped) {
+    if (stopped.judged) { // it may still be saved
+      changedMemories(save.order);
+      save.late = true;
+    }
+    leaveUnjudged(std::move(save));
+    throw;
   } catch (...) {
-    // Stopped by the person. Any other failure could be this message's doing.
-    if (stop && !memoryStopped)
-      later();
+    // It may be this message's doing, so it gets only one more try.
+    changedMemories(save.order);
+    save.late = true;
+    ++save.failed;
+    leaveUnjudged(std::move(save));
     throw;
   }
-  if (!result.value("stored", true) &&
-      result.value("reason", "").starts_with("Not judged yet"))
-    return later();
-  lock_guard guard(memoryGuard);
-  for (auto it = unjudged.begin(); it != unjudged.end();) {
-    if (it->judge->id != save.judge->id) {
-      ++it;
-      continue;
+  if (changedSomething("retain", result))
+    changedMemories(save.order);
+  if (result.value("stored", true) ||
+      !result.value("reason", "").starts_with("Not judged yet"))
+    return true;
+  leaveUnjudged(std::move(save));
+  return false;
+}
+
+// Saves a message, and first what its AI hasn't judged yet, in order. One that
+// this AI twice gave no answer about, though it did about the next, is given
+// up. While it answers about nothing, everything waits.
+void Session::retain(MemoryService &service, MemoryWork &save,
+                     const atomic_bool &stop, bool inTurn) {
+  unsigned long unanswered = 0;
+  for (;;) {
+    MemoryWork earlier;
+    {
+      lock_guard guard(memoryGuard);
+      const auto next = nextUnjudged(*save.judge);
+      if (next == unjudged.end())
+        break;
+      earlier = std::move(*next);
+      unjudged.erase(next);
     }
     // The same AI, but perhaps signed in again since.
-    it->judge = save.judge;
-    memoryWork.push_back(std::move(*it));
-    it = unjudged.erase(it);
+    earlier.judge = save.judge;
+    const auto order = earlier.order;
+    try {
+      if (!saveMessage(service, earlier, stop, inTurn)) {
+        unanswered = order;
+        break;
+      }
+    } catch (const CallUnsent &) {
+      leaveUnjudged(std::move(earlier));
+      throw;
+    } catch (...) {
+      if (memoryStopped)
+        throw;
+      if (service.hasEnded())
+        throw CallUnsent(); // the service never got this one
+      break;
+    }
   }
+  if (!saveMessage(service, save, stop, inTurn) || !unanswered)
+    return;
+  lock_guard guard(memoryGuard);
+  erase_if(unjudged, [&](auto &work) {
+    return work.order == unanswered && ++work.failed >= 2;
+  });
 }
