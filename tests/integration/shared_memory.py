@@ -111,6 +111,8 @@ class Online(BaseHTTPRequestHandler):
         judging = request["messages"][0]["content"] == JUDGE
         if judging:
             time.sleep(3 if request["messages"][-1]["content"] == "Is it like another?" else self.server.judge_waits)
+        else:
+            time.sleep(self.server.chat_waits)
         if judging and (self.server.judge_fails or request["messages"][-1]["content"] == self.server.judge_skips):
             self.send_response(503)
             self.end_headers()
@@ -146,7 +148,7 @@ class Online(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    server.requests, server.judge_fails, server.judge_skips, server.judge_waits, server.searches = [], False, None, 0, []
+    server.requests, server.judge_fails, server.judge_skips, server.judge_waits, server.chat_waits, server.searches = [], False, None, 0, 0, []
     asked, answers, ignored = [], ["allow"], []
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
     make_runtime(runtime, SERVICE)
@@ -325,6 +327,26 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             say(rpc, f"I like bowl {n}.")
             saved(f"I like bowl {n}.")
             assert f"I like stew {n}." not in facts(), change
+        # So does a change made while Skink still answers an earlier message.
+        for n, name in enumerate(("memory_forget", "memory_edit", "memory_list")):
+            server.chat_waits = 2
+            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            server.requests.clear()
+            rpc.write(id=3, method="session/prompt", params=dict(
+                sessionId=sid, prompt=[dict(type="text", text=f"I like broth {n}.")], _meta=dict(skinkTyped=True)))
+            deadline = time.monotonic() + 10
+            while not received("first"):
+                assert time.monotonic() < deadline, "it was never answered"
+                time.sleep(.05)
+            given = {} if name == "memory_list" else dict(id="m1")
+            if name == "memory_edit":
+                given["content"] = "I like soup."
+            assert "result" in rpc(CONTROL, action="call", name=name, arguments=given, _meta=meta)[0]
+            assert rpc.answered(3)[0]["result"]["stopReason"] == "end_turn"
+            server.chat_waits = 0
+            say(rpc, f"I like cups {n}.")
+            saved(f"I like cups {n}.")
+            assert (f"I like broth {n}." in facts()) == (name == "memory_list"), name
         # One it never answers about is asked about once more, and no longer.
         server.requests.clear()
         server.judge_skips = "I like glass beads."

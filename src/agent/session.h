@@ -102,6 +102,7 @@ private:
     // differently now is never used as the one the model read about.
     json shown;
     bool localTurn = false;
+    unsigned listChanges = 0; // Session's count when the message came
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
@@ -230,6 +231,10 @@ private:
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
   std::deque<MemoryWork> memoryWork;
+  // How often the person has changed their list of what Skink remembers. What
+  // they typed before a change is never saved after it, also when the change
+  // came while it was being answered. Under memoryGuard.
+  unsigned listChanges = 0;
   // What no AI has judged yet. The service stores nothing of it, because it
   // could hold a password, so it's only here, and gone once the agent closes.
   // In the order it was typed, and all said to one AI: see retain().

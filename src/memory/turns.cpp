@@ -354,6 +354,8 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
                            [](const auto &other) { return !other.guide; })
                  : memoryWork.end();
   memoryWork.insert(place, std::move(work));
+  if (tool != "retain" && changesMemories(p))
+    ++listChanges;
   memoryChanged.notify_all();
   beginMemory(guard);
   return {};
@@ -705,6 +707,8 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     unique_lock guard(memoryGuard);
     // Turned off: it mustn't be saved when it's turned on again.
     if (!memoryEnabled)
+      return;
+    if (turn.listChanges != listChanges)
       return;
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
