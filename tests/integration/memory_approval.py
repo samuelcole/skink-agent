@@ -173,6 +173,7 @@ def recalled(content, day, source="user_turn"):
 
 
 party = recalled("Julie is going to the party.", 1)
+marked = dict(party, forgotten=True)
 forget = recalled("The user asked to forget Julie.", 9)
 claim = recalled("The user now prefers this shop.", 12, "observed")
 cat = recalled("The user has a cat.", 2)
@@ -184,7 +185,9 @@ later["provenance"]["at"] = "2026-01-12T14:00:00+02:00"
 for memories, leads, reminded in (([party, forget], True, True), ([party, claim], False, False),
                                   ([forget, claim, party], False, False), ([forget], False, False),
                                   ([cat, forget], True, False), ([party, long], True, False),
-                                  ([curly, forget], True, True), ([claim, later], False, False)):
+                                  ([curly, forget], True, True), ([claim, later], False, False),
+                                  # Asked to be forgotten: given, and said to be.
+                                  ([marked, forget, cat], True, True), ([marked], False, False)):
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
@@ -214,7 +217,11 @@ for memories, leads, reminded in (([party, forget], True, True), ([party, claim]
                 assert ("The newest is how things stand now" in heading) == leads, (leads, heading)
                 newest = sorted(memories, reverse=True, key=lambda m: datetime.fromisoformat(
                     m["provenance"]["at"].replace("Z", "+00:00")))
+                newest = [dict(m, forgotten="the user asked you to forget this") if m.get("forgotten") else m
+                          for m in newest]
                 assert [json.loads(line) for line in lines[:len(memories)]] == newest, lines
+                assert any("Don't bring up or use a memory marked" in line for line in lines) == any(
+                    m.get("forgotten") for m in memories), lines
                 assert ('("The user asked to forget Julie.")' in " ".join(lines[len(memories):])) == reminded, lines
             finally:
                 proc.stdin.close()
