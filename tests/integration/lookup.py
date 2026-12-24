@@ -1001,6 +1001,14 @@ def _():
     other_day = {"text": "The library closes at 5 p.m. on Saturday."}
     r = run([*first, READ_IT, FOUND, other_day, other_day], open_page=HOURS, then="and on Saturday?")
     assert notes(r) == 1 and "".join(shown(r)) == SEEN["text"] + other_day["text"], shown(r)
+    # Half of it is the same, but it puts in a word of the question that no page has.
+    floor = {"text": "Floor paint takes 6 hours to dry for two coats."}
+    wall = {"text": "The wall paint dries in 6 hours for two coats."}
+    page = dict(page="Floor paint. Dry in 6 hours. Two coats.", open_page=HOURS, question="how long does floor paint take to dry?")
+    r = run([READ_IT, call("webpane_point", text="Dry in 6 hours."), floor, READ_IT, call("webpane_point", text="Dry in 6 hours."), wall, elsewhere],
+            then="no, the wall paint", **page)
+    asked = [m["messages"][-1]["content"] for m in r["seen"] if AGAIN in str(m["messages"][-1]["content"])]
+    assert len(asked) == 1 and 'The page never says "wall"' in asked[0], asked
     # Not for another answer, one that no page was read for, or an online model.
     for script, where in (([READ_IT, FOUND, elsewhere], {}), ([same], {}), ([READ_IT, FOUND, same], ONLINE)):
         r = run([*first, *script], **ask, **where)

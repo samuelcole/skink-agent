@@ -116,6 +116,34 @@ bool saysTheSame(const string &before, const string &now) {
   });
   return said.size() >= 4 && again * 4 >= said.size() * 3;
 }
+// Words of the question in an answer that mostly retells the one before it,
+// though neither that one nor any page read for this one has them: what a small
+// model puts in to make an old answer fit, such as "wall" in the drying time of
+// floor paint. Quoted, or empty. Skink's own notes beside a page aren't the
+// page's words.
+string borrowedWords(const string &before, const string &now,
+                     const string &question,
+                     const vector<common_chat_msg> &messages) {
+  string known = before;
+  for (const auto &m : messages)
+    if (m.role == "tool")
+      known += "\n" + m.content.substr(0, m.content.find("[Skink's note"));
+  const auto distinct = [](const string &text) {
+    const auto all = excerpt_detail::words(text);
+    return set<string>(all.begin(), all.end());
+  };
+  const auto old = distinct(before), has = distinct(known),
+             asked = distinct(question), said = distinct(now);
+  const size_t again = count_if(said.begin(), said.end(), [&](const auto &w) {
+    return old.contains(w);
+  });
+  string borrowed;
+  if (again * 2 >= said.size())
+    for (const auto &w : said)
+      if (w.size() >= 4 && asked.contains(w) && !has.contains(w))
+        borrowed += (borrowed.empty() ? "\"" : ", \"") + w + "\"";
+  return borrowed;
+}
 // "I can write a toast for you." or "Here is a toast for you." and nothing else:
 // what was asked for never came. After an answer, the same words offer more.
 bool onlyOffers(const string &text) {
@@ -1204,12 +1232,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                      !askedToAct && onlyOffers(got.content);
                 // Read the page again and gave the answer they've just had.
                 // They may well mean something that isn't on it.
-                const bool repeated =
+                // Not after an answer that was cut short, unless they corrected
+                // it: going on says part of it again, and "thanks" needs nothing.
+                const bool mayRepeat =
                     !quiet && !promised && !offered && !wroteCall &&
                     !streaming && !acted && !denied && !askedToAct &&
-                    !turn.pageTaken && !goesOn && // that one says part of it again
-                    !usedSearch && !ranNothing && left > 0 && canLookUp(turn) &&
-                    saysTheSame(lastAnswer, got.content);
+                    !turn.pageTaken && (corrected || !undone.is_object()) &&
+                    !usedSearch && !ranNothing && left > 0 && canLookUp(turn);
+                const string borrowed =
+                    mayRepeat ? borrowedWords(lastAnswer, got.content, visible, sent)
+                              : string{};
+                const bool repeated =
+                    mayRepeat && (!borrowed.empty() ||
+                                  saysTheSame(lastAnswer, got.content));
                 if (quiet || promised || offered || wroteCall || repeated) {
                   const bool speakOnly =
                       quiet || lastRequest || (wroteCall && !promised);
@@ -1241,8 +1276,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                     "]"
                         : repeated
                             ? "[Skink's note, not the user's: that's nearly "
-                              "the answer you gave before. If it's what they "
-                              "ask now, give it. If they mean another one, or "
+                              "the answer you gave before. " +
+                                  (borrowed.empty()
+                                       ? "If it's what they ask now, give it. "
+                                       : "The page never says " + borrowed +
+                                             ", so it may not be about that. ") +
+                              "If they mean another one, or "
                               "another time or place, this page is the wrong "
                               "one: call pages__web_search now, naming the "
                               "one they mean.]"
