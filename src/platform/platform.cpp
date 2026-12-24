@@ -114,19 +114,27 @@ void lockStore(const std::filesystem::path &directory) {
   std::filesystem::create_directories(directory);
   auto path = directory / "chats.json.lock";
 #ifdef _WIN32
-  if (CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                  nullptr) == INVALID_HANDLE_VALUE) {
-    if (GetLastError() == ERROR_SHARING_VIOLATION)
+  // A virus scanner can have it open for a moment too, so wait as whenClosed
+  // does before calling it another process's.
+  for (int tries = 0;
+       CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                   nullptr) == INVALID_HANDLE_VALUE;
+       ++tries) {
+    if (GetLastError() != ERROR_SHARING_VIOLATION)
+      throw std::runtime_error("Cannot secure or lock chat store");
+    if (tries == 40)
       throw StoreInUse();
-    throw std::runtime_error("Cannot secure or lock chat store");
+    Sleep(50);
   }
 #else
   int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0)
     throw std::runtime_error("Cannot open chat store lock");
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-    if (errno == EWOULDBLOCK)
+    const bool taken = errno == EWOULDBLOCK;
+    close(fd);
+    if (taken)
       throw StoreInUse();
     throw std::runtime_error("Cannot lock chat store");
   }
