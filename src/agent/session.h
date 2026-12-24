@@ -368,6 +368,7 @@ private:
   std::string yesOrNo(Turn &turn, Provider &provider, const std::string &question);
   bool meansGoOn(Turn &turn, Provider &provider, const std::string &message,
                  const std::string &asked);
+  bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
   bool pageUsed(Turn &turn);

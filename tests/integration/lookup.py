@@ -1560,7 +1560,7 @@ def _():
     some = {"text": "The library closes at 8 p.m. I haven't checked Oak Hill yet."}
     # Pressed, or typed in any words: the model says what they mean.
     for words in (HANDED, "keep going", "et l'autre alors ?"):
-        judged = [] if words == HANDED else [YES]
+        judged = [] if words == HANDED else [YES, NO]  # it means to carry on, and asks nothing else
         r = run([call("web_search", query="hours"), GOOD, READ_IT, OAK, some, *judged, READ_IT, FOUND, ANSWER], taken=2, then_free=True,
                 question=asked, then=words, open_page={"host": "library.example", "title": "Hours"})
         # The page opens before the model is asked anything.
@@ -1794,7 +1794,7 @@ def _():
     judged = asked_with(r["seen"][4])
     assert asked in judged and ANSWER["text"] in judged and not r["seen"][4]["tools"], judged
     # Typed, it's the same.
-    r = run([GOOD, READ_IT, FOUND, ANSWER, YES, NO], taken=2, then_free=True, question=asked, then="keep going")
+    r = run([GOOD, READ_IT, FOUND, ANSWER, YES, NO, NO], taken=2, then_free=True, question=asked, then="keep going")
     assert "There's nothing left to do." in json.dumps(r["replay"][-1]) and len(r["calls"]) == 3, r["replay"][-1]
     # Anything but a plain no means going on.
     for words in ("Hard to say.", "No, the second one isn't checked yet."):
@@ -1827,21 +1827,24 @@ def _():
 def _():
     asked = "when do the central library and oak hill close on tuesday?"
     part, guess = {"text": "The Central Library closes at 8 p.m."}, {"text": "Oak Hill closes at half past three. " * 9}
-    for words, judged in ((HANDED, [YES]), ("keep going", [YES, YES])):
+    for words, judged in ((HANDED, [YES]), ("keep going", [YES, NO, YES])):
         r = run([GOOD, READ_IT, FOUND, part] + judged + [guess, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=words)
         assert "half past three" not in r["log"] + json.dumps(r["replay"]), "the guess was shown"
         assert len(r["searches"]) == 1 and r["searches"][0][0]["query"] == asked, r["searches"]
         assert r["calls"][3:] == [("webpane_open", OAK["args"]), ("webpane_read", {}), ("webpane_point", FOUND["args"])], r["calls"]
 
 
-@check("asked to go on and for something more, the model gets both")
+@check("asked to go on and for something more, both are the question")
 def _():
     asked, more = "when do the central library and oak hill close on tuesday?", "go on, and check pine road too"
     part = {"text": "The Central Library closes at 8 p.m."}
-    r = run([GOOD, READ_IT, FOUND, part, YES, YES, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=more)
-    judged, told = asked_with(r["seen"][5]), asked_with(r["seen"][6])
+    r = run([GOOD, READ_IT, FOUND, part, YES, YES, YES, {"text": "Pine Road closes at six."}, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=more)
+    judged, told = asked_with(r["seen"][6]), asked_with(r["seen"][7])
     assert asked in judged and more in judged, judged
-    assert f'They now wrote: "{more}"' in told and told.endswith(asked), told[-900:]
+    assert told.endswith(asked + "\n" + more), told[-900:]
+    # What's searched for, and what the model is reminded of later on, have both too.
+    assert more in r["searches"][0][0]["query"], r["searches"]
+    assert more in json.dumps(r["seen"][-1]["messages"][-1]) or more in asked_with(r["seen"][-1]), r["seen"][-1]["messages"][-1]
 
 
 @check("online, handing back keeps the person's question as what was asked, not the button's words")
