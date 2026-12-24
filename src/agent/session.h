@@ -73,7 +73,13 @@ private:
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false, memoryEnabled = false;
   std::unique_ptr<MemoryService> memory;
-  MemoryService &service(Provider &provider);
+  // One memory for every provider, at STORE/memory.
+  MemoryService &service();
+  // Whether an online model may be given memories and judge what to keep. Only
+  // the client can say so, because it's the one that tells the user what goes
+  // online. Set once in start().
+  bool onlineMemory = false;
+  bool remembers(const Provider &provider) const;
   void openMemory(const Provider &provider);
   json memoryControl(Provider &provider, const json &params);
   std::string recallTurn(Provider &provider, const std::string &text);
@@ -112,6 +118,8 @@ private:
   bool unpointedRead = false;
   bool sentBackPoint = false;
   bool searched = false;
+  // Addresses in this turn's message, and which of them were tried.
+  std::vector<std::string> typedNow, typedOpened;
   // Repeated beside what a search led to. Empty if it's too long for that.
   std::string quotedQuestion;
   // Whether this turn's model may be given the web search: the local model
@@ -174,6 +182,11 @@ private:
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // Addresses the person typed in this task, oldest first, and sites that
+    // its searches and pages have mentioned. See asTyped().
+    std::vector<std::string> typedAddresses;
+    std::set<std::string> seenSites;
+    void noteTyped(const std::vector<std::string> &addresses);
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
