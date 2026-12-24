@@ -26,6 +26,7 @@ class Inference {
   std::uint64_t required = 0;
   bool backgroundLoad = false; // Set only by startBackground(); see loadLocked.
   std::mutex guard;
+  std::atomic_int chats{0}; // Generations for a chat, waiting or running.
   std::chrono::steady_clock::time_point lastUse;
   std::thread idler;
   std::mutex idleMutex;
@@ -52,6 +53,9 @@ class Inference {
   // to wait at all.
   bool waitForLoad(std::unique_lock<std::mutex> &lock,
                    const std::atomic_bool &stop);
+  // Takes `guard`, which another generation can hold for two minutes. Throws
+  // once `stop` is set.
+  std::unique_lock<std::mutex> turn(const std::atomic_bool &stop);
 
 public:
   Inference();
@@ -63,6 +67,8 @@ public:
   void startBackground(const std::string &model,
                        std::function<void(ModelLoadOutcome)> onDone);
   void prepare(const std::atomic_bool &stop);
+  // Thrown to background work when a chat needs the model. Run it again.
+  struct Yielded {};
   void complete(const std::string &body, const std::atomic_bool &stop,
-                const LineHandler &line);
+                const LineHandler &line, bool background = false);
 };

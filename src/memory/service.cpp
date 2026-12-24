@@ -97,12 +97,7 @@ json MemoryService::sample(Provider &judge, const json &params) {
     append(role, item.at("content").at("text"));
   }
   require(!messages.empty());
-  // A sample triggered from inside an already-running chat turn never waits
-  // out memory pressure (the model is already resident); only sampling for
-  // work that arrived on its own does, via Local::generate's "memory" check.
-  auto reply =
-      judge.generate({inTurn ? "memory-turn" : "memory", messages, {}, {},
-                      false, stopped});
+  auto reply = judge.generate({session, messages, {}, {}, false, stopped});
   return {{"role", "assistant"},
           {"model", judge.id},
           {"stopReason", "endTurn"},
@@ -133,6 +128,7 @@ json MemoryService::request(string method, json params,
       return message.at("result");
     }
     json response = {{"id", message.at("id")}};
+    const auto asked = chrono::steady_clock::now();
     try {
       require(sampling && judge && message.at("method") == "sampling/createMessage");
       response["result"] = sample(*judge, message.at("params"));
@@ -140,6 +136,8 @@ json MemoryService::request(string method, json params,
       response["error"] = {{"code", -32603},
                            {"message", "Sampling unavailable"}};
     }
+    // The model has limits of its own, and may have let a long chat go first.
+    deadline += chrono::steady_clock::now() - asked;
     send(std::move(response));
   }
 }

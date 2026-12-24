@@ -16,12 +16,10 @@ class MemoryService {
                std::chrono::milliseconds timeout, Provider *judge = nullptr);
   json sample(Provider &judge, const json &params);
   void send(json message);
-  // True for the duration of a call made from inside an already-running chat
-  // turn (recallTurn/retainTurn): the model is already resident for that
-  // turn, so a sample triggered from it must never wait out memory pressure.
-  // Only work that arrives on its own (a direct _skink/memory or
-  // providers/complete request) waits.
-  bool inTurn = false;
+  // What the local model does with a sample for this call. "memory-turn", from
+  // inside a running chat turn: it's part of the chat. Otherwise it lets chats
+  // go first.
+  std::string session = "memory-behind";
 
 public:
   json tools;
@@ -34,11 +32,9 @@ public:
             const std::string &tool, json args, json meta = json::object());
   struct InTurn {
     MemoryService &service;
-    bool prior;
-    explicit InTurn(MemoryService &service)
-        : service(service), prior(service.inTurn) {
-      service.inTurn = true;
+    explicit InTurn(MemoryService &service) : service(service) {
+      service.session = "memory-turn";
     }
-    ~InTurn() { service.inTurn = prior; }
+    ~InTurn() { service.session = "memory-behind"; }
   };
 };

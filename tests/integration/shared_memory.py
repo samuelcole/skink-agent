@@ -37,8 +37,12 @@ for line in sys.stdin:
         result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
     elif req["method"] == "tools/call":
         p = req["params"]
+        with open(records.with_name("calls"), "a") as calls:
+            calls.write(json.dumps([p["name"], p["arguments"]]) + "\\n")
         if p["name"] == "retain":
             text = p["arguments"]["content"]
+            if "crash" in text:
+                sys.exit(1)
             send(id="judge", method="sampling/createMessage", params=dict(
                 systemPrompt="Is this a memory?",
                 messages=[dict(role="user", content=dict(type="text", text=text))]))
@@ -343,6 +347,78 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         rpc.write(id=3, method=CONTROL, params=recall)
         assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
     assert time.monotonic() - began < 5, "closing waited for memory"
+
+    # A save or a call of the window's never makes a message wait or fail, and
+    # page guides go first, in the order they were asked for.
+    def called():
+        return [json.loads(line) for line in (root / "memory/calls").read_text().splitlines()]
+
+    def until(ready, what, seconds=10):
+        deadline = time.monotonic() + seconds
+        while not ready():
+            assert time.monotonic() < deadline, what
+            time.sleep(.05)
+
+    guides = ["map_delete", "map_get", "site_tool_delete", "site_tool_get"]
+    slow.write_text("3")
+    with start("first") as rpc:
+        (root / "memory/calls").unlink()
+        rpc.write(id=10, method=CONTROL, params=recall)
+        for n, name in enumerate(guides):
+            rpc.write(id=11 + n, method=CONTROL, params=dict(action="call", name=name, arguments=dict(origin="https://a.example")))
+        for n in range(5):
+            assert "result" in rpc.answered(10 + n)[0]
+        assert [name for name, _ in called()] == [*guides, "recall"]
+        # The service is idle now, and a save of the window's is slow.
+        server.judge_waits = 3
+        hats = dict(source="user_turn", chat_id="a", at="2026-01-01T00:00:00Z", site=None, fragment=None)
+        rpc.write(id=2, method=CONTROL, params=dict(action="call", name="retain", arguments=dict(content="I like felt hats."),
+                                                    _meta={"skink/provenance": hats}))
+        until(lambda: ["retain", {"content": "I like felt hats."}] in called(), "it was never saved")
+        began = time.monotonic()
+        say(rpc, "What hats do I like?", typed=False)
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        assert time.monotonic() - began < 1
+        # Cancelling a message that waits for that save ends neither the save
+        # nor the service.
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        rpc.write(id=3, method="session/prompt", params=dict(sessionId=sid, prompt=[dict(type="text", text="And scarves?")],
+                                                             _meta=dict(skinkTyped=True)))
+        time.sleep(.3)
+        began = time.monotonic()
+        rpc.write(method="session/cancel", params=dict(sessionId=sid))
+        assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+        assert time.monotonic() - began < .5
+        assert "result" in rpc.answered(2)[0]
+        server.judge_waits = 0
+        server.requests.clear()
+        slow.write_text("60")  # had it ended, it wouldn't be back in time
+        say(rpc, "Which hats?")
+        assert "I like felt hats." in json.dumps(received("first"))
+
+    # A service that ends is started again for what's left.
+    slow.write_text("3")
+    with start("first") as rpc:
+        for text in ("I like jade rings.", "This will crash it.", "I like onyx pins."):
+            say(rpc, text)
+        slow.unlink()
+        until(lambda: "I like onyx pins." in facts(), "what came after it was lost")
+        assert "I like jade rings." in facts() and "This will crash it." not in facts()
+
+    # What the user said in a chat stays out of a site's map, also when the
+    # chat is deleted before the map is saved.
+    slow.write_text("4")
+    with start("first") as rpc:
+        rpc("session/new", cwd="/", mcpServers=[])
+        sid, _ = say(rpc, "I live at Quillfeather Lodge.")
+        body = dict(version=1, sections=[dict(id="s", title="Results", url="/search/site/quillfeather")])
+        rpc.write(id=2, method=CONTROL, params=dict(action="call", name="map_put", arguments=dict(origin="https://a.example", body=body),
+                                                    _meta={"skink/provenance": dict(chat_id=sid)}))
+        rpc("session/new", cwd="/", mcpServers=[])
+        assert "result" in rpc("session/delete", sessionId=sid)[0]
+        assert "result" in rpc.answered(2)[0]
+        saved = [arguments for name, arguments in called() if name == "map_put"]
+        assert "/search/site/{value}" in json.dumps(saved) and "quillfeather" not in json.dumps(saved), saved
 
     # Turned off, or the window closed, while it's starting: neither waits.
     slow.write_text("60")

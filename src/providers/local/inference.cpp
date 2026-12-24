@@ -212,6 +212,17 @@ bool Inference::waitForLoad(std::unique_lock<std::mutex> &lock,
   return waited;
 }
 
+std::unique_lock<std::mutex> Inference::turn(const std::atomic_bool &stop) {
+  std::unique_lock<std::mutex> lock(guard, std::try_to_lock);
+  while (!lock.owns_lock()) {
+    if (stop.load())
+      throw std::runtime_error("Cancelled while waiting for the model");
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    (void)lock.try_lock();
+  }
+  return lock;
+}
+
 void Inference::idleLoop() {
   while (true) {
     std::unique_lock<std::mutex> wait(idleMutex);
@@ -287,7 +298,7 @@ void Inference::startBackground(const std::string &model,
 // For background work the client can send again later. Under memory pressure,
 // refuse at once: waiting here would keep the user's next message out.
 void Inference::prepare(const std::atomic_bool &stop) {
-  std::unique_lock<std::mutex> lock(guard);
+  auto lock = turn(stop);
   bool waited = waitForLoad(lock, stop);
   if (!state && waited)
     // The load this call waited for failed: report that, not pressure.
@@ -303,8 +314,22 @@ void Inference::prepare(const std::atomic_bool &stop) {
 }
 
 void Inference::complete(const std::string &body, const std::atomic_bool &stop,
-                         const LineHandler &line) {
-  std::unique_lock<std::mutex> lock(guard);
+                         const LineHandler &line, bool background) {
+  struct Chat {
+    std::atomic_int *chats;
+    explicit Chat(std::atomic_int *chats) : chats(chats) {
+      if (chats)
+        ++*chats;
+    }
+    ~Chat() {
+      if (chats)
+        --*chats;
+    }
+  } chat{background ? nullptr : &chats};
+  const auto yields = [&] { return background && chats > 0; };
+  if (yields())
+    throw Yielded();
+  auto lock = turn(stop);
   struct TouchOnExit {
     Inference &self;
     ~TouchOnExit() { self.lastUse = std::chrono::steady_clock::now(); }
@@ -321,8 +346,11 @@ void Inference::complete(const std::string &body, const std::atomic_bool &stop,
   // Reuse llama.cpp's chat templates and streaming codec without binding HTTP.
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  bool gaveWay = false;
   const std::function<bool()> interrupted = [&] {
-    return stop.load() || std::chrono::steady_clock::now() >= deadline;
+    gaveWay = gaveWay || yields();
+    return stop.load() || gaveWay ||
+           std::chrono::steady_clock::now() >= deadline;
   };
   server_http_req request{{}, {},         "/v1/chat/completions", {}, body,
                           {}, interrupted};
@@ -342,4 +370,6 @@ void Inference::complete(const std::string &body, const std::atomic_bool &stop,
       line(std::move(part));
   }
   response->on_complete();
+  if (gaveWay && !stop.load())
+    throw Yielded();
 }

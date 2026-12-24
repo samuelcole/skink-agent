@@ -577,3 +577,84 @@ with tempfile.TemporaryDirectory() as root:
             proc.stdin.close()
             assert proc.wait(30) == 0
 print("PASS a refused memory save says why, stores nothing, and can be sent again")
+
+# 10. A save that's judged behind the chat uses the same model. A message goes
+# first: the judge stops, and starts over when the chat is done. Cancelling a
+# message, turning memory off and closing don't wait for the judge either.
+BEHIND_MEMORY_CHILD = SAMPLING_MEMORY_CHILD.replace(
+    "Summarize.", "Write every whole number from 1 to 900, separated by commas."
+).replace(
+    """                if json.loads(sample_line).get("id") == sample_id:
+                    break
+""",
+    """                reply = json.loads(sample_line)
+                if reply.get("id") == sample_id:
+                    with open(os.path.join(os.environ["HOME"], "calls"), "a") as calls:
+                        calls.write("judged\\n" if "result" in reply else "nobody\\n")
+                    break
+""",
+)
+assert BEHIND_MEMORY_CHILD.count("judged") == 1
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    runtime = root / "runtime"
+    make_runtime(runtime, BEHIND_MEMORY_CHILD)
+    state = memory_state_file(root, 64 * GiB)
+    env = dict(
+        os.environ,
+        SKINK_MEMORY_RUNTIME=str(runtime),
+        SKINK_TEST_MEMORY_STATE=str(state),
+    )
+    calls = root / "store/memory/calls"
+    save = dict(action="call", name="retain", arguments={"content": "I like tea."})
+
+    def judging(after):
+        """Wait until the judge has the model."""
+        deadline = time.monotonic() + 30
+        while not calls.exists() or calls.read_text().count("retain") <= after:
+            assert time.monotonic() < deadline, "the save never began"
+            time.sleep(0.05)
+        time.sleep(1)
+
+    def ask(proc, index, sid):
+        prompt = [{"type": "text", "text": "Repeat the word marigold and nothing else."}]
+        rpc_write(proc, "session/prompt", {"sessionId": sid, "prompt": prompt}, index)
+
+    def reply_to(proc, index):
+        for line in proc.stdout:
+            message = json.loads(line)
+            if message.get("id") == index:
+                return message
+        raise RuntimeError("agent disconnected")
+
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"], stdin=-1, stdout=-1, env=env, text=True
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
+            assert "result" in rpc(proc, 2, "_skink/memory", action="connect")
+            sid = rpc(proc, 3, "session/new", cwd=str(root / "store"), mcpServers=[])["result"]["sessionId"]
+            rpc_write(proc, "_skink/memory", save, 4)
+            judging(0)
+            ask(proc, 5, sid)
+            assert reply_to(proc, 5)["result"]["stopReason"] == "end_turn"
+            assert "judged" not in calls.read_text(), "the message waited for the judge"
+            assert "result" in reply_to(proc, 4)
+            assert calls.read_text() == "retain\njudged\n", calls.read_text()
+            rpc_write(proc, "_skink/memory", save, 6)
+            judging(1)
+            began = time.monotonic()
+            assert "result" in rpc(proc, 7, "_skink/memory", action="disable")
+            assert time.monotonic() - began < 5, "turning memory off waited for the judge"
+            assert "result" in rpc(proc, 8, "_skink/memory", action="enable")
+            rpc_write(proc, "_skink/memory", save, 9)
+            judging(2)
+            ask(proc, 10, sid)
+            began = time.monotonic()
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+        assert time.monotonic() - began < 5, "closing waited for the judge"
+        assert calls.read_text().count("judged") == 1, calls.read_text()
+print("PASS a chat goes before a save that's being judged, and nothing waits for the judge")

@@ -36,7 +36,8 @@ string timestamp() {
 
 // The launcher supplies the installed runtime separately. Never execute a
 // command from the store, the chat workspace or a protocol request.
-void Session::startMemory() {
+// Returns whether the service works.
+bool Session::startMemory() {
   unique_ptr<MemoryService> started;
   try {
     const string runtime = environmentVariable("SKINK_MEMORY_RUNTIME");
@@ -45,47 +46,53 @@ void Session::startMemory() {
                                          nativePath(storeRoot) / "memory");
   } catch (...) {
   }
+  const json offered = started ? started->tools : json();
   vector<json> waiting;
-  json offered = started ? started->tools : json();
   {
     lock_guard access(memoryAccess);
     memory = std::move(started);
-    lock_guard guard(memoryGuard);
+    unique_lock guard(memoryGuard);
     memoryStarting = false;
-    memorySaving = !offered.is_null();
+    memoryBusy = memory != nullptr;
     memoryTools = offered;
-    waiting.swap(memoryWaiting);
+    if (memory)
+      waiting.swap(memoryWaiting);
+    else
+      refuseMemory(guard);
   }
   memoryChanged.notify_all();
-  for (const auto &id : waiting) {
-    if (offered.is_null())
-      errorReply(id, -32603);
-    else
-      result(id, offered);
-  }
-  if (!offered.is_null()) {
-    doMemoryWork(memoryStopped);
-  } else {
-    unique_lock guard(memoryGuard);
-    refuseMemoryCalls(guard);
-  }
+  for (const auto &id : waiting)
+    result(id, offered);
+  return !offered.is_null();
 }
 
-// Starts the service unless it's there or on its way.
+// Starts the service if it isn't there, and sees to what's waiting for it.
 void Session::beginMemory(unique_lock<mutex> &guard) {
-  require(memoryEnabled && guard.owns_lock());
-  if (memoryStarting || memorySaving || !memoryTools.is_null())
+  if (!memoryEnabled || memoryStarting || memoryBusy)
     return;
-  // The last one only answers requests after it cleared memoryStarting (when
-  // it failed) or memorySaving.
-  auto last = std::move(memoryStarter);
-  memoryStarting = true;
+  if (!memoryTools.is_null() && memoryWork.empty())
+    return;
+  // The last one only answers requests after it cleared both of these.
+  memoryStarting = memoryTools.is_null();
+  memoryBusy = !memoryStarting;
+  auto last = std::move(memoryWorker);
   if (last.joinable()) {
     guard.unlock();
     last.join();
     guard.lock();
   }
-  memoryStarter = thread([this] { startMemory(); });
+  memoryWorker = thread([this] { runMemory(); });
+}
+
+void Session::runMemory() {
+  bool starting;
+  {
+    lock_guard guard(memoryGuard);
+    starting = memoryStarting;
+  }
+  while (!starting || startMemory())
+    if (starting = doMemoryWork(); !starting)
+      return;
 }
 
 // Call with memoryAccess.
@@ -95,28 +102,11 @@ void Session::dropMemory() {
   memoryTools = nullptr;
 }
 
-// Ends a start or a save that's under way. What isn't saved yet is lost.
-void Session::closeMemory() {
-  memoryStopped = true;
-  thread last;
-  {
-    unique_lock guard(memoryGuard);
-    last = std::move(memoryStarter);
-    refuseMemoryCalls(guard);
-    guard.lock();
-    memoryWork.clear();
-  }
-  if (last.joinable())
-    last.join();
-  lock_guard access(memoryAccess);
-  dropMemory();
-  memoryStopped = false;
-}
-
-// Answers the calls that nothing will do now. What's to be saved stays, for the
-// next time the service starts. Unlocks the guard.
-void Session::refuseMemoryCalls(unique_lock<mutex> &guard) {
+// Answers the requests that nothing will do now. What's to be saved stays, for
+// the next time the service starts. Unlocks the guard.
+void Session::refuseMemory(unique_lock<mutex> &guard) {
   vector<json> refused;
+  refused.swap(memoryWaiting);
   erase_if(memoryWork, [&](const MemoryWork &work) {
     if (!work.id.is_null())
       refused.push_back(work.id);
@@ -127,44 +117,100 @@ void Session::refuseMemoryCalls(unique_lock<mutex> &guard) {
     errorReply(id, -32603);
 }
 
+// Ends a start, a save or a call that's under way. What isn't saved yet is
+// lost. Call once nothing can start the service again.
+void Session::closeMemory() {
+  thread last;
+  {
+    lock_guard guard(memoryGuard);
+    memoryStopped = true;
+    last = std::move(memoryWorker);
+  }
+  memoryChanged.notify_all();
+  if (last.joinable())
+    last.join();
+  lock_guard access(memoryAccess);
+  dropMemory();
+  unique_lock guard(memoryGuard);
+  refuseMemory(guard);
+  guard.lock();
+  memoryWork.clear();
+  memoryStopped = false;
+}
+
 // Does what came while the service was starting or busy, in order. A message
-// is judged by the AI it was said to.
-void Session::doMemoryWork(const atomic_bool &stop) {
+// is judged by the AI it was said to. Returns whether the service has to be
+// started again, because it ended with work left.
+bool Session::doMemoryWork() {
   for (;;) {
-    lock_guard access(memoryAccess);
     MemoryWork next;
     {
-      unique_lock guard(memoryGuard);
-      if (memoryWork.empty() || !memory) {
-        memorySaving = false;
-        refuseMemoryCalls(guard);
-        return;
+      lock_guard guard(memoryGuard);
+      const bool left = !memoryWork.empty() || !memoryWaiting.empty();
+      if (memoryStopped || !left || memoryTools.is_null()) {
+        memoryBusy = false;
+        memoryStarting = left && !memoryStopped;
+        return memoryStarting;
+      }
+      if (memoryWork.empty()) {
+        memoryBusy = false;
+        return false;
       }
       next = std::move(memoryWork.front());
       memoryWork.pop_front();
     }
+    if (next.id.is_null()) {
+      try {
+        next.judge->prepare(memoryStopped);
+      } catch (const MemoryRefusal &) {
+        // The Mac is short of memory. Requests go first meanwhile, and none
+        // of this holds memoryAccess, so chats still get their memories.
+        unique_lock guard(memoryGuard);
+        const auto call =
+            find_if(memoryWork.begin(), memoryWork.end(),
+                    [](const auto &work) { return !work.id.is_null(); });
+        if (call == memoryWork.end()) {
+          memoryWork.push_front(std::move(next));
+          if (!memoryStopped)
+            memoryChanged.wait_for(guard, 1s);
+          continue;
+        }
+        auto first = std::move(*call);
+        memoryWork.erase(call);
+        memoryWork.push_front(std::move(next));
+        next = std::move(first);
+      } catch (...) {
+        // No model: the service keeps the message by its own rules.
+      }
+    }
+    lock_guard access(memoryAccess);
+    if (!memory) {
+      // A message's own lookup ended it.
+      lock_guard guard(memoryGuard);
+      memoryWork.push_front(std::move(next));
+      continue;
+    }
     if (!next.id.is_null()) {
-      answerMemoryCall(*next.judge, next.id, next.call, stop, false);
+      answerMemoryCall(next);
       continue;
     }
     try {
-      retain(next, stop);
+      retain(next, memoryStopped);
     } catch (...) {
       dropMemory();
     }
   }
 }
 
-// The client's requests about memory. None of them keeps a message waiting
-// while the service starts or saves something. Returns what's left for the
-// agent's own thread to do, if anything.
+// The client's requests about memory. None of them keeps a message waiting.
+// Returns what's left for the agent's own thread to do, if anything.
 function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
                                         const json &id, const json &p) {
   require(browserClient && provider && remembers(*provider));
   const auto flag = nativePath(storeRoot) / "memory-enabled";
-  const string action = p.at("action"), tool = p.value("name", "");
+  const string action = p.at("action");
   if (action == "status") {
-    result(id, {{"enabled", memoryEnabled}});
+    result(id, {{"enabled", memoryEnabled.load()}});
     return {};
   }
   if (action == "enable") {
@@ -174,10 +220,29 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
     result(id, json::object());
     return {};
   }
-  // Answered once the service has started.
+  if (action == "disable") {
+    // Revocation must not queue behind inference or a long retain.
+    if (busy)
+      stop();
+    memoryEnabled = false;
+    return [this, id, flag] {
+      bool removed = true;
+      try {
+        removeFile(flag);
+      } catch (...) {
+        removed = false;
+      }
+      closeMemory();
+      busy = false;
+      if (removed)
+        result(id, json::object());
+      else
+        errorReply(id, -32603);
+    };
+  }
+  require(memoryEnabled);
   if (action == "connect") {
     unique_lock guard(memoryGuard);
-    require(memoryEnabled);
     if (memoryTools.is_null()) {
       memoryWaiting.push_back(id);
       beginMemory(guard);
@@ -186,67 +251,38 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
     }
     return {};
   }
-  if (action == "call") {
-    // A page tool can need the site's saved guide while generation is waiting
-    // for that very tool. These operations never sample the model.
-    const bool guide = tool.starts_with("map_") || tool.starts_with("site_tool_");
-    require(!busy || guide);
-    {
-      unique_lock guard(memoryGuard);
-      require(memoryEnabled);
-      if (memoryStarting || memorySaving || memoryTools.is_null()) {
-        MemoryWork work{provider, "", nullptr, id, p};
-        if (guide)
-          memoryWork.push_front(std::move(work));
-        else
-          memoryWork.push_back(std::move(work));
-        beginMemory(guard);
-        return {};
-      }
-    }
-    if (busy) {
-      unique_lock access(memoryAccess, try_to_lock);
-      require(access.owns_lock() && memory);
-      result(id, memoryCall(*provider, p, stopped));
-      return {};
-    }
-  } else {
-    require(action == "disable");
-    // Revocation must not queue behind inference or a long retain.
-    if (busy)
-      stop();
-  }
-  return [this, provider, id, p, action, flag] {
-    if (action == "call") {
-      lock_guard access(memoryAccess);
-      answerMemoryCall(*provider, id, p, stopped, true);
-      return;
-    }
-    try {
-      removeFile(flag);
-      {
-        lock_guard guard(memoryGuard);
-        memoryEnabled = false;
-      }
-      closeMemory();
-      busy = false;
-      result(id, json::object());
-    } catch (...) {
-      busy = false;
-      errorReply(id, -32603);
-    }
-  };
+  require(action == "call");
+  const string tool = p.at("name");
+  static const set<string> allowed{
+      "recall",        "retain",          "delete",     "map_get",
+      "map_list",      "map_put",         "map_delete", "site_tool_get",
+      "site_tool_put", "site_tool_delete"};
+  require(allowed.contains(tool));
+  MemoryWork work{provider, "", nullptr, id, p};
+  // A page tool can need the site's saved guide while generation is waiting
+  // for that very tool, so these go before everything else, in their own
+  // order. They never sample the model.
+  work.guide = tool.starts_with("map_") || tool.starts_with("site_tool_");
+  // Now: the chat it's from can be deleted before its turn comes.
+  if (tool == "map_put" || tool == "site_tool_put")
+    work.terms = personalTerms(p.value("_meta", json::object()));
+  unique_lock guard(memoryGuard);
+  const auto place =
+      work.guide ? find_if(memoryWork.begin(), memoryWork.end(),
+                           [](const auto &other) { return !other.guide; })
+                 : memoryWork.end();
+  memoryWork.insert(place, std::move(work));
+  beginMemory(guard);
+  return {};
 }
 
-// Call with memoryAccess. ownTurn: the agent is busy with only this.
-void Session::answerMemoryCall(Provider &provider, const json &id,
-                               const json &p, const atomic_bool &stop,
-                               bool ownTurn) {
-  json answer, refused;
-  bool failed = true;
+// Call with memoryAccess.
+void Session::answerMemoryCall(const MemoryWork &work) {
+  json refused;
   try {
-    answer = memoryCall(provider, p, stop);
-    failed = false;
+    const auto answer = memoryCall(work);
+    result(work.id, answer);
+    return;
   } catch (const MemoryRefusal &refusal) {
     refused = memoryErrorData(refusal);
   } catch (const ModelMissing &) {
@@ -256,59 +292,52 @@ void Session::answerMemoryCall(Provider &provider, const json &id,
   } catch (...) {
     dropMemory();
   }
-  if (ownTurn)
-    busy = false;
-  if (failed)
-    errorReply(id, -32603, refused);
-  else
-    result(id, answer);
+  errorReply(work.id, -32603, refused);
 }
 
-// Call with memoryAccess.
-json Session::memoryCall(Provider &provider, const json &p,
-                         const atomic_bool &stop) {
-  string tool = p.at("name");
-  static const set<string> allowed{
-      "recall",        "retain",          "delete",     "map_get",
-      "map_list",      "map_put",         "map_delete", "site_tool_get",
-      "site_tool_put", "site_tool_delete"};
-  require(allowed.contains(tool) && memory);
+json Session::memoryCall(const MemoryWork &work) {
+  const auto &p = work.call;
+  auto &provider = *work.judge;
+  const string tool = p.at("name");
   // Without the model, the memory service decides by crude rules and still
   // reports success. Refuse first, so the client can send the call again.
   if (tool == "retain" || tool == "delete")
-    provider.prepare(stop);
+    provider.prepare(memoryStopped);
   auto meta = p.value("_meta", json::object());
   json stored;
   if (tool == "map_put") {
-    const auto current = memory->call(
-        provider, stop, "map_get", {{"origin", p.at("arguments").at("origin")}});
+    const auto current =
+        memory->call(provider, memoryStopped, "map_get",
+                     {{"origin", p.at("arguments").at("origin")}});
     if (current.is_object() && current.contains("map") &&
         current.at("map").is_object())
       stored = current.at("map").value("body", json());
   }
-  auto arguments = siteRecord(tool, p.at("arguments"), meta, stored);
-  return memory->call(provider, stop, tool, arguments, meta);
+  auto arguments = siteRecord(tool, p.at("arguments"), meta, stored, work.terms);
+  return memory->call(provider, memoryStopped, tool, arguments, meta);
+}
+
+// What the user said in the chat this site's record comes from.
+PersonalTerms Session::personalTerms(const json &meta) {
+  require(meta.is_object());
+  PersonalTerms terms;
+  const auto provenance = meta.value("skink/provenance", json::object());
+  const auto chat = provenance.is_object() ? provenance.value("chat_id", "") : "";
+  lock_guard<mutex> guard(userWordsGuard);
+  if (const auto it = userWords.find(chat); it != userWords.end())
+    return it->second.terms;
+  // Not saved from a chat, as when an older map is moved. What was typed in
+  // any of them still stays out.
+  for (const auto &[key, words] : userWords)
+    terms.typed.insert(terms.typed.end(), words.terms.typed.begin(),
+                       words.terms.typed.end());
+  return terms;
 }
 
 json Session::siteRecord(const string &tool, json arguments, json &meta,
-                         const json &stored) {
+                         const json &stored, PersonalTerms terms) {
   if (tool != "map_put" && tool != "site_tool_put")
     return arguments;
-  require(meta.is_object());
-  PersonalTerms terms;
-  {
-    const auto provenance = meta.value("skink/provenance", json::object());
-    const auto chat = provenance.is_object() ? provenance.value("chat_id", "") : "";
-    lock_guard<mutex> guard(userWordsGuard);
-    if (const auto it = userWords.find(chat); it != userWords.end())
-      terms = it->second.terms;
-    else
-      // Not saved from a chat, as when an older map is moved. What was typed
-      // in any of them still stays out.
-      for (const auto &[key, words] : userWords)
-        terms.typed.insert(terms.typed.end(), words.terms.typed.begin(),
-                           words.terms.typed.end());
-  }
   // The client sees the site's own navigation, and the agent doesn't. A word
   // the site publishes says nothing about the user who also said it.
   if (const auto words = meta.find("skink/siteWords"); words != meta.end()) {
@@ -422,9 +451,12 @@ string Session::recallTurn(Provider &provider, const string &text,
       memoryChanged.wait_for(guard, 50ms);
     late = memoryStarting;
   }
+  // In short steps, so that a cancel doesn't wait for a save, or start a
+  // lookup that it then ends along with the service.
+  while (!late && !stopped && !access.owns_lock())
+    if (!access.try_lock_for(50ms))
+      late = chrono::steady_clock::now() >= deadline;
   require(!stopped);
-  if (!late && !access.try_lock_until(deadline))
-    late = true;
   if (late) {
     note = "Skink's memory of earlier chats isn't ready yet, so nothing from "
            "it is here. Never say that you don't remember, that you weren't "
@@ -563,34 +595,45 @@ void Session::registerRecall(const vector<string> &contents,
 }
 
 // Saves what was said now, or once the service has started or is done with
-// what was said before.
+// what came before.
 void Session::retainTurn(shared_ptr<Provider> provider, const string &text) {
   require(remembers(*provider));
   if (characters(text) > 4000)
     return;
+  MemoryWork save{std::move(provider), text,
+                  {{"source", "user_turn"},
+                   {"chat_id", sid},
+                   {"at", timestamp()},
+                   {"site", nullptr},
+                   {"fragment", nullptr}}};
   {
     unique_lock guard(memoryGuard);
-    memoryWork.push_back({std::move(provider), text,
-                          {{"source", "user_turn"},
-                           {"chat_id", sid},
-                           {"at", timestamp()},
-                           {"site", nullptr},
-                           {"fragment", nullptr}},
-                          nullptr, nullptr});
-    beginMemory(guard);
-    if (memoryStarting || memorySaving)
+    if (memoryStarting || memoryBusy || memoryTools.is_null()) {
+      memoryWork.push_back(std::move(save));
+      beginMemory(guard);
       return;
-    memorySaving = true;
+    }
+    memoryBusy = true;
   }
-  doMemoryWork(stopped);
+  {
+    lock_guard access(memoryAccess);
+    try {
+      require(memory != nullptr);
+      MemoryService::InTurn inTurn(*memory);
+      retain(save, stopped);
+    } catch (...) {
+      dropMemory();
+    }
+  }
+  // Only this one is part of the turn, so a cancel ends nothing else.
+  unique_lock guard(memoryGuard);
+  memoryBusy = false;
+  if (!memoryWork.empty() || !memoryWaiting.empty())
+    beginMemory(guard);
 }
 
 // Call with memoryAccess.
 void Session::retain(const MemoryWork &save, const atomic_bool &stop) {
-  // A turn's own save uses the model that just answered.
-  optional<MemoryService::InTurn> inTurn;
-  if (&stop == &stopped)
-    inTurn.emplace(*memory);
   memory->call(*save.judge, stop, "retain", {{"content", save.text}},
                {{"skink/provenance", save.provenance}});
 }

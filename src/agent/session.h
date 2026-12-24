@@ -73,33 +73,38 @@ private:
   std::mutex modelStatusGuard;
   json modelStatus;
   void onModelLoadDone(const ModelLoadOutcome &outcome);
-  bool browserClient = false, memoryEnabled = false;
+  bool browserClient = false;
+  std::atomic_bool memoryEnabled{false};
   // The service, once it has started. A save holds memoryAccess throughout.
   // Taken before memoryGuard, never the reverse.
   std::unique_ptr<MemoryService> memory;
   std::timed_mutex memoryAccess;
-  // The service can take a minute to start, so it does that on a thread of its
-  // own, which then does what came meanwhile. memoryGuard holds these.
+  // One thread of its own starts the service, which can take a minute, and
+  // does what came meanwhile and what the client asks for. memoryGuard holds
+  // these.
   struct MemoryWork {
     std::shared_ptr<Provider> judge; // the AI the message went to, and no other
     std::string text;                // to save
     json provenance;
-    json id, call; // or the client's own request
+    json id = nullptr, call = nullptr; // or the client's own request
+    PersonalTerms terms = {}; // what the user said, for a site's record
+    bool guide = false;
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
-  std::thread memoryStarter;
+  std::thread memoryWorker;
   std::atomic_bool memoryStopped{false};
-  bool memoryStarting = false, memorySaving = false;
+  bool memoryStarting = false, memoryBusy = false;
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
   std::deque<MemoryWork> memoryWork;
   void beginMemory(std::unique_lock<std::mutex> &guard);
-  void startMemory();
+  void runMemory();
+  bool startMemory();
+  bool doMemoryWork();
+  void refuseMemory(std::unique_lock<std::mutex> &guard);
   void closeMemory();
   void dropMemory();
-  void doMemoryWork(const std::atomic_bool &stop);
-  void refuseMemoryCalls(std::unique_lock<std::mutex> &guard);
   // One memory for every provider, at STORE/memory.
   // Whether an online model may be given memories and judge what to keep. Only
   // the client can say so, because it's the one that tells the user what goes
@@ -109,10 +114,8 @@ private:
   void openMemory(const Provider &provider);
   std::function<void()> memoryRequest(const std::shared_ptr<Provider> &provider,
                                       const json &id, const json &params);
-  json memoryCall(Provider &provider, const json &params,
-                  const std::atomic_bool &stop);
-  void answerMemoryCall(Provider &provider, const json &id, const json &params,
-                        const std::atomic_bool &stop, bool ownTurn);
+  json memoryCall(const MemoryWork &work);
+  void answerMemoryCall(const MemoryWork &work);
   std::string recallTurn(Provider &provider, const std::string &text,
                          std::string &note);
   std::string recalled(Provider &provider, const std::string &text);
@@ -239,8 +242,9 @@ private:
   std::string refusal(const std::string &name, const json &args);
   // Strips what's about the user from a site's saved map or tool.
   // stored is the site's current map, or null.
+  PersonalTerms personalTerms(const json &meta);
   json siteRecord(const std::string &tool, json arguments, json &meta,
-                  const json &stored);
+                  const json &stored, PersonalTerms terms);
 
   // The permission currently awaiting an answer, if any, published outside
   // the approval mutex (which approve() releases for up to 90 seconds
