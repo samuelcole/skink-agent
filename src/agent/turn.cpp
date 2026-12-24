@@ -94,6 +94,19 @@ bool claimsOpened(const string &asked, const string &text) {
   const string start = text.substr(0, 300);
   return regex_search(asked.substr(0, 300), ask) && regex_search(start, claim);
 }
+// Whether an answer says little that the one before it didn't. In any language
+// that puts spaces between its words.
+bool saysTheSame(const string &before, const string &now) {
+  const auto distinct = [](const string &text) {
+    const auto all = excerpt_detail::words(text);
+    return set<string>(all.begin(), all.end());
+  };
+  const auto old = distinct(before), said = distinct(now);
+  const size_t again = count_if(said.begin(), said.end(), [&](const auto &w) {
+    return old.contains(w);
+  });
+  return said.size() >= 4 && again * 4 >= said.size() * 3;
+}
 // "I can write a toast for you." or "Here is a toast for you." and nothing else:
 // what was asked for never came. After an answer, the same words offer more.
 bool onlyOffers(const string &text) {
@@ -214,12 +227,14 @@ std::string Session::hint(const string &asked) const {
     if (!openPageHost.empty())
       prefix =
           openPageNote() +
-          "If this question is "
-          "about that page, don't search: read it with pages__webpane_read, "
-          "point at the shortest exact words that answer with "
-          "pages__webpane_point, then answer in one or two sentences from "
-          "it, without describing your steps. If it doesn't say, tell them "
-          "so, or look it up as below.]\n";
+          "It helps only if it has what this question means: the same thing, "
+          "place and time, going by the whole conversation. If it does, don't "
+          "search: read it with pages__webpane_read, point at the shortest "
+          "exact words that answer with pages__webpane_point, then answer in "
+          "one or two sentences from it, without describing your steps. If "
+          "they mean another one, or say your last answer wasn't what they "
+          "meant, this page is the wrong one: search as below, naming the one "
+          "they mean.]\n";
     prefix +=
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
@@ -541,6 +556,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
       }
     }
     const auto userIndex = next.size();
+    const string lastAnswer =
+        next.empty() || next.back().role != "assistant" ? ""
+                                                        : next.back().content;
     common_chat_msg user;
     user.role = "user";
     auto &guard = live.at(sid).restoreGuard;
@@ -782,7 +800,14 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 // Once a tool has run, "Here is the email" may be the answer.
                 const bool offered = left == 11 && !acted && !denied &&
                                      !askedToAct && onlyOffers(got.content);
-                if (quiet || promised || offered || wroteCall) {
+                // Read the page again and gave the answer they've just had.
+                // They may well mean something that isn't on it.
+                const bool repeated =
+                    !quiet && !promised && !offered && !wroteCall &&
+                    !streaming && !acted && !denied && !askedToAct &&
+                    !usedSearch && !ranNothing && left > 0 && canLookUp() &&
+                    saysTheSame(lastAnswer, got.content);
+                if (quiet || promised || offered || wroteCall || repeated) {
                   const bool speakOnly =
                       quiet || lastRequest || (wroteCall && !promised);
                   bool &asked = speakOnly ? askedToSpeak : askedToAct;
@@ -791,7 +816,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
                     // Ask for the rest. After silence it can only speak, so
                     // no action is repeated just to get a last message.
                     asked = true;
-                    const bool canAct = promised && left > 0;
+                    const bool canAct = (promised || repeated) && left > 0;
                     // Without tools it can't read the open page either.
                     if (reminderWaits && !canAct)
                       remind();
@@ -811,6 +836,13 @@ void Session::run(Provider &provider, json id, string question, string visible,
                                                    : " Your unseen draft: " +
                                                          draft) +
                                     "]"
+                        : repeated
+                            ? "[Skink's note, not the user's: that's the "
+                              "answer you gave them before, and they wrote "
+                              "again. If they mean another one, or another "
+                              "time or place, this page is the wrong one: "
+                              "call pages__web_search now, naming the one "
+                              "they mean. If not, give the answer.]"
                         : offered
                             ? "[Skink's note, not the user's: you only offered. "
                               "Do what the user asked now. If it's something "
@@ -839,7 +871,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
                       (silent(rest.content) || unfinished(rest.content) ||
                        onlyOffers(rest.content))) {
                     unpointedRead = false; // nothing to point at
-                    rest.content = !draft.empty() ? draft
+                    rest.content = repeated ? got.content
+                                   : !draft.empty() ? draft
                                    : denied ? "Okay, I stopped there."
                                    : acted ? kNothingToAdd
                                    // Still only an offer: better than an error.

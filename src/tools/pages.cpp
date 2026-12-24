@@ -613,8 +613,8 @@ string Session::execute(const string &name, const json &given) {
                       "before trying again.";
     } else if (name == "pages__webpane_point" && !refused && !sentBack) {
       // The answer matters more than the highlight.
-      text += "\nNothing is highlighted. Copy a shorter exact passage from "
-              "what you read, or answer without pointing.";
+      text += "\nNothing new is highlighted. Try once more as that says, or "
+              "answer without pointing.";
     } else if (name == "pages__webpane_open") {
       if (++failedOpens >= 3 || !canLookUp())
         terminalReply = failedOpens > 1
