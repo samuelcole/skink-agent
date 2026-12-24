@@ -716,6 +716,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (turn.searched && !failed && turn.terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     context += checkPage(turn.quotedQuestion);
+  // Beside the page that was already open, a small model says "it isn't here"
+  // and stops. Said here, where it heeds it, and not to someone who gave an
+  // address: they meant that page.
+  else if (turn.localTurn && canLookUp(turn) && !turn.openPageHost.empty() &&
+           turn.typedNow.empty() && !failed && turn.terminalReply.empty() &&
+           (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
+    context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion +
+               "If this page is about another one than they mean, or doesn't "
+               "say, don't tell them that: call pages__web_search for the one "
+               "they mean. If it says, answer from it.]";
   return context;
 }
 pair<string, string> Session::endpoint(const json &server) {

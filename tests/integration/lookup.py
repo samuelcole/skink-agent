@@ -845,6 +845,20 @@ def _():
             assert "A page is already open" not in earlier and HOURS["path"] not in json.dumps(seen[1]), seen[1]
 
 
+@check("beside a page that was already open, it's told to look further if that isn't the one")
+def _():
+    beside = "don't tell them that: call pages__web_search"
+    read = lambda r: next(m["messages"][-1]["content"] for m in r["seen"] if "closes at 8 p.m." in m["messages"][-1]["content"])
+    told = read(run([READ_IT, FOUND, ANSWER], open_page=HOURS))
+    assert beside in told and told.endswith("]") and "The user asked:" in told, told
+    # Not once a search has run, for an address they gave, with no page open, for an online model, or without a search.
+    for script, where in (([call("web_search", query="library hours"), READ_IT, FOUND, ANSWER], dict(open_page=HOURS)), ([READ_IT, FOUND, ANSWER], {}),
+                          ([READ_IT, FOUND, ANSWER], dict(open_page=HOURS, question="when does https://library.example/visit/hours say it closes?")),
+                          ([READ_IT, FOUND, ANSWER], dict(ONLINE, open_page=HOURS)),
+                          ([READ_IT, ANSWER], dict(open_page=HOURS, tools=(READ, POINT)))):
+        assert beside not in read(run(script, **where)), (script, where)
+
+
 AGAIN = "that's nearly the answer you gave before"
 SEEN = {"text": "The library closes at 8 p.m. on Tuesday."}
 
