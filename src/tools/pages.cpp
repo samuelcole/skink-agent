@@ -787,6 +787,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (turn.searched && !failed && turn.terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     context += checkPage(turn.quotedQuestion);
+  // "Does the book on this page cost more than the one at ...?" was answered
+  // from the open page alone.
+  if (turn.localTurn && canLookUp(turn) && !failed &&
+      turn.terminalReply.empty() && turn.typedNow.size() == 1 &&
+      turn.typedOpened.empty() &&
+      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
+    context += "\n\n[Skink's note, not the page's. The user also named " +
+               turn.typedNow.front() +
+               ", which isn't open yet. If their question needs it, open and "
+               "read it with pages__webpane_open and pages__webpane_read "
+               "before you answer.]";
   return context + known;
 }
 pair<string, string> Session::endpoint(const json &server) {

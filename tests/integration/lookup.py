@@ -1626,6 +1626,17 @@ def _():
             assert len(r["searches"]) == 1 and opened(r) == ["https://library.example/hours"], (question, r["calls"], r["searches"])
 
 
+@check("a question about the open page and one named address is told of the one not opened yet")
+def _():
+    named, ask = "https://quietorchard.example/one", "Does the book on this page cost more than the one at https://quietorchard.example/one?"
+    beside = {"host": "quietorchard.example", "path": "/two", "title": "Two"}
+    r = run([READ_IT, call("webpane_open", url=named), READ_IT, FOUND, ANSWER], question=ask, open_page=beside)
+    reads = [m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "tool" and "closes at 8" in m["content"]]
+    assert opened(r) == [named] and [f"also named {named}, which isn't open yet" in words for words in reads] == [True, False], reads
+    r = run([READ_IT, FOUND, ANSWER], question="When does this place close?", open_page=beside)
+    assert "also named" not in str(r["seen"]), r["seen"][-1]
+
+
 # Each check has its own agents, servers and folders.
 with ThreadPoolExecutor(4) as pool:
     results = list(pool.map(result, checks))
