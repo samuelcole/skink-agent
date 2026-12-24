@@ -72,11 +72,11 @@ void Codex::closeServer() {
 }
 
 void Codex::sendMessage(const Json &msg) {
-  cli->send(msg.dump() + "\n", stopped);
+  cli->send(msg.dump() + "\n", *stop);
 }
 
 Codex::Json Codex::receive(Deadline deadline) {
-  while (Clock::now() < deadline && !stopped) {
+  while (Clock::now() < deadline && !*stop) {
     size_t end = buffer.find('\n');
     if (end != string::npos) {
       auto msg = Json::parse(buffer.begin(), buffer.begin() + end);
@@ -127,6 +127,7 @@ void Codex::connectServer() {
 }
 
 common_chat_msg Codex::generate(const Generation &step) try {
+  stop = step.stop ? step.stop : &stopped;
   const auto &sid = step.session;
   const auto &chunk = step.chunk;
   auto [messages, tools] = ChatPayload(step);
