@@ -805,6 +805,29 @@ with tempfile.TemporaryDirectory() as root:
             ended = replies(6, 7)
             assert ended[6]["result"]["stopReason"] == "cancelled", ended
             assert server.tool_calls == before + 1
+
+            # Right after it was sent, while the model thinks, and while it
+            # waits for an answer begun before the message was. A stop that
+            # names no chat, or not one that's open, ends nothing.
+            for began, wait in ((False, 0), (False, .2), (True, 0), (True, .2)):
+                meta = {}
+                if began:
+                    agent.send(dict(jsonrpc="2.0", method="skink/preview", params=dict(
+                        sessionId=running, words="wait-please", token="t")))
+                    meta = dict(_meta=dict(skinkPreview="t"))
+                agent.request(8, "session/prompt", sessionId=running,
+                              prompt=[{"type": "text", "text": "wait-please"}], **meta)
+                time.sleep(wait)
+                for id_, params in ((9, {}), (10, dict(sessionId=7)), (11, dict(sessionId=other))):
+                    agent.request(id_, "session/cancel", **params)
+                    assert "result" in reply(id_), params
+                agent.request(12, "session/cancel", sessionId=running)
+                ended = replies(8, 12)
+                assert ended[8]["result"]["stopReason"] == "cancelled", (began, wait, ended)
+            # None of it lingers.
+            agent.request(13, "session/prompt", sessionId=running,
+                          prompt=[{"type": "text", "text": "hello"}])
+            assert reply(13)["result"]["stopReason"] == "end_turn"
     finally:
         agent.close()
         server.shutdown()

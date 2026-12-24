@@ -4,8 +4,11 @@
 // small real model's own, less predictable tool-calling.
 #include "providers/provider.h"
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <thread>
 using namespace std;
 // A short text before a tool call is held back, so what this model says first
 // is long enough to be shown.
@@ -103,6 +106,13 @@ public:
       call.name = "pages__test_page__search";
       call.arguments = R"({"q":"x"})";
       return reply;
+    }
+    // Answers only once it's stopped, as a model that is still thinking.
+    if (last.content.find("wait-please") != string::npos) {
+      const auto &stop = step.stop ? *step.stop : stopped;
+      while (!stop)
+        this_thread::sleep_for(chrono::milliseconds(5));
+      throw runtime_error("stopped");
     }
     // Same as "search-please", but streamed as several separate chunks
     // (never coalesced live, the way "search-please" above already is in

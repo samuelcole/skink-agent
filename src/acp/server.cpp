@@ -2,6 +2,7 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "platform/platform.h"
+#include <system_error>
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -409,10 +410,20 @@ void Session::serve(Provider *provider, const string &modelName) {
         // is already true for this turn but its running mark still isn't.
         turn.running = true;
         turn.plan = std::exchange(preview, nullopt);
-        turn.worker = thread([this, &turn, target, id, prompt, visible, recall,
-                         typed, userTyped] {
-          run(turn, target, id, prompt, visible, recall, typed, userTyped);
-        });
+        try {
+          turn.worker = thread([this, &turn, target, id, prompt, visible, recall,
+                           typed, userTyped] {
+            run(turn, target, id, prompt, visible, recall, typed, userTyped);
+          });
+        } catch (const system_error &) {
+          // No thread to be had. Left as it is, nothing would ever run again.
+          turn.running = busy = false;
+          turn.stopped = true;
+          turn.plan.reset();
+          lock_guard lock(approval);
+          recordUnstarted(turn, visible, "failed");
+          errorReply(id, -32603, {{"reason", "turn_failed"}});
+        }
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
