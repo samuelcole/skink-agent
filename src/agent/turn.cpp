@@ -452,6 +452,13 @@ bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
                  // "No, Oak Hill isn't checked yet" doesn't mean nothing is.
                  true) == "no";
 }
+// What's left of a request once the step that was left has been tried.
+json Session::unnamed(const json &step) {
+  return {{"name", ""},
+          {"arguments", json::object()},
+          {"site", step.at("site")},
+          {"shown", ""}};
+}
 // Tells the window that what was left can be handed back, and logs it. note is
 // the end of the answer, with turn.leftNote in it, or empty.
 void Session::offerHandBack(Turn &turn, const string &note) {
@@ -738,18 +745,22 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
     turn.leftNote.clear();
     turn.searchText.clear();
+    turn.takingUp = nullptr;
+    turn.stoppedAsking = false;
     turn.toolsLost = false;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();
     // A message for the model alone isn't theirs, so what was left stays.
     json undone;
+    const bool wasCut = chat.leftCut;
     if (!visible.empty()) {
+      chat.leftCut = false;
       undone = exchange(chat.leftUndone, json());
       if (!exchange(chat.leftOffered, false))
         undone = json();
     }
-    // Stopped, or failed, before the answer begins, nothing was taken up yet:
-    // it can still be handed back.
+    // Stopped, or failed, what was left can still be handed back: always before
+    // the answer begins, and until it ends if it takes that up.
     struct PutBack {
       function<void()> back;
       ~PutBack() {
@@ -760,13 +771,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // The turn is ending for a reason of its own.
           }
       }
-    } unlessBegun;
+    } unlessDone;
     if (undone.is_object())
-      unlessBegun.back = [&, askedBefore = chat.leftAsked,
-                          typedBefore = chat.leftTyped] {
+      unlessDone.back = [&, askedBefore = chat.leftAsked,
+                         typedBefore = chat.leftTyped] {
         chat.leftUndone = undone;
         chat.leftAsked = askedBefore;
         chat.leftTyped = typedBefore;
+        chat.leftCut = true;
         offerHandBack(turn, "");
       };
     // The button says so. Typed, the model is asked that alone first: told in
@@ -798,7 +810,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           : visible;
     // Nothing was refused by name, so the answer may have been whole.
     const bool nothingLeft =
-        goesOn && undone.at("name") == "" && !next.empty() &&
+        goesOn && !wasCut && undone.at("name") == "" && !next.empty() &&
         next.back().role == "assistant" &&
         answeredAll(turn, provider, asked, next.back().content);
     // Not known what they meant, what was left stays for them to hand back.
@@ -894,7 +906,21 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         turn.guidedSite = site;
       }
     next.push_back(user);
-    unlessBegun.back = nullptr;
+    unlessDone.back = nullptr;
+    if (undone.is_object() && (goesOn || handedBack || means.empty())) {
+      // Not known what they meant, the step is in leftUndone still.
+      turn.takingUp = means.empty() ? unnamed(undone) : undone;
+      unlessDone.back = [&] {
+        chat.leftCut = true;
+        if (chat.leftOffered || (chat.denied && !turn.stoppedAsking))
+          return;
+        // Another step left meanwhile is the newer one.
+        if (!chat.leftUndone.is_object())
+          chat.leftUndone = turn.takingUp;
+        turn.leftNote.clear(); // the answer it would end was cut off
+        offerHandBack(turn, "");
+      };
+    }
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
     // One in a question they've just corrected isn't wanted any more.
@@ -915,6 +941,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.asked = asked;
     turn.typedOpened.clear();
     turn.chat->noteTyped(turn.typedNow);
+    notePlaces(visible, turn.chat->typedPlaces);
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = false;
@@ -1442,6 +1469,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     unique_lock lock(approval);
     require(!turn.stopped);
+    unlessDone.back = nullptr;
     if (!visible.empty())
       storeFor(turn.sid).commit(turn.sid, visible, next.back().content,
                                 turn.chat->recalled);

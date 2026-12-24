@@ -129,6 +129,10 @@ private:
     bool pageTaken = false;
     std::string leftNote;
     std::string searchText; // what this turn's searches returned
+    // The step that was left, while this turn takes it up. Once it's been tried
+    // it loses its name: stopped now, it's not one to do again.
+    json takingUp;
+    bool stoppedAsking = false; // Stop, at a permission question, isn't a no
     // When the yes-or-no questions about going on have to be answered by.
     std::chrono::steady_clock::time_point judgeBy;
     // hasRead: since the turn began, or the last yes, after which it may differ.
@@ -216,6 +220,7 @@ private:
     json id = nullptr, call = nullptr; // or the client's own request
     PersonalTerms terms = {}; // what the user said, for a site's record
     bool guide = false;
+    int asked = 0; // how often its judge gave no answer
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -226,6 +231,9 @@ private:
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
   std::deque<MemoryWork> memoryWork;
+  // What no AI has judged yet. The service stores nothing of it, because it
+  // could hold a password, so it's only here, and gone once the agent closes.
+  std::vector<MemoryWork> unjudged;
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
@@ -252,8 +260,8 @@ private:
                        const std::string &text);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
-  static void retain(MemoryService &service, const MemoryWork &save,
-                     const std::atomic_bool &stop, bool inTurn);
+  void retain(MemoryService &service, MemoryWork &save,
+              const std::atomic_bool &stop, bool inTurn);
   Permissions permissions;
   Preferences preferences;
   SiteGuides siteGuides; // shared by every task; it locks itself
@@ -338,14 +346,18 @@ private:
     // restart needs: see TaskLog::handBack.
     json leftUndone;
     std::string leftAsked;
-    // Whether the window was told so. A turn that was stopped or failed ends
-    // before that, and then there's nothing to take up.
+    // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
+    // The turn that offered it was stopped or failed, so its last words are no
+    // answer.
+    bool leftCut = false;
     bool leftTyped = false; // leftAsked is the person's own words
     // Addresses the person typed in this task, oldest first, and sites that
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
+    // Every site the person named by address, local ones too. See notePlaces().
+    std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
   };
   // The UI can return to an already mounted editor without another
@@ -400,6 +412,7 @@ private:
   std::string corrects(Turn &turn, Provider &provider,
                        const std::string &message, const std::string &asked);
   void offerHandBack(Turn &turn, const std::string &note);
+  static json unnamed(const json &step);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);

@@ -313,7 +313,9 @@ void Session::restoreLeft(const string &key) {
     if (type == "turn_start") {
       chat.leftUndone = nullptr;
       chat.leftAsked.clear();
-      chat.leftOffered = false;
+      chat.leftOffered = chat.leftCut = false;
+    } else if (type == "turn_end") {
+      chat.leftCut = eventField<string>(e, "stopReason", "") != "end_turn";
     } else if (type == "hand_back") {
       const auto tool = eventField<string>(e, "tool", "");
       const auto url = eventField<string>(e, "url", "");
@@ -556,6 +558,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   bool recalled = false;
   vector<string> guard, recalledTexts;
   vector<vector<string>> typedBefore;
+  set<string> placesBefore;
   PersonalTerms said;
   const json *offline = nullptr;
   if (load) {
@@ -576,6 +579,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       }
       said.hear(turn.at("user"));
       typedBefore.push_back(addressesIn(turn.at("user").get<string>()));
+      notePlaces(turn.at("user").get<string>(), placesBefore);
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -590,6 +594,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   sid = key;
   for (const auto &addresses : typedBefore)
     live.at(key).noteTyped(addresses);
+  live.at(key).typedPlaces = std::move(placesBefore);
   noteRecalled(live.at(key), recalledTexts);
   {
     lock_guard<mutex> guard(userWordsGuard);
