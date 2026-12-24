@@ -66,7 +66,7 @@ class Pages(BaseHTTPRequestHandler):
 class Agent:
     def __init__(self, proc, server, root):
         self.proc, self.server, self.root, self.serial = proc, server, root, 0
-        self.guard = True
+        self.guard = self.share = True
         self.pages = dict(name="pages", url=f"http://127.0.0.1:{server.server_port}/mcp",
                           headers=[dict(name="Authorization", value="Bearer fixture")])
 
@@ -86,7 +86,9 @@ class Agent:
                     outcome="selected", optionId="allow" if self.guard else "deny")))
             if msg.get("method") == "session/request_permission":
                 self.asked += 1
-                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+                self.question = msg["params"]["toolCall"]
+                self.send(id=msg["id"], result=dict(outcome=dict(
+                    outcome="selected", optionId="allow" if self.share else "deny")))
             update = msg.get("params", {}).get("update", {})
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.answer += update["content"]["text"]
@@ -102,7 +104,7 @@ class Agent:
             assert "result" in self.rpc("session/load", sessionId=sid, **params)
         self.sid = sid or self.rpc("session/new", **params)["result"]["sessionId"]
 
-    def ask(self, words, *calls):
+    def ask(self, words, *calls, **meta):
         """One turn that makes exactly these calls. Returns each one's result."""
         self.server.calls.clear()
         prompt = [dict(type="text", text=words)]
@@ -110,7 +112,7 @@ class Agent:
             script = [dict(name=name, arguments=args) for name, args in calls]
             prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                                annotations=dict(audience=["assistant"])))
-        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt, _meta=dict(skinkTyped=True))
+        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt, _meta=dict(skinkTyped=True, **meta))
         assert reply["result"]["stopReason"] == "end_turn", reply
         return self.results
 
@@ -140,8 +142,8 @@ def store():
 
 
 @contextmanager
-def agent(root, server, mode="gecko", **env):
-    with subprocess.Popen([sys.argv[1], mode, "local", str(root)], encoding="utf-8",
+def agent(root, server, mode="gecko", ai="local", **env):
+    with subprocess.Popen([sys.argv[1], mode, ai, str(root)], encoding="utf-8",
                           env=dict(os.environ, **env), stdin=-1, stdout=-1) as proc:
         try:
             if mode == "gecko":
@@ -286,6 +288,69 @@ def a_memory_cannot_ask_for_it():
             assert a.ask("Is it FROM BEFORE?", look)[0][0] == "completed"
 
 
+def an_online_ai_asks_about_anothers_tasks():
+    search, others = (SEARCH, dict(query="marrow")), (SEARCH, dict(query="marrow", others=True))
+    with store() as (root, server):
+        with agent(root, server) as a:  # the AI on this computer
+            fill(a)
+            a.open()
+            a.ask("Turnips. SHOW")
+            mixed = a.sid
+        with agent(root, server, ai="codex") as a:
+            a.complete("Leeks and marrow", ("Leeks are in season. SHOW",))
+            hidden = ("stuffed", "190C", "Allotment", "blue watering can")
+            for share in (False, True):
+                a.share = share
+                a.open()
+                first, again, read = a.ask("What did I do with marrow FROM BEFORE?", search, others, (READ, dict(task=2)))
+                assert first[0] == "completed" and "Leeks and marrow" in first[1], first
+                assert "Something fits in tasks the user did with another AI" in first[1], first
+                assert not any(word in first[1] for word in hidden), first
+                assert a.asked == 1 and a.question["title"] == SEARCH, (a.asked, a.question)
+                if share:
+                    assert "stuffed marrow now" in again[1] and "another AI" not in again[1], again
+                    assert read[0] == "completed", read
+                else:
+                    assert not any(word in again[1] for word in hidden) and "chose not to share" in again[1], again
+                    assert read[0] == "failed", read
+            # A yes is for that answer only, and it's asked once in it.
+            again = a.ask("And marrow FROM BEFORE?", search)[0][1]
+            assert "stuffed" not in again and a.asked == 0, again
+            a.share = False
+            a.ask("Marrow FROM BEFORE?", others, others)
+            assert a.asked == 1, a.asked
+            # With nothing there that fits, nobody is asked and nothing is told.
+            a.open()
+            for words in ("leeks", "walrus"):
+                result = a.ask("Any FROM BEFORE?", (SEARCH, dict(query=words, others=True)))[0][1]
+                assert a.asked == 0 and "another AI" not in result and not any(w in result for w in hidden), result
+            # Begun on this computer and continued here: it never saw how it began.
+            a.open(mixed)
+            a.ask("Parsnips too. SHOW", skinkShare=True)
+            task = a.item(action="add", text="Root vegetables")["identifier"]
+            a.item(action="update", id=task, sessionId=mixed)
+            a.item(action="update", id=task, state="archived")
+            a.open()
+            result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query="parsnips")))[0][1]
+            assert "Root" not in result and "Something fits" in result, result
+        with agent(root, server, ai="gateway-" + "0" * 64) as a:  # nor is another online AI told
+            a.open()
+            result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query="leeks")))[0][1]
+            assert "Leeks" not in result and "Something fits" in result, result
+        with agent(root, server) as a:  # and here, all of it, unasked
+            a.open()
+            for words, name in (("parsnips", "Root vegetables"), ("leeks", "Leeks and marrow")):
+                result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query=words)))[0][1]
+                assert name in result and "another AI" not in result and a.asked == 0, result
+        # A record that doesn't say who it went to is asked about.
+        for log in (root / "tasks").glob("*.jsonl"):
+            log.write_text(log.read_text(encoding="utf-8").replace('"provider":"codex"', '"was":"codex"'), encoding="utf-8")
+        with agent(root, server, ai="codex") as a:
+            a.open()
+            result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query="leeks")))[0][1]
+            assert "Leeks" not in result and "Something fits" in result, result
+
+
 def only_in_the_new_ui():
     with store() as (root, server):
         with agent(root, server) as a:
@@ -305,6 +370,6 @@ def a_prompt(a):
 
 
 for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
-              a_memory_cannot_ask_for_it, only_in_the_new_ui):
+              a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, only_in_the_new_ui):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)

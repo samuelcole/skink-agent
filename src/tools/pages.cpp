@@ -254,7 +254,7 @@ json Session::tools(Turn &turn) {
       }))
     live.at(turn.sid).sawSite = true;
   if (offersArchive(turn))
-    for (auto &t : archiveTools())
+    for (auto &t : archiveTools(!turn.localTurn))
       list.push_back(std::move(t));
   // The page is the person's for the rest of this turn. Offered these, a model
   // tries again, or says that pages wouldn't open.

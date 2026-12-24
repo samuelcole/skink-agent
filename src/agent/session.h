@@ -137,6 +137,8 @@ private:
     // them, and whether the person's own words ask for one: see archive.cpp.
     json foundTasks = json::array();
     std::optional<bool> archiveWanted;
+    // What they said, this turn, to sharing tasks done with another AI.
+    std::optional<bool> othersShared;
     Provider *provider = nullptr; // set by run(), for as long as it runs
     std::string guidedSite; // the last site this turn's model saw a guide for
   };

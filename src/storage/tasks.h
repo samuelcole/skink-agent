@@ -106,7 +106,9 @@ public:
 
   // handedBack: the person pressed a button, so question is only for the model
   // and the log. The window is never sent it.
-  void turnStart(const std::string &question, bool handedBack = false);
+  // provider: the id of the AI it goes to. Empty if it went to none.
+  void turnStart(const std::string &question, bool handedBack = false,
+                 const std::string &provider = "");
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).

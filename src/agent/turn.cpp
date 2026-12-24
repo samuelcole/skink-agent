@@ -697,7 +697,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // started.
     {
       lock_guard<mutex> stream(taskStream);
-      chat.task.turnStart(visible, handedBack);
+      chat.task.turnStart(visible, handedBack, provider.id);
       if (!visible.empty())
         // Pressing "Hand back" said nothing: a new turn, with no words.
         update(turn.sid, "user_message_chunk",
@@ -750,6 +750,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.toolsLost = false;
     turn.foundTasks = json::array();
     turn.archiveWanted.reset();
+    turn.othersShared.reset();
     turn.provider = &provider;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();

@@ -12,8 +12,8 @@
 using namespace std;
 class Scripted final : public Provider {
 public:
-  Scripted(const string &root, const atomic_bool &stop)
-      : Provider("native", "fixture", root, stop) {}
+  Scripted(const string &id, const string &root, const atomic_bool &stop)
+      : Provider(id, "fixture", root, stop) {}
   string start() override { return "fixture"; }
   common_chat_msg generate(const Generation &step) override {
     common_chat_msg reply;
@@ -66,7 +66,13 @@ public:
     return reply;
   }
 };
-unique_ptr<Provider> selectProvider(const string &, const string &root,
+// Started as "codex" or a gateway's id, it passes for that one.
+unique_ptr<Provider> selectProvider(const string &source, const string &root,
                                     const atomic_bool &stop) {
-  return make_unique<Scripted>(root, stop);
+  const bool online = source == "codex" || source.starts_with("gateway-");
+  // Its chats are kept where the real one's are: see Session::storeFor.
+  const string folder = !online             ? root
+                        : source == "codex" ? root + "/codex"
+                                            : root + "/gateways/" + source.substr(8);
+  return make_unique<Scripted>(online ? source : "native", folder, stop);
 }

@@ -7,7 +7,8 @@
 inline constexpr const char *kTaskSearch = "tasks__search";
 inline constexpr const char *kTaskRead = "tasks__read";
 bool archiveTool(const std::string &name);
-nlohmann::json archiveTools();
+// An online AI may also ask to see the tasks that were done with another one.
+nlohmann::json archiveTools(bool online);
 
 // A task's name as Skink's own sentences and notes give it, on one line and
 // without anything that could end the quote around it.

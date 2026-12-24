@@ -37,14 +37,14 @@ bool archiveTool(const string &name) {
   return name == kTaskSearch || name == kTaskRead;
 }
 
-json archiveTools() {
-  return json::array(
+json archiveTools(bool online) {
+  json tools = json::array(
       {{{"name", kTaskSearch},
         {"description",
          "Look through the tasks this user completed with you before. Use it "
          "when they ask about something they did, read, found, chose or "
          "decided earlier. Returns the tasks that match, numbered, with a few "
-         "of the words said in each. Nothing leaves this computer to search."},
+         "of the words said in each. It never searches the web."},
         {"inputSchema",
          {{"type", "object"},
           {"properties",
@@ -64,6 +64,14 @@ json archiveTools() {
              {{"type", "integer"},
               {"description", "The task's number in the search results."}}}}},
           {"required", {"task"}}}}}});
+  if (online)
+    tools[0]["inputSchema"]["properties"]["others"] = {
+        {"type", "boolean"},
+        {"description",
+         "Also look in tasks the user did with another AI. They're asked "
+         "first, so set it only if a search said something there fits and "
+         "you can't answer without it."}};
+  return tools;
 }
 
 string taskName(const json &item) {
@@ -169,6 +177,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   string text;
   bool failed = true;
   exception_ptr ends;
+  string asked; // what became of the question, if there was one
   vector<string> given; // what the model learns, which no page may be sent
   try {
     if (!turn.terminalReply.empty()) {
@@ -182,10 +191,31 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       const auto wanted = args.value("query", json(""));
       const string query =
           wanted.is_string() ? wanted.get<string>() : "";
-      const json tasks = completedTasks(turn);
+      // What another AI was told isn't this one's to see until they say so.
+      // The model on this computer sends nothing anywhere.
+      json tasks = completedTasks(turn), others = json::array();
+      if (!turn.localTurn && !turn.othersShared.value_or(false)) {
+        json own = json::array();
+        for (auto &item : tasks)
+          if (saidOnlyTo(turn.provider->id, storeRoot, item))
+            own.push_back(item);
+          else if (item.contains("sessionId"))
+            others.push_back(item);
+        const bool fits = !searchTasks(others, query, storeRoot).empty();
+        if (fits && !turn.othersShared &&
+            args.value("others", json(false)) == json(true)) {
+          asked = approve(turn, call);
+          require(!stopped);
+          turn.othersShared = asked == "allowed";
+        }
+        if (!turn.othersShared.value_or(false))
+          tasks = std::move(own);
+        if (!fits || turn.othersShared.value_or(false))
+          others = json::array(); // nothing there to tell of
+      }
       turn.foundTasks = searchTasks(tasks, query, storeRoot);
       // "This month" is in no task's words: then the last ones may be meant.
-      const bool none = turn.foundTasks.empty();
+      const bool none = turn.foundTasks.empty() && others.empty();
       if (none)
         turn.foundTasks = searchTasks(tasks, "", storeRoot);
       const bool last =
@@ -196,7 +226,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
         // On one line, so it can't pass for another task in the list.
         const string said = siteText(item.value("said", ""), 1000);
         // A number in front was all a small model answered with.
-        text += string(last && !i ? "- The newest: \"" : "- \"") + taskName(item) + "\"" + finished(item) + " (task " +
+        text += string(last && !i ? "- The newest: \"" : "- \"") +
+                taskName(item) + "\"" + finished(item) + " (task " +
                 to_string(i + 1) + ")" + (said.empty() ? "" : "\n  " + said) +
                 "\n";
         given.push_back(item.value("text", ""));
@@ -216,6 +247,18 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
                        "what was in one, read it first with tasks__read.]"
                      : "[Skink's note. Read the one that fits with tasks__read "
                        "before you answer from it.]");
+      if (turn.foundTasks.empty() && !others.empty())
+        text.clear();
+      if (!others.empty())
+        text += string(text.empty() ? "" : "\n") +
+                (turn.othersShared
+                     ? "[Skink's note. The user chose not to share tasks they "
+                       "did with another AI. Don't ask again. Answer without "
+                       "them, and say so if you can't.]"
+                     : "[Skink's note. Something fits in tasks the user did "
+                       "with another AI, which you can't see. If you can't "
+                       "answer without it, search again with others set to "
+                       "true: they're asked whether to share it.]");
     } else if (chosen.is_null()) {
       text = "There's no such task. Search with tasks__search, and use a "
              "number from its results.";
@@ -260,6 +303,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
        json::array({{{"type", "content"},
                      {"content", {{"type", "text"}, {"text", text}}}}})},
       {"_meta", {{"skink", {{"step", stepText(name, title, status)}}}}}};
+  if (!asked.empty())
+    done["_meta"]["skink"]["permission"] = asked;
   {
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen())

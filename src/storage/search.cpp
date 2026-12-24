@@ -257,6 +257,23 @@ json searchTasks(const json &items, const string &query, const string &root) {
   return best;
 }
 
+bool saidOnlyTo(const string &provider, const string &root, const json &item) {
+  if (!item.contains("sessionId"))
+    return false;
+  bool said = false;
+  try {
+    for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId")))
+      if (eventField<string>(event, "type", "") == "turn_start") {
+        if (eventField<string>(event, "provider", "") != provider)
+          return false;
+        said = true;
+      }
+  } catch (...) {
+    return false;
+  }
+  return said;
+}
+
 string taskTranscript(const string &root, const json &item) {
   string out;
   bool answering = false; // the answer is logged in parts
