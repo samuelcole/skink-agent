@@ -225,8 +225,7 @@ json MemoryService::request(const string &method, json params,
   }
   if (ended)
     throw CallUnsent();
-  // A save is sent all the same: the service keeps it as typed.
-  if (stop && tool != "retain")
+  if (stop)
     throw CallStopped();
   if (call->judges)
     judging = call;
@@ -255,7 +254,7 @@ json MemoryService::request(const string &method, json params,
         throw runtime_error("stopped during a delete");
       }
       abandon();
-      throw CallStopped();
+      throw CallStopped(call->judged);
     }
     if (Clock::now() >= deadline) {
       if (tool == "recall") {
@@ -282,10 +281,13 @@ json MemoryService::request(const string &method, json params,
     lock.lock();
     // The model has limits of its own, and may have let a long chat go first.
     deadline += Clock::now() - asked;
-    if (answer.is_null())
+    // Stopped meanwhile: the answer may be cut short, and the save starts over.
+    if (answer.is_null() || (stop && tool == "retain")) {
       refuse(question);
-    else
+    } else {
+      call->judged = true;
       post({{"id", question.at("id")}, {"result", std::move(answer)}});
+    }
   }
 }
 

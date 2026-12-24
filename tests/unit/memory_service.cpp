@@ -130,12 +130,27 @@ int main(int argc, char **argv) try {
   expect(first.asked() == 2, "the stopped one's isn't asked again");
   expect(judged("A dog. ask twice") == "nobody" && judged("A boat.") == "second",
          "both are saved");
-  // Stopped just before it was sent: kept as well.
-  expect(throws<CallStopped>([&] { retain(first, "A hen.", stop); }),
-         "a save stopped before it was sent says so");
-  until([&] { return !service->isJudging(); }, "the reply to it");
-  expect(judged("A hen.") == "nobody", "it's saved");
+  // Stopped just before it was sent: the caller can do it again.
+  const auto judgedWhenStopped = [&](const string &text) {
+    try {
+      retain(first, text, stop);
+    } catch (const CallStopped &stopped) {
+      return stopped.judged;
+    }
+    throw runtime_error("it wasn't stopped");
+  };
+  expect(!judgedWhenStopped("A hen."), "a save stopped before it was sent");
+  expect(judged("A hen.") == "not saved", "it never was");
+  // Stopped once its AI has answered: it may be saved, so never again.
+  stop = false;
   first.held = false;
+  auto late = async(launch::async,
+                    [&] { return judgedWhenStopped("A fox. ask twice"); });
+  this_thread::sleep_for(300ms);
+  stop = true;
+  expect(late.get(), "a save stopped after its AI answered says so");
+  until([&] { return !service->isJudging(); }, "the reply to it");
+  expect(judged("A fox. ask twice") != "not saved", "it was saved");
 
   // An answer that says no isn't the service's end. A stopped delete is.
   expect(throws<runtime_error>([&] { recall("refuse"); }) &&
