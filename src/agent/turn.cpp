@@ -578,6 +578,9 @@ void Session::run(shared_ptr<Provider> judge, json id, string question, string v
     int left = 12;
     terminalReply.clear();
     failedOpens = 0;
+    typedNow = addressesIn(visible);
+    typedOpened.clear();
+    live.at(sid).noteTyped(typedNow);
     unpointedRead = false;
     sentBackPoint = false;
     searched = false;
