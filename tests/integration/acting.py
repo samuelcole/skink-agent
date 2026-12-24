@@ -193,10 +193,10 @@ def the_question_says_who_says_what():
         assert [a["_meta"]["skink"]["ask"] for a in c.asked] == [dict(
             kind="actions", browser=dict(origin=ORIGIN), steps=[step]) for step in (
             dict(do="type", text="ferns", browser=dict(alwaysAsks=[]),
-                 page=dict(role="textbox", name="Search", under="Your visit"),
+                 page=dict(role="textbox", name="Search", under="Your visit", ref="e2"),
                  agent=dict(why="To search", effect="none")),
             dict(do="click", browser=dict(alwaysAsks=["form"]),
-                 page=dict(role="button", name="Place hold", under="Your visit"),
+                 page=dict(role="button", name="Place hold", under="Your visit", ref="form"),
                  agent=dict(why="It's free", effect="sends")))], c.asked
         # Each step is tied to the page and the element the person was shown.
         assert [meta for _, _, meta in c.window.calls] == [
@@ -783,6 +783,27 @@ def what_is_typed_is_what_is_shown():
         assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["text"] == clean, c.asked
 
 
+def which_of_several_is_said():
+    row = dict(PLAIN, name="Remove", alike=3, nth=2, near="Blue \u201ctent\u201d\n$40")
+    with chat() as c:
+        c.window.targets["e1"] = row
+        assert c.act(NEXT) == [SENT_NEXT], c.said
+        shown = c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]
+        assert (shown["alike"], shown["nth"], shown["near"], shown["ref"]) == (3, 2, "Blue tent $40", "e1"), shown
+        # The list used the same button for another row meanwhile.
+        c.window.looking = None
+        seen = []
+        def look():
+            seen.append(1)
+            if len(seen) > 1:
+                c.window.targets["e1"] = dict(row, near="Camp stove")
+        c.window.looking = look
+        assert c.act(NEXT) == [] and c.reply == "The page changed, so Skink didn't press “Remove”.", c.reply
+    with chat() as c:
+        c.act(NEXT)
+        assert "alike" not in c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"], "the only one needs no telling apart"
+
+
 def nothing_more_after_a_no():
     """Whatever the AI tries next, until the person writes again."""
     with chat() as c:
@@ -953,7 +974,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

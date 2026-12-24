@@ -204,6 +204,15 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
     step.role = shorten(stringAt(target, "role"), 64);
     step.name = shorten(stringAt(target, "name"), 256);
     step.under = shorten(stringAt(target, "under"), 160);
+    const auto count = [&](const char *key) {
+      const auto it = target.find(key);
+      return it != target.end() && it->is_number_integer()
+                 ? clamp(it->get<int>(), 1, 100)
+                 : 1;
+    };
+    step.alike = count("alike");
+    step.nth = count("nth");
+    step.near = siteText(stringAt(target, "near"), 80);
     // The window reads these from the page's structure. What it doesn't say,
     // or says in a way this doesn't know, asks.
     const auto structural = [&](const char *key) {
@@ -253,6 +262,12 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
     one["page"] = {
         {"role", step.role}, {"name", step.name}, {"under", step.under}};
     one["agent"] = {{"why", step.why}, {"effect", step.effect}};
+    one["page"]["ref"] = step.ref; // for the window, to outline it
+    if (step.alike > 1) {
+      one["page"]["alike"] = step.alike;
+      one["page"]["nth"] = step.nth;
+      one["page"]["near"] = step.near;
+    }
     if (!step.empty.empty())
       one["page"]["empty"] = step.empty;
     if (!step.guess.empty())

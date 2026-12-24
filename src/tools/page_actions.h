@@ -25,6 +25,9 @@ struct PageStep {
   // The boxes beside a button that have nothing in them, by name.
   std::vector<std::string> empty;
   std::string around; // the words on the page beside it
+  // How many things to press have its name, which it is, and the words in its row if several.
+  int alike = 1, nth = 1;
+  std::string near;
   nlohmann::json target; // the window's whole answer, to be sent back as it was
 
   // What the page is sent: nothing that's only for the person.
