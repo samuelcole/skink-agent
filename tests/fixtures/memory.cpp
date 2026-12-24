@@ -3,10 +3,15 @@
 // those calls, one model step each. One ending in "SHOW" or "REPORT_PROMPT"
 // gets back the whole user message the model was sent, hint() and recalled
 // text included, and so does one about a step that was left to the person,
-// unless it says REDO: then the calls are made again. Any other message opens a
-// page twice. A yes-or-no question gets "No.", or something else for a button
-// called Remove, Hm or Broken. With TELL in it, a CALL message ends with the last tool's result.
+// unless it says REDO: then the calls are made again. With TELL in it, a CALL
+// message ends with the last tool's result. A yes-or-no question about a button
+// gets "No.", or something else for one called Remove, Hm or Broken. A request
+// with "WAIT FOR STOP" anywhere in the user message, also in a question about
+// it, gets no answer until it's ended: by Stop, or by that question's own time
+// limit. Any other message opens a page twice.
 #include "providers/provider.h"
+#include <chrono>
+#include <thread>
 using namespace std;
 class Scripted final : public Provider {
 public:
@@ -20,10 +25,18 @@ public:
     while (user > 0 && step.messages[user - 1].role != "user")
       --user;
     const string words = user ? step.messages[user - 1].content : "";
+    if (words.find("WAIT FOR STOP") != string::npos) {
+      while (!stopped && !(step.stop && *step.stop))
+        this_thread::sleep_for(chrono::milliseconds(20));
+      throw runtime_error("Stopped");
+    }
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
-      reply.content = words.find("\"Remove\"") != string::npos  ? "Yes."
+      // "keep going" means go on; it corrects nothing and asks for no more.
+      const bool goesOn = words.find("keep going") != string::npos &&
+                          words.find("carry on with that request?") != string::npos;
+      reply.content = goesOn || words.find("\"Remove\"") != string::npos ? "Yes."
                       : words.find("\"Hm\"") != string::npos   ? "No, unless it saves."
                                                              : "No.";
     } else if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW") ||

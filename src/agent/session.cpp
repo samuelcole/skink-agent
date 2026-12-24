@@ -339,7 +339,8 @@ void Session::restoreLeft(const string &key) {
       chat.leftUndone = {{"name", tool}, {"arguments", args},
                           {"site", eventField<string>(e, "site", "")},
                           {"page", eventField<string>(e, "page", "")},
-                          {"shown", tool}};
+                          {"shown", tool},
+                          {"known", !url.empty()}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;
     }

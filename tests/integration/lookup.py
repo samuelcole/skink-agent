@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -157,7 +158,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
-        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None):
+        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -297,9 +298,18 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if then:
             if then_free:
                 server.taken = None
-            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)], **handed(then))
+            if stop_then:  # once the model has been asked something about it
+                lines = lambda: len(requests.read_text(encoding="utf-8").splitlines())
+                before = lines()
+
+                def stop_soon():
+                    while lines() == before:
+                        time.sleep(0.02)
+                    print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
+                threading.Thread(target=stop_soon, daemon=True).start()
+            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)], **handed(then, bool(memories)))
         if again:
-            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=again)], **handed(again))
+            rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=again)], **handed(again, bool(memories)))
         if moved:
             asked.clear()
             ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
@@ -310,20 +320,25 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         assert proc.wait(20) == 0
         seen = [json.loads(line) for line in requests.read_text(encoding="utf-8").splitlines()]
         log = "".join(p.read_text(encoding="utf-8") for p in Path(root, "store").rglob("*.jsonl"))
+        kept = Path(root, "store/memory/records")
+        kept = [r["content"] for r in json.loads(kept.read_text(encoding="utf-8"))] if memories else []
+        asked_memory = Path(root, "store/memory/queries")
+        asked_memory = [json.loads(line) for line in asked_memory.read_text(encoding="utf-8").splitlines()] if asked_memory.exists() else []
         guides = {p.name: json.loads(p.read_text(encoding="utf-8"))["searches"]
                   for p in Path(root, "store/site-guides").glob("*.json")}
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
-                online=server.online_seen, guides=guides, told=told, reopened=reopened)
+                online=server.online_seen, guides=guides, told=told, reopened=reopened,
+                kept=kept, asked_memory=asked_memory)
 
 
 HANDED = "Handed back the page"  # what the window's button sends, for the model only
 
 
-def handed(words):
-    return dict(_meta=dict(skinkHandBack=True)) if words == HANDED else {}
+def handed(words, typed=False):
+    return dict(_meta=dict(skinkHandBack=True)) if words == HANDED else dict(_meta=dict(skinkTyped=True)) if typed else {}
 
 
 def steps(updates):
@@ -1570,7 +1585,7 @@ def _():
     some = {"text": "The library closes at 8 p.m. I haven't checked Oak Hill yet."}
     # Pressed, or typed in any words: the model says what they mean.
     for words in (HANDED, "keep going", "et l'autre alors ?"):
-        judged = [] if words == HANDED else [YES, NO]  # it means to carry on, and asks nothing else
+        judged = [] if words == HANDED else [YES, NO, NO]  # it means to carry on, and asks nothing else
         r = run([call("web_search", query="hours"), GOOD, READ_IT, OAK, some, *judged, READ_IT, FOUND, ANSWER], taken=2, then_free=True,
                 question=asked, then=words, open_page={"host": "library.example", "title": "Hours"})
         # The page opens before the model is asked anything.
@@ -1804,7 +1819,7 @@ def _():
     judged = asked_with(r["seen"][4])
     assert asked in judged and ANSWER["text"] in judged and not r["seen"][4]["tools"], judged
     # Typed, it's the same.
-    r = run([GOOD, READ_IT, FOUND, ANSWER, YES, NO, NO], taken=2, then_free=True, question=asked, then="keep going")
+    r = run([GOOD, READ_IT, FOUND, ANSWER, YES, NO, NO, NO], taken=2, then_free=True, question=asked, then="keep going")
     assert "There's nothing left to do." in json.dumps(r["replay"][-1]) and len(r["calls"]) == 3, r["replay"][-1]
     # Anything but a plain no means going on.
     for words in ("Hard to say.", "No, the second one isn't checked yet."):
@@ -1837,19 +1852,130 @@ def _():
 def _():
     asked = "when do the central library and oak hill close on tuesday?"
     part, guess = {"text": "The Central Library closes at 8 p.m."}, {"text": "Oak Hill closes at half past three. " * 9}
-    for words, judged in ((HANDED, [YES]), ("keep going", [YES, NO, YES])):
+    for words, judged in ((HANDED, [YES]), ("keep going", [YES, NO, NO, YES])):
         r = run([GOOD, READ_IT, FOUND, part] + judged + [guess, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=words)
         assert "half past three" not in r["log"] + json.dumps(r["replay"]), "the guess was shown"
         assert len(r["searches"]) == 1 and r["searches"][0][0]["query"] == asked, r["searches"]
         assert r["calls"][3:] == [("webpane_open", OAK["args"]), ("webpane_read", {}), ("webpane_point", FOUND["args"])], r["calls"]
 
 
+@check("going on, memory is asked about the question, and never keeps words that only say to go on")
+def _():
+    asked, part = "when do the central library and oak hill close on tuesday?", {"text": "The Central Library closes at 8 p.m."}
+    ask = dict(mode="gecko", memories=["The user lives near Oak Hill."], taken=2, then_free=True, question=asked)
+    rest = [OAK, READ_IT, FOUND, ANSWER]
+    for words, judged in ((HANDED, [YES]), ("keep going", [YES, NO, NO, YES])):
+        r = run([GOOD, READ_IT, FOUND, part] + judged + rest, then=words, **ask)
+        assert r["asked_memory"] == [asked] * 2, (words, r["asked_memory"])
+        assert words not in r["kept"] and asked in r["kept"], (words, r["kept"])
+    more = "go on, and I need step-free access"
+    r = run([GOOD, READ_IT, FOUND, part, YES, NO, YES, YES] + rest, then=more, **ask)
+    assert more in r["kept"] and r["asked_memory"][-1] == asked + "\n" + more, (r["kept"], r["asked_memory"])
+
+
+@check("on a machine too busy to say what's meant, the message is answered anyway, and nothing goes on for long")
+def _():
+    asked, slow = "when do the central library and oak hill close on tuesday?", {"text": "Yes.", "slow": True}
+    part = {"text": "The Central Library closes at 8 p.m."}
+    began = datetime.datetime.now()
+    r = run([GOOD, READ_IT, FOUND, part, slow, ANSWER], taken=2, then_free=True, question=asked, then="keep going")
+    assert (datetime.datetime.now() - began).total_seconds() < 25, "it waited too long"
+    told = asked_with(r["seen"][5])
+    assert "was cut short" in told and told.endswith("keep going") and len(r["seen"]) == 6, told[-600:]
+    # Handed back, it goes on without knowing whether anything is left.
+    r = run([GOOD, READ_IT, FOUND, part, slow, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=HANDED)
+    assert r["calls"][3] == ("webpane_open", OAK["args"]), r["calls"]
+
+
+@check("not known what they meant, the question and the step that was left stay to be handed back")
+def _():
+    asked, slow = "when do the central library and oak hill close on tuesday?", {"text": "Yes.", "slow": True}
+    look, part = call("web_search", query="hours"), {"text": "The Central Library closes at 8 p.m."}
+    public = RESULTS + [dict(title="Oak Hill", url=OAK["args"]["url"], snippet="hours")]
+    # No answer about the words, or about whether they correct the question.
+    for words, judged in (("keep going", [slow]), ("no, i meant sundays", [YES, slow])):
+        r = run([look, GOOD, READ_IT, OAK, part] + judged + [ANSWER, READ_IT, FOUND, ANSWER], results=public, taken=2, then_free=True,
+                question=asked, then=words, again=HANDED)
+        as_written = asked_with(r["seen"][5 + len(judged)])
+        assert "was cut short" in as_written and as_written.endswith(words) and GOES_ON not in as_written, (words, as_written[-600:])
+        assert [offer for offer, _ in offers(r["replay"])] == [OPENS] * 2, (words, offers(r["replay"]))
+        assert r["calls"][3] == ("webpane_open", OAK["args"]), (words, r["calls"])
+        assert asked_with(r["seen"][6 + len(judged)]).endswith(asked), (words, asked_with(r["seen"][6 + len(judged)])[-600:])
+        # Its address came from a search, so it's still written down the second time.
+        assert r["log"].count('"url":"' + OAK["args"]["url"]) == 2, r["log"][-1500:]
+
+
+@check("stopped before it began to go on, it can still be handed back")
+def _():
+    asked, slow = "when do the central library and oak hill close on tuesday?", {"text": "Yes.", "slow": True}
+    part = {"text": "The Central Library closes at 8 p.m."}
+    began = datetime.datetime.now()
+    r = run([GOOD, READ_IT, OAK, part, slow, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked,
+            then="keep going", again=HANDED, stop_then=True)
+    assert (datetime.datetime.now() - began).total_seconds() < 9, "the stop waited for the question"
+    assert [offer for offer, _ in offers(r["replay"])] == [OPENS] * 2, offers(r["replay"])
+    assert r["calls"][3] == ("webpane_open", OAK["args"]) and asked_with(r["seen"][5]).endswith(asked), (r["calls"], asked_with(r["seen"][5])[-500:])
+
+
+@check("typed words never have an action done again by themselves")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    for words, order in ((HANDED, "If not, do it now."), ("keep going", 'They now wrote: "keep going". If it isn\'t done, do it only if that still asks for it.')):
+        r = run([buy, {"text": "I haven't bought it yet."}] + ([] if words == HANDED else [YES, NO, NO]) + [READ_IT, {"text": "It's still in the cart."}],
+                tools=(OPEN, READ, POINT, act), taken=0, then_free=True, recall="allow", question="buy the lamp", then=words)
+        assert [c[0] for c in r["calls"]] == ["shop_example_page__buy", "webpane_read"], (words, r["calls"])
+        assert any(order in asked_with(m) for m in r["seen"]), (words, asked_with(r["seen"][-1])[-700:])
+
+
+@check("a correction isn't going on: it's looked up afresh, and nothing found before is used")
+def _():
+    asked, meant = "when do the central library and oak hill close on saturday?", "no, i meant sundays"
+    part, guess = {"text": "The Central Library closes at 8 p.m."}, {"text": "The Central Library closes at 8 p.m. on Sundays."}
+    r = run([GOOD, READ_IT, OAK, part, YES, YES, guess, GOOD, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=meant)
+    judged, told = asked_with(r["seen"][5]), asked_with(r["seen"][6])
+    assert asked in judged and meant in judged, judged
+    assert told.endswith(asked + "\n" + meant) and "none of it answers this" in told and GOES_ON not in told, told[-900:]
+    # The page that was left was for the old question, and so was the answer to it.
+    assert r["calls"][3:] == [("webpane_open", GOOD["args"]), ("webpane_read", {}), ("webpane_point", FOUND["args"])], r["calls"]
+    assert guess["text"] not in r["log"] and meant in r["searches"][0][0]["query"], r["searches"]
+
+
+@check("a correction leaves the old question's page and site behind, and is what's searched for")
+def _():
+    part, guess = {"text": "It closes at 8 p.m."}, {"text": "Shop closes at nine."}
+    old, meant = "open https://oak.example/hours and check when it closes", "no, i meant shop.example"
+    r = run([READ_IT, call("webpane_open", url="https://pine.example/hours"), part, YES, YES, guess, GOOD, READ_IT, FOUND, ANSWER],
+            taken=2, then_free=True, question=old, then=meant)
+    assert opened(r) == [OAK["args"]["url"], "https://pine.example/hours", GOOD["args"]["url"]], r["calls"]
+    # Searched for, a long question never crowds out what they corrected.
+    long = "when do the central library and oak hill close on saturday? " + "I'm meeting someone there after work. " * 12
+    r = run([GOOD, READ_IT, OAK, part, YES, YES, guess, GOOD, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=long, then="no, i meant sundays")
+    assert r["searches"][0][0]["query"].startswith("no, i meant sundays"), r["searches"]
+    # The notes about a site are the one's they mean now.
+    known = [dict(action="search", site=f"https://{name}.example", path="/search", key=key) for name, key in (("oak", "old"), ("shop", "new"))]
+    r = run([call("webpane_open", url="https://oak.example/hours"), part, YES, YES, READ_IT, FOUND, ANSWER], mode="gecko", learns=True, tell=known,
+            taken=0, then_free=True, question="does oak.example have Emma?", then=meant)
+    told = next(asked_with(m) for m in r["seen"] if "none of it answers this" in asked_with(m))
+    assert "/search?new=" in told and "/search?old=" not in told, told[-900:]
+
+
+@check("a no with a reason is still a no")
+def _():
+    r = run([GOOD, READ_IT, FOUND, {"text": "It closes at 8 p.m."}, {"text": "No, that's a new question."}, ANSWER], taken=2, then_free=True,
+            question="when does the central library close?", then="who runs it?")
+    assert asked_with(r["seen"][5]).endswith("who runs it?") and "cut short" not in asked_with(r["seen"][5]), asked_with(r["seen"][5])[-600:]
+    # A yes with more to it starts nothing: the words are answered as they are.
+    r = run([GOOD, READ_IT, FOUND, {"text": "It closes at 8 p.m."}, {"text": "Yes, they are thanking it."}, ANSWER], taken=2, then_free=True,
+            question="when does the central library close?", then="thanks")
+    assert asked_with(r["seen"][5]).endswith("thanks") and len(r["calls"]) == 3 and not r["searches"], asked_with(r["seen"][5])[-600:]
+
+
 @check("asked to go on and for something more, both are the question")
 def _():
     asked, more = "when do the central library and oak hill close on tuesday?", "go on, and check pine road too"
     part = {"text": "The Central Library closes at 8 p.m."}
-    r = run([GOOD, READ_IT, FOUND, part, YES, YES, YES, {"text": "Pine Road closes at six."}, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=more)
-    judged, told = asked_with(r["seen"][6]), asked_with(r["seen"][7])
+    r = run([GOOD, READ_IT, FOUND, part, YES, NO, YES, YES, {"text": "Pine Road closes at six."}, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=more)
+    judged, told = asked_with(r["seen"][7]), asked_with(r["seen"][8])
     assert asked in judged and more in judged, judged
     assert told.endswith(asked + "\n" + more), told[-900:]
     # What's searched for, and what the model is reminded of later on, have both too.
