@@ -193,31 +193,41 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
           wanted.is_string() ? wanted.get<string>() : "";
       // What another AI was told isn't this one's to see until they say so.
       // The model on this computer sends nothing anywhere.
-      json tasks = completedTasks(turn), others = json::array();
-      if (!turn.localTurn && !turn.othersShared.value_or(false)) {
-        json own = json::array();
+      json tasks = completedTasks(turn), others = json::array(), own = tasks;
+      if (!turn.localTurn) {
+        const auto with = [&](const json &item) {
+          return saidTo(turn.provider->id, storeRoot, item);
+        };
+        own = json::array();
         for (auto &item : tasks)
-          if (saidOnlyTo(turn.provider->id, storeRoot, item))
+          if (with(item) == SaidTo::Same)
             own.push_back(item);
           else if (item.contains("sessionId"))
             others.push_back(item);
-        const bool fits = !searchTasks(others, query, storeRoot).empty();
-        if (fits && !turn.othersShared &&
+        const json fitting = searchTasks(others, query, storeRoot);
+        if (!fitting.empty() && !turn.othersShared &&
             args.value("others", json(false)) == json(true)) {
-          asked = approve(turn, call);
+          // Whether all that fits is known to be another AI's.
+          json question = call;
+          question["_meta"]["skink"]["known"] =
+              all_of(fitting.begin(), fitting.end(), [&](const json &item) {
+                return with(item) == SaidTo::Another;
+              });
+          asked = approve(turn, question);
           require(!stopped);
           turn.othersShared = asked == "allowed";
         }
-        if (!turn.othersShared.value_or(false))
-          tasks = std::move(own);
-        if (!fits || turn.othersShared.value_or(false))
+        const bool shared = turn.othersShared.value_or(false);
+        if (!shared)
+          tasks = own;
+        if (shared || fitting.empty())
           others = json::array(); // nothing there to tell of
       }
       turn.foundTasks = searchTasks(tasks, query, storeRoot);
       // "This month" is in no task's words: then the last ones may be meant.
       const bool none = turn.foundTasks.empty() && others.empty();
       if (none)
-        turn.foundTasks = searchTasks(tasks, "", storeRoot);
+        turn.foundTasks = searchTasks(own, "", storeRoot); // a yes was for what fits
       const bool last =
           none || query.find_first_not_of(" \t\n") == string::npos;
       failed = false;

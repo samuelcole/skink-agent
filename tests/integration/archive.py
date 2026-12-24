@@ -307,6 +307,7 @@ def an_online_ai_asks_about_anothers_tasks():
                 assert "Something fits in tasks the user did with another AI" in first[1], first
                 assert not any(word in first[1] for word in hidden), first
                 assert a.asked == 1 and a.question["title"] == SEARCH, (a.asked, a.question)
+                assert a.question["_meta"]["skink"]["known"] is True, a.question
                 if share:
                     assert "stuffed marrow now" in again[1] and "another AI" not in again[1], again
                     assert read[0] == "completed", read
@@ -319,6 +320,11 @@ def an_online_ai_asks_about_anothers_tasks():
             a.share = False
             a.ask("Marrow FROM BEFORE?", others, others)
             assert a.asked == 1, a.asked
+            # A yes is for what fits, not for the last ones when nothing does.
+            a.share = True
+            a.open()
+            missed = a.ask("Marrow FROM BEFORE?", others, (SEARCH, dict(query="walrus")))[1][1]
+            assert "Leeks and marrow" in missed and not any(word in missed for word in hidden), missed
             # With nothing there that fits, nobody is asked and nothing is told.
             a.open()
             for words in ("leeks", "walrus"):
@@ -349,6 +355,9 @@ def an_online_ai_asks_about_anothers_tasks():
             a.open()
             result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query="leeks")))[0][1]
             assert "Leeks" not in result and "Something fits" in result, result
+            a.share = False
+            a.ask("Which FROM BEFORE?", (SEARCH, dict(query="leeks", others=True)))
+            assert a.asked == 1 and a.question["_meta"]["skink"]["known"] is False, a.question
 
 
 def only_in_the_new_ui():

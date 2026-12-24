@@ -257,21 +257,21 @@ json searchTasks(const json &items, const string &query, const string &root) {
   return best;
 }
 
-bool saidOnlyTo(const string &provider, const string &root, const json &item) {
-  if (!item.contains("sessionId"))
-    return false;
-  bool said = false;
+SaidTo saidTo(const string &provider, const string &root, const json &item) {
+  bool said = false, unknown = false;
   try {
     for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId")))
       if (eventField<string>(event, "type", "") == "turn_start") {
-        if (eventField<string>(event, "provider", "") != provider)
-          return false;
+        const auto to = eventField<string>(event, "provider", "");
+        if (!to.empty() && to != provider)
+          return SaidTo::Another;
+        unknown |= to.empty();
         said = true;
       }
   } catch (...) {
-    return false;
+    return SaidTo::Unknown;
   }
-  return said;
+  return said && !unknown ? SaidTo::Same : SaidTo::Unknown;
 }
 
 string taskTranscript(const string &root, const json &item) {

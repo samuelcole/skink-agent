@@ -15,10 +15,12 @@ nlohmann::json findItems(const nlohmann::json &items, const std::string &query,
 // the five finished last.
 nlohmann::json searchTasks(const nlohmann::json &items, const std::string &query,
                            const std::string &root);
-// Whether every message in an item's chat went to this provider, so it has
-// seen all of it. No for a chat whose log doesn't say, or can't be read.
-bool saidOnlyTo(const std::string &provider, const std::string &root,
-                const nlohmann::json &item);
+// Who an item's chat was with: this provider alone, so it has seen all of it,
+// or another one for some of it. Unknown if the log doesn't say, or can't be
+// read.
+enum class SaidTo { Same, Another, Unknown };
+SaidTo saidTo(const std::string &provider, const std::string &root,
+              const nlohmann::json &item);
 // Everything said in an item's chat, a paragraph each, with the passages that
 // were pointed at. Empty if there's none, or its log can't be read.
 std::string taskTranscript(const std::string &root, const nlohmann::json &item);
