@@ -90,6 +90,10 @@ string siteText(const string &text, size_t limit) {
     --cut;
   return stripped.substr(0, cut) + "…";
 }
+const char *const kToolsLost =
+    "[Skink's note, not the page's. No more tools can be used for this "
+    "message. Say what was done and answer only from what you have. If that "
+    "isn't enough, say you couldn't finish.]";
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {
@@ -128,15 +132,13 @@ bool Session::siteTool(const string &name) {
 }
 json Session::tools(Turn &turn) {
   json list = json::array();
-  // Asked for first: if it can't be had, the turn keeps what it knew.
-  const bool pages = !live.at(turn.sid).endpoint.first.empty();
-  auto reply = pages ? mcp(turn, "tools/list", json::object()) : json();
   turn.ownSearch = false;
   turn.openPageHost.clear();
   turn.openPagePath.clear();
   turn.openPageTitle.clear();
-  if (!pages)
+  if (live.at(turn.sid).endpoint.first.empty())
     return list;
+  auto reply = mcp(turn, "tools/list", json::object());
   const auto asString = [](const json &obj, const char *key) -> string {
     return obj.is_object() && obj.value(key, json()).is_string()
                ? obj.at(key).get<string>()
@@ -458,6 +460,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     };
     if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;
+    } else if (turn.toolsLost) {
+      // Asked for in the same reply as the call that lost them.
+      sentBack = failed = true;
+      text = "Not done.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
       // Nor is this one made, and no hint should suggest a way around it.
@@ -698,18 +704,23 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.terminalReply = "Opened that page.";
   }
   // What was done is done, and is told as it went. Failing here would lose the
-  // answer, and the person might ask for the same thing twice.
-  try {
-    turn.catalog = tools(turn);
-  } catch (...) {
-    require(!stopped);
-    // The page may be another by now. A site's own tools, and what they may do
-    // unasked, belong to the page they came with.
-    auto kept = json::array();
-    for (auto &tool : turn.catalog)
-      if (!siteTool(tool.at("name")))
-        kept.push_back(std::move(tool));
-    turn.catalog = std::move(kept);
+  // answer, and the person might ask for the same thing twice. Asked twice,
+  // then nothing more is done this turn: the page may be another by now, and
+  // what may be done there isn't known.
+  for (int tries = 2; tries && !turn.toolsLost; --tries)
+    try {
+      turn.catalog = tools(turn);
+      break;
+    } catch (...) {
+      require(!stopped);
+      turn.toolsLost = tries == 1;
+    }
+  if (turn.toolsLost) {
+    turn.catalog = json::array();
+    turn.ownSearch = false;
+    return (turn.localTurn ? toolContext(name, text, turn.excerptQuestion)
+                           : text) +
+           "\n\n" + kToolsLost;
   }
   if (!turn.localTurn)
     return text;

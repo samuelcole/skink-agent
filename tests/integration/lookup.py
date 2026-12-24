@@ -93,7 +93,7 @@ class Server(BaseHTTPRequestHandler):
         if m["method"] == "tools/list":
             s.lists += 1
             if s.lists in s.lists_fail:
-                return self.reply(500, {})
+                return self.reply(200 if s.lists_bad else 500, {"jsonrpc": "2.0", "id": m["id"], "result": {}})
             result = {"tools": s.tools}
             if s.raw_meta is not None:
                 result["_meta"] = s.raw_meta
@@ -129,7 +129,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None, nudge=None, lists_fail=()):
+        other=None, memories=None, nudge=None, lists_fail=(), lists_bad=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -147,13 +147,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     memories are what the memory service recalls, newest last.
     nudge is a message for the model alone, that the person never sees, sent
     before then. lists_fail says which of the window's lists of tools fail,
-    counted from 1."""
+    counted from 1, and lists_bad that they come back without a list."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
     server.later = later
-    server.lists, server.lists_fail = 0, lists_fail
+    server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
@@ -1207,17 +1207,33 @@ def _():
 
 @check("an action that worked is told as done, even if the list of tools after it fails")
 def _():
-    # The first list opens the turn, the second follows the page opening.
-    for fails in ((2,), (2, 3, 4, 5)):
-        r = run([GOOD, READ_IT, FOUND, ANSWER], lists_fail=fails)
-        told = r["seen"][1]["messages"][-1]
-        assert told["role"] == "tool" and json.loads(told["content"])["title"] == "Hours", (fails, told)
-        assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], (fails, r["calls"])
-        assert r["said"] == ANSWER["text"], (fails, r["said"])
-    # The page may have changed, so its own tools go. The rest stay.
-    r = run([GOOD, ANSWER], tools=(OPEN, READ, tool("shop_page__order")), lists_fail=(2,))
-    before, after = (set(seen["tools"]) for seen in r["seen"])
-    assert before - after == {"pages__shop_page__order"} and after < before, (before, after)
+    # The first list opens the turn, the second follows the page opening. One
+    # that fails once is asked for again, and nothing is lost.
+    r = run([GOOD, READ_IT, FOUND, ANSWER], lists_fail=(2,))
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], r["calls"]
+    assert r["said"] == ANSWER["text"] and "No more tools" not in json.dumps(r["seen"]), r["said"]
+    # Failing again, it does nothing more: the page may be another by now. That
+    # goes for a call in the same reply too, in either window.
+    order = tool("shop_page__order")
+    both = {**GOOD, "also": call("shop_page__order")}
+    for bad in (False, True):  # an error, and an answer without a list
+        for old in (False, True):
+            r = run([both, ANSWER], tools=(OPEN, READ, order), old_ui=old, mode="gecko",
+                    lists_fail=(2, 3), lists_bad=bad)
+            assert [c[0] for c in r["calls"]] == ["webpane_open"], (bad, old, r["calls"])
+            ends = [u["status"] for u in r["updates"] if u["sessionUpdate"] == "tool_call_update"]
+            assert ends == ["completed", "failed"], (bad, old, ends)
+            if old:  # which says so itself when a site's action isn't done
+                assert r["said"].startswith("The site action did not complete."), r["said"]
+            else:
+                told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"]
+                assert '"title": "Hours"' in told[0] and "No more tools" in told[0], (bad, told)
+                assert told[1].startswith("Not done."), (bad, told)
+                assert r["seen"][1]["tools"] == [] and r["said"] == ANSWER["text"], (bad, r["seen"][1]["tools"], r["said"])
+            assert "No more tools" not in json.dumps(r["updates"]) + json.dumps(r["replay"]), "shown to the person"
+    # The next message starts afresh.
+    r = run([GOOD, ANSWER, READ_IT, ANSWER], lists_fail=(2, 3), then="what does it say?")
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], r["calls"]
 
 
 @check("steps read in plain words, live and after a reload")

@@ -553,6 +553,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
       registerRecall(turn, guard);
       guard.clear();
     }
+    turn.toolsLost = false;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();
     if (typed && memoryEnabled) {
