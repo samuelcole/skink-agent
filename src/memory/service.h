@@ -19,6 +19,10 @@ struct CallStopped : std::runtime_error {
 struct CallLate : std::runtime_error {
   CallLate() : runtime_error("no answer in time") {}
 };
+// The service had ended before this call was sent, so another can do it.
+struct CallUnsent : std::runtime_error {
+  CallUnsent() : runtime_error("the memory service has ended") {}
+};
 
 // Tasks share one, and call it from their own threads. A lookup is answered
 // while another task's save is being judged.
@@ -68,8 +72,8 @@ public:
   ~MemoryService();
   // judge decides what to keep, on the caller's thread. inTurn: the call is
   // part of a running chat turn. Otherwise the local model lets chats go first.
-  // Throws CallStopped once stop is set and CallLate for a slow lookup. After
-  // anything else, look at hasEnded().
+  // Throws CallStopped once stop is set, CallLate for a slow lookup and
+  // CallUnsent. After anything else, look at hasEnded().
   json call(Provider &judge, const std::atomic_bool &stop,
             const std::string &tool, json args, json meta = json::object(),
             bool inTurn = false);

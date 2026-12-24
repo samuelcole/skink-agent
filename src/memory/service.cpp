@@ -213,13 +213,13 @@ json MemoryService::request(const string &method, json params,
   call->judges = judge && (tool == "retain" || tool == "delete");
   unique_lock lock(guard);
   // In short steps, because nothing announces that stop was set.
-  while (call->judges && judging) {
-    require(!ended);
+  while (call->judges && judging && !ended) {
     if (stop)
       throw CallStopped();
     changed.wait_for(lock, 20ms);
   }
-  require(!ended);
+  if (ended)
+    throw CallUnsent();
   // A save is sent all the same: the service keeps it as typed.
   if (stop && tool != "retain")
     throw CallStopped();

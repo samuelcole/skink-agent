@@ -106,8 +106,17 @@ void Session::runMemory() {
 }
 
 shared_ptr<MemoryService> Session::currentMemory() {
-  lock_guard access(memoryAccess);
-  return memory;
+  shared_ptr<MemoryService> service;
+  {
+    lock_guard access(memoryAccess);
+    service = memory;
+  }
+  // It can end while nobody is calling.
+  if (service && service->hasEnded()) {
+    dropMemory(service);
+    return nullptr;
+  }
+  return service;
 }
 
 // Call after a failure. Other tasks may be using the service, so it goes only
@@ -233,13 +242,17 @@ bool Session::doMemoryWork() {
       putBack(std::move(next));
       continue;
     }
-    if (!next.id.is_null()) {
-      answerMemoryCall(*service, next);
-    } else {
-      try {
+    try {
+      if (!next.id.is_null())
+        answerMemoryCall(*service, next);
+      else
         retain(*service, next, memoryStopped, false);
-      } catch (...) {
-      }
+    } catch (const CallUnsent &) {
+      dropMemory(service);
+      lock_guard guard(memoryGuard);
+      putBack(std::move(next));
+      continue;
+    } catch (...) {
     }
     dropMemory(service);
   }
@@ -334,6 +347,8 @@ void Session::answerMemoryCall(MemoryService &service, const MemoryWork &work) {
     refused = {{"reason", "model_missing"}};
   } catch (const PersonalRecord &) {
     refused = {{"reason", "personal_details"}};
+  } catch (const CallUnsent &) {
+    throw; // the next service answers it
   } catch (...) {
   }
   errorReply(work.id, -32603, refused);
@@ -486,6 +501,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     return {};
   const auto deadline = chrono::steady_clock::now() + 2s;
   bool late = false;
+  currentMemory(); // one that has ended is started again
   {
     unique_lock guard(memoryGuard);
     beginMemory(guard);
@@ -669,14 +685,21 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     }
     memoryBusy = true;
   }
+  bool unsent = false;
   try {
     retain(*service, save, turn.stopped, true);
+  } catch (const CallUnsent &) {
+    unsent = true;
+    dropMemory(service);
   } catch (...) {
     dropMemory(service);
   }
   // Only this one is part of the turn, so a cancel ends nothing else.
   unique_lock guard(memoryGuard);
   memoryBusy = false;
+  // Not once memory is off: it would be saved when it's turned on again.
+  if (unsent && memoryEnabled)
+    memoryWork.push_front(std::move(save));
   if (!memoryWork.empty() || !memoryWaiting.empty())
     beginMemory(guard);
 }

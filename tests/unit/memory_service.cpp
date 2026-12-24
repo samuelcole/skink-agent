@@ -167,7 +167,9 @@ int main(int argc, char **argv) try {
   };
   wait([&] { retain(first, "A hat.", stop); });
   until([&] { return first.asked() > asked; }, "the judge");
-  wait([&] { retain(second, "A coat."); });
+  auto unsent = async(launch::async, [&] {
+    return throws<CallUnsent>([&] { retain(second, "A coat."); });
+  });
   wait([&] { recall("wait 2"); });
   this_thread::sleep_for(200ms);
   const auto began = chrono::steady_clock::now();
@@ -175,6 +177,7 @@ int main(int argc, char **argv) try {
   stop = true; // as the session does for a judge that's still answering
   for (auto &one : waiting)
     require(one.get());
+  expect(unsent.get(), "a save that was never sent says so");
   expect(chrono::steady_clock::now() - began < 5s, "closing ends all that waits");
   expect(throws<runtime_error>([&] { recall("birds"); }), "and what comes after");
 

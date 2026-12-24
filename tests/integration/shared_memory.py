@@ -47,12 +47,18 @@ def call(req):
                 systemPrompt="Is this a memory?",
                 messages=[dict(role="user", content=dict(type="text", text=text))]))
             reply = answers[asked].get()
+            if "hang up" in text:
+                time.sleep(2)
+                os._exit(1)
             judged = reply["result"]["content"]["text"] if "result" in reply else "nobody"
             facts.append(dict(content=text, judged=judged,
                               provenance=p["_meta"]["skink/provenance"]))
             records.write_text(json.dumps(facts))
     elif "slowly" in p["arguments"].get("query", ""):
         time.sleep(4)
+    elif "vanish" in p["arguments"].get("query", ""):
+        time.sleep(1.5)
+        os._exit(1)
     send(id=req["id"], result={"structuredContent": {"memories": [
         dict(content=f["content"], provenance=f["provenance"]) for f in reversed(facts)]}})
 for line in sys.stdin:
@@ -373,6 +379,21 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             assert time.monotonic() < deadline, what
             time.sleep(.05)
 
+    def canceller(rpc):
+        def cancel(text, wait=.5, **params):
+            """Says it, and cancels that a moment later."""
+            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            rpc.write(id=3, method="_skink/prompt" if params else "session/prompt",
+                      params=dict(sessionId=sid, prompt=[dict(type="text", text=text)],
+                                  _meta=dict(skinkTyped=True), **params))
+            wait() if callable(wait) else time.sleep(wait)
+            began = time.monotonic()
+            rpc.write(method="session/cancel", params=dict(sessionId=sid))
+            reply = rpc.answered(3)[0]["result"]["stopReason"]
+            assert time.monotonic() - began < 3
+            return reply
+        return cancel
+
     guides = ["map_delete", "map_get", "site_tool_delete", "site_tool_get"]
     slow.write_text("3")
     with start("first") as rpc:
@@ -404,18 +425,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         until(lambda: "Which spoons?" in facts(), "it was never saved")
         slow.write_text("60")  # should the service end below, it isn't back in time
 
-        def cancel(text, wait=.5, **params):
-            """Says it, and cancels that a moment later."""
-            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
-            rpc.write(id=3, method="_skink/prompt" if params else "session/prompt",
-                      params=dict(sessionId=sid, prompt=[dict(type="text", text=text)],
-                                  _meta=dict(skinkTyped=True), **params))
-            wait() if callable(wait) else time.sleep(wait)
-            began = time.monotonic()
-            rpc.write(method="session/cancel", params=dict(sessionId=sid))
-            reply = rpc.answered(3)[0]["result"]["stopReason"]
-            assert time.monotonic() - began < 3
-            return reply
+        cancel = canceller(rpc)
 
         def remembers():
             server.requests.clear()
@@ -460,6 +470,32 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         slow.unlink()
         until(lambda: "I like onyx pins." in facts(), "what came after it was lost")
         assert "I like jade rings." in facts() and "This will crash it." not in facts()
+
+    # It ends while a save waits for a cancelled one's place, or while nobody
+    # is calling. What it never saw is saved by the next one.
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        cancel = canceller(rpc)
+        server.requests.clear()
+        server.judge_waits = 3
+        cancel("I like to hang up.", lambda: until(lambda: received("first", judging=True), "never judged"))
+        server.judge_waits = 0
+        say(rpc, "I like silver bells.")
+        until(lambda: "I like silver bells." in facts(), "a save that waited was lost")
+        assert "I like to hang up." not in facts()
+        long = "I like brass bells. " + "And more of them. " * 60
+        assert cancel("Please vanish.") == "cancelled"
+        time.sleep(2)
+        say(rpc, long)
+        until(lambda: long in facts(), "a save for a service that had ended was lost")
+        # The AI hears that memory is starting again, and not nothing.
+        assert cancel("Please vanish.") == "cancelled"
+        time.sleep(2)
+        slow.write_text("5")
+        server.requests.clear()
+        say(rpc, "Which bells?")
+        assert starting in json.dumps(received("first"))
+        slow.unlink()
 
     # What the user said in a chat stays out of a site's map, also when the
     # chat is deleted before the map is saved.

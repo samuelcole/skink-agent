@@ -218,7 +218,7 @@ private:
   bool doMemoryWork();
   void refuseMemory(std::unique_lock<std::mutex> &guard);
   void closeMemory();
-  std::shared_ptr<MemoryService> currentMemory();
+  std::shared_ptr<MemoryService> currentMemory(); // null once it has ended
   void dropMemory(const std::shared_ptr<MemoryService> &used);
   // One memory for every provider, at STORE/memory.
   // Whether an online model may be given memories and judge what to keep. Only
