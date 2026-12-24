@@ -63,6 +63,11 @@ else()
   message(STATUS "Set SKINK_TEST_MODEL to enable local and lifecycle tests")
 endif()
 
+add_test(NAME together COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/together.py" "$<TARGET_FILE:skink-agent>"
+  "$<TARGET_FILE:tasks-agent>")
+set_tests_properties(together PROPERTIES TIMEOUT 300)
+
 add_test(NAME items COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/items.py" "$<TARGET_FILE:tasks-agent>"
   "$<TARGET_FILE:skink-agent>")
