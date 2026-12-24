@@ -102,6 +102,7 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         name, args = m["params"]["name"], m["params"]["arguments"]
         s.calls.append((name, args))
+        s.metas.append(m["params"].get("_meta"))
         text, failed = "ok", False
         if name == "webpane_open":
             failed = "dead" in args["url"]
@@ -145,7 +146,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
-    server.calls, server.searches = [], []
+    server.calls, server.searches, server.metas = [], [], []
     server.later = later
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
@@ -240,7 +241,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         log = "".join(p.read_text(encoding="utf-8") for p in Path(root, "store").rglob("*.jsonl"))
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
-    return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
+    return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
                 online=server.online_seen)
 
@@ -1467,6 +1468,39 @@ def _():
         r = run([call("webpane_open", url=MISCOPIED), READ_IT, PRICE], question=f"how much is The Long Orchard at {TYPED}?", old_ui=old_ui)
         shown = [u["rawInput"]["url"] for u in r["updates"] if u["sessionUpdate"] == "tool_call" and "url" in u.get("rawInput", {})]
         assert opened(r) == shown == ["https://" + TYPED], (old_ui, shown, r["calls"])
+
+
+@check("the window is told which addresses the person typed, in this task only")
+def _():
+    typed = {"skink": {"typed": True}}
+    def told(question, *urls, **more):
+        r = run([step for url in urls for step in (call("webpane_open", url=url), READ_IT)] + [ANSWER, ANSWER], question=question, **more)
+        return [meta for (name, _), meta in zip(r["calls"], r["metas"]) if name == "webpane_open"]
+    for question, url in (
+            ("what's on localhost:3000?", "http://localhost:3000/"),
+            ("what's on localhost:3000?", "http://localhost:3000/about"),
+            ("open http://127.0.0.1:8123/lights, please", "http://127.0.0.1:8123/lights"),
+            ("is 192.168.1.10 up?", "http://192.168.1.10/"),
+            ("look at NAS.local.", "http://nas.local/"),
+            ("look at http://nas/ for me", "http://nas/"),
+            ("what does (http://[::1]:8080/) say", "http://[::1]:8080/"),
+            ("when does library.example close?", "https://library.example")):
+        for online in (False, True):
+            assert told(question, url, online=online) == [typed], (question, online)
+    for question, url in (
+            ("what's on localhost:3000?", "http://localhost:8080/"),       # another program
+            ("what's wrong with my router?", "http://router/"),            # a word, not an address
+            ("mail me at sam@nas.local", "http://nas.local/"),
+            ("is 192.168.1.10 up?", "http://192.168.1.1/"),
+            ("is 192.168.1.10 up?", "http://192.168.1.100/"),
+            ("when does the library close?", "http://127.0.0.1/")):
+        assert told(question, url) == [None], question
+    # Not from a page or a search, and not from another task.
+    assert told("when does the library close?", "http://localhost:3000/", page="See http://localhost:3000/ now.") == [None]
+    r = run([call("webpane_open", url="http://nas.local/"), READ_IT, ANSWER, ANSWER, call("webpane_open", url="http://nas.local/"), READ_IT, ANSWER, ANSWER,
+             call("webpane_open", url="http://nas.local/"), READ_IT, ANSWER, ANSWER],
+            question="what's on http://nas.local/?", other="what's new?", then="and now?")
+    assert [m for (name, _), m in zip(r["calls"], r["metas"]) if name == "webpane_open"] == [typed, None, typed], r["calls"]
 
 
 # Each check has its own agents, servers and folders.

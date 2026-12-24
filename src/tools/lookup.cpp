@@ -1,6 +1,7 @@
 #include "tools/lookup.h"
 #include "net/http.h"
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstdlib>
 #include <ctime>
@@ -226,19 +227,6 @@ OpenRequest openRequest(const string &message) {
   return found;
 }
 namespace {
-// A site with its port, since two ports on one computer are two sites.
-string placeOf(const string &url) {
-  const string site = siteOf(url);
-  if (site.empty())
-    return {};
-  const auto from = url.find("://") + 3;
-  const string whole = url.substr(from, url.find_first_of("/\\?#", from) - from);
-  const auto colon = whole.rfind(':');
-  if (colon == string::npos || whole.find_first_of("]@", colon) != string::npos)
-    return site;
-  const string port = whole.substr(colon);
-  return port == ":" || port == ":80" || port == ":443" ? site : site + port;
-}
 // The same for two ways to write one address: the scheme, "www.", capitals in
 // the site and a slash at the end don't count.
 string sameAddress(const string &url) {
@@ -413,6 +401,46 @@ vector<string> addressesIn(const string &pasted) {
       found.push_back(address);
   }
   return found;
+}
+// A site with its port, since two ports on one computer are two sites.
+string placeOf(const string &url) {
+  const string site = siteOf(url);
+  if (site.empty())
+    return {};
+  const auto from = url.find("://") + 3;
+  const string whole = url.substr(from, url.find_first_of("/\\?#", from) - from);
+  const auto colon = whole.rfind(':');
+  if (colon == string::npos || whole.find_first_of("]@", colon) != string::npos)
+    return site;
+  const string port = whole.substr(colon);
+  return port == ":" || port == ":80" || port == ":443" ? site : site + port;
+}
+void notePlaces(const string &message, set<string> &places) {
+  constexpr size_t longest = 260, most = 1000;
+  const auto part = [](unsigned char c) {
+    return isalnum(c) || c == '.' || c == '-' || c == '_' || c == ':' ||
+           c == '[' || c == ']';
+  };
+  for (size_t at = 0; at < message.size() && places.size() < most;) {
+    if (!part(message[at])) {
+      ++at;
+      continue;
+    }
+    size_t from = at;
+    while (at < message.size() && part(message[at]))
+      ++at;
+    size_t to = at;
+    while (to > from && (message[to - 1] == '.' || message[to - 1] == ':' ||
+                         (message[to - 1] == ']' && message[from] != '[')))
+      --to;
+    if (to - from > longest || (from > 0 && message[from - 1] == '@'))
+      continue;
+    const string place = placeOf("http://" + message.substr(from, to - from));
+    if (from > 2 && message.compare(from - 3, 3, "://") == 0
+            ? !place.empty()
+            : place == "localhost" || place.find_first_of(".:") != string::npos)
+      places.insert(place);
+  }
 }
 void noteSites(const string &text, set<string> &sites, size_t most) {
   constexpr size_t longest = 253;

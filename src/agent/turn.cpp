@@ -581,6 +581,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     typedNow = addressesIn(visible);
     typedOpened.clear();
     live.at(sid).noteTyped(typedNow);
+    notePlaces(visible, live.at(sid).typedPlaces);
     unpointedRead = false;
     sentBackPoint = false;
     searched = false;

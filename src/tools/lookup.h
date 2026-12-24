@@ -54,6 +54,12 @@ OpenRequest openRequest(const std::string &message);
 std::vector<std::string> addressesIn(const std::string &message);
 // Adds the sites and full addresses that a page or a list of search results
 // mentions, up to most new ones.
+// The sites, with their ports, that a message names as addresses: "://" before
+// it, a dot or a port in it, or localhost. For local ones too, which
+// addressesIn() leaves out. A mail address isn't one.
+void notePlaces(const std::string &message, std::set<std::string> &places);
+// An address's site, with its port unless it's the usual one.
+std::string placeOf(const std::string &url);
 void noteSites(const std::string &text, std::set<std::string> &sites,
                std::size_t most);
 // The address to open when the model asks for url. A model writes an address

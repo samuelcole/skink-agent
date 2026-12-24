@@ -478,7 +478,13 @@ string Session::execute(const string &name, const json &given) {
         r = {{"isError", found.failed},
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
       } else {
-        r = mcp("tools/call", {{"name", name.substr(7)}, {"arguments", args}});
+        json asked = {{"name", name.substr(7)}, {"arguments", args}};
+        // The window opens a local address only if the person typed it.
+        if (name == "pages__webpane_open" && args.contains("url") &&
+            args.at("url").is_string() &&
+            chat.typedPlaces.contains(placeOf(args.at("url"))))
+          asked["_meta"]["skink"]["typed"] = true;
+        r = mcp("tools/call", asked);
       }
       failed = r.value("isError", false);
       // The model reads text. Other blocks belong to the page or its frame.
