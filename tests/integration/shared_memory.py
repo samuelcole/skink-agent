@@ -213,7 +213,11 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         return sid, answer
 
     def facts():
-        return {f["content"]: f["judged"] for f in json.loads(records.read_text())}
+        while True:
+            try:
+                return {f["content"]: f["judged"] for f in json.loads(records.read_text())}
+            except json.JSONDecodeError:
+                time.sleep(0.05)  # the service is writing it
 
     def checked_only():
         """What the service was told with each call since the last look."""
