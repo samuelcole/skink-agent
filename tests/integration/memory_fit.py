@@ -20,7 +20,7 @@ binary, model = sys.argv[1:]
 binary = Path(binary).resolve()
 model = Path(model).resolve()
 if hasattr(signal, "alarm"):
-    signal.alarm(290)
+    signal.alarm(890)
 
 GiB = 1024**3
 

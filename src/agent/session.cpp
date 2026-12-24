@@ -83,12 +83,13 @@ string Session::noteForStopReason(const string &stopReason, const string &tool) 
                       : "The " + tool + " tool failed, so this turn didn't finish.";
 }
 
-void Session::sendTask(const string &key, const string &status,
+void Session::sendTask(const string &key, const TaskLog &log,
+                       const string &status,
                        const optional<string> &stopReason,
                        const json &waiting) {
-  if (!live.contains(key) || !live.at(key).task.isOpen())
+  if (!log.isOpen())
     return;
-  json task = {{"identifier", live.at(key).task.identifier}, {"status", status}};
+  json task = {{"identifier", log.identifier}, {"status", status}};
   if (stopReason)
     task["stopReason"] = *stopReason;
   if (!waiting.is_null())
@@ -355,32 +356,34 @@ void Session::peekTask(const string &key) {
       snapshot = turn->second.pendingPermission;
   }
   if (snapshot && snapshot->stillPending()) {
-    sendTask(key, "waiting", nullopt,
+    sendTask(key, live.at(key).task, "waiting", nullopt,
             json{{"requestId", snapshot->requestId},
                  {"toolCallId", snapshot->toolCallId},
                  {"title", snapshot->title}});
     send(snapshot->message);
     return;
   }
-  // The worker's own closeTurn clears turnRunning before sending the
+  // The worker's own closeTurn clears the turn's running mark before sending the
   // terminal status, both under this same taskStream lock: a peek that
   // lands after that clear but races the send itself must report the
   // turn's real, finished status (from the log just replayed above), not
   // "running" for a turn that has already ended.
-  if (turnRunning)
-    sendTask(key, "running");
+  if (const auto turn = turns.find(key);
+      turn != turns.end() && turn->second.running)
+    sendTask(key, live.at(key).task, "running");
   else {
     auto [status, stopReason] = idleTaskStatus(key);
-    sendTask(key, status, stopReason);
+    sendTask(key, live.at(key).task, status, stopReason);
   }
 }
 
 pair<string, string> Session::taskState(const string &key) {
   string status = "idle", identifier;
   try {
-    if (turnRunning && key == sid) {
+    if (const auto turn = turns.find(key);
+        turn != turns.end() && turn->second.running) {
       lock_guard<mutex> guard(pendingPermissionGuard);
-      const auto &asked = turns.at(key).pendingPermission;
+      const auto &asked = turn->second.pendingPermission;
       status = asked && asked->stillPending() ? "waiting" : "running";
     }
     auto header = TaskLog::readHeaderFor(storeRoot, key);
@@ -587,7 +590,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   sid = key;
   for (const auto &addresses : typedBefore)
     live.at(key).noteTyped(addresses);
-  noteRecalled(key, recalledTexts);
+  noteRecalled(live.at(key), recalledTexts);
   {
     lock_guard<mutex> guard(userWordsGuard);
     userWords.try_emplace(key, UserWords{std::move(said), {}});
@@ -618,7 +621,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     restoreLeft(key);
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);
-    sendTask(key, status, stopReason);
+    sendTask(key, live.at(key).task, status, stopReason);
   }
 
   json response = {

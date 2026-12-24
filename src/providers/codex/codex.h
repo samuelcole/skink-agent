@@ -12,6 +12,7 @@ class Codex final : public Provider {
   Json expected, catalog;
   std::unique_ptr<Cli> cli;
   int serial = 0;
+  const std::atomic_bool *stop = &stopped; // during a step, its own
 
   void closeServer();
   void sendMessage(const Json &msg);
