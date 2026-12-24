@@ -415,16 +415,25 @@ string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
                      "\n\nAre they telling it to carry on with that request? "
                      "Thanks, a remark or a new question means no.");
 }
-// Whether a message that says to carry on asks for something else as well, or
-// corrects the request: "no, I meant Sundays". In doubt it does, so that no
-// words of theirs are lost.
+// Whether a message taken to say "carry on" really changes the request: "no, I
+// meant Sundays". Then nothing found so far answers it.
+bool Session::corrects(Turn &turn, Provider &provider, const string &message,
+                       const string &asked) {
+  return yesOrNo(turn, provider,
+                 "A user asked an assistant:\n" + asked +
+                     "\n\nThen they wrote:\n" + message +
+                     "\n\nDo the new words change or correct the request, such "
+                     "as to another day, place or thing than they asked "
+                     "about?") == "yes";
+}
+// Whether a message that says to carry on asks for something else as well. In
+// doubt it does, so that no words of theirs are lost.
 bool Session::asksMore(Turn &turn, Provider &provider, const string &message) {
   return yesOrNo(turn, provider,
                  "A user told an assistant to carry on with its work, in these "
                  "words:\n" + message +
-                     "\n\nDo those words also ask for something else, or change "
-                     "or correct what was wanted, such as another fact, another "
-                     "day or another thing to do?") != "no";
+                     "\n\nDo those words also ask for something else, such as "
+                     "another fact or another thing to do?") != "no";
 }
 // Whether nothing is left of a request. In doubt, something is.
 bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
@@ -701,15 +710,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         !turn.localTurn || !undone.is_object() || chat.leftAsked.empty() ? "no"
         : handedBack ? "yes"
                      : meansGoOn(turn, provider, visible, chat.leftAsked);
-    const bool goesOn = means == "yes";
+    const bool corrected =
+        means == "yes" && !handedBack &&
+        corrects(turn, provider, visible, chat.leftAsked);
+    const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then
     // it's part of the question. Only in a note, a small model passed over it.
     const string asked =
-        !goesOn ? visible
-        : more  ? chat.leftAsked + "\n" + visible
-                : chat.leftAsked;
+        corrected || more ? chat.leftAsked + "\n" + visible
+        : goesOn          ? chat.leftAsked
+                          : visible;
     // Nothing was refused by name, so the answer may have been whole.
     const bool nothingLeft =
         goesOn && undone.at("name") == "" && !next.empty() &&
@@ -718,7 +730,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // What the button sends isn't their question.
     if (!visible.empty() && !handedBack) {
       chat.leftAsked = asked.size() > 4000 ? "" : asked;
-      chat.leftTyped = userTyped && (!goesOn || chat.leftTyped);
+      chat.leftTyped = userTyped && (!(goesOn || corrected) || chat.leftTyped);
     }
     string memoryNote;
     // Going on, what's looked up is the question, not "go on".
@@ -739,11 +751,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         goesOn && undone.at("name") == "pages__webpane_open" &&
         undone.at("arguments").contains("url") &&
         undone.at("arguments").at("url").is_string();
-    if (goesOn)
+    if (goesOn || corrected)
       turn.openPageHost.clear(); // the question is about more than this page
     user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
                    memoryNote + recall;
-    if (!goesOn)
+    if (corrected)
+      user.content +=
+          "[The user has corrected their question: the last line says what they "
+          "mean. What you found and said before was for something else, so none "
+          "of it answers this. For each thing they ask about, search, open its "
+          "page and read it again.]\n" +
+          asked;
+    else if (!goesOn)
       // An online model has its own calls in its history.
       user.content +=
           (handedBack
@@ -987,9 +1006,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // Going on with a part that isn't answered yet, words that no
               // lookup came before are a guess: a small model made up a
               // number that way. They're never shown.
-              const bool mustLook = goesOn && ranNothing && !lastRequest &&
-                                    canLookUp(turn) &&
-                                    !siteTool(undone.at("name"));
+              const bool mustLook =
+                  (corrected || (goesOn && !siteTool(undone.at("name")))) &&
+                  ranNothing && !lastRequest && canLookUp(turn);
               // Said, but not true: never an answer.
               const auto untrue = [&](const string &said) {
                 return writesCommand(said) ||

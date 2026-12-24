@@ -371,6 +371,8 @@ private:
   std::string yesOrNo(Turn &turn, Provider &provider, const std::string &question);
   std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,
                  const std::string &asked);
+  bool corrects(Turn &turn, Provider &provider, const std::string &message,
+                const std::string &asked);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
