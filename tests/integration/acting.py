@@ -739,6 +739,25 @@ def a_press_nobody_is_asked_about_gets_a_second_look():
         assert c.act(NEXT) == [SENT_NEXT] and c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "none", c.asked
 
 
+def plain_typing_needs_no_question_at_do_it_for_me():
+    """The maintainer's decision: words that send nothing just go in, also when
+    the AI is only unsure. What sends still asks."""
+    typing = lambda effect="unsure", text="made-up words": dict(ref="e2", do="type", text=text, **dict(WHY, effect=effect))
+    with chat(OWN) as c:
+        assert len(c.act(typing(), NEXT)) == 2 and c.asked == [], (c.asked, c.said)
+        for step in (typing("sends"), typing(text="made-up words\n")):
+            assert len(c.act(step)) == 1 and len(c.asked) == 1, (step, c.asked)
+        # Typing doesn't carry the press after it along.
+        c.act(typing(), dict(ref="form", do="click", **dict(WHY, effect="unsure")))
+        assert [s["do"] for a in c.asked for s in a["_meta"]["skink"]["ask"]["steps"]] == ["click"], c.asked
+        c.window.targets["e2"] = dict(PLAIN, role="textbox", name="Search", clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive")
+        c.act(typing())
+        c.window.targets["e2"] = dict(PLAIN, role="textbox", name="Password", secret=True)
+        assert c.act(typing()) == [], c.said
+    with chat() as c:
+        assert len(c.act(typing())) == 1 and len(c.asked) == 1, "Ask me first still asks about everything"
+
+
 def what_skink_knows_is_said_as_it_is():
     """Not "couldn't verify" when it knows nothing was pressed, and not left to
     the AI to say that a password is the person's to type."""
@@ -974,7 +993,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

@@ -667,6 +667,11 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   // one yes with others. So only the model's word says it's harmless, given
   // beside everything else it had to think about.
   const auto secondLook = [&](PageStep &step) {
+    // At "Do it for me" plain words that send nothing just go in, also when
+    // the AI isn't sure what typing them does.
+    if (step.act == "type" && step.effect == "unsure" &&
+        step.alwaysAsks.empty() && levelNow() == ActingLevel::OnOwn)
+      step.effect = "none";
     if (!alwaysAsks(step) &&
         (step.act == "click" || step.key == "Enter" || step.key == "Space") &&
         (steps.size() > 1 || levelNow() == ActingLevel::OnOwn) &&
