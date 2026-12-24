@@ -13,10 +13,6 @@ from pathlib import Path
 KEY = "test-only-bearer"
 PAGE = "test-only-page-token"
 TOOL = "tale_fyi_page__search_tales"
-# As the window sends it: `happens` has to reach a model before `effect`.
-ACT = {"type": "object", "required": ["actions"], "properties": {"actions": {"type": "array", "items": {
-    "type": "object", "required": ["ref", "do", "why", "happens", "effect"],
-    "properties": {name: {"type": "string"} for name in ("ref", "do", "text", "why", "happens", "effect")}}}}}
 if hasattr(signal, "alarm"):
     signal.alarm(60)
 
@@ -37,7 +33,7 @@ class Fixture(BaseHTTPRequestHandler):
                             "name": name,
                             "description": name,
                             **(getattr(self.server, "descriptor", {}) if name == TOOL else {}),
-                            "inputSchema": ACT if name == "webpane_act" else {"type": "object"},
+                            "inputSchema": {"type": "object"},
                         }
                         for name in (
                             TOOL,
@@ -114,10 +110,6 @@ class Fixture(BaseHTTPRequestHandler):
             except OSError:
                 return
         elif text == "search":
-            [act] = [t["function"]["parameters"] for t in request["tools"] if t["function"]["name"] == "pages__webpane_act"]
-            assert act == ACT, act
-            order = list(act["properties"]["actions"]["items"]["properties"])
-            assert order == ["ref", "do", "why", "happens", "effect", "text"], order
             assert {t["function"]["name"] for t in request["tools"]} == {
                 "pages__" + TOOL,
                 "pages__webpane_snapshot",

@@ -45,10 +45,6 @@ std::string describeSteps(const nlohmann::json &result,
 // plain "none" doesn't.
 bool effectAsks(const std::string &effect);
 bool alwaysAsks(const PageStep &step);
-// A tool's arguments in the order its `required` lists them, then the rest.
-// JSON here is kept sorted, but a model fills them in as they're listed, and it
-// has to say what a step does before it judges that.
-std::string orderedSchema(const nlohmann::json &schema);
 // Skink never types into a password or card field, whatever the person allows.
 // That's for now: signing in and paying as someone isn't designed yet. This is
 // the only place that decides it.

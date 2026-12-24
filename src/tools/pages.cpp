@@ -331,9 +331,7 @@ struct Session::Page : Tool {
   string get_name() const override { return def.at("name"); }
   common_chat_tool get_definition() const override {
     return {get_name(), def.value("description", ""),
-            get_name() == "pages__webpane_act"
-                ? orderedSchema(def.at("inputSchema"))
-                : def.at("inputSchema").dump()};
+            def.at("inputSchema").dump()};
   }
 
   string execute(const json &args) override {
