@@ -287,6 +287,11 @@ json MemoryService::request(const string &method, json params,
 json MemoryService::call(Provider &judge, const atomic_bool &stop,
                          const string &tool, json args, json meta,
                          bool inTurn) {
+  // Memories from before passwords were looked for can hold one. The service
+  // keeps those from an online model, to answer with or to judge with.
+  if (judge.id != "native" &&
+      (tool == "recall" || tool == "retain" || tool == "delete"))
+    args["checked_only"] = true;
   auto result =
       request("tools/call",
               {{"name", tool},
