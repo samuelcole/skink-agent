@@ -1,6 +1,8 @@
 #include "tools/lookup.h"
 #include "net/http.h"
+#include "platform/text.h"
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstdlib>
 #include <ctime>
@@ -331,6 +333,39 @@ int miscopied(const string &a, const string &b, bool sameEnding) {
   return apart <= slips(full.size()) || cut ? apart : INT_MAX;
 }
 } // namespace
+namespace {
+// An address without what follows it in scripts that put no space there: a full
+// stop, a question mark or a bracket, by Unicode's own classes. Letters of any
+// script can be part of an address, and marks between those can too.
+string withoutMarks(const string &word) {
+  const auto plain = [](char32_t c) { return c < 0x80; };
+  const auto text = codePoints(word);
+  u32string kept;
+  bool letters = false; // some beyond ASCII so far
+  size_t marks = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char32_t c = text[i];
+    if (!plain(c) && (isWord(c) || isMark(c))) {
+      letters = true;
+    } else if (!plain(c)) {
+      // As in "Paris\u2013Dakar" and "/\u20ac10"
+      const bool inside = !kept.empty() && i + 1 < text.size() &&
+                          plain(text[i + 1]) && isWord(text[i + 1]);
+      if (!letters && !inside)
+        break;
+      ++marks;
+    }
+    kept += c;
+  }
+  // Two can be a pair of brackets. An odd one on the end isn't.
+  while (!kept.empty() && !plain(kept.back()) && !isWord(kept.back()) &&
+         !isMark(kept.back()) && marks % 2 == 1) {
+    kept.pop_back();
+    --marks;
+  }
+  return utf8(kept);
+}
+} // namespace
 vector<string> addressesIn(const string &pasted) {
   constexpr size_t most = 50;
   // Spaces and marks from beyond ASCII that end an address in pasted text.
@@ -342,6 +377,15 @@ vector<string> addressesIn(const string &pasted) {
   for (const auto &mark : breaks)
     for (size_t at = 0; (at = message.find(mark, at)) != string::npos; ++at)
       fill_n(message.begin() + static_cast<ptrdiff_t>(at), mark.size(), ' ');
+  // Another script's mark or word can stand right before a second address.
+  string apart;
+  for (size_t at = 0; at < message.size(); ++at) {
+    if (at > 0 && static_cast<unsigned char>(message[at - 1]) >= 0x80 &&
+        (message.compare(at, 7, "http://") == 0 || message.compare(at, 8, "https://") == 0))
+      apart += ' ';
+    apart += message[at];
+  }
+  message.swap(apart);
   static const vector<string> before = {"<", "(", "[", "{", "\"", "'", "`", "*", "“", "‘", "«"};
   static const vector<string> after = {".", ",", ";", ":", "!", "?", ">", "}", "\"", "'", "`", "*",
                                        "”", "’", "»", "…", "'s", "’s"};
@@ -381,6 +425,17 @@ vector<string> addressesIn(const string &pasted) {
     if (const auto start = min(lower.find("http://"), lower.find("https://"));
         start != string::npos)
       word.erase(0, start);
+    else {
+      // "いつ？library.example", but not "éclair.example"
+      const auto text = codePoints(word);
+      size_t first = 0;
+      while (first < text.size() && !(text[first] < 0x80 && isWord(text[first])))
+        ++first;
+      if (first > 0 && first < text.size() && text[first - 1] >= 0x80 &&
+          !isWord(text[first - 1]) && !isMark(text[first - 1]))
+        word = utf8(u32string_view(text).substr(first));
+    }
+    word = withoutMarks(word);
     for (bool more = true; more;) {
       more = false;
       for (const auto &mark : before)
@@ -468,6 +523,30 @@ void noteSites(const string &text, set<string> &sites, size_t most) {
     }
     at = to;
   }
+}
+string typedCopy(const string &message, const string &url, const string &typed) {
+  if (placeOf(url).empty() || placeOf(typed).empty())
+    return typed;
+  const bool whole = url.find_first_of("/?#", url.find("://") + 3) == string::npos;
+  for (const string &copy : {whole ? url + "/" : url, url}) {
+    if (copy == typed || !(copy.starts_with(typed) || typed.starts_with(copy)))
+      continue;
+    for (const string &written : {copy, copy.substr(copy.find("://") + 3)})
+      for (size_t at = 0; (at = message.find(written, at)) != string::npos; ++at) {
+        const auto letter = [&](size_t i) {
+          return i < message.size() && isalnum(static_cast<unsigned char>(message[i]));
+        };
+        const size_t next = at + written.size();
+        // Not from the middle of a word, nor cut short: in "/a/b" and "/a.pdf"
+        // more of the address follows "/a".
+        if ((at > 0 && letter(at - 1)) || letter(next) ||
+            (next < message.size() && string_view("/=&%_~+@#$-").find(message[next]) != string_view::npos) ||
+            (next < message.size() && static_cast<unsigned char>(message[next]) < 0x80 && message[next] > ' ' && letter(next + 1)))
+          continue;
+        return copy;
+      }
+  }
+  return typed;
 }
 string asTyped(const string &url, const TypedAddresses &typed,
                const set<string> &seen, bool guided) {
