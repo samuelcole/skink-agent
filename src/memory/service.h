@@ -5,17 +5,16 @@
 #include <filesystem>
 #include <nlohmann/json.hpp>
 
-// Owned by one local agent. Only the generation worker uses this connection.
+// Owned by one agent. Only the generation worker uses this connection.
 class MemoryService {
   using json = nlohmann::json;
-  Provider &model;
   const std::atomic_bool &stopped;
   Cli child;
   std::string buffer;
   int serial = 0;
   json request(std::string method, json params,
-               std::chrono::milliseconds timeout);
-  json sample(const json &params);
+               std::chrono::milliseconds timeout, Provider *judge = nullptr);
+  json sample(Provider &judge, const json &params);
   void send(json message);
   // True for the duration of a call made from inside an already-running chat
   // turn (recallTurn/retainTurn): the model is already resident for that
@@ -26,10 +25,13 @@ class MemoryService {
 
 public:
   json tools;
-  MemoryService(Provider &provider, const std::atomic_bool &stop,
+  MemoryService(const std::atomic_bool &stop,
                 const std::filesystem::path &runtime,
                 const std::filesystem::path &storage);
-  json call(const std::string &tool, json args, json meta = json::object());
+  // judge decides what to keep. It may live for this one message only, so it
+  // is never stored.
+  json call(Provider &judge, const std::string &tool, json args,
+            json meta = json::object());
   struct InTurn {
     MemoryService &service;
     bool prior;

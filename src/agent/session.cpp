@@ -1,6 +1,7 @@
 #include "agent/session.h"
 #include "agent/check.h"
 #include "tools/lookup.h"
+#include "tools/passage.h"
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -108,6 +109,7 @@ void Session::replayTaskLocked(const string &key) {
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
   set<string> leftSteps; // not taken: the person was using the page
+  map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
   // string "type" (see parseLine), but a field beyond that can still be
   // the wrong JSON type or missing - a hand-edited or partly-written
@@ -130,6 +132,9 @@ void Session::replayTaskLocked(const string &key) {
         leftSteps.insert(*toolCallId);
       else
         leftSteps.erase(*toolCallId); // the latest one counts, as above
+      if (*status == "completed" && e.contains("passage"))
+        if (auto sanitized = passage::sanitize(e.at("passage")))
+          latestPassage[*toolCallId] = *sanitized;
     } else if (type == "permission_open") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto requestId = requiredField<string>(e, "requestId");
@@ -195,11 +200,11 @@ void Session::replayTaskLocked(const string &key) {
               {{"content", {{"type", "text"}, {"text", *text}}}});
       }
     } else if (type == "hand_back") {
-      if (auto text = requiredField<string>(e, "text"); text && !text->empty())
+      if (auto text = requiredField<string>(e, "text"); text)
         update("agent_message_chunk",
               {{"content",
                 {{"type", "text"},
-                 {"text", (replied ? "\n\n" : "") + *text}}},
+                 {"text", (replied && !text->empty() ? "\n\n" : "") + *text}}},
                {"_meta", handBackMeta(eventField<string>(e, "tool", ""),
                                      eventField<string>(e, "site", ""))}});
       replied = true;
@@ -236,6 +241,9 @@ void Session::replayTaskLocked(const string &key) {
           upd["_meta"]["skink"]["step"] = step;
         if (left)
           upd["_meta"]["skink"]["left"] = true;
+        if (status == "completed" && title == "pages__webpane_point" &&
+            latestPassage.contains(id))
+          upd["_meta"]["skink"]["passage"] = latestPassage.at(id);
         update("tool_call_update", upd);
       }
     } else if (type == "tool_status") {
@@ -286,9 +294,10 @@ void Session::replayTaskLocked(const string &key) {
 json Session::handBackMeta(const string &tool, const string &site) {
   // doing: what the window says Skink is doing once the page is handed back,
   // before any AI has answered.
-  json offer = {{"doing", siteTool(tool)
-                              ? "Back to " + (site.empty() ? "this page" : site)
-                              : stepText(tool, site, "pending")}};
+  json offer = {{"doing", tool == "pages__webpane_open"
+                              ? stepText(tool, site, "pending")
+                              : "Back to " +
+                                    (site.empty() ? "this page" : site)}};
   if (siteTool(tool))
     offer["page"] = tool.substr(7, tool.rfind("_page__") - 7);
   return {{"skink", {{"handBack", offer}}}};
@@ -539,6 +548,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   vector<common_chat_msg> restored;
   bool recalled = false;
   vector<string> guard, recalledTexts;
+  vector<vector<string>> typedBefore;
   PersonalTerms said;
   const json *offline = nullptr;
   if (load) {
@@ -558,6 +568,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
           guard.push_back(turn.at("assistant"));
       }
       said.hear(turn.at("user"));
+      typedBefore.push_back(addressesIn(turn.at("user").get<string>()));
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -570,6 +581,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
   sid = key;
+  for (const auto &addresses : typedBefore)
+    live.at(key).noteTyped(addresses);
   noteRecalled(recalledTexts);
   {
     lock_guard<mutex> guard(userWordsGuard);
