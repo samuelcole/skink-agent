@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "storage/search.h"
 using namespace std;
 using json = nlohmann::json;
 
@@ -8,8 +9,13 @@ using json = nlohmann::json;
 void Session::itemRequest(const json &id, const json &p) {
   try {
     if (!p.contains("action")) {
-      require(p.empty() || (p.size() == 1 && p.at("archived").is_boolean()));
+      const bool search = p.contains("query");
+      require(p.empty() ||
+              (p.size() == (search ? 2 : 1) && p.at("archived").is_boolean()));
+      require(!search || (p.at("archived") == true && p.at("query").is_string()));
       auto list = items.list(p.value("archived", false));
+      if (search)
+        list = findItems(list, p.at("query").get<string>(), storeRoot);
       for (auto &item : list)
         describeItem(item);
       result(id, {{"items", std::move(list)}});
@@ -86,6 +92,9 @@ void Session::removeItem(const json &id, const string &target) {
     }
     sessions.push_back(std::move(key));
   }
+  // A turn that has just ended may not have let go of its state yet.
+  if (worker.joinable())
+    worker.join();
   if (preview)
     discardPreview();
   // Chats first: stopping part way leaves an item to remove again, never a
