@@ -4,8 +4,12 @@
 // small real model's own, less predictable tool-calling.
 #include "providers/provider.h"
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
+#include <thread>
 using namespace std;
 // A short text before a tool call is held back, so what this model says first
 // is long enough to be shown.
@@ -103,6 +107,16 @@ public:
       call.name = "pages__test_page__search";
       call.arguments = R"({"q":"x"})";
       return reply;
+    }
+    // Answers only once it's stopped, as a model that is still thinking. Adds
+    // a line to SKINK_TEST_THINKING as it begins.
+    if (last.content.find("wait-please") != string::npos) {
+      const auto &stop = step.stop ? *step.stop : stopped;
+      if (const char *log = getenv("SKINK_TEST_THINKING"))
+        ofstream(log, ios::app) << "began\n";
+      while (!stop)
+        this_thread::sleep_for(chrono::milliseconds(5));
+      throw runtime_error("stopped");
     }
     // Same as "search-please", but streamed as several separate chunks
     // (never coalesced live, the way "search-please" above already is in

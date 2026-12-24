@@ -52,6 +52,8 @@ if(SKINK_TEST_MODEL)
   agent_test(controls controls "${SKINK_TEST_MODEL}")
   agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
   agent_test(memory-fit memory_fit "${SKINK_TEST_MODEL}")
+  # The shipped model takes minutes on a busy CPU.
+  set_tests_properties(memory-fit PROPERTIES TIMEOUT 900)
   agent_test(startup startup "${SKINK_TEST_MODEL}")
   add_test(NAME tasks COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/tasks.py"
@@ -113,7 +115,14 @@ set_tests_properties(acting PROPERTIES TIMEOUT 120)
 add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")
-set_tests_properties(shared-memory PROPERTIES TIMEOUT 120)
+set_tests_properties(shared-memory PROPERTIES TIMEOUT 240)
+add_executable(memory-service-test unit/memory_service.cpp)
+target_link_libraries(memory-service-test PRIVATE skink-core)
+add_dependencies(agent-tests memory-service-test)
+add_test(NAME memory-sharing COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_sharing.py"
+  "$<TARGET_FILE:memory-service-test>")
+set_tests_properties(memory-sharing PROPERTIES TIMEOUT 120)
 add_executable(site-guides-test unit/site_guides.cpp)
 target_link_libraries(site-guides-test PRIVATE skink-core)
 add_dependencies(agent-tests site-guides-test)

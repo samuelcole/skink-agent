@@ -891,6 +891,22 @@ def a_page_handed_back():
                   _meta={} if typed else dict(skinkHandBack=True))
             sent = [args["actions"][0] for name, args, _ in c.window.calls if name == "webpane_act"]
             assert (len(c.asked), sent) == (questions, steps), (limits, answer, c.asked, sent, c.reply)
+    # Stopped just after the click that was left has been done, it's never
+    # offered again: it would be done twice.
+    with chat(OWN) as c:
+        offers(c)
+        c.window.results = [taken]
+        script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[NEXT]))])
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
+        assert len(c.offers) == 1, c.offers
+        c.window.calls.clear()
+        c.window.during = lambda: c.send(method="session/cancel", params=dict(sessionId=c.sid))
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
+        c.window.during = None
+        assert len(c.window.calls) == 1, c.window.calls
+        c.window.calls.clear()
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
+        assert not [n for n, *_ in c.window.calls if n == "webpane_act"], "the click was done twice"
     # Nor is the click brought up when they've turned to something else.
     with chat(OWN) as c:
         c.window.results = [taken]

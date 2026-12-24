@@ -115,6 +115,7 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
                 "origin": "https://library.example", "document": "1", "targets": [plain for _ in args["refs"]]}}})
         s.calls.append((name, args))
+        s.metas.append(m["params"].get("_meta"))
         if s.after_call is not None:
             s.tools = list(s.after_call)
         text, failed, more = "ok", False, {}
@@ -185,12 +186,14 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     free again for the then question with then_free, or once the tool freed_by runs.
     again is one more message after then. restart is the script of a new agent
     process, started and given the chat before then. answers is recall's answers
-    alone, with nothing remembered."""
+    alone, with nothing remembered. "stop second" says yes, but presses Stop at the
+    second. stop_then presses Stop during then, once the
+    model has been asked that many things about it."""
     recall = answers or recall
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
-    server.calls, server.searches = [], []
+    server.calls, server.searches, server.metas = [], [], []
     server.new_window = learns  # guides are only in the new window
     server.later, server.after_call = later, after_call
     server.taken, server.freed_by = taken, freed_by
@@ -252,8 +255,11 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 elif m.get("method") == "session/request_permission":
                     assert recall, "asked for permission: " + line
                     asked.append(m["params"]["toolCall"]["title"])
+                    if answers == "stop second" and len(asked) == 2:
+                        print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
+                        continue
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
-                        outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall)))), file=proc.stdin, flush=True)
+                        outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
                     if "error" in m:
                         # Windows can't clear the folder away while the agent runs.
@@ -298,12 +304,12 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if then:
             if then_free:
                 server.taken = None
-            if stop_then:  # once the model has been asked something about it
+            if stop_then:
                 lines = lambda: len(requests.read_text(encoding="utf-8").splitlines())
                 before = lines()
 
                 def stop_soon():
-                    while lines() == before:
+                    while lines() < before + stop_then:
                         time.sleep(0.02)
                     print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                 threading.Thread(target=stop_soon, daemon=True).start()
@@ -328,7 +334,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                   for p in Path(root, "store/site-guides").glob("*.json")}
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
-    return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
+    return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
                 online=server.online_seen, guides=guides, told=told, reopened=reopened,
                 kept=kept, asked_memory=asked_memory)
@@ -1917,6 +1923,76 @@ def _():
     assert r["calls"][3] == ("webpane_open", OAK["args"]) and asked_with(r["seen"][5]).endswith(asked), (r["calls"], asked_with(r["seen"][5])[-500:])
 
 
+@check("stopped while it goes on, what was left can still be handed back, or asked for in words")
+def _():
+    asked, slow = "when do the central library and oak hill close on tuesday?", {"text": "Oak Hill", "slow": True}
+    part = {"text": "The Central Library closes at 8 p.m."}
+    typed = [YES, NO, NO]
+    for first in (HANDED, "keep going"):
+        for second in (HANDED, "go on"):
+            before, after = ([] if words == HANDED else typed for words in (first, second))
+            r = run([GOOD, READ_IT, OAK, part] + before + [READ_IT, slow] + after + [READ_IT, FOUND, ANSWER], taken=2, then_free=True,
+                    question=asked, then=first, again=second, stop_then=len(before) + 2)
+            # The page has opened by then. Again, it would undo what they did there.
+            assert [offer for offer, _ in offers(r["replay"])] == [OPENS, {"doing": "Back to oak.example"}], (first, second, offers(r["replay"]))
+            assert opened(r) == [GOOD["args"]["url"]] + [OAK["args"]["url"]] * 2, (first, second, r["calls"])
+            told = asked_with(r["seen"][6 + len(before) + len(after)])
+            assert told.endswith(asked) and GOES_ON in told, (first, second, told[-600:])
+    # Without a step to name there's no whole answer to judge either, so it looks.
+    r = run([GOOD, READ_IT, FOUND, part, YES, OAK, slow, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True,
+            question=asked, then=HANDED, again=HANDED, stop_then=3)
+    assert len(offers(r["replay"])) == 2 and opened(r)[-1] == OAK["args"]["url"], (offers(r["replay"]), r["calls"])
+    assert asked_with(r["seen"][7]).endswith(asked) and "still unanswered" not in asked_with(r["seen"][7]), asked_with(r["seen"][7])[-600:]
+    # What they added to the question is still part of it.
+    more = "go on, and check pine road too"
+    r = run([GOOD, READ_IT, OAK, part, YES, NO, YES, slow, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=more, again=HANDED, stop_then=4)
+    assert asked_with(r["seen"][8]).endswith(asked + "\n" + more), asked_with(r["seen"][8])[-600:]
+
+
+@check("not known what they meant, and stopped while it's answered, the step is still there to hand back")
+def _():
+    asked, slow = "when do the central library and oak hill close on tuesday?", {"text": "Hours", "slow": True}
+    part = {"text": "The Central Library closes at 8 p.m."}
+    r = run([GOOD, READ_IT, OAK, part, {"text": "Hard to say."}, slow, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked,
+            then="keep going", again=HANDED, stop_then=2)
+    assert [offer for offer, _ in offers(r["replay"])] == [OPENS] * 2, offers(r["replay"])
+    assert r["calls"][3] == ("webpane_open", OAK["args"]) and asked_with(r["seen"][6]).endswith(asked), (r["calls"], asked_with(r["seen"][6])[-600:])
+    # A new question that's stopped isn't going on, so nothing is offered for it.
+    r = run([GOOD, READ_IT, OAK, part, NO, slow, ANSWER], taken=2, then_free=True, question=asked, then="who runs it?", again=HANDED, stop_then=2)
+    assert len(offers(r["replay"])) == 1 and len(r["calls"]) == 3, (offers(r["replay"]), r["calls"])
+
+
+@check("stopped after an action that was left has been done, it's never the step to do again")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    slow = {"text": "Bought", "slow": True}
+    r = run([buy, {"text": "I haven't bought it yet."}, READ_IT, buy, slow, READ_IT, {"text": "It's bought."}], tools=(OPEN, READ, POINT, act),
+            taken=0, then_free=True, recall="allow", question="buy the lamp", then=HANDED, again=HANDED, stop_then=3)
+    assert [c[0] for c in r["calls"]] == ["shop_example_page__buy", "webpane_read", "shop_example_page__buy", "webpane_read"], r["calls"]
+    assert [offer for offer, _ in offers(r["replay"])] == [{"page": "shop_example", "doing": "Back to shop.example"}, {"doing": "Back to shop.example"}], offers(r["replay"])
+    assert not any("You left this step" in asked_with(m) for m in r["seen"][5:]), asked_with(r["seen"][5])[-700:]
+
+
+@check("stopped at a permission question, the action wasn't refused: it can still be handed back")
+def _():
+    act, cart = tool("shop_example_page__buy"), tool("shop_example_page__add")
+    buy, add = call("shop_example_page__buy", item="lamp"), call("shop_example_page__add", item="bulb")
+    ask = dict(tools=(OPEN, READ, POINT, act, cart), taken=0, then_free=True, question="buy the lamp", then=HANDED, again=HANDED)
+    named = {"page": "shop_example", "doing": "Back to shop.example"}
+    # Asked first for the call that was left, and then again as it's done.
+    r = run([buy, {"text": "I haven't bought it yet."}, buy, buy, {"text": "Bought."}], answers="stop second", **ask)
+    assert [offer for offer, _ in offers(r["replay"])] == [named] * 2, offers(r["replay"])
+    assert [c[0] for c in r["calls"]] == ["shop_example_page__buy"] * 2 and "You left this step" in asked_with(r["seen"][3]), (r["calls"], asked_with(r["seen"][3])[-600:])
+    # Another action there isn't the one that was left.
+    r = run([buy, {"text": "I haven't bought it yet."}, add, {"text": "Added", "slow": True}, buy, {"text": "Bought."}], recall="allow", stop_then=2, **ask)
+    assert [offer for offer, _ in offers(r["replay"])] == [named] * 2, offers(r["replay"])
+    # Nor is it named once it ran in an answer to words that weren't understood.
+    ask["then"] = "keep going"
+    r = run([buy, {"text": "I haven't bought it yet."}, {"text": "Hard to say."}, buy, {"text": "Bought", "slow": True}, READ_IT, {"text": "It's bought."}], recall="allow", stop_then=3, **ask)
+    assert [offer for offer, _ in offers(r["replay"])] == [named, {"doing": "Back to shop.example"}], offers(r["replay"])
+    assert not any("You left this step" in asked_with(m) for m in r["seen"][5:]), asked_with(r["seen"][5])[-600:]
+
+
 @check("typed words never have an action done again by themselves")
 def _():
     act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
@@ -2335,6 +2411,21 @@ def _():
         assert opened(r) == shown == ["https://" + TYPED], (old_ui, shown, r["calls"])
 
 
+@check("the last words before a small model answers from a page ask for the question's language")
+def _():
+    line = "Write the whole answer in the language of the user's question, whatever language the page or these notes are in."
+    after = lambda r: [m["content"] for q in r["seen"] for m in q["messages"] if m["role"] == "tool"]
+    for script, question in (([GOOD, READ_IT, FOUND, ANSWER], "Wann schließt https://library.example/hours heute?"),
+                             ([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], "Wann schließt die Bibliothek heute?")):
+        r = run(script, question=question)
+        told = after(r)
+        assert told[-1].endswith(line), told[-1]
+        assert told[-2].endswith(line + "]"), told[-2]
+    # Online models get no such notes.
+    r = run([GOOD, READ_IT, FOUND, ANSWER], question="Wann schließt https://library.example/hours heute?", online=True)
+    assert line not in str(r["seen"]) + str(r["online"]), r["seen"][-1]
+
+
 @check("the window can say where a site's search is, and that a site is forgotten")
 def _():
     site = "https://library.example"
@@ -2395,6 +2486,62 @@ def _():
     # Off, nothing is kept.
     r = run([ANSWER], tell=[search], **{**ask, "learns": False})
     assert r["told"] == [{"kept": False}] and not r["guides"]
+
+
+@check("the window is told which addresses the person typed, in this task only")
+def _():
+    typed = {"skink": {"typed": True}}
+    def told(question, *urls, **more):
+        r = run([step for url in urls for step in (call("webpane_open", url=url), READ_IT)] + [ANSWER, ANSWER], question=question, **more)
+        return [meta for (name, _), meta in zip(r["calls"], r["metas"]) if name == "webpane_open"]
+    for question, url in (
+            ("what's on localhost:3000?", "http://localhost:3000/"),
+            ("what's on localhost:3000?", "http://localhost:3000/about"),
+            ("open http://127.0.0.1:8123/lights, please", "http://127.0.0.1:8123/lights"),
+            ("is 192.168.1.10 up?", "http://192.168.1.10/"),
+            ("look at NAS.local.", "http://nas.local/"),
+            ("look at http://nas/ for me", "http://nas/"),
+            ("what does (http://[::1]:8080/) say", "http://[::1]:8080/"),
+            ("when does library.example close?", "https://library.example"),
+            ("is https://nas.local:443/ up?", "https://nas.local/"),
+            ("compare http://nas.local/a with 192.168.1.10/b", "http://192.168.1.10/b")):
+        for online in (False, True):
+            assert told(question, url, online=online) == [typed], (question, online)
+    for question, url in (
+            ("what's on localhost:3000?", "http://localhost:8080/"),       # another program
+            ("what's wrong with my router?", "http://router/"),            # a word, not an address
+            ("mail me at sam@nas.local", "http://nas.local/"),
+            ("is 192.168.1.10 up?", "http://192.168.1.1/"),
+            ("is 192.168.1.10 up?", "http://192.168.1.100/"),
+            ("is 192.168.1.10 up?", "http://192.168.1.10:443/"),
+            # Inside a longer link, it's whoever wrote the link that named it.
+            ("what's new on https://news.example/?next=http://192.168.1.1/x today?", "http://192.168.1.1/x"),
+            ("what's new on news.example/a?next=192.168.1.1 today?", "http://192.168.1.1/"),
+            ("what's new on http://me@news.example/?next=http://192.168.1.1/ today?", "http://192.168.1.1/"),
+            ("what's new on http://192.168.1.1@news.example/ today?", "http://192.168.1.1/"),
+            ("when does the library close?", "http://127.0.0.1/")):
+        got = told(question, url)
+        assert got == [None], (question, got)
+    # Another host of the same site may lead elsewhere.
+    for given, asked in (("home.example", "www.home.example"), ("www.home.example", "home.example")):
+        assert told(f"what's on {given}?", f"https://{given}/", f"https://{asked}/lights") == [typed, None], given
+    # Not from a page or a search, and not from another task.
+    assert told("when does the library close?", "http://localhost:3000/", page="See http://localhost:3000/ now.") == [None]
+    r = run([call("webpane_open", url="http://nas.local/"), READ_IT, ANSWER, ANSWER, call("webpane_open", url="http://nas.local/"), READ_IT, ANSWER, ANSWER,
+             call("webpane_open", url="http://nas.local/"), READ_IT, ANSWER, ANSWER],
+            question="what's on http://nas.local/?", other="what's new?", then="and now?")
+    assert [m for (name, _), m in zip(r["calls"], r["metas"]) if name == "webpane_open"] == [typed, None, typed], r["calls"]
+
+
+@check("handed back, a local address the person typed still opens as theirs, also after a restart")
+def _():
+    typed, url = {"skink": {"typed": True}}, "http://localhost:3000/hours"
+    ask = dict(taken=0, then_free=True, question="when does the shop at " + url + " close?", then=HANDED)
+    left, rest = [call("webpane_open", url=url), {"text": "I haven't checked it yet."}], [READ_IT, FOUND, ANSWER]
+    for script in (dict(script=left + rest), dict(script=left, restart=rest)):
+        r = run(**script, **ask)
+        opens = [(args["url"], meta) for (name, args), meta in zip(r["calls"], r["metas"]) if name == "webpane_open"]
+        assert opens == [(url, typed)] * 2, (len(script), opens)
 
 
 # Each check has its own agents, servers and folders.
