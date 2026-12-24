@@ -987,13 +987,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       context += checkPage(turn.quotedQuestion);
     // Beside the page that was already open, a small model says "it isn't
     // here" and stops. Said here, where it heeds it, and not to someone who
-    // gave an address: they meant that page.
+    // gave an address: they meant that page. Once, so that a search that
+    // fails isn't tried again and again, and never after a no.
     else if (looked && canLookUp(turn) && !turn.openPageHost.empty() &&
-             turn.typedNow.empty())
+             turn.typedNow.empty() && !turn.toldToLook && !chat.denied) {
+      turn.toldToLook = true;
       context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion +
                  "If this page is about another one than they mean, or doesn't "
                  "say, don't tell them that: call pages__web_search for the "
-                 "one they mean. If it says, answer from it.]";
+                 "one they mean, leaving out anything personal. If it says, "
+                 "answer from it.]";
+    }
   }
   return context + known;
 }

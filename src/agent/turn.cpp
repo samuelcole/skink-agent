@@ -796,6 +796,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = false;
+    turn.toldToLook = false;
     turn.quotedQuestion =
         asked.empty() || asked.size() > 600
             ? ""

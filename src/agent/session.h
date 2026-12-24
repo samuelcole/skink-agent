@@ -116,6 +116,8 @@ private:
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
+    // Whether it was told, beside the open page, to look further if need be.
+    bool toldToLook = false;
     // The window stopped saying what it offers, so nothing more is done.
     bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.

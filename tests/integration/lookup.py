@@ -940,6 +940,10 @@ def _():
     read = lambda r: next(m["messages"][-1]["content"] for m in r["seen"] if "closes at 8 p.m." in m["messages"][-1]["content"])
     told = read(run([READ_IT, FOUND, ANSWER], open_page=HOURS))
     assert beside in told and told.endswith("]") and "The user asked:" in told, told
+    # Once in a turn: a search that fails isn't suggested again.
+    r = run([READ_IT, call("web_search", query="library hours"), READ_IT, ANSWER], open_page=HOURS, search_status=500)
+    notes = [sum(beside in str(m["content"]) for m in seen["messages"]) for seen in r["seen"]]
+    assert max(notes) == 1 and len(r["searches"]) >= 1, notes
     # Not once a search has run, for an address they gave, with no page open, for an online model, or without a search.
     for script, where in (([call("web_search", query="library hours"), READ_IT, FOUND, ANSWER], dict(open_page=HOURS)), ([READ_IT, FOUND, ANSWER], {}),
                           ([READ_IT, FOUND, ANSWER], dict(open_page=HOURS, question="when does https://library.example/visit/hours say it closes?")),
