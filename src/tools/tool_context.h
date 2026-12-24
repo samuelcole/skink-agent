@@ -295,14 +295,14 @@ template <class Messages> void compactResults(Messages &messages) {
 
 // An online AI gets a page whole each time it looks. Sent again with every
 // request, twenty looks at one page would cost the person twenty pages, so an
-// older look gives way to a newer one at the same address, and only the last
-// few pages stay. Parts of one long look belong together. Only what's sent is
+// older look gives way to a newer one at the same address, and of other pages
+// only as much stays as two long ones take. Parts of one long look belong together. Only what's sent is
 // shortened: the history keeps everything.
 inline constexpr const char *kOldLook =
     "[Skink's note: an earlier look at a page, left out because it's old. Look "
     "again if you need it.]";
 template <class Messages> void dropOldLooks(Messages &messages) {
-  constexpr size_t kPages = 3;
+  size_t room = 120000;
   std::vector<std::string> whole, parts;
   const auto in = [](const auto &list, const std::string &key) {
     return std::find(list.begin(), list.end(), key) != list.end();
@@ -323,9 +323,13 @@ template <class Messages> void dropOldLooks(Messages &messages) {
         end == std::string::npos ? "" : head.substr(end, 40);
     const auto digits = next.find_first_not_of("0123456789", 7);
     const bool part = next.starts_with("\n\nPart ") && digits != std::string::npos;
-    if (in(whole, page) || whole.size() >= kPages) {
+    const bool first = whole.empty() && parts.empty(); // the newest always stays
+    if (in(whole, page) || (!first && it->content.size() > room)) {
       it->content = kOldLook;
-    } else if (part) {
+      continue;
+    }
+    room -= std::min(room, it->content.size());
+    if (part) {
       const std::string which = page + next.substr(0, digits);
       if (in(parts, which))
         it->content = kOldLook;

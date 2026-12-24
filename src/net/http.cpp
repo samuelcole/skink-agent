@@ -101,9 +101,11 @@ string postJson(const string &url, const string &auth,
           curl_easy_setopt(h, CURLOPT_PREREQFUNCTION, beforeSending) ==
               CURLE_OK);
   auto code = curl_easy_perform(h);
-  if (!sending.started)
+  long status = 0, out = 0;
+  curl_easy_getinfo(h, CURLINFO_REQUEST_SIZE, &out);
+  // Only if everything agrees: called unsent by mistake, a click is done twice.
+  if (code != CURLE_OK && !sending.started && out == 0)
     throw NotSent();
-  long status = 0;
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
   if (status && (status < 200 || status >= 300))
     throw HttpStatus(status);

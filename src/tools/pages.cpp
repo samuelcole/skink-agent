@@ -533,6 +533,8 @@ string Session::refusal(Turn &turn, const string &name, const json &args) {
 Permissions::Acting Session::acting(const string &origin) const {
   auto allowed = permissions.acting(origin);
   if (browserClient && !browserApprovals && !offersOnOwn) {
+    if (allowed.limit > ActingLevel::WithOk)
+      allowed.askBeforeRaising = true; // as if they had chosen nothing
     allowed.limit = min(allowed.limit, ActingLevel::WithOk);
     allowed.start = min(allowed.start, ActingLevel::WithOk);
   }
