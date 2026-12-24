@@ -482,7 +482,7 @@ string Session::execute(const string &name, const json &given) {
         // The window opens a local address only if the person typed it.
         if (name == "pages__webpane_open" && args.contains("url") &&
             args.at("url").is_string() &&
-            chat.typedPlaces.contains(placeOf(args.at("url"))))
+            placeTyped(chat.typedPlaces, args.at("url")))
           asked["_meta"]["skink"]["typed"] = true;
         r = mcp("tools/call", asked);
       }

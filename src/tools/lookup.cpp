@@ -415,6 +415,7 @@ string placeOf(const string &url) {
   const string port = whole.substr(colon);
   return port == ":" || port == ":80" || port == ":443" ? site : site + port;
 }
+static string hostOf(const string &url);
 void notePlaces(const string &message, set<string> &places) {
   constexpr size_t longest = 260, most = 1000;
   const auto part = [](unsigned char c) {
@@ -435,7 +436,10 @@ void notePlaces(const string &message, set<string> &places) {
       --to;
     if (to - from > longest || (from > 0 && message[from - 1] == '@'))
       continue;
-    const string place = placeOf("http://" + message.substr(from, to - from));
+    const string url = "http://" + message.substr(from, to - from);
+    const string host = hostOf(url);
+    const auto colon = message.rfind(':', to - 1);
+    const string place = host.empty() ? "" : host + (colon != string::npos && colon >= from && message.find(']', colon) >= to ? message.substr(colon, to - colon) : "");
     if (from > 2 && message.compare(from - 3, 3, "://") == 0
             ? !place.empty()
             : place == "localhost" || place.find_first_of(".:") != string::npos)
@@ -574,7 +578,8 @@ string asTyped(const string &url, const TypedAddresses &typed,
       return *address;
   return url;
 }
-string siteOf(const string &url) {
+// The host as written, in lowercase and without the port.
+static string hostOf(const string &url) {
   const auto lower = [](string text) {
     for (auto &c : text)
       if (c >= 'A' && c <= 'Z')
@@ -600,7 +605,21 @@ string siteOf(const string &url) {
   site = lower(std::move(site));
   if (site.size() > 255)
     return {}; // longer than any host name
-  return site.starts_with("www.") ? site.substr(4) : site;
+  return site;
+}
+string siteOf(const string &url) {
+  const string host = hostOf(url);
+  return host.starts_with("www.") ? host.substr(4) : host;
+}
+bool placeTyped(const set<string> &places, const string &url) {
+  const string host = hostOf(url), site = siteOf(url), place = placeOf(url);
+  if (host.empty())
+    return false;
+  const string port = place.substr(site.size());
+  if (places.contains(host + port))
+    return true;
+  return port.empty() &&
+         places.contains(host + (url.starts_with("https") ? ":443" : ":80"));
 }
 
 string stepText(const string &tool, const string &site, const string &status) {
