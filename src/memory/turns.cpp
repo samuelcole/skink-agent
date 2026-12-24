@@ -272,10 +272,15 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(action == "call");
   const string tool = p.at("name");
+  // The memory_ ones are the person's own list of what Skink remembers. They
+  // never sample the model, but aren't put ahead of a save asked for earlier,
+  // which could undo them. Only when the computer is short of memory do they
+  // go first, as every request does: such a save can wait a long time.
   static const set<string> allowed{
-      "recall",        "retain",          "delete",     "map_get",
-      "map_list",      "map_put",         "map_delete", "site_tool_get",
-      "site_tool_put", "site_tool_delete"};
+      "recall",        "retain",           "delete",      "map_get",
+      "map_list",      "map_put",          "map_delete",  "site_tool_get",
+      "site_tool_put", "site_tool_delete", "memory_list", "memory_edit",
+      "memory_forget", "memory_restore"};
   require(allowed.contains(tool));
   MemoryWork work{provider, "", nullptr, id, p};
   // A page tool can need the site's saved guide while generation is waiting
