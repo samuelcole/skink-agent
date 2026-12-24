@@ -57,7 +57,7 @@ size_t lastSentence(const string &text, size_t end) {
 // Whether a reply stops at saying what it's about to do: its last sentence is
 // "I will summarize…" and nothing follows. An offer that waits for the person
 // ("I'll look again if you like") is a fine place to stop. It may call itself
-// Skink, since it's asked not to say "I".
+// Skink, as the agent's own replies do.
 bool endsOnPromise(const string &text) {
   const auto end = text.find_last_not_of(" \t\r\n.!:*");
   if (end == string::npos)
@@ -163,17 +163,6 @@ bool actedSince(const vector<common_chat_msg> &messages) {
 }
 } // namespace
 namespace {
-// How an online model answers: the person is reading the page, and the chat is
-// there for what the page can't say. Not said to the local model, which stops
-// looking things up when its instructions say how to talk. A nudge: nothing
-// checks or rewrites the answer.
-const char *const kOnlineTalk =
-    " If the page beside the chat shows the answer, give it in one short line, "
-    "and add only what that page doesn't show: a sum, a comparison, something "
-    "from another page, a catch they'd miss, or which part has no answer. If "
-    "no page shows it, or they ask for detail or a list, answer in full. No "
-    "emoji, and no link to the page that's open. Don't call yourself \"I\" or "
-    "\"me\", except in words you write for them to send.";
 // What an online model is told about looking things up. The local model's
 // rules, without the steps and repeats it needs to keep to them.
 const char *const kOnlineLookUp =
@@ -277,12 +266,12 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
         "and schedules use only the line for the day asked about. Search for "
         "things to buy right away. Only for event tickets, a table, or a "
         "person to hire such as a sitter or dentist, first ask which city if "
-        "none was named. Answer greetings and feelings directly and kindly, "
-        "and thanks in a few plain words, not with your last answer again. "
+        "none was named. Answer greetings and feelings directly and kindly. "
         "Asked to word an email, a toast or a note, write it out. To plan an "
         "event or a trip together, suggest one specific idea, say why, "
         "and ask one question. Asked for a favorite or a suggestion, pick the "
-        "one most people praise, and say why in a few words, without \"I\".]\n";
+        "one most people praise, say why in a few words, and add that it's a "
+        "matter of opinion.]\n";
   }
   // The notes above are about finding things out. Following only those, a small
   // model asked for the picture books read the page and pressed nothing, or
@@ -392,7 +381,6 @@ std::string Session::instructions(const Turn &turn) const {
           : turn.localTurn  ? "Look up facts on the web. Answer other requests "
                          "directly."
                        : kOnlineLookUp) +
-         (turn.localTurn ? "" : kOnlineTalk) +
          (siteToolsOnline(turn) &&
                   any_of(turn.catalog.begin(), turn.catalog.end(),
                          [](const auto &t) { return siteTool(t.at("name")); })

@@ -28,7 +28,7 @@ int main() {
   require(!writesCommand("Thoreau says time is a stream."));
   require(!writesCommand("pages__ is a namespace prefix, not a tool name."));
   require(!writesCommand("pages__"));
-  // Asked not to say "I", a model may call itself Skink. A promise, an offer or
+  // A model may call itself Skink, as the agent's own replies do. A promise, an offer or
   // a claim is still caught, and an answer about skinks is still an answer.
   for (const char *who : {"I", "Skink"}) {
     const string self = who;

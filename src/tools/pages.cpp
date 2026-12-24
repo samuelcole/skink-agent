@@ -1485,11 +1485,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       !asksForPerson(turn.sid) && turn.terminalReply.empty() &&
       !turn.chat->denied)
     text += "\nNow reply to the user in one or two sentences: the answer, and "
-            "briefly why. If people disagree on it, pick one side and say "
-            "why. Asked to judge something, say what most people would find "
-            "and which facts on the page make it so. If the page lacks a fact "
-            "they asked for, say that. Don't mention yourself, your tools or "
-            "your steps.";
+            "briefly why. If people disagree on it, pick one side, say why, "
+            "and say it's a matter of opinion. Don't mention the page, your "
+            "tools or your steps.";
   // Said after that: before it, the model took a similar place for the one
   // that was named.
   if (turn.searched && name == "pages__webpane_point" && !failed)
@@ -1497,7 +1495,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             "If they named a place or a business, begin with who runs that "
             "site, by the name in the page's title, such as \"Oakdale Museum "
             "says\". If that's a different place or branch from the one they "
-            "named, add \"Nothing was found for\" and the place they named. "
+            "named, add \"I couldn't find that for\" and the place they named. "
             "If the page didn't say what they asked, or lists only other days, "
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
