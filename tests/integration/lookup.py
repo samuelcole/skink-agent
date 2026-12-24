@@ -1490,31 +1490,14 @@ def _():
     r = run([call("webpane_open", url=wrote), GOOD, ANSWER], question=f"when does {typo}\u2005close?")
     assert opened(r) == [typo], r["calls"]
     # So do they in other scripts, where often no space follows, and the model
-    # copies the address right.
+    # copies the address right. tests/unit/addresses.cpp has many more.
     page, other = "https://library.example/hours", "https://library.example/rooms"
-    for ask in (f"متى تغلق المكتبة حسب {page}؟", f"متى تغلق {page}، من فضلك؟", f"図書館（{page}）は何時に閉まりますか？", f"{page}を見て、何時に閉まるか教えて",
-                f"「{page}」は何時まで？", f"图书馆几点关门？{page}。谢谢", f"图书馆几点关门：{page}，谢谢", f"पुस्तकालय कब बंद होता है {page}।धन्यवाद", f"ห้องสมุดปิดกี่โมงตาม{page}ครับ",
-                f"도서관은 언제 닫아요? {page}에서", "библиотека «library.example/hours»…", "図書館は何時まで？library.example/hours？", f"see {page}😀"):
-        for online in (False, True):
-            r = run([call("webpane_open", url=page), READ_IT, call("webpane_open", url=other), READ_IT, FOUND, ANSWER], question=ask, online=online)
-            assert opened(r) == [page, other], (ask, r["calls"])
-    r = run([call("webpane_open", url="https://library.example/"), READ_IT, call("webpane_open", url=other), READ_IT, FOUND, ANSWER], question="https://library.example/を見て")
-    assert opened(r) == ["https://library.example/", other], r["calls"]
+    for ask, online in ((f"متى تغلق المكتبة حسب {page}؟", False), (f"図書館（{page}）は何時に閉まりますか？", True), (f"{page}を見て、何時に閉まるか教えて", False)):
+        r = run([call("webpane_open", url=page), READ_IT, call("webpane_open", url=other), READ_IT, FOUND, ANSWER], question=ask, online=online)
+        assert opened(r) == [page, other], (ask, r["calls"])
     for ask in (f"図書館（{typo}）は何時に閉まりますか？", f"{typo}を見て"):
         r = run([call("webpane_open", url=typo), GOOD, ANSWER], question=ask)
         assert opened(r) == [typo] and r["said"] == "That page didn't open.", (ask, r["calls"], r["said"])
-    # Letters, brackets and dashes from beyond ASCII can be in an address too.
-    for typed, copied in (("https://lantern.example/wiki/さくら（曲）", "https://lantern.example/wiki/さくら(曲)"), ("https://lantern.example/wiki/Köln", "https://lantern.example/wiki/Koln"),
-                          ("https://lantern.example/wiki/हिन्दी", "https://lantern.example/wiki/हिनदी"), ("https://lantern.example/wiki/Paris\u2013Dakar", "https://lantern.example/wiki/Paris-Dakar"),
-                          ("https://lantern.example/كتب/ليل", "https://lantern.example/كتب/لیل")):
-        for ask in (f"what is {typed} about?", f"（{typed}）", f"{typed}؟", f"「{typed}」。"):
-            r = run([call("webpane_open", url=copied), READ_IT, FOUND, ANSWER], question=ask)
-            assert opened(r) == [typed], (ask, r["calls"])
-            r = run([call("webpane_open", url=typed), READ_IT, FOUND, ANSWER], question=ask)
-            assert opened(r) == [typed], (ask, r["calls"])
-    for typed, ask in (("https://éclair.example/", "what's on éclair.example today?"), ("https://bücher.example/neu", "（https://bücher.example/neu）は？"), ("https://bücher.example/neu", "what is https://bücher.example/neu؟")):
-        r = run([call("webpane_open", url=typed), READ_IT, FOUND, ANSWER], question=ask)
-        assert opened(r) == [typed], (ask, r["calls"])
     # A comma further on is part of the address.
     for typed in ("https://lantern.example/a,b;c", "lantern.example/a,b", "lantern.example/q?x=1,2", "lantern.example/a,http-guide"):
         r = run([call("webpane_open", url="https://lantern.example/a"), READ_IT, ANSWER], question=f"what is {typed}?")

@@ -67,9 +67,12 @@ struct TypedAddresses {
   std::vector<std::string> earlier; // in this task's messages, oldest first
   std::vector<std::string> opened;  // of now, those tried already
 };
-// Scripts written without spaces can put a word right after an address. Where a
-// typed one is the model's own with such a word on its end, it becomes that.
-void trimToCopy(std::vector<std::string> &typed, const std::string &url);
+// What the person typed, where addressesIn() may have cut it wrong: the model's
+// own address, if the message has it letter for letter and the two begin alike.
+// Scripts without spaces can put a word right after an address, and only the
+// model can tell that from a longer address.
+std::string typedCopy(const std::string &message, const std::string &url,
+                      const std::string &typed);
 // guided: url is a search from the guide the model was shown for that very site.
 // Naming the site doesn't turn it into the front page. A page typed there does.
 std::string asTyped(const std::string &url, const TypedAddresses &typed,
