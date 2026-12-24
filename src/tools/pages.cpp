@@ -404,8 +404,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // the address that opens.
     auto &task = live.at(turn.sid);
     const string wanted = fullAddress(args.at("url"));
-    trimToCopy(turn.typedNow, wanted);
-    trimToCopy(task.typedAddresses, wanted);
+    for (auto &typed : turn.typedNow)
+      if (const string copy = typedCopy(turn.asked, wanted, typed); copy != typed) {
+        replace(task.typedAddresses.begin(), task.typedAddresses.end(), typed, copy);
+        typed = copy;
+      }
     const bool guided = siteGuidesOn() && !turn.guidedSite.empty() &&
                         siteOrigin(wanted) == turn.guidedSite &&
                         siteGuides.searching(wanted);
