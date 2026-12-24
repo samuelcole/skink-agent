@@ -157,6 +157,9 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "skink/items") {
         require(provider);
         itemRequest(id, p);
+      } else if (m == "skink/drafts") {
+        require(provider);
+        draftRequest(id, p);
       } else if (m == "skink/site-guides") {
         // From the window, never a page. It carries no words a person typed,
         // so an address that isn't plain is refused without saying why.
@@ -556,6 +559,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   preferences.open(root);
   siteGuides.open(root);
   items.open(root);
+  drafts.open(root);
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";

@@ -66,6 +66,11 @@ add_test(NAME items COMMAND Python3::Interpreter
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(items PROPERTIES TIMEOUT 120)
 
+add_test(NAME drafts COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/drafts.py" "$<TARGET_FILE:tasks-agent>"
+  "$<TARGET_FILE:skink-agent>")
+set_tests_properties(drafts PROPERTIES TIMEOUT 120)
+
 add_test(NAME suggestions COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/suggestions.py" "$<TARGET_FILE:tasks-agent>"
   "$<TARGET_FILE:skink-agent>")
