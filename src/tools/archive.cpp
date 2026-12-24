@@ -196,7 +196,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       json tasks = completedTasks(turn), others = json::array(), own = tasks;
       if (!turn.localTurn) {
         const auto with = [&](const json &item) {
-          return saidTo(turn.provider->id, storeRoot, item);
+          return saidTo(turn.provider->who(), storeRoot, item);
         };
         own = json::array();
         for (auto &item : tasks)

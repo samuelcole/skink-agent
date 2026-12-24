@@ -106,7 +106,7 @@ public:
 
   // handedBack: the person pressed a button, so question is only for the model
   // and the log. The window is never sent it.
-  // provider: the id of the AI it goes to. Empty if it went to none.
+  // provider: the AI it goes to, as Provider::who() says. Empty if none.
   void turnStart(const std::string &question, bool handedBack = false,
                  const std::string &provider = "");
   void text(const std::string &chunk);

@@ -343,6 +343,15 @@ def an_online_ai_asks_about_anothers_tasks():
             a.open()
             result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query="leeks")))[0][1]
             assert "Leeks" not in result and "Something fits" in result, result
+        # Two sign-ins at one server are two AIs here: another person's, say.
+        otari = "gateway-" + "1" * 64
+        with agent(root, server, ai=otari + "/ann") as a:
+            a.complete("Pickle radishes", ("Radishes in brine. SHOW",))
+        for account, own in (("ann", True), ("bob", False)):
+            with agent(root, server, ai=otari + "/" + account) as a:
+                a.open()
+                result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query="radishes")))[0][1]
+                assert ("Pickle radishes" in result) is own and ("Something fits" in result) is not own, result
         with agent(root, server) as a:  # and here, all of it, unasked
             a.open()
             for words, name in (("parsnips", "Root vegetables"), ("leeks", "Leeks and marrow")):

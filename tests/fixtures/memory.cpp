@@ -66,13 +66,19 @@ public:
     return reply;
   }
 };
-// Started as "codex" or a gateway's id, it passes for that one.
-unique_ptr<Provider> selectProvider(const string &source, const string &root,
+// Started as "codex" or a gateway's id, it passes for that one. What follows a
+// slash is the account.
+unique_ptr<Provider> selectProvider(const string &given, const string &root,
                                     const atomic_bool &stop) {
+  const auto slash = given.find('/');
+  const string source = given.substr(0, slash);
   const bool online = source == "codex" || source.starts_with("gateway-");
   // Its chats are kept where the real one's are: see Session::storeFor.
   const string folder = !online             ? root
                         : source == "codex" ? root + "/codex"
                                             : root + "/gateways/" + source.substr(8);
-  return make_unique<Scripted>(online ? source : "native", folder, stop);
+  auto made = make_unique<Scripted>(online ? source : "native", folder, stop);
+  if (online && slash != string::npos)
+    made->account = given.substr(slash + 1);
+  return made;
 }
