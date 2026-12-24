@@ -91,6 +91,9 @@ class Server(BaseHTTPRequestHandler):
                 s.release.wait(30)
             return self.reply(s.search_status, {"results": s.results} if s.search_status == 200 else {})
         if m["method"] == "tools/list":
+            s.lists += 1
+            if s.lists in s.lists_fail:
+                return self.reply(200 if s.lists_bad else 500, {"jsonrpc": "2.0", "id": m["id"], "result": {}})
             result = {"tools": s.tools}
             if s.raw_meta is not None:
                 result["_meta"] = s.raw_meta
@@ -126,7 +129,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None):
+        other=None, memories=None, nudge=None, lists_fail=(), lists_bad=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -141,12 +144,16 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     list has one for each turn, None for no page, and the last one stays.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
     testing a malformed reply the real browser would never send.
-    memories are what the memory service recalls, newest last."""
+    memories are what the memory service recalls, newest last.
+    nudge is a message for the model alone, that the person never sees, sent
+    before then. lists_fail says which of the window's lists of tools fail,
+    counted from 1, and lists_bad that they come back without a list."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
     server.later = later
+    server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
@@ -226,6 +233,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             second = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
             rpc("session/prompt", sessionId=second, prompt=[dict(type="text", text=other)])
             rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
+        if nudge:
+            rpc("session/prompt", sessionId=sid, prompt=[dict(
+                type="text", text=nudge, annotations=dict(audience=["assistant"]))])
         if then:
             rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
         if moved:
@@ -1187,6 +1197,47 @@ def _():
     assert "narwhal" in reads[0] and "falcon" not in reads[0], "first chat"
     assert "falcon" in reads[1] and "narwhal" not in reads[1], "second chat"
     assert "narwhal" in reads[2] and "falcon" not in reads[2], "the follow-up used the other chat's question"
+    # A message the person never saw isn't their last question.
+    r = run([*turn, {"text": "Done."}, *turn], page="Page text:\n" + page, question="tell me about falcon",
+            nudge="Finish what you started.", then="but why?")
+    assert len(r["seen"]) == 7, len(r["seen"])
+    read = r["seen"][5]["messages"][-1]["content"]
+    assert "falcon" in read, "the follow-up lost the question before the nudge"
+
+
+@check("an action that worked is told as done, even if the list of tools after it fails")
+def _():
+    # The first list opens the turn, the second follows the page opening. One
+    # that fails once is asked for again, and nothing is lost.
+    r = run([GOOD, READ_IT, FOUND, ANSWER], lists_fail=(2,))
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], r["calls"]
+    assert r["said"] == ANSWER["text"] and "No more tools" not in json.dumps(r["seen"]), r["said"]
+    # Failing again, it does nothing more: the page may be another by now. That
+    # goes for a call in the same reply too, in either window.
+    order = tool("shop_page__order")
+    both = {**GOOD, "also": call("shop_page__order")}
+    for bad in (False, True):  # an error, and an answer without a list
+        for old in (False, True):
+            r = run([both, ANSWER], tools=(OPEN, READ, order), old_ui=old, mode="gecko",
+                    lists_fail=(2, 3), lists_bad=bad)
+            assert [c[0] for c in r["calls"]] == ["webpane_open"], (bad, old, r["calls"])
+            ends = [u["status"] for u in r["updates"] if u["sessionUpdate"] == "tool_call_update"]
+            assert ends == ["completed", "failed"], (bad, old, ends)
+            if old:  # which says so itself when a site's action isn't done
+                assert r["said"].startswith("The site action did not complete."), r["said"]
+            else:
+                told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"]
+                assert '"title": "Hours"' in told[0] and "No more tools" in told[0], (bad, told)
+                assert told[1].startswith("Not done."), (bad, told)
+                assert r["seen"][1]["tools"] == [] and r["said"] == ANSWER["text"], (bad, r["seen"][1]["tools"], r["said"])
+            assert "No more tools" not in json.dumps(r["updates"]) + json.dumps(r["replay"]), "shown to the person"
+    # The next message starts afresh, also for an online model, whose chat
+    # keeps what it was told.
+    for online in (False, True):
+        r = run([GOOD, ANSWER, READ_IT, ANSWER], lists_fail=(2, 3), then="what does it say?", online=online)
+        assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (online, r["calls"])
+        assert r["seen"][1]["tools"] == [] and "pages__webpane_read" in r["seen"][2]["tools"], online
+        assert "until the user's next message" in r["seen"][1]["messages"][-1]["content"], online
 
 
 @check("steps read in plain words, live and after a reload")
