@@ -133,6 +133,11 @@ private:
     ReaderOutcome reader;
     std::string quickControl;
     bool onlyOpening = false; // the turn asked to open an address, and no more
+    // The completed tasks this turn's last search found, as the model was given
+    // them, and whether the person's own words ask for one: see archive.cpp.
+    json foundTasks = json::array();
+    std::optional<bool> archiveWanted;
+    Provider *provider = nullptr; // set by run(), for as long as it runs
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
   std::map<std::string, Turn> turns;
@@ -252,6 +257,10 @@ private:
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
   std::string openPageNote(const Turn &turn) const;
+  json completedTasks(const Turn &turn) const;
+  bool offersArchive(const Turn &turn) const;
+  bool wantsArchive(Turn &turn, Provider &provider);
+  std::string readArchive(Turn &turn, const std::string &name, const json &args);
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
@@ -325,6 +334,8 @@ private:
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
+    // Whether a site's words may be in what the model is given.
+    bool sawSite = false;
     void noteTyped(const std::vector<std::string> &addresses);
   };
   // The UI can return to an already mounted editor without another

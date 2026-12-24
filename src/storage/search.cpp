@@ -2,6 +2,7 @@
 #include "agent/check.h"
 #include "platform/text.h"
 #include "tasks.h"
+#include "tools/passage.h"
 #include <algorithm>
 #include <optional>
 #include <set>
@@ -13,6 +14,8 @@ namespace {
 constexpr size_t kMost = 20;
 constexpr size_t kExcerptWords = 4;
 constexpr size_t kExcerptLength = 40;
+// For a model, which gets more to choose by.
+constexpr size_t kMostTasks = 5, kSaidBefore = 80, kSaidAfter = 220;
 
 struct Word {
   size_t start, end; // in the text's code points
@@ -190,21 +193,106 @@ optional<json> found(json item, const set<u32string> &terms,
 }
 } // namespace
 
+static vector<json> lastFinishedFirst(const json &items) {
+  vector<json> newest(items.rbegin(), items.rend());
+  ranges::stable_sort(newest, greater{}, [](const json &item) {
+    return item.value("finished_at", "");
+  });
+  return newest;
+}
+
 json findItems(const json &items, const string &query, const string &root) {
   require(query.size() <= 4096);
   const auto terms = termsOf(query);
   json matches = json::array();
   if (terms.empty())
     return matches;
-  vector<json> newest(items.rbegin(), items.rend());
-  ranges::stable_sort(newest, greater{}, [](const json &item) {
-    return item.value("finished_at", "");
-  });
-  for (auto &item : newest) {
+  for (auto &item : lastFinishedFirst(items)) {
     if (auto match = found(std::move(item), terms, root))
       matches.push_back(std::move(*match));
     if (matches.size() == kMost)
       break;
   }
   return matches;
+}
+
+json searchTasks(const json &items, const string &query, const string &root) {
+  const auto terms = termsOf(query.substr(0, 4096));
+  vector<pair<size_t, json>> ranked;
+  for (auto &item : lastFinishedFirst(items)) {
+    auto missing = terms;
+    for (auto key : {"text", "url"})
+      strike(missing, wordsOf(codePoints(item.value(key, ""))));
+    size_t most = 0;
+    if (!terms.empty())
+      for (const auto &[role, text] : transcript(root, item)) {
+        const auto points = codePoints(text);
+        const auto words = wordsOf(points);
+        auto here = terms;
+        strike(here, words);
+        strike(missing, words);
+        if (terms.size() - here.size() <= most)
+          continue;
+        most = terms.size() - here.size();
+        const auto at = ranges::find_if(words, [&](const auto &word) {
+          return ranges::any_of(
+              terms, [&](const auto &term) { return holds(word, term); });
+        });
+        const size_t from = at->start > kSaidBefore ? at->start - kSaidBefore : 0;
+        item["said"] = string(role == "user" ? "User: " : "Skink: ") +
+                       utf8(u32string_view(points).substr(
+                           from, at->start - from + kSaidAfter));
+      }
+    const size_t held = terms.size() - missing.size();
+    if (held || terms.empty())
+      ranked.emplace_back(held, std::move(item));
+  }
+  ranges::stable_sort(ranked, greater{}, [](const auto &one) { return one.first; });
+  json best = json::array();
+  for (auto &[held, item] : ranked) {
+    if (best.size() == kMostTasks)
+      break;
+    best.push_back(std::move(item));
+  }
+  return best;
+}
+
+string taskTranscript(const string &root, const json &item) {
+  string out;
+  bool answering = false; // the answer is logged in parts
+  const auto line = [&](const string &text) {
+    if (!out.empty())
+      out += "\n\n";
+    out += text;
+  };
+  if (!item.contains("sessionId"))
+    return out;
+  try {
+    for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId"))) {
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "turn_start") {
+        answering = false;
+        const auto question = eventField<string>(event, "question", "");
+        if (!question.empty() && !eventField<bool>(event, "handedBack", false))
+          line("User: " + question);
+      } else if (type == "text") {
+        const auto text = eventField<string>(event, "text", "");
+        if (answering)
+          out += text;
+        else
+          line("Skink: " + text);
+        answering = true;
+      } else if (type == "tool_status" && event.contains("passage")) {
+        if (const auto kept = passage::sanitize(event.at("passage"))) {
+          const auto url = kept->value("url", "");
+          line("Passage pointed at" + (url.empty() ? "" : " on " + url) + ": \"" +
+               kept->value("text", "") + "\"");
+          answering = false;
+        }
+      }
+    }
+  } catch (...) {
+    return {};
+  }
+  return out;
 }

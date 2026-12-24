@@ -1,3 +1,4 @@
+#include "tools/archive.h"
 #include "tools/lookup.h"
 #include "net/http.h"
 #include "platform/text.h"
@@ -672,6 +673,13 @@ string stepText(const string &tool, const string &site, const string &status) {
   if (tool == kSearchTool)
     return pick("Searching the web", "Searched the web",
                 "Couldn't search the web");
+  if (tool == kTaskSearch)
+    return pick("Looking in your completed tasks",
+                "Looked in your completed tasks",
+                "Couldn't look in your completed tasks");
+  if (tool == kTaskRead)
+    return pick("Reading ", "Read ", "Couldn't read ") +
+           (site.empty() ? "a completed task" : "your task \"" + site + "\"");
   if (tool == "pages__webpane_open") {
     if (failed)
       return "Couldn't open that page";

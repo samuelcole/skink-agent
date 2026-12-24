@@ -4,7 +4,8 @@
 // gets back the whole user message the model was sent, hint() and recalled
 // text included. A request with "WAIT FOR STOP" anywhere in the user message,
 // also in a question about it, gets no answer until it's ended: by Stop, or by
-// that question's own time limit. Any other message opens a page twice.
+// that question's own time limit. Asked a yes-or-no question about a message
+// that holds "FROM BEFORE", it says yes. Any other message opens a page twice.
 #include "providers/provider.h"
 #include <chrono>
 #include <thread>
@@ -25,6 +26,11 @@ public:
       while (!stopped && !(step.stop && *step.stop))
         this_thread::sleep_for(chrono::milliseconds(20));
       throw runtime_error("Stopped");
+    }
+    if (words.ends_with("Answer with one word, yes or no.") &&
+        words.find("FROM BEFORE") != string::npos) {
+      reply.content = "yes";
+      return reply;
     }
     if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW")) {
       reply.content = words;
