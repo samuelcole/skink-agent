@@ -480,7 +480,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   const auto ask = [&](const vector<PageStep> &shown) {
     json request = call;
     request["_meta"]["skink"]["ask"] = question(*page, shown);
-    permission = approve(turn, request);
+    try {
+      permission = approve(turn, request);
+    } catch (...) {
+      if (turn.stepLines.empty())
+        throw;
+      permission = "expired"; // the steps before it still have to be told
+    }
     return permission == "allowed";
   };
   // Says in the chat what became of a step, at once: a crash or a stop right
@@ -496,8 +502,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                            : end == StepEnd::Left ? "skipped"
                                                   : "failed";
       turn.stepLines.push_back({{"text", line}, {"status", status}});
-      if (auto &task = live.at(turn.sid).task; task.isOpen())
-        task.toolStep(key, line, status);
+      try {
+        if (auto &task = live.at(turn.sid).task; task.isOpen())
+          task.toolStep(key, line, status);
+      } catch (...) {
+        // The step has happened. Not being able to save a line about it, on a
+        // full disk, must not end the turn as if it hadn't.
+      }
     }
     if (!turn.stepLines.empty())
       shown["_meta"]["skink"]["steps"] = turn.stepLines;
@@ -1006,8 +1017,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   describe(done, failed ? "failed" : "completed");
   {
     lock_guard<mutex> stream(taskStream);
-    if (chat.task.isOpen())
-      chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage);
+    try {
+      if (chat.task.isOpen())
+        chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage);
+    } catch (...) {
+      // It's done, whether or not that could be saved.
+    }
     update(turn.sid, "tool_call_update", done);
   }
   // A refused or unverified action is terminal. The local model may

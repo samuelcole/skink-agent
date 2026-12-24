@@ -602,6 +602,30 @@ def the_chat_says_what_was_done():
         assert c.lines == [] and c.said[0][0] == "failed", c.lines
 
 
+def what_was_done_survives_a_full_disk():
+    """A step's line can't be saved. The step still happened, and is said to have."""
+    def saving(c, on):
+        log = next((c.root / "tasks").glob("*.jsonl"))
+        log.chmod(0o600 if on else 0o400)
+    with chat(OWN) as c:
+        # Off for the first step, and back before the turn has to be saved.
+        c.window.during = lambda: saving(c, len(c.window.calls) != 1)
+        assert c.act(NEXT, dict(ref="e2", do="type", text="ferns", **WHY)) == [SENT_NEXT, dict(ref="e2", do="type", text="ferns")], c.said
+        assert c.said[-1][0] == "completed" and "1. Done" in c.said[-1][1] and "2. Done" in c.said[-1][1], c.said
+        assert [line["status"] for line in c.lines] == ["completed", "completed"], c.lines
+    # Nor can the next question be asked: what was done is still said.
+    with chat() as c:
+        c.window.during = lambda: saving(c, False)
+        c.answers = ["allow"]
+        try:
+            c.act(NEXT, dict(ref="form", do="click", **WHY))
+        except AssertionError:
+            pass  # the turn itself can't be saved either
+        finally:
+            saving(c, True)
+        assert len(c.window.calls) == 1 and c.said and "1. Done" in c.said[-1][1], c.said
+
+
 def a_reply_closes_the_question():
     typing = dict(ref="e2", do="type", text="ferns", **WHY)
     def next_prompt(c, text):
@@ -702,7 +726,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
