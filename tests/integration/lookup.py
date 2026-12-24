@@ -129,7 +129,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, taken=None,
-        then_free=False, freed_by=None, again=None, restart=None):
+        then_free=False, freed_by=None, again=None, restart=None, answers=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -147,7 +147,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     taken is how many tool calls ran before the person used the page. It's
     free again for the then question with then_free, or once the tool freed_by runs.
     again is one more message after then. restart is the script of a new agent
-    process, started and given the chat before then."""
+    process, started and given the chat before then. answers is recall's answers
+    alone, with nothing remembered."""
+    recall = answers or recall
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
@@ -221,7 +223,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                       headers=[dict(name="Authorization", value="Bearer x")])]
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
         prompt = [dict(type="text", text=question)]
-        if recall:
+        if recall and answers is None:
             prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]), resource=dict(
                 uri="skink-memory://recall/0", mimeType="text/plain", text="a remembered detail")))
         if cancel:
@@ -267,7 +269,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 online=server.online_seen, reopened=reopened)
 
 
-HANDED = "Handed back the page"  # what the window's button puts in the chat
+HANDED = "Handed back the page"  # what the window's button sends, for the model only
 
 
 def handed(words):
@@ -1269,6 +1271,9 @@ def _():
         assert told.endswith(asked) and GOES_ON in told and "A page is already open" not in told, told[-700:]
         # For the model only: the chat keeps what the person wrote.
         kept = r["log"] + json.dumps(r["replay"])
+        # Pressing the button begins a new turn with no words of theirs in it.
+        turns = [u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "user_message_chunk"]
+        assert turns == [asked, "" if words == HANDED else words], turns
         assert GOES_ON not in kept and kept.count(asked) == (r["log"] + json.dumps(r["replay"][:1])).count(asked), "the note was kept"
 
 
@@ -1326,6 +1331,47 @@ def _():
     assert len(r["calls"]) == 1, r["calls"]
 
 
+@check("handed back: an address in the question isn't opened again over what the person did there")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    r = run([buy, ANSWER, READ_IT, buy, ANSWER], tools=(OPEN, READ, POINT, act), taken=1, then_free=True,
+            recall="allow", question="open https://shop.example/cart and buy the lamp", then=HANDED)
+    names = [c[0] for c in r["calls"]]
+    assert names.count("shop_example_page__buy") == 2, r["calls"]
+    assert names.count("webpane_open") == 1, r["calls"]
+
+
+@check("handed back: isn't offered once the person has said no")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    r = run([OAK, buy, ANSWER], tools=(OPEN, READ, POINT, act), taken=0,
+            recall={"pages__webpane_open": "allow", "pages__shop_example_page__buy": "deny"}, question="check oak hill, then buy the lamp")
+    assert [c[0] for c in r["calls"]] == ["webpane_open"], r["calls"]
+    assert LEFT not in r["said"] and not offers(r["updates"]), r["said"]
+
+
+@check("handed back: a token in an address's path isn't saved either")
+def _():
+    some = {"text": "I haven't checked Oak Hill yet."}
+    for path in ("reset/9f8a7b6c5d4e3f2a1b0c", "s/QWxhZGRpbjpvcGVuIHNlc2FtZQabcdef/hours", "u/3f2b8c1e-77aa-4c1d-9e0f-a1b2c3d4e5f6"):
+        r = run([GOOD, READ_IT, call("webpane_open", url="https://oak.example/" + path), some], taken=2)
+        assert offers(r["updates"]) == [({}, LEFT)], r["updates"]
+        assert path not in r["log"], "the token was saved: " + path
+    # An ordinary address still is, however long its words.
+    plain = "https://oak.example/branches/2026/oak-hill-library-opening-hours-and-holidays"
+    r = run([GOOD, READ_IT, call("webpane_open", url=plain), some], taken=2)
+    assert plain in r["log"], r["log"][-900:]
+
+
+@check("a page taken again after a yes may be read again")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    r = run([OAK, READ_IT, buy, ANSWER], tools=(OPEN, READ, POINT, act), taken=0, answers="allow",
+            question="check oak hill, then buy the lamp")
+    assert "pages__webpane_read" not in r["seen"][2]["tools"], r["seen"][2]["tools"]
+    assert "pages__webpane_read" in r["seen"][3]["tools"], r["seen"][3]["tools"]
+
+
 @check("another message leaves the step alone, and handing back is too late after that")
 def _():
     r = run([OAK, ANSWER, ANSWER, ANSWER], taken=0, then_free=True, then="thanks", again=HANDED)
@@ -1340,6 +1386,18 @@ def _():
     assert "pages__webpane_read" in before["tools"] and "pages__webpane_read" not in after["tools"], (before["tools"], after["tools"])
     note = after["messages"][-1]["content"]
     assert "haven't checked it yet" in note and "couldn't find out" not in note, note[-500:]
+
+
+@check("a page the person is using leaves one more search, not search after search")
+def _():
+    look = call("web_search", query="oak hill hours")
+    r = run([GOOD, OAK, look, ANSWER], taken=1, question="when do the central library and oak hill close on tuesday?")
+    before, after = r["seen"][2], r["seen"][3]
+    assert "pages__web_search" in before["tools"] and "pages__web_search" not in after["tools"], (before["tools"], after["tools"])
+    assert after["messages"][-1]["content"].endswith("never say it wasn't found.]"), after["messages"][-1]["content"][-500:]
+    # With their next message it's as before.
+    r = run([GOOD, OAK, look, ANSWER, look, look, ANSWER], taken=1, then_free=True, then="and on sunday?")
+    assert len(r["searches"]) == 3 and "pages__web_search" in r["seen"][-1]["tools"], (r["searches"], r["seen"][-1]["tools"])
 
 
 @check("only a highlight was left out, so the answer stands alone")

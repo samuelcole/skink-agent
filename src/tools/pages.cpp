@@ -179,8 +179,9 @@ json Session::tools() {
   for (auto &t : list)
     if (t.at("name") != "pages__webpane_open" &&
         t.at("name") != "pages__webpane_point" &&
-        // Once is enough: a small model read the same page seven times,
-        // looking for what's on another one.
+        // Once is enough: a small model read the same page seven times, or
+        // searched six, looking for what's on another one.
+        !(searchedWhileTaken && t.at("name") == kSearchTool) &&
         !(readWhileTaken && (t.at("name") == "pages__webpane_read" ||
                              t.at("name") == "pages__webpane_snapshot")))
       rest.push_back(std::move(t));
@@ -405,7 +406,8 @@ string Session::execute(const string &name, const json &given) {
         permissionOutcome = approve(call);
         if (permissionOutcome != "allowed")
           return false;
-        pageTaken = false; // a yes hands the page back
+        // A yes hands the page back.
+        pageTaken = readWhileTaken = searchedWhileTaken = false;
         leftNote.clear();
         live.at(sid).leftUndone = nullptr;
         return true;
@@ -664,6 +666,8 @@ string Session::execute(const string &name, const json &given) {
   if (localTurn && pageTaken && !failed &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     readWhileTaken = true;
+  if (localTurn && pageTaken && !failed && name == kSearchTool)
+    searchedWhileTaken = true;
   catalog = tools();
   if (!localTurn)
     return text;
@@ -682,15 +686,18 @@ string Session::execute(const string &name, const json &given) {
                "tool. Otherwise read the page. Never change anything they "
                "didn't ask to change.]";
   // Added after a long page is cut to fit, so it's never what's cut.
-  if ((searched || pageTaken) && !failed && terminalReply.empty() &&
-      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
-    context += pageTaken
-                   ? "\n\n[Skink's note, not the page's. " + quotedQuestion +
-                         "Answer now from what you've read. You can't open "
-                         "more pages yet, so for anything that's on another "
-                         "page say you haven't checked it yet, not that it "
-                         "wasn't found.]"
-                   : checkPage(quotedQuestion);
+  const bool looked =
+      name == "pages__webpane_read" || name == "pages__webpane_snapshot";
+  if (!failed && terminalReply.empty()) {
+    if (pageTaken && (looked || name == kSearchTool))
+      context += "\n\n[Skink's note, not the page's. " + quotedQuestion +
+                 "Answer now from what you've read. You can't open more pages "
+                 "yet. If something they asked is on a page you haven't "
+                 "opened, say you haven't checked it yet. It isn't missing, so "
+                 "never say it wasn't found.]";
+    else if (searched && looked)
+      context += checkPage(quotedQuestion);
+  }
   return context;
 }
 pair<string, string> Session::endpoint(const json &server) {

@@ -111,7 +111,7 @@ private:
   // open, point at or act on one. leftNote is what they're told at the end.
   bool pageTaken = false;
   std::string leftNote;
-  bool readWhileTaken = false, leftOnly = false;
+  bool readWhileTaken = false, searchedWhileTaken = false, leftOnly = false;
   bool unpointedRead = false;
   bool sentBackPoint = false;
   bool searched = false;

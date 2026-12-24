@@ -297,9 +297,12 @@ void TaskLog::flushText() {
     append({{"type", "text"}, {"text", pending}});
 }
 
-void TaskLog::turnStart(const string &question) {
+void TaskLog::turnStart(const string &question, bool handedBack) {
   flushText();
-  append({{"type", "turn_start"}, {"question", question}});
+  json event = {{"type", "turn_start"}, {"question", question}};
+  if (handedBack)
+    event["handedBack"] = true;
+  append(std::move(event));
 }
 
 void TaskLog::toolCall(const string &toolCallId, const string &title,
@@ -328,6 +331,28 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status,
   append(std::move(event));
 }
 
+// Whether an address may be written down: a sign-in or sharing link can hold a
+// secret in its query or its path. One wrongly kept out is only searched for
+// again.
+static bool keepsNoSecret(const string &url) {
+  if (url.find_first_of("?#@;%") != string::npos)
+    return false;
+  size_t run = 0;
+  bool digit = false, letter = false;
+  for (const unsigned char c : url) {
+    if (!isalnum(c)) {
+      run = 0;
+      digit = letter = false;
+      continue;
+    }
+    ++run;
+    (isdigit(c) ? digit : letter) = true;
+    if (run >= 24 || (run >= 12 && digit && letter))
+      return false;
+  }
+  return true;
+}
+
 void TaskLog::handBack(const string &text, const string &asked, const string &tool,
                    const string &url) {
   flushText();
@@ -335,7 +360,7 @@ void TaskLog::handBack(const string &text, const string &asked, const string &to
                 {"text", text},
                 {"asked", asked},
                 {"tool", utf8SafeTruncate(tool, kMaxTitle)}};
-  if (!url.empty() && url.find_first_of("?#@") == string::npos)
+  if (!url.empty() && keepsNoSecret(url))
     event["url"] = url;
   append(std::move(event));
 }

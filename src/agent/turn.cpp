@@ -519,10 +519,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
     // started.
     {
       lock_guard<mutex> stream(taskStream);
-      chat.task.turnStart(visible);
+      chat.task.turnStart(visible, handedBack);
       if (!visible.empty())
+        // Pressing "Hand back" said nothing: a new turn, with no words.
         update("user_message_chunk",
-              {{"content", {{"type", "text"}, {"text", visible}}}});
+              {{"content",
+                {{"type", "text"}, {"text", handedBack ? "" : visible}}}});
     }
     try {
       lock_guard<mutex> approvalLock(approval);
@@ -562,7 +564,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       registerRecall(guard);
       guard.clear();
     }
-    readWhileTaken = leftOnly = false;
+    readWhileTaken = searchedWhileTaken = leftOnly = false;
     pageTaken = false; // before tools(), which leaves some out while it's set
     leftNote.clear();
     catalog = tools();
@@ -625,6 +627,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
     auto opening = openRequest(asked);
+    if (goesOn && undone.at("name") != "pages__webpane_open")
+      opening = {}; // opened before: again, it would undo what they did there
     if (reopens)
       opening.url = undone.at("arguments").at("url").get<string>();
     if (none_of(catalog.begin(), catalog.end(), [](const auto &t) {
@@ -1054,6 +1058,12 @@ void Session::run(Provider &provider, json id, string question, string visible,
       }
       pointAtAnswer(provider, next);
       next.erase(next.begin());
+      // After a no, or at a bot check, the answer says so itself, and there's
+      // nothing to go on with.
+      if (chat.denied) {
+        leftNote.clear();
+        chat.leftUndone = nullptr;
+      }
       // Said by the agent, whichever AI it is: a small one blamed pages that
       // "did not load". The window puts "Hand back" beside it.
       if (!leftNote.empty()) {

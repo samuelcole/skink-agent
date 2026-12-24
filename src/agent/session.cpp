@@ -178,7 +178,11 @@ void Session::replayTaskLocked(const string &key) {
         answer.clear();
       if (asked)
         update("user_message_chunk",
-              {{"content", {{"type", "text"}, {"text", *question}}}});
+              {{"content",
+                {{"type", "text"},
+                 {"text", eventField<bool>(e, "handedBack", false)
+                              ? ""
+                              : *question}}}});
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
       if (text && pointing) {

@@ -104,7 +104,9 @@ public:
   // Opens an existing log for further appends, continuing its sequence.
   void open(const std::string &root, const std::string &session);
 
-  void turnStart(const std::string &question);
+  // handedBack: the person pressed a button, so question is only for the model
+  // and the log. The window is never sent it.
+  void turnStart(const std::string &question, bool handedBack = false);
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
