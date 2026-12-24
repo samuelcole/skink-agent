@@ -79,6 +79,9 @@ private:
   struct Turn {
     std::string sid;
     json catalog;
+    // The catalog as the model was last given it. A page's tool that reads
+    // differently now is never used as the one the model read about.
+    json shown;
     bool localTurn = false;
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
@@ -245,6 +248,11 @@ private:
   // actions itself, has its own search and its own rule for online models.
   bool searches(const Turn &turn) const {
     return turn.localTurn || (browserClient && !browserApprovals);
+  }
+  // A page's own tools go to an online model only in the new UI, where the
+  // agent asks before each use.
+  bool siteToolsOnline(const Turn &turn) const {
+    return !turn.localTurn && searches(turn);
   }
   bool canLookUp(const Turn &turn) const;
   void pointAtAnswer(Turn &turn, Provider &provider,
