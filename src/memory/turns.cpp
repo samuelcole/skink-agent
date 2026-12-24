@@ -757,6 +757,8 @@ void Session::retain(MemoryService &service, MemoryWork &save,
       ++it;
       continue;
     }
+    // The same AI, but perhaps signed in again since.
+    it->judge = save.judge;
     memoryWork.push_back(std::move(*it));
     it = unjudged.erase(it);
   }
