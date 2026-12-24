@@ -108,9 +108,13 @@ class Server(BaseHTTPRequestHandler):
             shown = {"url": args["url"], "title": "Hours"}
             if "broken" in args["url"]:
                 shown["status"] = 500
+            if "gone" in args["url"]:
+                shown["status"] = 404
             if "unseen" in args["url"]:
                 del shown["title"]
             text = "The page did not load." if failed else json.dumps(shown)
+            # The new window calls a site's error a failure, and says which it was.
+            failed = failed or (s.new_window and "status" in shown)
         elif name in ("webpane_read", "webpane_snapshot"):
             text = s.page
         elif name == "webpane_point":
@@ -146,7 +150,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
-    server.later = later
+    server.later, server.new_window = later, not old_ui
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
@@ -1467,6 +1471,24 @@ def _():
         r = run([call("webpane_open", url=MISCOPIED), READ_IT, PRICE], question=f"how much is The Long Orchard at {TYPED}?", old_ui=old_ui)
         shown = [u["rawInput"]["url"] for u in r["updates"] if u["sessionUpdate"] == "tool_call" and "url" in u.get("rawInput", {})]
         assert opened(r) == shown == ["https://" + TYPED], (old_ui, shown, r["calls"])
+
+
+@check("a page that opened with an error isn't said not to have opened")
+def _():
+    shown, away = "That page opened, but the site answered with an error.", "That page didn't open."
+    for old_ui in (False, True):
+        for online in (False, True):
+            for site, said in (("broken", shown), ("gone", shown if old_ui else away), ("dead", away)):
+                url = f"https://{site}-library.example/hours"
+                for ask in (f"when does {url} say it closes?", f"open {url}"):
+                    r = run([call("webpane_open", url=url), ANSWER, ANSWER], question=ask, online=online, old_ui=old_ui)
+                    if old_ui and online or (old_ui and site != "dead" and ask.startswith("when")):
+                        continue  # there it isn't a failure, so the model goes on
+                    assert r["said"] == said, (old_ui, online, ask, r["said"])
+    # Nor to the model, which may look further.
+    for site, told in (("broken", "the user can see it"), ("gone", "the user can't see it"), ("dead", "the user can't see it")):
+        r = run([call("web_search", query="library hours"), call("webpane_open", url=f"https://{site}-library.example/hours"), GOOD, READ_IT, FOUND, ANSWER])
+        assert told in r["seen"][2]["messages"][-1]["content"], (site, r["seen"][2]["messages"][-1])
 
 
 # Each check has its own agents, servers and folders.

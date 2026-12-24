@@ -45,6 +45,20 @@ string checkPage(const string &question) {
          "address you were given, exactly as it was: one with a part changed "
          "is a guess.]";
 }
+// Whether the site answered webpane_open with an error page, which stays on
+// show: it can be a check that only a person can pass. The window calls that a
+// failure too, but takes only a missing page (404 or 410) away.
+bool showsError(const string &result) {
+  const auto body = json::parse(result, nullptr, false);
+  if (!body.is_object() || !body.contains("status") ||
+      !body.at("status").is_number())
+    return false;
+  const auto status = body.at("status").get<double>();
+  return status >= 400 && status != 404 && status != 410;
+}
+const char *const kNotOpened = "That page didn't open.";
+const char *const kOpenedError =
+    "That page opened, but the site answered with an error.";
 // A page's host, path or title, written by the site. Strip the note's own
 // "["/"]" delimiters, double quotes and curly ones, and their closest
 // lookalikes (not every one: other writing uses some of them), so a
@@ -606,7 +620,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (failed && !sentBack && !chat.denied && turn.terminalReply.empty() &&
       name == "pages__webpane_open" && turn.typedNow.size() == 1 &&
       args.value("url", json()) == turn.typedNow.front())
-    turn.terminalReply = "That page didn't open.";
+    turn.terminalReply = showsError(text) ? kOpenedError : kNotOpened;
   if (turn.localTurn)
     turn.reader.observe(name, failed, text);
   if (!failed && (name == "pages__webpane_read" ||
@@ -630,7 +644,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
                             ? "I couldn't open any of the pages I tried."
-                            : "That page didn't open.";
+                            : showsError(text) ? kOpenedError
+                                               : kNotOpened;
+      else if (!sentBack && showsError(text))
+        text += "\nThe site answered with an error, and the user can see it. If "
+                "you are answering a question, open another search result or "
+                "search again. If the user asked for this page itself, say "
+                "the site answered with an error.";
       else if (!sentBack)
         text += "\nThis page didn't open, and the user can't see it. If you "
                 "are answering a question, open another search result or "
@@ -682,16 +702,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     if (live.at(turn.sid).denied)
       turn.terminalReply = "Okay, I didn't open it.";
     else if (failed)
-      turn.terminalReply = "That page didn't open.";
+      turn.terminalReply = showsError(text) ? kOpenedError : kNotOpened;
     else if (opened != kNothingToAdd)
       turn.terminalReply = opened;
     else if (!body.is_object() || !body.contains("title"))
-      turn.terminalReply = "That page didn't open.";
+      turn.terminalReply = kNotOpened;
     else if (const auto status = body.find("status");
              status != body.end() && status->is_number() &&
              status->get<double>() >= 400)
-      turn.terminalReply =
-          "That page opened, but the site answered with an error.";
+      turn.terminalReply = kOpenedError;
     else // its host isn't plain enough to repeat
       turn.terminalReply = "Opened that page.";
   }
