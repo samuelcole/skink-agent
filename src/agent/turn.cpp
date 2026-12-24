@@ -974,9 +974,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             : "The user asked: \"" + asked + "\" ";
     // A short follow-up ("does he mean more things or fewer?") reads from
     // the turn before it too, so there's enough of the question's own words
-    // to pick which part of a long page answers it. Kept per task (live.at
-    // (turn.sid)), not on the Session itself: one Session serves many tasks, and
-    // one task's words must never pick another's excerpt.
+    // to pick which part of a long page answers it. Kept with its chat,
+    // not on the Session itself: one Session serves many tasks, and one task's words must never pick another's excerpt.
     auto &priorVisible = turn.chat->priorVisible;
     constexpr size_t kFewWords = 8;
     turn.excerptQuestion = priorVisible.empty() ||
@@ -1535,7 +1534,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     bool cancelled = turn.stopped;
     // Quiet record only: the client already has its own handling for
     // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
-    // Best-effort: record() touches live[turn.sid] and the store, so it must run
+    // Best-effort: record() touches the chat and the store, so it must run
     // (and finish) before active clears and a later message can delete or
     // otherwise disturb that same chat; and a failure to save the note
     // (e.g. a disk error) must not escape and take the reply with it.

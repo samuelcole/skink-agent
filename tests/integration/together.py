@@ -335,6 +335,42 @@ def a_fifth_waits():
         assert server.most == 4, server.most
 
 
+def the_list_meanwhile():
+    """Other tasks can be renamed and removed. The one that runs can't go."""
+    with agent(["ann", "bob"]) as (client, server):
+        items = {}
+        for task in ("ann", "bob"):
+            client.new(task)
+            items[task] = client.ask("skink/items", action="add", text=task)["item"]["identifier"]
+            client.ask("skink/items", action="update", id=items[task], sessionId=client.sessions[task])
+        a = client.prompt("hold", "ann")
+        client.reaches("ann", "running")
+        client.ended(client.prompt("say", "bob"))
+        client.ask("_goose/unstable/session/rename", sessionId=client.sessions["bob"], title="Bob's")
+        client.refused("skink/items", action="remove", id=items["ann"])
+        client.ask("skink/items", action="remove", id=items["bob"])
+        left = client.ask("skink/items", archived=False)["items"]
+        assert [(i["identifier"], i["status"]) for i in left] == [(items["ann"], "running")], left
+        assert client.listed() == {"ann": "running"}
+        server.gate("ann").set()
+        client.ended(a)
+
+
+def the_macs_own_ai_is_missing():
+    """A message for it fails by itself, and leaves the others alone."""
+    with agent(["ann", "bob"]) as (client, server):
+        a = client.prompt("hold", "ann")
+        client.reaches("ann", "running")
+        client.new("bob")
+        b = client.begin("_skink/prompt", sessionId=client.sessions["bob"], route="local",
+                         prompt=[{"type": "text", "text": "say task-bob"}])
+        assert client.reply(b)["error"]["data"]["reason"] == "turn_failed"
+        assert client.listed() == {"ann": "running", "bob": "failed"}
+        client.ended(client.prompt("say", "bob"))
+        server.gate("ann").set()
+        client.ended(a)
+
+
 def questions_hold_no_place():
     tasks = ["ann", "bob", "cat", "dan", "eve"]
     with agent(tasks) as (client, server):
@@ -651,6 +687,8 @@ for name, check in [
     ("words never cross", words_never_cross),
     ("answers find their task", answers_find_their_task),
     ("a fifth waits", a_fifth_waits),
+    ("the list meanwhile", the_list_meanwhile),
+    ("the Mac's own AI is missing", the_macs_own_ai_is_missing),
     ("questions hold no place", questions_hold_no_place),
     ("one is stopped", one_is_stopped),
     ("quitting", lambda: quitting(False)),
