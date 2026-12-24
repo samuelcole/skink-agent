@@ -1392,6 +1392,18 @@ def _():
     assert opened(r) == ["https://lantern.example", "https://sports.lantern.example/scores"], r["calls"]
 
 
+@check("the page open beside the chat opens at its own address, however near a typed one is")
+def _():
+    typed = "https://lantern.example/long-orchard"
+    for online in (False, True):
+        r = run([call("webpane_open", url="https://lantern.example/long-orchard-2"), READ_IT, ANSWER, ANSWER], online=online,
+                question=f"is this the same as {typed}?", open_page={"host": "lantern.example", "path": "/long-orchard-2", "title": "Orchard"})
+        assert opened(r)[:1] == ["https://lantern.example/long-orchard-2"], (online, r["calls"])
+    # With no page open, the model has miscopied theirs.
+    r = run([call("webpane_open", url="https://lantern.example/long-orchard-2"), READ_IT, ANSWER, ANSWER], question=f"what does {typed} say?")
+    assert opened(r)[:1] == [typed], r["calls"]
+
+
 @check("a page that names thousands of sites doesn't hide what a search finds")
 def _():
     similar = "https://copperkettlebookshop.example/hours"

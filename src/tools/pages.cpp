@@ -165,6 +165,8 @@ json Session::tools() {
           siteText(regex_replace(path.substr(0, 4 * kOpenPagePathLimit), marks, " "),
                    kOpenPagePathLimit);
     openPageTitle = siteText(asString(openPage, "title"), kOpenPageTitleLimit);
+    // The model is told this address, so it's no miscopy of a typed one.
+    noteSites("https://" + openPageHost + openPagePath, live.at(sid).seenSites, 2);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
