@@ -796,8 +796,8 @@ def what_skink_knows_is_said_as_it_is():
 def what_is_typed_is_what_is_shown():
     """Marks nobody sees could make the question read differently."""
     with chat() as c:
-        sent = c.act(dict(ref="e2", do="type", text="pay \u202e001\u202c\u200b\ufeff\x07 now\nfamily \U0001f468\u200d\U0001f469\u200d\U0001f467", **WHY))
-        clean = "pay 001 now\nfamily \U0001f468\u200d\U0001f469\u200d\U0001f467"
+        sent = c.act(dict(ref="e2", do="type", text="pay \u202e001\u202c\u200b\ufeff\x07\U000e0041\U000e0100\u00ad\u3164 now\nfamily \U0001f468\u200d\U0001f469\u200d\U0001f467 \u2764\ufe0f \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", **WHY))
+        clean = "pay 001 now\nfamily \U0001f468\u200d\U0001f469\u200d\U0001f467 \u2764\ufe0f \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
         assert [s["text"] for s in sent] == [clean], sent
         assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["text"] == clean, c.asked
 

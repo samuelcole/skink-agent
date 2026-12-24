@@ -66,19 +66,31 @@ optional<ActingLevel> levelFromName(const json &name) {
 }
 
 // What's typed, as the question can show it: without marks that nobody sees, or
-// that turn the words around them. Joiners stay, since scripts and emoji need them.
-static string seenOnly(string text) {
-  static const array<string_view, 19> unseen = {
-      "\u200b", "\u200e", "\u200f", "\u061c", "\u202a", "\u202b", "\u202c",
-      "\u202d", "\u202e", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064",
-      "\u2066", "\u2067", "\u2068", "\u2069", "\ufeff"};
-  for (const auto mark : unseen)
-    for (size_t at; (at = text.find(mark)) != string::npos;)
-      text.erase(at, mark.size());
-  erase_if(text, [](unsigned char c) {
-    return (c < 0x20 && c != '\n' && c != '\r' && c != '\t') || c == 0x7f;
-  });
-  return text;
+// that turn the words around them. Joiners and the marks that pick an emoji's
+// look stay, since scripts and emoji need them.
+static string seenOnly(const string &text) {
+  static const array<pair<uint32_t, uint32_t>, 15> unseen = {{
+      {0x00, 0x08}, {0x0b, 0x0c}, {0x0e, 0x1f}, {0x7f, 0x9f}, {0xad, 0xad},
+      {0x34f, 0x34f}, {0x61c, 0x61c}, {0x115f, 0x1160}, {0x180b, 0x180f},
+      {0x200b, 0x200b}, {0x200e, 0x200f}, {0x202a, 0x202e}, {0x2060, 0x206f},
+      {0xfff0, 0xfffb}, {0xe0000, 0xe0fff}}};
+  static const array<uint32_t, 3> others = {0x3164, 0xfeff, 0xffa0};
+  string out;
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char c = text[i];
+    const size_t length = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+    uint32_t point = c < 0x80 ? c : c & (0xff >> (length + 1));
+    for (size_t k = 1; k < length && i + k < text.size(); ++k)
+      point = point << 6 | (static_cast<unsigned char>(text[i + k]) & 0x3f);
+    if (none_of(unseen.begin(), unseen.end(),
+                [&](const auto &range) {
+                  return point >= range.first && point <= range.second;
+                }) &&
+        ranges::find(others, point) == others.end())
+      out += text.substr(i, length);
+    i += length;
+  }
+  return out;
 }
 
 json PageStep::request() const {
@@ -207,7 +219,7 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
     const auto count = [&](const char *key) {
       const auto it = target.find(key);
       return it != target.end() && it->is_number_integer()
-                 ? clamp(it->get<int>(), 1, 100)
+                 ? clamp(it->get<int>(), 1, 1000000)
                  : 1;
     };
     step.alike = count("alike");
