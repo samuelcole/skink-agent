@@ -341,3 +341,22 @@ string notDoneYet(const vector<PageStep> &steps, size_t from) {
     out += (i == from ? "" : ", ") + quoted(steps[i]);
   return out + (steps.size() > end ? " and " + to_string(steps.size() - end) + " more." : ".");
 }
+
+string quotedName(const PageStep &step) { return quoted(step); }
+
+string didNot(const PageStep &step, bool pageChanged) {
+  string what = stepLine(step, StepEnd::Not).substr(string("Couldn't ").size());
+  if (step.act == "click")
+    what = "press " + quoted(step);
+  return pageChanged ? "The page changed, so Skink didn't " + what + "."
+                     : "Skink couldn't " + what + ". Nothing was done.";
+}
+
+string yoursToFill(const vector<string> &names) {
+  string all;
+  for (const auto &name : names)
+    all += (all.empty() ? "" : ", ") + name;
+  return "Skink never types passwords, codes or card numbers, so " +
+         (names.size() == 1 ? all + " is yours to fill in."
+                            : "these are yours to fill in: " + all + ".");
+}

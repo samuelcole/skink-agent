@@ -2,6 +2,7 @@
 #include "agent/session.h"
 #include "providers/completion.h"
 #include "tools/lookup.h"
+#include "tools/page_actions.h"
 #include "tools/tool_context.h"
 #include <algorithm>
 #include <regex>
@@ -955,6 +956,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
     turn.emptyTold.clear();
+    turn.yours.clear();
     turn.failedOpens = 0;
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;
@@ -1482,10 +1484,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.
-      if (!turn.undoneShown.empty() && !chat.denied &&
-          !chat.leftUndone.is_object()) {
+      string shown = turn.undoneShown;
+      if (!turn.yours.empty())
+        shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
+      if (!shown.empty() && !chat.denied && !chat.leftUndone.is_object()) {
         auto &said = next.back().content;
-        const string note = (said.empty() ? "" : "\n\n") + turn.undoneShown;
+        const string note = (said.empty() ? "" : "\n\n") + shown;
         said += note;
         lock_guard<mutex> stream(taskStream);
         chat.task.text(note);

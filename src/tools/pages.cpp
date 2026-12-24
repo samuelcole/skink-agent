@@ -573,6 +573,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   }
   if (const string wrong = describeSteps(found, steps); !wrong.empty())
     return unmade(wrong);
+  const auto leaveToThem = [&](const PageStep &step) {
+    const string name = quotedName(step);
+    if (ranges::find(turn.yours, name) == turn.yours.end())
+      turn.yours.push_back(name);
+  };
+  for (const auto &step : steps)
+    if (neverTypes(step))
+      leaveToThem(step);
   if (any_of(steps.begin(), steps.end(), neverTypes))
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
@@ -685,8 +693,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                 ".";
       tell(step, StepEnd::Not);
       ended = stopped ? "the user stopped it" : "an earlier step didn't happen";
-      if (i > 0)
-        out.reply = partly;
+      out.reply = i > 0 ? partly : didNot(step, true);
     };
     if (ended.empty()) {
       const bool starts = alone || i >= listEnd;
@@ -709,6 +716,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                         ". Why: it's a password or card field now, and you "
                         "never type into those.";
               tell(step, StepEnd::Left);
+              leaveToThem(step);
               ended = "an earlier step didn't happen";
               out.reply = partly;
               continue;
@@ -848,9 +856,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         facts.is_object() ? facts.value("reason", json()) : json();
     report += n + "Skipped: " + step.words() + ". Why: " +
               skipped(reason.is_string() ? reason.get<string>() : "") + ".";
-    tell(step, endFor(reason.is_string() ? reason.get<string>() : ""));
+    const auto end = endFor(reason.is_string() ? reason.get<string>() : "");
+    tell(step, end);
+    if (reason == "private")
+      leaveToThem(step);
     if (i > 0)
       out.reply = partly;
+    else if (end == StepEnd::Not)
+      out.reply = didNot(step, reason == "changed" || reason == "stale");
     // Later steps were planned for a page where this one worked.
     ended = stopped ? "the user stopped it" : "an earlier step didn't happen";
   }

@@ -339,7 +339,7 @@ def never_types_a_password_or_a_card():
                     # Refused, not asked, and nothing beside it runs.
                     assert c.act(*batch) == [] and c.asked == [], (acting, ref, c.said)
                     assert c.said[0][0] == "failed" and "password or card" in c.said[0][1], c.said
-                    assert c.reply == "OK", "the model gets to say so"
+                    assert c.reply.startswith("OK\n\nSkink never types passwords, codes or card numbers, so "), c.reply
             assert "4111" not in json.dumps(c.window.described), "the window was sent it anyway"
             # One that becomes a password field after the look.
             c.window.during = lambda: c.window.targets.update(e2=dict(PLAIN, role="textbox", name="Search", secret=True))
@@ -732,6 +732,51 @@ def a_press_nobody_is_asked_about_gets_a_second_look():
         assert c.act(NEXT) == [SENT_NEXT] and c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "none", c.asked
 
 
+def what_skink_knows_is_said_as_it_is():
+    """Not "couldn't verify" when it knows nothing was pressed, and not left to
+    the AI to say that a password is the person's to type."""
+    did = lambda reason: dict(isError=True, structuredContent=dict(ok=False, reason=reason))
+    for reason, reply in (("changed", "The page changed, so Skink didn't press “Next”."), ("stale", "The page changed, so Skink didn't press “Next”."),
+                          ("covered", "Skink couldn't press “Next”. Nothing was done.")):
+        with chat() as c:
+            c.window.results = [did(reason)]
+            assert c.act(NEXT) == [SENT_NEXT] and c.reply == reply, (reason, c.reply)
+    with chat() as c:
+        # Changed while the question was up: not even sent.
+        c.window.during, c.window.looking = None, None
+        real = c.window.targets["e1"]
+        def look(seen=[]):
+            seen.append(1)
+            if len(seen) > 1:
+                c.window.targets["e1"] = dict(real, name="Delete account")
+        c.window.looking = look
+        assert c.act(NEXT) == [] and c.reply == "The page changed, so Skink didn't press “Next”.", c.reply
+    # Nobody knows: that's still what it says.
+    with chat() as c:
+        c.window.results = [None]
+        c.act(NEXT)
+        assert "Nothing was done" not in c.reply and "didn't press" not in c.reply, c.reply
+    # Typing the rest is fine. The password is named, whatever the AI says after.
+    typing = lambda ref: dict(ref=ref, do="type", text="made-up", **WHY)
+    with chat() as c:
+        c.window.targets["pw"] = dict(PLAIN, role="textbox", name="Password", secret=True)
+        c.do(("webpane_act", dict(actions=[typing("e2"), typing("pw")])), ("webpane_act", dict(actions=[typing("e2")])))
+        assert c.reply == "OK\n\nSkink never types passwords, codes or card numbers, so “Password” is yours to fill in.", c.reply
+        assert [a["actions"][0]["ref"] for n, a, _ in c.window.calls if n == "webpane_act"] == ["e2"], c.window.calls
+        c.do(("webpane_read", {}))
+        assert c.reply == "OK", c.reply
+
+
+def nothing_more_after_a_no():
+    """Whatever the AI tries next, until the person writes again."""
+    with chat() as c:
+        calls = [("webpane_act", dict(actions=[NEXT])), ("webpane_act", dict(actions=[dict(ref="e3", do="click", **WHY)])),
+                 ("set_site_level", dict(level="act_on_own", reason="to go on")), ("webpane_open", dict(url="https://library.example/more"))]
+        c.do(*calls, answer="deny")
+        assert len(c.asked) == 1 and not [n for n, *_ in c.window.calls if n != "webpane_targets"], (c.asked, c.window.calls)
+        assert c.act(NEXT) == [SENT_NEXT], "a new message starts afresh"
+
+
 def a_page_handed_back():
     taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
                  structuredContent=dict(skink="page_in_use", site=ORIGIN))
@@ -892,7 +937,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, what_skink_knows_is_said_as_it_is, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
