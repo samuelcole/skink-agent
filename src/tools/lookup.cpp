@@ -490,10 +490,12 @@ void notePlaces(const string &message, set<string> &places) {
       --to;
     if (to - from > longest || (from > 0 && message[from - 1] == '@'))
       continue;
-    const string url = "http://" + message.substr(from, to - from);
-    const string host = hostOf(url);
-    const auto colon = message.rfind(':', to - 1);
-    const string place = host.empty() ? "" : host + (colon != string::npos && colon >= from && message.find(']', colon) >= to ? message.substr(colon, to - colon) : "");
+    // Only this piece is searched: a message can hold a great many of them.
+    const string piece = message.substr(from, to - from);
+    const string host = hostOf("http://" + piece);
+    const auto colon = piece.rfind(':');
+    const bool port = colon != string::npos && piece.find(']', colon) == string::npos;
+    const string place = host.empty() ? "" : host + (port ? piece.substr(colon) : "");
     if (from > 2 && message.compare(from - 3, 3, "://") == 0
             ? !place.empty()
             : place == "localhost" || place.find_first_of(".:") != string::npos)
