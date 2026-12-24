@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from memory_runtime import make_runtime
+
 online, scripted = sys.argv[1:]
 KEY = "test-only-bearer"
 LIMIT = 20
@@ -126,7 +128,6 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
     def pages(self, task, request):
-        assert task in self.server.tasks or task == "new"
         result = {}
         if request["method"] == "tools/list":
             result = {"tools": [{"name": "test_page__search", "description": "search",
@@ -144,13 +145,13 @@ class Handler(BaseHTTPRequestHandler):
 class Agent:
     def __init__(self, server, store, native=False, together=True, env=None):
         self.server, self.store, self.native = server, str(store), native
-        command = [scripted, "acp", "local", self.store] if native else [online, "gecko", "--gateway", self.store]
+        command = [scripted, "gecko", "local", self.store] if native else [online, "gecko", "--gateway", self.store]
         self.proc = subprocess.Popen(command, stdin=-1, stdout=-1, text=True, encoding="utf-8",
                                      env={**os.environ, **(env or {})})
         if not native:
-            self.write({"api": server.base + "/v1", "model": "stand-in", "key": KEY})
-            assert self.proc.stdout.readline() == "skink-agent 0.2.0\n"
-        self.serial = 0
+            print(json.dumps({"api": server.base + "/v1", "model": "stand-in", "key": KEY}), file=self.proc.stdin, flush=True)
+        assert self.proc.stdout.readline() == "skink-agent 0.2.0\n"
+        self.serial, self.writing, self.silent = 0, threading.Lock(), set()
         self.seen = []  # every message, in order
         self.sessions = {}
         threading.Thread(target=self.read, daemon=True).start()
@@ -159,10 +160,15 @@ class Agent:
 
     def read(self):
         for line in self.proc.stdout:
-            self.seen.append(json.loads(line))
+            msg = json.loads(line)
+            # The window has set its guard, unless a test keeps it from that.
+            if msg.get("method") == "_skink/recalled" and msg["params"]["sessionId"] not in self.silent:
+                self.answer(msg)
+            self.seen.append(msg)
 
     def write(self, msg):
-        print(json.dumps(msg), file=self.proc.stdin, flush=True)
+        with self.writing:
+            print(json.dumps(msg), file=self.proc.stdin, flush=True)
 
     def begin(self, method, **params):
         self.serial += 1
@@ -230,10 +236,12 @@ class Agent:
 
 
 @contextmanager
-def agent(tasks, **options):
+def agent(tasks, prepare=None, **options):
     with tempfile.TemporaryDirectory(prefix="skink-together-") as store:
         server = Server()
         server.tasks = tasks
+        if prepare:
+            prepare(Path(store))
         client = Agent(server, store, **options)
         try:
             yield client, server
@@ -475,6 +483,143 @@ def one_ai_for_all():
         assert order == [d, b], order
 
 
+# Asks the client's AI about each save, and logs what it's asked for.
+SERVICE = """
+import json, os, queue, sys, threading, time
+from pathlib import Path
+folder = Path(sys.argv[sys.argv.index("--storage") + 1])
+if (folder / "slow").exists():
+    time.sleep(float((folder / "slow").read_text()))
+out, answers, facts = threading.Lock(), {}, []
+def send(**message):
+    with out:
+        print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
+def log(what):
+    with out, open(folder / "log", "a") as file:
+        file.write(json.dumps([os.getpid(), *what]) + "\\n")
+def call(req):
+    p = req["params"]
+    if p["name"] == "retain":
+        asked = f"judge {req['id']}"
+        answers[asked] = queue.Queue()
+        send(id=asked, method="sampling/createMessage", params=dict(messages=[
+            dict(role="user", content=dict(type="text", text=p["arguments"]["content"]))]))
+        answers[asked].get()
+        facts.append(dict(content=p["arguments"]["content"], provenance=p["_meta"]["skink/provenance"]))
+        log(["saved", p["arguments"]["content"]])
+    else:
+        log([p["name"]])
+    send(id=req["id"], result={"structuredContent": {"memories": facts}})
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    if "method" not in req:
+        answers[req["id"]].put(req)
+    elif req["method"] == "tools/call":
+        threading.Thread(target=call, args=(req,), daemon=True).start()
+    else:
+        send(id=req["id"], result={"tools": [dict(name=n) for n in ["retain", "recall", "delete", "consolidate"]]})
+"""
+
+
+@contextmanager
+def remembering(slow=0, **options):
+    """An agent whose memory is on, and what its memory service did."""
+    with tempfile.TemporaryDirectory(prefix="skink-together-") as folder:
+        make_runtime(Path(folder) / "runtime", SERVICE)
+        thinking = Path(folder) / "thinking"
+        env = {"SKINK_MEMORY_RUNTIME": str(Path(folder) / "runtime"), "SKINK_ONLINE_MEMORY": "1",
+               "SKINK_TEST_THINKING": str(thinking)}
+
+        def prepare(store):
+            (store / "memory").mkdir()
+            (store / "memory/slow").write_text(str(slow))
+            (store / "memory-enabled").write_bytes(b"1\n")
+
+        # Recalled words name other tasks, so nothing is checked for that here.
+        with agent([], env=env, prepare=prepare, **options) as (client, server):
+            log = Path(client.store) / "memory/log"
+            client.log = lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            client.saved = lambda: [entry[2] for entry in client.log() if entry[1] == "saved"]
+            client.began = lambda: thinking.read_text().count("began") if thinking.exists() else 0
+            if not slow:
+                client.ask("_skink/memory", action="connect")
+            yield client, server
+
+
+def looking_things_up():
+    """One task is stopped while the window hasn't answered for its memories.
+    Another looks something up meanwhile, and the memory service stays."""
+    with remembering() as (client, server):
+        client.ended(client.prompt("say", "ann", skinkTyped=True))
+        client.new("bob")
+        client.silent.add(client.sessions["bob"])
+        b = client.prompt("say", "bob", skinkTyped=True)
+        until(lambda: any(m.get("method") == "_skink/recalled" for m in client.seen), "bob's memories")
+        client.ended(client.prompt("say", "cat", skinkTyped=True))
+        before = server.asked.count("bob")
+        client.stop("bob")
+        client.ended(b, "cancelled")
+        assert server.asked.count("bob") == before
+        client.ended(client.prompt("say", "dan", skinkTyped=True))
+        assert client.saved() == ["say task-ann", "say task-cat", "say task-dan"], client.log()
+        assert len({pid for pid, *_ in client.log()}) == 1, client.log()
+
+
+def memory_turned_off():
+    """While one task runs and another is being saved."""
+    with remembering() as (client, server):
+        a = client.prompt("hold", "ann", skinkTyped=True)
+        until(lambda: "ann" in server.asked, "ann thinks")
+        # The AI is asked about the save with bob's words alone, and holds that.
+        server.gate("bob").set()
+        b = client.prompt("hold", "bob", skinkTyped=True)
+        until(lambda: client.said("bob"), "bob's answer")
+        began = time.monotonic()
+        client.ask("_skink/memory", action="disable")
+        assert time.monotonic() - began < 5
+        client.ended(a, "cancelled")
+        assert client.reply(b)["result"]["stopReason"] in ("cancelled", "end_turn")
+        saved = client.saved()
+        assert not client.ask("_skink/memory", action="status")["enabled"]
+        client.ended(client.prompt("say", "bob", skinkTyped=True))
+        client.ended(client.prompt("say", "cat", skinkTyped=True))
+        assert client.saved() == saved, "saved while it was off"
+        client.ask("_skink/memory", action="enable")
+        client.ended(client.prompt("say", "dan", skinkTyped=True))
+        until(lambda: client.saved() == [*saved, "say task-dan"], "a save once it's on again")
+
+
+def saves_wait_in_line():
+    """The only AI judges what to keep too. With tasks waiting for it, a save
+    waits behind them, and what needs no AI goes past."""
+    with remembering(slow=3, native=True) as (client, server):
+        # Memory is still starting, so this is saved later.
+        client.ended(client.prompt("say", "dan", skinkTyped=True))
+        a = client.prompt("wait-please", "ann")
+        until(lambda: client.began() == 1, "ann thinks")
+        b = client.prompt("wait-please", "bob")
+        client.reaches("bob", "queued")
+        recall = dict(action="call", name="recall", arguments=dict(query="x"))
+        client.ask("_skink/memory", **recall)
+        time.sleep(0.5)
+        client.ask("_skink/memory", **recall)
+        assert client.saved() == []
+        c = client.prompt("wait-please", "cat")
+        client.reaches("cat", "queued")
+        client.stop("ann")
+        client.ended(a, "cancelled")
+        until(lambda: client.began() == 2, "bob's turn")
+        assert client.saved() == []
+        client.stop("bob")
+        client.ended(b, "cancelled")
+        until(lambda: client.saved() == ["say task-dan"], "the save")
+        until(lambda: client.began() == 3, "cat's turn")
+        client.stop("cat")
+        client.ended(c, "cancelled")
+
+
 def todays_window():
     """One that doesn't ask for several tasks gets one at a time, as ever."""
     for native in (False, True):
@@ -512,6 +657,9 @@ for name, check in [
     ("a crash", lambda: quitting(True)),
     ("too many requests", too_many_requests),
     ("one AI for all", one_ai_for_all),
+    ("looking things up", looking_things_up),
+    ("memory turned off", memory_turned_off),
+    ("saves wait in line", saves_wait_in_line),
     ("today's window", todays_window),
 ]:
     if chosen and chosen != name:
