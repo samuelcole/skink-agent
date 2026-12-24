@@ -21,6 +21,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from memory_runtime import make_runtime
+
 binary = Path(sys.argv[1]).resolve()
 model = Path(sys.argv[2]).resolve()
 if hasattr(signal, "alarm"):
@@ -300,8 +302,12 @@ print("PASS stdin EOF mid-load exits 0 promptly, not after the whole load")
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
     state = memory_state_file(root, 64 * GiB, pressured=True)
+    # The service starts first, so there has to be one.
+    runtime = root / "runtime"
+    make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
     env = dict(
         os.environ,
+        SKINK_MEMORY_RUNTIME=str(runtime),
         SKINK_BACKGROUND_LOAD="1",
         SKINK_TEST_LOAD_SECONDS="2",
         SKINK_TEST_MEMORY_STATE=str(state),

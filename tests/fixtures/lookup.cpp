@@ -1,7 +1,7 @@
 // Script generation only, like fixtures/tasks.cpp: production session, tool
 // and search code with a model that says exactly what the test wrote.
 // SKINK_TEST_SCRIPT is a JSON list of replies, {"text": …} or {"tool": …,
-// "args": …}, used in order. "pieces" sends the text a few letters at a time,
+// "args": …}, used in order. "also" is a second such call in the same reply. "pieces" sends the text a few letters at a time,
 // as a real model does, and "fails" breaks off without a reply. Each request
 // the model got is appended to SKINK_TEST_REQUESTS, one JSON object per line.
 // SKINK_TEST_ONLINE makes it stand in for an online model.
@@ -9,6 +9,7 @@
 #include "providers/provider.h"
 #include <cstdlib>
 #include <fstream>
+#include <thread>
 #include <nlohmann/json.hpp>
 using namespace std;
 using json = nlohmann::json;
@@ -28,12 +29,18 @@ public:
     for (const auto &m : step.messages)
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
     for (const auto &t : step.tools)
-      seen["tools"].push_back(t.name);
+      seen["tools"].push_back(t.name), seen["about"][t.name] = t.description;
     seen["speakOnly"] = step.speakOnly;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
     const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};
     if (turn.contains("fails"))
       throw runtime_error("Invalid or interrupted response");
+    // A busy machine: no answer until the step is ended, or half a minute.
+    if (turn.contains("slow"))
+      for (int n = 0; n < 1500 && !(step.stop && *step.stop); ++n)
+        this_thread::sleep_for(chrono::milliseconds(20));
+    if (turn.contains("slow") && step.stop && *step.stop)
+      throw runtime_error("Stopped");
     common_chat_msg reply;
     reply.role = "assistant";
     if (turn.contains("tool")) {
@@ -41,6 +48,12 @@ public:
       call.id = "call-" + to_string(next);
       call.name = turn.at("tool");
       call.arguments = turn.at("args").dump();
+      if (turn.contains("also")) {
+        auto &second = reply.tool_calls.emplace_back();
+        second.id = "also-" + to_string(next);
+        second.name = turn.at("also").at("tool");
+        second.arguments = turn.at("also").at("args").dump();
+      }
     }
     if (turn.contains("text")) {
       reply.content = turn.at("text");

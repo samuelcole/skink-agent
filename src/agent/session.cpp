@@ -108,6 +108,7 @@ void Session::replayTaskLocked(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
+  set<string> leftSteps; // not taken: the person was using the page
   map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
   // string "type" (see parseLine), but a field beyond that can still be
@@ -127,6 +128,10 @@ void Session::replayTaskLocked(const string &key) {
       if (!toolCallId || toolCallId->empty() || !status)
         continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
+      if (eventField<bool>(e, "left", false))
+        leftSteps.insert(*toolCallId);
+      else
+        leftSteps.erase(*toolCallId); // the latest one counts, as above
       if (*status == "completed" && e.contains("passage"))
         if (auto sanitized = passage::sanitize(e.at("passage")))
           latestPassage[*toolCallId] = *sanitized;
@@ -177,8 +182,12 @@ void Session::replayTaskLocked(const string &key) {
       if (!pointing)
         answer.clear();
       if (asked)
-        update("user_message_chunk",
-              {{"content", {{"type", "text"}, {"text", *question}}}});
+        update(key, "user_message_chunk",
+              {{"content",
+                {{"type", "text"},
+                 {"text", eventField<bool>(e, "handedBack", false)
+                              ? ""
+                              : *question}}}});
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
       if (text && pointing) {
@@ -187,9 +196,18 @@ void Session::replayTaskLocked(const string &key) {
       } else if (text) {
         replied = true;
         answer += *text;
-        update("agent_message_chunk",
+        update(key, "agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *text}}}});
       }
+    } else if (type == "hand_back") {
+      if (auto text = requiredField<string>(e, "text"); text)
+        update(key, "agent_message_chunk",
+              {{"content",
+                {{"type", "text"},
+                 {"text", (replied && !text->empty() ? "\n\n" : "") + *text}}},
+               {"_meta", handBackMeta(eventField<string>(e, "tool", ""),
+                                     eventField<string>(e, "site", ""))}});
+      replied = true;
     } else if (type == "tool_call") {
       auto toolCallIdField = requiredField<string>(e, "toolCallId");
       if (!toolCallIdField || toolCallIdField->empty())
@@ -205,10 +223,13 @@ void Session::replayTaskLocked(const string &key) {
                    {"title", title},
                    {"kind", eventField<string>(e, "kind", "other")},
                    {"status", status}};
-      const auto step = stepText(title, site, status);
+      const bool left = leftSteps.contains(id);
+      const auto step = stepText(title, site, left ? "left" : status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
-      update("tool_call", call);
+      if (left)
+        call["_meta"]["skink"]["left"] = true;
+      update(key, "tool_call", call);
       if (status == "completed" || status == "failed") {
         json upd = {{"toolCallId", id}, {"status", status}};
         if (toolRequest.contains(id)) {
@@ -218,10 +239,12 @@ void Session::replayTaskLocked(const string &key) {
         }
         if (!step.empty())
           upd["_meta"]["skink"]["step"] = step;
+        if (left)
+          upd["_meta"]["skink"]["left"] = true;
         if (status == "completed" && title == "pages__webpane_point" &&
             latestPassage.contains(id))
           upd["_meta"]["skink"]["passage"] = latestPassage.at(id);
-        update("tool_call_update", upd);
+        update(key, "tool_call_update", upd);
       }
     } else if (type == "tool_status") {
       const auto name = toolNames.find(eventField<string>(e, "toolCallId", ""));
@@ -247,13 +270,14 @@ void Session::replayTaskLocked(const string &key) {
       if (replied && !note.empty())
         note = "\n\n" + note;
       if (asked && !note.empty())
-        update("agent_message_chunk", {{"content", {{"type", "text"}, {"text", note}}}});
+        update(key, "agent_message_chunk",
+               {{"content", {{"type", "text"}, {"text", note}}}});
       // An answer cut off at the length limit is still an answer there.
       const bool finished =
           stopReason == "end_turn" || stopReason == "max_tokens";
       if (finished && directions && !trimmed(*directions).empty() &&
           trimmed(*directions) != trimmed(answer))
-        update("agent_message_chunk",
+        update(key, "agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *directions}}}});
       // Only a finished question is followed by that extra turn.
       unpointed = unpointed && asked && finished;
@@ -263,6 +287,45 @@ void Session::replayTaskLocked(const string &key) {
     // tool_status, permission_open and permission_close have no ACP
     // update of their own: they're already folded into the tool_call and
     // tool_call_update above, and the status the caller sends next.
+  }
+}
+
+// What the window needs to offer "Hand back": for an action on a site, the start
+// of its tool's name, so the offer can go when that site isn't on show.
+json Session::handBackMeta(const string &tool, const string &site) {
+  // doing: what the window says Skink is doing once the page is handed back,
+  // before any AI has answered.
+  json offer = {{"doing", tool == "pages__webpane_open"
+                              ? stepText(tool, site, "pending")
+                              : "Back to " +
+                                    (site.empty() ? "this page" : site)}};
+  if (siteTool(tool))
+    offer["page"] = tool.substr(7, tool.rfind("_page__") - 7);
+  return {{"skink", {{"handBack", offer}}}};
+}
+
+// A step left at the end of the last turn can be taken up after a restart too.
+void Session::restoreLeft(const string &key) {
+  auto &chat = live.at(key);
+  for (const auto &e : chat.task.readEvents()) {
+    const auto type = eventField<string>(e, "type", "");
+    if (type == "turn_start") {
+      chat.leftUndone = nullptr;
+      chat.leftAsked.clear();
+      chat.leftOffered = false;
+    } else if (type == "hand_back") {
+      const auto tool = eventField<string>(e, "tool", "");
+      const auto url = eventField<string>(e, "url", "");
+      json args = json::object();
+      if (!url.empty())
+        args["url"] = url;
+      chat.leftUndone = {{"name", tool}, {"arguments", args},
+                          {"site", eventField<string>(e, "site", "")},
+                          {"shown", tool},
+                          {"known", !url.empty()}};
+      chat.leftAsked = eventField<string>(e, "asked", "");
+      chat.leftOffered = true;
+    }
   }
 }
 
@@ -288,7 +351,8 @@ void Session::peekTask(const string &key) {
   optional<PendingPermission> snapshot;
   {
     lock_guard<mutex> guard(pendingPermissionGuard);
-    snapshot = pendingPermission;
+    if (const auto turn = turns.find(key); turn != turns.end())
+      snapshot = turn->second.pendingPermission;
   }
   if (snapshot && snapshot->stillPending()) {
     sendTask(key, "waiting", nullopt,
@@ -316,9 +380,8 @@ pair<string, string> Session::taskState(const string &key) {
   try {
     if (turnRunning && key == sid) {
       lock_guard<mutex> guard(pendingPermissionGuard);
-      status = pendingPermission && pendingPermission->stillPending()
-                   ? "waiting"
-                   : "running";
+      const auto &asked = turns.at(key).pendingPermission;
+      status = asked && asked->stillPending() ? "waiting" : "running";
     }
     auto header = TaskLog::readHeaderFor(storeRoot, key);
     if (!header.is_null() && header.contains("identifier")) {
@@ -527,7 +590,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   for (const auto &addresses : typedBefore)
     live.at(key).noteTyped(addresses);
   live.at(key).typedPlaces = std::move(placesBefore);
-  noteRecalled(recalledTexts);
+  noteRecalled(key, recalledTexts);
   {
     lock_guard<mutex> guard(userWordsGuard);
     userWords.try_emplace(key, UserWords{std::move(said), {}});
@@ -555,6 +618,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         live[key].task.receiptTurn(controlId, words, answer);
         storeFor(key).markStarted(key);
       }
+    restoreLeft(key);
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);
     sendTask(key, status, stopReason);
