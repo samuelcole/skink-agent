@@ -13,6 +13,11 @@ struct HttpStatus : std::runtime_error {
   explicit HttpStatus(long status)
       : std::runtime_error("Invalid or interrupted response"), status(status) {}
 };
+// Stopped or failed before any of the request went out, so the server can't
+// have acted on it. Anything less certain is another error.
+struct NotSent : std::runtime_error {
+  NotSent() : std::runtime_error("Nothing was sent") {}
+};
 struct HttpOptions {
   std::vector<std::string> headers;
   long timeoutSeconds = 0; // 0 keeps postJson's own limit

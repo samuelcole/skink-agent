@@ -65,7 +65,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (asked != turns.end() && !asked->second.decision) {
           Turn &turn = asked->second;
           auto outcome = msg["result"]["outcome"];
-          turn.decision = outcome.is_object() &&
+          turn.replied = msg["result"].value("/_meta/skink/replied"_json_pointer,
+                                             json()) == true;
+          turn.decision = !turn.replied && outcome.is_object() &&
                           outcome["outcome"] == "selected" &&
                           outcome["optionId"] == "allow";
           // Mark it resolved the instant the outcome is decided, not only
@@ -130,6 +132,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         sampling = false;
       }
       if (m == "initialize") {
+        offersOnOwn =
+            p.value("/clientCapabilities/_meta/skink/onItsOwn"_json_pointer,
+                    json()) == true;
         json body = {{"protocolVersion", 1},
                      {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                      {"agentCapabilities",

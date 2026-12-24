@@ -122,13 +122,18 @@ public:
   void toolStatus(const std::string &toolCallId, const std::string &status,
                   const nlohmann::json &passage = nlohmann::json(),
                   bool left = false);
+  // One of the things a call did, such as a click. text names what it was
+  // done to, never what was typed.
+  void toolStep(const std::string &toolCallId, const std::string &text,
+                const std::string &status);
   // The end of an answer that left a step to the person, and what is taken up
   // again when they hand the page back: the tool, and the address of a page
   // that was to be opened, if it holds no secret. Nothing else the call was
   // given is kept but its site: see toolCall.
   void handBack(const std::string &text, const std::string &asked,
             const std::string &tool, const std::string &url,
-            const std::string &site);
+            const std::string &site,
+                const std::string &page = "");
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
