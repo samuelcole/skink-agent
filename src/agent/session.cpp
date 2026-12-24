@@ -309,8 +309,13 @@ json Session::handBackMeta(const string &tool, const string &site) {
 // A step left at the end of the last turn can be taken up after a restart too.
 void Session::restoreLeft(const string &key) {
   auto &chat = live.at(key);
+  bool looked = false; // a look leaves what was left as it was
   for (const auto &e : chat.task.readEvents()) {
     const auto type = eventField<string>(e, "type", "");
+    if (type == "turn_start")
+      looked = eventField<bool>(e, "looked", false);
+    if (looked && type != "hand_back")
+      continue;
     if (type == "turn_start") {
       chat.leftUndone = nullptr;
       chat.leftAsked.clear();

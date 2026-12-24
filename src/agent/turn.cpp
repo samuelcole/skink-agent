@@ -765,15 +765,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // A look has no tools, so nothing a page says can set one off.
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
     turn.heldReminder.clear();
-    // A message for the model alone isn't theirs, so what was left stays.
+    // A message for the model alone isn't theirs, so what was left stays. So
+    // does a look, which may be at another page than the one it was left on.
     json undone;
     const bool wasCut = chat.leftCut;
-    if (turn.looks) {
-      // They've moved on from what was left, as when they type something else.
-      chat.leftUndone = nullptr;
-      chat.leftAsked.clear();
-      chat.leftOffered = chat.leftCut = false;
-    }
     if (!visible.empty()) {
       chat.leftCut = false;
       undone = exchange(chat.leftUndone, json());
@@ -944,6 +939,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         offerHandBack(turn, "");
       };
     }
+    // The window goes by the last answer, so a look says it again, however it
+    // ends.
+    const bool stillLeft =
+        turn.looks && chat.leftUndone.is_object() && chat.leftOffered;
+    if (stillLeft)
+      unlessDone.back = [&] { offerHandBack(turn, ""); };
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
     // One in a question they've just corrected isn't wanted any more.
@@ -1410,7 +1411,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           : "I couldn't finish that. Try asking again.";
                 chunk(reply.content);
               } else {
-                reply = generate(turn, provider, messages, tools, chunk);
+                auto sent = messages;
+                // With no tools listed, some servers refuse a conversation that
+                // has calls in it. The words are what a look goes by.
+                if (turn.looks)
+                  erase_if(sent, [](const auto &m) {
+                    return m.role == "tool" || !m.tool_calls.empty();
+                  });
+                reply = generate(turn, provider, sent, tools, chunk);
                 if (turn.looks && !reply.tool_calls.empty()) {
                   reply.tool_calls.clear();
                   if (silent(reply.content)) {
@@ -1486,7 +1494,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // Said by the agent, whichever AI it is: a small one blamed pages that
       // "did not load". Without a step to name it's empty, and only lets the
       // window offer to hand the page back.
-      if (chat.leftUndone.is_object()) {
+      if (chat.leftUndone.is_object() && (!turn.looks || stillLeft)) {
         auto &said = next.back().content;
         const string note =
             (said.empty() || turn.leftNote.empty() ? "" : "\n\n") + turn.leftNote;

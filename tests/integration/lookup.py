@@ -2589,13 +2589,34 @@ def _():
         assert "kettle" not in r["log"] and "evil.example" not in r["log"], r["log"]
 
 
+@check("after an answer that used tools, an online model is sent the words alone")
+def _():
+    r = run([GOOD, READ_IT, FOUND, ANSWER, NOTED, NOTED], online=True, then=LOOK_HERE, again="by how much?")
+    look, after = r["seen"][-2], r["seen"][-1]
+    assert [m["role"] for m in look["messages"]] == ["system", "user", "assistant", "user"], look["messages"]
+    assert look["messages"][2]["content"] == ANSWER["text"] and look["tools"] == [], look
+    assert "tool" in [m["role"] for m in after["messages"]] and after["tools"], "the next question has it all again"
+
+
+@check("what was left can still be handed back after a look, stopped or not, also after a restart")
+def _():
+    left, rest = [GOOD, {"text": "I haven't checked it yet."}], [READ_IT, FOUND, ANSWER]
+    for look, stop in ([NOTED], False), ([dict(NOTED, slow=True)], 1):
+        for script in (dict(script=left + look + rest), dict(script=left, restart=look + rest)):
+            # An address they typed is the only kind kept for a restart.
+            r = run(**script, question="when does https://library.example/hours say it closes?", taken=0, then_free=True, then=LOOK_HERE, stop_then=stop, again=HANDED)
+            assert [n for n, _ in r["calls"]].count("webpane_open") == 2, (stop, len(script), r["calls"])
+            assert len(offers(r["replay"])) == 2 and offers(r["replay"])[0][0] == offers(r["replay"])[1][0], offers(r["replay"])
+            assert ANSWER["text"] in "".join(chunks(r["replay"], "agent_message_chunk")), r["replay"]
+
+
 @check("a look comes after a no, too, and takes up nothing that was left")
 def _():
     r = run([LOOK_UP, {"text": "Okay."}, NOTED], tools=(OPEN, READ, POINT, ORDERS), answers="deny", then=LOOK_HERE)
     assert r["asked"] == [SITE] and NOTED["text"] in "".join(chunks(r["replay"], "agent_message_chunk")), r["replay"]
     r = run([GOOD, {"text": "I haven't checked it yet."}, NOTED], taken=0, then=LOOK_HERE)
     assert r["calls"].count(("webpane_open", {"url": "https://library.example/hours"})) == 1, r["calls"]
-    assert r["seen"][-1]["messages"][-1]["content"].startswith(LOOK_HERE) and len(offers(r["replay"])) == 1, offers(r["replay"])
+    assert r["seen"][-1]["messages"][-1]["content"].startswith(LOOK_HERE) and len(offers(r["replay"])) == 2, offers(r["replay"])
 
 
 @check("a look with words of the person's own is refused")
