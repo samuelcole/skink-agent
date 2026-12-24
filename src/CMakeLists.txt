@@ -4,6 +4,7 @@ add_library(skink-core STATIC
   acp/suggestions.cpp
   agent/session.cpp
   agent/turn.cpp
+  agent/learn.cpp
   memory/service.cpp
   memory/turns.cpp
   memory/site_privacy.cpp
@@ -18,6 +19,8 @@ add_library(skink-core STATIC
   storage/preferences.cpp
   storage/items.cpp
   storage/suggestions.cpp
+  learning/page_kinds.cpp
+  learning/site_guides.cpp
   platform/platform.cpp
   platform/text.cpp
   net/http.cpp

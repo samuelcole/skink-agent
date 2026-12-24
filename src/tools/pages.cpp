@@ -374,7 +374,7 @@ string Session::execute(const string &name, const json &given) {
     update("tool_call", call);
   }
   string text;
-  bool failed = true, sentBack = false;
+  bool failed = true, sentBack = false, called = false;
   json done = {{"toolCallId", key}};
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
@@ -431,6 +431,7 @@ string Session::execute(const string &name, const json &given) {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(args);
       json r;
+      called = true;
       // The person may have set up a search in the UI since the last list.
       // It wins, so the query mustn't go anywhere else.
       if (ownSearch && name == kSearchTool)
@@ -611,8 +612,13 @@ string Session::execute(const string &name, const json &given) {
       terminalReply = "Opened that page.";
   }
   catalog = tools();
+  if (siteGuidesOn() && called && !stopped && name == "pages__webpane_open" && args.contains("url") &&
+      args.at("url").is_string() && !botChecks.contains(sid))
+    siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text), noSuchPage(text));
+  const string known =
+      failed || !terminalReply.empty() ? "" : siteNotes(name, text);
   if (!localTurn)
-    return text;
+    return text + known;
   auto context = toolContext(name, text, excerptQuestion);
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its
@@ -631,7 +637,7 @@ string Session::execute(const string &name, const json &given) {
   if (searched && !failed && terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     context += checkPage(quotedQuestion);
-  return context;
+  return context + known;
 }
 pair<string, string> Session::endpoint(const json &server) {
   require(server.at("name") == "pages");

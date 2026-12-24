@@ -2,6 +2,8 @@
 #include "chat_payload.h"
 #include "local/inference.h"
 #include "net/http.h"
+#include "platform/platform.h"
+#include <fstream>
 #include "providers/provider.h"
 using namespace std;
 using namespace agent_cpp;
@@ -38,6 +40,7 @@ struct Stream {
   string reason;
   bool done = false;
   common_chat_msg msg;
+  json counts = json::object(); // what the server says the reply cost
   void line(string s) {
     if (!s.empty() && s.back() == '\r')
       s.pop_back();
@@ -51,6 +54,9 @@ struct Stream {
       return;
     }
     auto frame = json::parse(s);
+    for (const char *kind : {"timings", "usage"})
+      if (frame.contains(kind) && frame.at(kind).is_object())
+        counts[kind] = frame.at(kind);
     require(!frame.contains("error"));
     if (!frame.contains("choices") && frame.contains("usage"))
       return;
@@ -162,11 +168,21 @@ common_chat_msg chatCompletion(const Generation &step,
     if (step.speakOnly)
       request["tool_choice"] = "none";
   }
+  // Only for measuring: where to add what each reply cost.
+  const string tally = environmentVariable("SKINK_TOKEN_LOG");
+  if (!tally.empty())
+    request["stream_options"] = {{"include_usage", true}};
   auto line = [&](string part) { stream.line(std::move(part)); };
   if (local)
     local->complete(request.dump(), stopped, line);
   else
     postJson(url, "Bearer " + key, request, &stopped, line);
+  if (!tally.empty())
+    ofstream(nativePath(tally), ios::app)
+        << json{{"session", step.session}, {"model", model},
+                {"messages", step.messages.size()}, {"tools", step.tools.size()},
+                {"speakOnly", step.speakOnly}, {"counts", stream.counts}}.dump()
+        << "\n";
   require(stream.done);
   if (stream.reason == "length")
     throw Truncated{};

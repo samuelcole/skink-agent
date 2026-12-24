@@ -1,4 +1,5 @@
 #pragma once
+#include "learning/site_guides.h"
 #include "memory/service.h"
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
@@ -19,6 +20,14 @@
 #include <set>
 #include <thread>
 #include <utility>
+
+// Where webpane_open ended up, or nothing if it failed there.
+std::string openedPage(const std::string &result);
+// Whether the site said there's no such page.
+bool noSuchPage(const std::string &result);
+// Site guides are on trial. Off, nothing is learned, shown or changed, though a
+// site can still be forgotten.
+bool siteGuidesOn();
 
 class Session {
   using json = nlohmann::json;
@@ -86,6 +95,13 @@ private:
   void retainTurn(Provider &provider, const std::string &text);
   Permissions permissions;
   Preferences preferences;
+  SiteGuides siteGuides; // shared by every task; it locks itself
+  SiteTrace siteTrace;    // what this turn did on pages
+  std::string guidedSite; // the last site this turn's model saw a guide for
+  // Notes what a page tool did, and returns what's known about its site.
+  std::string siteNotes(const std::string &tool, const std::string &text);
+  void learnSites(Provider &provider, const std::string &question,
+                  const std::vector<common_chat_msg> &messages);
   Items items;
   void itemRequest(const json &id, const json &p);
   Suggestions suggestions;
