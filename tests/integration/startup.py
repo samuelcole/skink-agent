@@ -43,6 +43,8 @@ class Agent:
     request that answers before another one that was sent first can still
     be told apart from one that didn't."""
 
+from memory_runtime import make_runtime
+
     def __init__(self, store, source, env):
         self.proc = subprocess.Popen(
             [binary, "gecko", source, str(store)],
@@ -300,8 +302,12 @@ print("PASS stdin EOF mid-load exits 0 promptly, not after the whole load")
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
     state = memory_state_file(root, 64 * GiB, pressured=True)
+    # The service starts first, so there has to be one.
+    runtime = root / "runtime"
+    make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
     env = dict(
         os.environ,
+        SKINK_MEMORY_RUNTIME=str(runtime),
         SKINK_BACKGROUND_LOAD="1",
         SKINK_TEST_LOAD_SECONDS="2",
         SKINK_TEST_MEMORY_STATE=str(state),
