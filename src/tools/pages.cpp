@@ -39,7 +39,7 @@ string checkPage(const string &question) {
          "asked, tell them you couldn't find out, and name anything they asked "
          "about that isn't here. To look further, search again. Open only an "
          "address you were given, exactly as it was: one with a part changed "
-         "is a guess.]";
+         "is a guess. Answer in the language they used.]";
 }
 // A page's host or title, written by the site. Strip the hint's own "["/"]"
 // delimiters, straight and curly quotes (so a title can't close the quote
@@ -579,7 +579,7 @@ string Session::execute(const string &name, const json &given) {
             "If the page didn't say what they asked, or lists only other days, "
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
-            "the status now.";
+            "the status now. Answer in the language they used.";
   if (!quickControl.empty() && !failed && name == "pages__browser_control" &&
       args.contains("action") && args.at("action") == quickControl &&
       text == "Completed " + quickControl) {

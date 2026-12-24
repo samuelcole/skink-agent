@@ -329,17 +329,18 @@ bool unspaced(const string &letter) {
           (letter >= "\u3005" && letter <= "\u9fff") || letter.size() == 4);
 }
 } // namespace
-vector<string> missingWords(const string &question, const string &page) {
+vector<string> missingWords(const string &question, const string &page,
+                            const string &answer) {
   constexpr size_t most = 24;
   if (page.empty() || question.size() > 2000)
     return {};
-  const string text = folded(page);
+  const string text = folded(page), said = folded(answer);
   string packed; // "14 mm" answers "14mm"
   for (const char c : text)
     if (!isspace(static_cast<unsigned char>(c)))
       packed += c;
   // A short word counts only on its own: "art" isn't on a page about carts.
-  const auto whole = [&](const string &word) {
+  const auto whole = [](const string &text, const string &word) {
     const auto joins = [](char c) {
       return isalnum(static_cast<unsigned char>(c)) || (c & 0x80);
     };
@@ -377,26 +378,29 @@ vector<string> missingWords(const string &question, const string &page) {
         if (packed.find(folded(word[i] + word[i + 1])) != string::npos)
           found[i] = found[i + 1] = true;
       string stretch;
-      size_t length = 0;
       for (size_t i = 0; i <= word.size(); ++i) {
         if (i < word.size() && !found[i]) {
           stretch += word[i];
-          ++length;
           continue;
         }
-        if (length > 1)
-          add(stretch);
+        // Particles and endings differ, so two characters in a row are enough.
+        const auto parts = lettersOf(stretch);
+        for (size_t j = 0; j + 1 < parts.size(); ++j)
+          if (said.find(folded(parts[j] + parts[j + 1])) != string::npos) {
+            add(stretch);
+            break;
+          }
         stretch.clear();
-        length = 0;
       }
     } else {
       const bool number = any_of(plain.begin(), plain.end(), [](char c) {
         return c >= '0' && c <= '9';
       });
-      const bool there = word.size() < 4 && !number ? whole(plain)
-                         : number ? whole(plain) || (word.size() > 2 && packed.find(plain) != string::npos)
-                                  : text.find(plain) != string::npos;
-      if (!there)
+      const bool there = number ? whole(text, plain) || (word.size() > 2 && packed.find(plain) != string::npos)
+                                : text.find(plain) != string::npos;
+      const bool used = word.size() < 4 ? whole(said, plain) : said.find(plain) != string::npos;
+      // Little words ("is", "a") are left out: a menu or price list has few.
+      if (!there && used && (number || word.size() > 3))
         add(written);
     }
     word.clear();
@@ -408,11 +412,13 @@ string lookAgain(const vector<string> &missing) {
   for (const auto &word : missing)
     words += (words.empty() ? "" : ", ") + json(word).dump();
   return "[Skink's note, not the user's: the user hasn't seen that answer yet. "
-         "These words of their question are nowhere on the page you read: " +
+         "It uses these words of their question, which are nowhere on the page "
+         "you read: " +
          words +
          ". Some may only be their way of asking, or the page may say the same "
          "in other words or another language. If they name the very thing asked "
-         "about, it isn't on that page: say so, naming that thing. Never say "
+         "about, it isn't on that page: say so, naming that thing, and keep "
+         "what you said the page has instead. Never say "
          "it's listed, and never give another thing's details as if they were "
          "its own. If they name the place asked about, the page is another "
          "place's: say whose it is, what it says, and that you couldn't find "

@@ -1191,19 +1191,22 @@ def _():
     assert r["said"] == "It's a novel." and not looks(r), r["said"]
 
 
-@check("the words looked for can be in any language")
+@check("the words looked for can be in any language, and only those the answer uses")
 def _():
-    for ask, page, there, missing in (
-            ("¿Cuánto cuesta el CAFÉ OLÉ?", ORCHARD, ["CAFÉ", "OLÉ"], ["Cuánto", "cuesta"]),
-            ("Is there a 12mm drill bit?", ORCHARD, ["12mm", "drill"], ["there"]),
-            ("Is there a 14mm drill bit?", ORCHARD, ["drill"], ["14mm"]),
-            ("Is there art inside?", "A cart, parts and there", ["there"], ["art", "inside"]),
-            ("抹茶ラテはいくらですか？", "メニュー 抹茶ラテ 500円", ["抹茶"], ["はいくらですか"]),
-            ("متى يفتح المتحف؟", "المتحف مفتوح", ["المتحف"], ["متى", "يفتح"])):
-        r = run([GOOD, READ_IT, FOUND, ANSWER, {"text": "Seen.", "again": True}], question=ask, page=page)
+    for ask, page, said, there, missing in (
+            ("¿Cuánto cuesta el CAFÉ OLÉ?", ORCHARD, "El café olé cuesta 3 €.", ["CAFÉ", "OLÉ", "Cuánto"], ["cuesta"]),
+            ("Is there a 14mm drill bit?", ORCHARD, "Yes, the 14mm drill bit is there.", ["drill", "bit"], ["14mm"]),
+            ("カツカレーはいくらですか？", "メニュー 野菜カレー 500円", "カツカレーは500円です。", ["カレー"], ["カツ"]),
+            ("متى يفتح المتحف القديم؟", "المتحف مفتوح", "يفتح المتحف القديم الآن.", ["المتحف", "متى"], ["يفتح", "القديم"])):
+        r = run([GOOD, READ_IT, FOUND, {"text": said}, {"text": "Seen.", "again": True}], question=ask, page=page)
         told = looks(r)
         assert r["said"] == "Seen." and len(told) == 1, (ask, r["said"], told)
-        assert all(f'"{w}"' in told[0] for w in missing) and not any(f'"{w}' in told[0] for w in there), (ask, told)
+        assert all(f'"{w}"' in told[0] for w in missing) and not any(f'"{w}"' in told[0] for w in there), (ask, told)
+    # The page's own word for it, or a word it has written another way.
+    for ask, page, said in (("How much is a puncture repair?", "Flat Tire Repair $15", "A flat tire repair is $15."),
+                            ("Is there a 12mm bit?", ORCHARD, "Yes, a 12mm bit."), ("抹茶ラテはいくらですか？", "メニュー 抹茶ラテ 500円", "抹茶ラテは500円。")):
+        r = run([GOOD, READ_IT, FOUND, {"text": said}, {"text": "Changed.", "again": True}], question=ask, page=page)
+        assert r["said"] == said and not looks(r), (ask, r["said"], looks(r))
 
 
 # Each check has its own agents, servers and folders.

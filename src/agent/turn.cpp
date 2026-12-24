@@ -853,7 +853,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
               if (got.tool_calls.empty() && !streaming && !lookedAgain &&
                   !live.at(sid).denied) {
                 lookedAgain = true;
-                if (const auto missing = missingWords(visible, pageText);
+                // Only what the answer itself says: when it uses the page's own
+                // word for the thing, there's nothing to doubt.
+                if (const auto missing = missingWords(visible, pageText, got.content);
                     !missing.empty()) {
                   auto again = sent;
                   again.push_back(got);

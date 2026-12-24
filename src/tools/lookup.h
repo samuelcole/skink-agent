@@ -51,8 +51,10 @@ OpenRequest openRequest(const std::string &message);
 // The words of a question that are nowhere in a page's text, in any language:
 // compared as written, with no list of which words matter. In writing without
 // spaces, the stretches that share no two characters in a row with the page.
-// Addresses are left out. Empty when nothing was read.
+// Addresses are left out. Only words the answer uses too are given. Empty when
+// nothing was read.
 std::vector<std::string> missingWords(const std::string &question,
-                                      const std::string &page);
+                                      const std::string &page,
+                                      const std::string &answer);
 // Hands those words to the model with its unseen answer, to look at it again.
 std::string lookAgain(const std::vector<std::string> &missing);
