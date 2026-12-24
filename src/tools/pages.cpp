@@ -38,6 +38,10 @@ bool shallow(const json &value, int left = 32) {
            return shallow(part, left - 1);
          });
 }
+// The notes are in English, and a small model takes its language from them.
+const char *const kTheirLanguage =
+    "Write the whole answer in the language of the user's question, whatever "
+    "language the page or these notes are in.";
 // A small model answers from whatever page it landed on, unless the question
 // is right beside the page.
 string checkPage(const string &question) {
@@ -646,7 +650,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
             if (step->is_object() && step->at("name") == name)
               *step = unnamed(*step);
-        r = mcp(turn, "tools/call", {{"name", name.substr(7)}, {"arguments", args}});
+        json asked = {{"name", name.substr(7)}, {"arguments", args}};
+        // The window opens a local address only if the person typed it.
+        if (name == "pages__webpane_open" && args.contains("url") &&
+            args.at("url").is_string() &&
+            placeTyped(chat.typedPlaces, args.at("url")))
+          asked["_meta"]["skink"]["typed"] = true;
+        r = mcp(turn, "tools/call", asked);
       }
       failed = r.value("isError", false);
       // The model reads text. Other blocks belong to the page or its frame.
@@ -894,6 +904,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
             "the status now.";
+  // The very last words: these notes are in English, and so were the answers to
+  // most questions that weren't.
+  if (turn.localTurn && canLookUp(turn) && name == "pages__webpane_point" &&
+      !sentBack && !asksForPerson(turn.sid) && turn.terminalReply.empty() &&
+      !turn.chat->denied)
+    text += string("\n") + kTheirLanguage;
   if (turn.localTurn && canLookUp(turn) && name == kSearchTool && !failed)
     turn.searched = true;
   if (name == kSearchTool && !failed)
@@ -1007,6 +1023,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     else if (turn.searched && looked)
       context += checkPage(turn.quotedQuestion);
   }
+  // Beside the page too, and last: some answers come before anything is pointed
+  // at.
+  if (canLookUp(turn) && looked && !failed && turn.terminalReply.empty())
+    context += string("\n\n[Skink's note, not the page's. ") + kTheirLanguage + "]";
   return context + known;
 }
 pair<string, string> Session::endpoint(const json &server) {

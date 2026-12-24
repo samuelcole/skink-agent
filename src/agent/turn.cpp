@@ -829,6 +829,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         recall = recallTurn(turn, provider, asked, memoryNote);
       } catch (...) {
+        require(!turn.stopped);
         recall.clear();
       }
     }
@@ -940,6 +941,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.asked = asked;
     turn.typedOpened.clear();
     turn.chat->noteTyped(turn.typedNow);
+    notePlaces(visible, turn.chat->typedPlaces);
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = false;

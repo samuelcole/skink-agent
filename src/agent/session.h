@@ -205,10 +205,11 @@ private:
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false;
   std::atomic_bool memoryEnabled{false};
-  // The service, once it has started. A save holds memoryAccess throughout.
-  // Taken before memoryGuard, never the reverse.
-  std::unique_ptr<MemoryService> memory;
-  std::timed_mutex memoryAccess;
+  // The service, once it has started. memoryAccess is held only to copy, set
+  // or drop it, never during a call. Taken before memoryGuard, never the
+  // reverse.
+  std::shared_ptr<MemoryService> memory;
+  std::mutex memoryAccess;
   // One thread of its own starts the service, which can take a minute, and
   // does what came meanwhile and what the client asks for. memoryGuard holds
   // these.
@@ -233,9 +234,11 @@ private:
   void runMemory();
   bool startMemory();
   bool doMemoryWork();
+  void putBack(MemoryWork &&work);
   void refuseMemory(std::unique_lock<std::mutex> &guard);
   void closeMemory();
-  void dropMemory();
+  std::shared_ptr<MemoryService> currentMemory(); // null once it has ended
+  void dropMemory(const std::shared_ptr<MemoryService> &used);
   // One memory for every provider, at STORE/memory.
   // Whether an online model may be given memories and judge what to keep. Only
   // the client can say so, because it's the one that tells the user what goes
@@ -245,14 +248,16 @@ private:
   void openMemory(const Provider &provider);
   std::function<void()> memoryRequest(const std::shared_ptr<Provider> &provider,
                                       const json &id, const json &params);
-  json memoryCall(const MemoryWork &work);
-  void answerMemoryCall(const MemoryWork &work);
+  json memoryCall(MemoryService &service, const MemoryWork &work);
+  void answerMemoryCall(MemoryService &service, const MemoryWork &work);
   std::string recallTurn(Turn &turn, Provider &provider,
                          const std::string &text, std::string &note);
-  std::string recalled(Turn &turn, Provider &provider, const std::string &text);
+  std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
+                       const std::string &text);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
-  void retain(const MemoryWork &save, const std::atomic_bool &stop);
+  static void retain(MemoryService &service, const MemoryWork &save,
+                     const std::atomic_bool &stop, bool inTurn);
   Permissions permissions;
   Preferences preferences;
   SiteGuides siteGuides; // shared by every task; it locks itself
@@ -347,6 +352,8 @@ private:
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
+    // Every site the person named by address, local ones too. See notePlaces().
+    std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
   };
   // The UI can return to an already mounted editor without another

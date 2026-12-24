@@ -56,6 +56,15 @@ OpenRequest openRequest(const std::string &message);
 // Every web address in a message, in order, each once and as it was written,
 // with https:// in front of one that has no scheme. Not email addresses.
 std::vector<std::string> addressesIn(const std::string &message);
+// The sites, with their ports, that a message names as addresses: "://" before
+// it, a dot or a port in it, or localhost. For local ones too, which
+// addressesIn() leaves out. A mail address isn't one.
+void notePlaces(const std::string &message, std::set<std::string> &places);
+// Whether an address is at one of those: the whole host, "www." included, and
+// the port. Another host of the same site can lead somewhere else.
+bool placeTyped(const std::set<std::string> &places, const std::string &url);
+// An address's site, with its port unless it's the usual one.
+std::string placeOf(const std::string &url);
 // Adds the sites and full addresses that a page or a list of search results
 // mentions, up to most new ones.
 void noteSites(const std::string &text, std::set<std::string> &sites,
