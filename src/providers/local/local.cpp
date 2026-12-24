@@ -46,7 +46,11 @@ public:
     // Background work also lets a chat go first, and then starts over.
     const bool background =
         step.session == "memory" || step.session == "memory-behind";
-    const auto deadline = steady_clock::now() + minutes(10);
+    // The memory service gives up on a judge after 90 s, so there is no use in
+    // keeping memory busy for longer.
+    const auto deadline =
+        steady_clock::now() +
+        (step.session == "memory-behind" ? seconds(85) : seconds(600));
     for (;;) {
       if (step.session == "memory")
         waitWhilePressured(stop, deadline);

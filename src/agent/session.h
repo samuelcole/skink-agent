@@ -95,6 +95,7 @@ private:
   std::thread memoryWorker;
   std::atomic_bool memoryStopped{false};
   bool memoryStarting = false, memoryBusy = false;
+  bool memoryAgain = false; // asked for during a start: if it fails, try again
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
   std::deque<MemoryWork> memoryWork;

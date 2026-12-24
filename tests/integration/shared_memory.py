@@ -23,7 +23,10 @@ import json, sys, time
 from pathlib import Path
 slow = Path(sys.argv[sys.argv.index("--storage") + 1]) / "slow"
 if slow.exists():
-    time.sleep(float(slow.read_text()))
+    wait, *fails = slow.read_text().split()
+    time.sleep(float(wait))
+    if fails:
+        sys.exit(1)
 records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
 facts = json.loads(records.read_text()) if records.exists() else []
 def send(**message):
@@ -433,6 +436,16 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
         assert time.monotonic() - began < 5
     assert time.monotonic() - began < 10 and "I like zinc jugs." not in facts()
+
+    # Asked for while a start that will fail is under way, as when a person
+    # tries again: it gets a start of its own.
+    slow.write_text("2 fails")
+    with start("first") as rpc:
+        rpc.write(id=2, method=CONTROL, params=dict(action="connect"))
+        time.sleep(1)
+        slow.unlink()
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        assert "result" in rpc.answered(2)[0]
 
     # It can't start: said so, and chats go on.
     slow.write_text("not a number")

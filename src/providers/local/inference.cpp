@@ -355,6 +355,8 @@ void Inference::complete(const std::string &body, const std::atomic_bool &stop,
   server_http_req request{{}, {},         "/v1/chat/completions", {}, body,
                           {}, interrupted};
   auto response = state->routes->post_chat_completions(request);
+  if (gaveWay && !stop.load())
+    throw Yielded(); // before its first word, so there is no stream to end
   if (!response || response->status != 200 || !response->is_stream())
     throw std::runtime_error("Local generation failed");
   size_t total = 0;

@@ -582,7 +582,7 @@ print("PASS a refused memory save says why, stores nothing, and can be sent agai
 # first: the judge stops, and starts over when the chat is done. Cancelling a
 # message, turning memory off and closing don't wait for the judge either.
 BEHIND_MEMORY_CHILD = SAMPLING_MEMORY_CHILD.replace(
-    "Summarize.", "Write every whole number from 1 to 900, separated by commas."
+    "Summarize.", "Write every whole number from 1 to 150, separated by commas."
 ).replace(
     """                if json.loads(sample_line).get("id") == sample_id:
                     break
@@ -639,7 +639,7 @@ with tempfile.TemporaryDirectory() as root:
             judging(0)
             ask(proc, 5, sid)
             assert reply_to(proc, 5)["result"]["stopReason"] == "end_turn"
-            assert "judged" not in calls.read_text(), "the message waited for the judge"
+            assert calls.read_text() == "retain\n", "the message waited for the judge"
             assert "result" in reply_to(proc, 4)
             assert calls.read_text() == "retain\njudged\n", calls.read_text()
             rpc_write(proc, "_skink/memory", save, 6)
@@ -658,3 +658,61 @@ with tempfile.TemporaryDirectory() as root:
         assert time.monotonic() - began < 5, "closing waited for the judge"
         assert calls.read_text().count("judged") == 1, calls.read_text()
 print("PASS a chat goes before a save that's being judged, and nothing waits for the judge")
+
+# 11. While the Mac is short of memory, a message that's still to be saved
+# waits for the model. The window's requests go ahead of it in their own order,
+# and it's saved once there is room.
+PRESSED_MEMORY_CHILD = BEHIND_MEMORY_CHILD.replace(
+    "for line in sys.stdin:\n", "import time\ntime.sleep(6)\nfor line in sys.stdin:\n", 1
+).replace(
+    """        if name == "retain":
+""",
+    """        if name == "map_get":
+            time.sleep(1)
+        if name == "retain":
+""",
+)
+assert PRESSED_MEMORY_CHILD.count("time.sleep") == 2
+with tempfile.TemporaryDirectory() as root:
+    root = Path(root)
+    runtime = root / "runtime"
+    make_runtime(runtime, PRESSED_MEMORY_CHILD)
+    state = memory_state_file(root, 64 * GiB)
+    env = dict(
+        os.environ,
+        SKINK_MEMORY_RUNTIME=str(runtime),
+        SKINK_TEST_MEMORY_STATE=str(state),
+    )
+    calls = root / "store/memory/calls"
+    with subprocess.Popen(
+        [binary, "gecko", model, root / "store"], stdin=-1, stdout=-1, env=env, text=True
+    ) as proc:
+        try:
+            assert proc.stdout.readline() == "skink-agent 0.2.0\n"
+            assert "result" in rpc(proc, 1, "_skink/memory", action="enable")
+            sid = rpc(proc, 2, "session/new", cwd=str(root / "store"), mcpServers=[])["result"]["sessionId"]
+            prompt = [{"type": "text", "text": "Repeat the word marigold and nothing else."}]
+            meta = {"skinkTyped": True}
+            answer = rpc(proc, 3, "session/prompt", sessionId=sid, prompt=prompt, _meta=meta)
+            assert answer["result"]["stopReason"] == "end_turn", answer
+            assert not calls.exists(), "the service had started already"
+            memory_state_file(root, 64 * GiB, pressured=True)
+            assert "result" in rpc(proc, 4, "_skink/memory", action="connect")
+            time.sleep(1)
+            origin = {"origin": "https://a.example"}
+            began = time.monotonic()
+            for index, name in ((5, "map_get"), (6, "site_tool_get")):
+                rpc_write(proc, "_skink/memory", dict(action="call", name=name, arguments=origin), index)
+            time.sleep(0.5)
+            assert "result" in rpc(proc, 7, "_skink/memory", action="call", name="map_list", arguments={})
+            assert time.monotonic() - began < 4, "requests waited for the save"
+            assert calls.read_text().split() == ["map_get", "site_tool_get", "map_list"], calls.read_text()
+            memory_state_file(root, 64 * GiB)
+            deadline = time.monotonic() + 40
+            while not calls.read_text().endswith("retain\njudged\n"):
+                assert time.monotonic() < deadline, calls.read_text()
+                time.sleep(0.2)
+        finally:
+            proc.stdin.close()
+            assert proc.wait(30) == 0
+print("PASS a save waits for room while requests go ahead of it, in order")

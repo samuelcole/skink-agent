@@ -48,18 +48,23 @@ bool Session::startMemory() {
   }
   const json offered = started ? started->tools : json();
   vector<json> waiting;
+  bool again;
   {
     lock_guard access(memoryAccess);
     memory = std::move(started);
     unique_lock guard(memoryGuard);
-    memoryStarting = false;
+    again = !memory && memoryAgain && !memoryStopped;
+    memoryAgain = false;
+    memoryStarting = again;
     memoryBusy = memory != nullptr;
     memoryTools = offered;
     if (memory)
       waiting.swap(memoryWaiting);
-    else
+    else if (!again)
       refuseMemory(guard);
   }
+  if (again)
+    return startMemory();
   memoryChanged.notify_all();
   for (const auto &id : waiting)
     result(id, offered);
@@ -142,6 +147,14 @@ void Session::closeMemory() {
 // is judged by the AI it was said to. Returns whether the service has to be
 // started again, because it ended with work left.
 bool Session::doMemoryWork() {
+  // Guides stay ahead of everything else, so that new ones keep their order.
+  const auto putBack = [this](MemoryWork &&work) {
+    const auto place =
+        work.guide ? memoryWork.begin()
+                   : find_if(memoryWork.begin(), memoryWork.end(),
+                             [](const auto &other) { return !other.guide; });
+    memoryWork.insert(place, std::move(work));
+  };
   for (;;) {
     MemoryWork next;
     {
@@ -166,18 +179,22 @@ bool Session::doMemoryWork() {
         // The Mac is short of memory. Requests go first meanwhile, and none
         // of this holds memoryAccess, so chats still get their memories.
         unique_lock guard(memoryGuard);
-        const auto call =
-            find_if(memoryWork.begin(), memoryWork.end(),
-                    [](const auto &work) { return !work.id.is_null(); });
-        if (call == memoryWork.end()) {
-          memoryWork.push_front(std::move(next));
-          if (!memoryStopped)
-            memoryChanged.wait_for(guard, 1s);
+        const auto request = [this] {
+          return find_if(memoryWork.begin(), memoryWork.end(),
+                         [](const auto &work) { return !work.id.is_null(); });
+        };
+        if (request() == memoryWork.end()) {
+          putBack(std::move(next));
+          // Each look at an unloaded model costs a little, so not too often.
+          memoryChanged.wait_for(guard, 10s, [&] {
+            return memoryStopped || request() != memoryWork.end();
+          });
           continue;
         }
+        const auto call = request();
         auto first = std::move(*call);
         memoryWork.erase(call);
-        memoryWork.push_front(std::move(next));
+        putBack(std::move(next));
         next = std::move(first);
       } catch (...) {
         // No model: the service keeps the message by its own rules.
@@ -187,7 +204,7 @@ bool Session::doMemoryWork() {
     if (!memory) {
       // A message's own lookup ended it.
       lock_guard guard(memoryGuard);
-      memoryWork.push_front(std::move(next));
+      putBack(std::move(next));
       continue;
     }
     if (!next.id.is_null()) {
@@ -244,6 +261,8 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   if (action == "connect") {
     unique_lock guard(memoryGuard);
     if (memoryTools.is_null()) {
+      // Whatever kept it from starting may be gone since that start began.
+      memoryAgain = memoryStarting;
       memoryWaiting.push_back(id);
       beginMemory(guard);
     } else {
@@ -272,6 +291,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
                            [](const auto &other) { return !other.guide; })
                  : memoryWork.end();
   memoryWork.insert(place, std::move(work));
+  memoryChanged.notify_all();
   beginMemory(guard);
   return {};
 }
