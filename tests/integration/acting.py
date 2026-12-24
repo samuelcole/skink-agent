@@ -41,7 +41,7 @@ class Window(BaseHTTPRequestHandler):
                     reply = dict(error=dict(code=-32601, message="no such tool"))
                 else:
                     reply = dict(result=dict(content=[], structuredContent=dict(s.page, targets=[
-                        s.targets.get(ref) for ref in p["arguments"]["refs"]], **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
+                        s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
@@ -139,6 +139,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
         window.empty = {}
+        window.around = "Your list. Blue tent Remove"
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
                               card=dict(PLAIN, role="textbox", secret=True, clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
@@ -703,6 +704,34 @@ def an_empty_box_is_told_before_the_press():
                 assert tell(c, [NEXT]) == ["e1"] and c.asked == [], c.said
 
 
+def a_press_nobody_is_asked_about_gets_a_second_look():
+    """At "Do it for me" only the model's word stands between a button and a
+    press. One called "Remove" harmless, and a listing was gone."""
+    named = lambda name: dict(PLAIN, name=name)
+    typing = dict(ref="e2", do="type", text="made-up words", **WHY)
+    with chat(OWN) as c:
+        # A clear no goes on without a question. Anything else asks.
+        for name, questions in (("Next", 0), ("Remove", 1), ("Hm", 1), ("Broken", 1)):
+            c.window.targets["e1"] = named(name)
+            assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == questions, (name, c.asked, c.said)
+            if questions:
+                assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "unsure", c.asked
+        c.window.targets["e1"] = named("Remove")
+        assert c.act(NEXT, answer="deny") == [] and c.reply == "Okay, Skink didn't do that.", c.reply
+        # In the middle of a list, what came before is done, and it gets its own question.
+        c.window.targets["e3"] = named("Next")
+        assert c.act(dict(ref="e3", do="click", **WHY), typing, NEXT, answer="deny") == [dict(ref="e3", do="click"), dict(ref="e2", do="type", text="made-up words")], c.said
+        assert len(c.asked) == 1 and len(c.asked[0]["_meta"]["skink"]["ask"]["steps"]) == 1, c.asked
+        # A key that presses a button is a press too. Typing isn't.
+        assert c.act(dict(ref="e1", do="press", key="Enter", **WHY), answer="deny") == [], c.said
+        c.window.targets["e2"] = dict(PLAIN, role="textbox", name="Remove")
+        assert len(c.act(typing)) == 1 and c.asked == [], c.asked
+    # Ask me first asks anyway, so nothing is judged twice.
+    with chat() as c:
+        c.window.targets["e1"] = named("Broken")
+        assert c.act(NEXT) == [SENT_NEXT] and c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "none", c.asked
+
+
 def a_page_handed_back():
     taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
                  structuredContent=dict(skink="page_in_use", site=ORIGIN))
@@ -853,7 +882,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

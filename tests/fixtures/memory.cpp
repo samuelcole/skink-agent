@@ -4,7 +4,8 @@
 // gets back the whole user message the model was sent, hint() and recalled
 // text included, and so does one about a step that was left to the person,
 // unless it says REDO: then the calls are made again. Any other message opens a
-// page twice. With TELL in it, a CALL message ends with the last tool's result.
+// page twice. A yes-or-no question gets "No.", or something else for a button
+// called Remove, Hm or Broken. With TELL in it, a CALL message ends with the last tool's result.
 #include "providers/provider.h"
 using namespace std;
 class Scripted final : public Provider {
@@ -19,7 +20,13 @@ public:
     while (user > 0 && step.messages[user - 1].role != "user")
       --user;
     const string words = user ? step.messages[user - 1].content : "";
-    if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW") ||
+    if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
+      if (words.find("\"Broken\"") != string::npos)
+        throw runtime_error("no answer");
+      reply.content = words.find("\"Remove\"") != string::npos  ? "Yes."
+                      : words.find("\"Hm\"") != string::npos   ? "No, unless it saves."
+                                                             : "No.";
+    } else if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW") ||
         (words.find("[You left this step") != string::npos &&
          words.find("REDO") == string::npos)) {
       reply.content = words;

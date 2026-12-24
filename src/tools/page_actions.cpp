@@ -168,10 +168,14 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
     return "The page couldn't be checked.";
   string missing;
   const json empties = found.value("empty", json());
+  const json arounds = found.value("around", json());
   for (size_t i = 0; i < steps.size(); ++i) {
     const auto &target = (*targets)[i];
     auto &step = steps[i];
     step.empty.clear();
+    step.around = arounds.is_array() && i < arounds.size() && arounds[i].is_string()
+                      ? siteText(arounds[i].get<string>(), 400)
+                      : "";
     if (empties.is_array() && i < empties.size() && empties[i].is_array())
       for (const auto &name : empties[i])
         if (name.is_string() && step.empty.size() < 5)

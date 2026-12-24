@@ -24,6 +24,7 @@ struct PageStep {
   std::vector<std::string> alwaysAsks;
   // The boxes beside a button that have nothing in them, by name.
   std::vector<std::string> empty;
+  std::string around; // the words on the page beside it
   nlohmann::json target; // the window's whole answer, to be sent back as it was
 
   // What the page is sent: nothing that's only for the person.

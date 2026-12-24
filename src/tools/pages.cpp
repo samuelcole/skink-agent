@@ -659,6 +659,12 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   for (size_t i = 0; i < steps.size(); ++i) {
     auto &step = steps[i];
     const string n = "\n" + to_string(i + 1) + ". ";
+    // Nobody would be asked about this one, so only the model's word says it's
+    // harmless. It gave that word beside everything else it had to think about.
+    if (ended.empty() && !alwaysAsks(step) && !(listAsked && i < listEnd) &&
+        (step.act == "click" || step.key == "Enter" || step.key == "Space") &&
+        levelNow() == ActingLevel::OnOwn && !surelyHarmless(turn, *page, step))
+      step.effect = "unsure";
     const bool alone = alwaysAsks(step);
     // The person can change their mind between steps, or while a question is up.
     const auto lowered = [&](bool asked) {

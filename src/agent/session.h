@@ -116,6 +116,7 @@ private:
     // Presses the AI has heard have an empty box beside them. Once is enough:
     // it may be meant to be empty.
     std::set<std::string> emptyTold;
+    Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
@@ -468,6 +469,9 @@ private:
   std::string approve(Turn &turn, json tool);
   // The person took the page, so this call was left to them. `shown` goes
   // beside their words if they hand it back; it's never saved.
+  // Whether a press nobody will be asked about is sure to do nothing big. A
+  // question of its own, about that button alone: anything but a clear no asks.
+  bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   void leavePage(Turn &turn, const std::string &name, const json &args,
                  const std::string &site, const std::string &shown,
                  const std::string &page = "");
