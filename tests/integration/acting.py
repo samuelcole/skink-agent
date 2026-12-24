@@ -145,7 +145,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
                               card=dict(PLAIN, role="textbox", secret=True, clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
                               odd=dict(PLAIN, clickAlwaysAsks="unheard of"),
                               bare=dict(role="button", name="Next"))
-        threading.Thread(target=window.serve_forever, daemon=True).start()
+        threading.Thread(target=window.serve_forever, args=(0.02,), daemon=True).start()
         env = {k: v for k, v in os.environ.items() if k != "SKINK_BROWSER_APPROVALS"}
         if old_window:
             env["SKINK_BROWSER_APPROVALS"] = "1"
