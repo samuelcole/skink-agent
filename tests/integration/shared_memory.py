@@ -308,7 +308,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     with start() as rpc:
         server.requests.clear()
         answer = say(rpc, "What do I like? SHOW")[1]
-        assert "I like birch spoons." in answer and "I like slate roofs." in answer
+        assert "I like cork." in answer and "I like felt." in answer
         say(rpc, "I like cedar shelves. SHOW")
         assert not server.requests
         assert checked_only() == {("retain", False), ("recall", False)}
