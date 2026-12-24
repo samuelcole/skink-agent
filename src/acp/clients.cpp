@@ -58,8 +58,6 @@ bool Clients::allowed(json &message) {
     for (const auto &part : kept.at("prompt"))
       if (!part.is_object() || part.value("type", json()) != "text")
         return false;
-    kept["_meta"] =
-        pick(params.value("_meta", json()), {"skinkTyped", "skinkReply"});
   } else if (method == "skink/items") {
     // Reading the list, not changing it.
     if (params.contains("action"))
@@ -129,9 +127,26 @@ bool Clients::next(Request &request) {
   }
 }
 
+void Clients::expect(string key) {
+  // Short ones could be guessed.
+  if (secret.empty() && key.size() >= 32)
+    secret = std::move(key);
+}
+
+bool Clients::joins(uint64_t client, const json &message) {
+  if (joined.contains(client))
+    return true;
+  if (secret.empty() || message.value("method", json()) != "initialize" ||
+      message.value("/params/_meta/skink/key"_json_pointer, json()) != secret)
+    return false;
+  joined.insert(client);
+  return true;
+}
+
 bool Clients::admit(Arrival &arrival, Request &request) {
   const auto client = arrival.client;
   if (!arrival.line) {
+    joined.erase(client);
     lock_guard lock(guard);
     following.erase(client);
     erase_if(asked, [&](auto &one) { return one.second.first == client; });
@@ -144,7 +159,7 @@ bool Clients::admit(Arrival &arrival, Request &request) {
     const json id = message.value("id", json());
     if (!id.is_null() && !id.is_string() && !id.is_number_integer())
       return false;
-    if (!allowed(message)) {
+    if (!joins(client, message) || !allowed(message)) {
       if (!id.is_null())
         refuse(client, id, -32601);
       return false;

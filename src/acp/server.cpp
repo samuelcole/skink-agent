@@ -59,6 +59,21 @@ bool Session::receive(Clients::Request &request) {
   request = {Clients::launcher, json::parse(line, nullptr, false)};
   return true;
 }
+void Session::handOver(json id, const json &params) {
+  // More than anyone types while the window answers.
+  require(words.size() < 16);
+  Words said{std::move(id), params.at("sessionId"), ""};
+  for (const auto &part : params.at("prompt"))
+    said.text += part.at("text").get_ref<const string &>();
+  require(!said.text.empty());
+  const string request = "words-" + to_string(++wordsSerial);
+  send({{"id", request},
+        {"method", "_skink/words"},
+        {"params",
+         {{"sessionId", said.session},
+          {"prompt", json::array({{{"type", "text"}, {"text", said.text}}})}}}});
+  words[request] = std::move(said);
+}
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
   bool sampling = false;
@@ -75,6 +90,20 @@ void Session::serve(Provider *provider, const string &modelName) {
       auto &msg = request.message;
       id = msg["id"];
       if (!msg.contains("method")) {
+        // The window won't send what another client typed. It says so here,
+        // and yes by sending it.
+        if (const auto said = guest || !id.is_string()
+                                  ? words.end()
+                                  : words.find(id.get<string>());
+            said != words.end()) {
+          const auto why = msg.value("/error/message"_json_pointer, json());
+          json data = {{"reason", "not_sent"}};
+          if (why.is_string())
+            data["message"] = why;
+          errorReply(said->second.asked, -32603, std::move(data));
+          words.erase(said);
+          continue;
+        }
         lock_guard lock(approval);
         const auto asked = find_if(turns.begin(), turns.end(), [&](auto &t) {
           return !t.second.pending.empty() && id == t.second.pending;
@@ -88,7 +117,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (asked != turns.end() && !asked->second.decision) {
           Turn &turn = asked->second;
           auto outcome = msg["result"]["outcome"];
-          turn.decision = outcome.is_object() &&
+          turn.replied = msg["result"].value("/_meta/skink/replied"_json_pointer,
+                                             json()) == true;
+          turn.decision = !turn.replied && outcome.is_object() &&
                           outcome["outcome"] == "selected" &&
                           outcome["optionId"] == "allow";
           // Mark it resolved the instant the outcome is decided, not only
@@ -162,6 +193,14 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (!guest && !occupied())
           severalTasks =
               skink.is_object() && skink.value("severalTasks", json()) == true;
+        if (!guest && clients)
+          if (const auto key = p.value("/_meta/skink/shareKey"_json_pointer, json());
+              key.is_string())
+            clients->expect(key);
+        if (!guest)
+          offersOnOwn =
+              p.value("/clientCapabilities/_meta/skink/onItsOwn"_json_pointer,
+                      json()) == true;
         json body = {{"protocolVersion", 1},
                      {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                      {"agentCapabilities",
@@ -295,6 +334,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(live.erase(key) == 1);
         turns.erase(key);
         result(id);
+      } else if (m == "session/prompt" && guest) {
+        handOver(id, p);
       } else if (m == "session/prompt" || m == "_skink/prompt") {
         const bool routed = m == "_skink/prompt";
         string key = p.at("sessionId");
@@ -379,6 +420,13 @@ void Session::serve(Provider *provider, const string &modelName) {
           continue;
         }
         require(!prompt.empty());
+        // Another client's words, exactly as it sent them.
+        const auto from = p.value("/_meta/skinkWords"_json_pointer, json());
+        const auto said =
+            from.is_string() ? words.find(from.get<string>()) : words.end();
+        require(from.is_null() ||
+                (said != words.end() && said->second.session == key &&
+                 said->second.text == visible && visible == prompt));
         settle();
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
@@ -457,6 +505,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             target = configuredGateway(storeRoot, stopped, route);
           }
         }
+        turn.elsewhere = said != words.end();
         turn.localTurn = target->id == "native";
         turn.alternate = alternateLocal && target.get() == alternateLocal.get();
         turn.line = severalTasks ? &lineFor(*target) : nullptr;
@@ -469,6 +518,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             !visible.empty() && p.contains("_meta"))
           turn.quickControl = p.at("_meta").value("skinkQuick", "");
         turn.active = true;
+        takePlace(turn);
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where the turn
@@ -481,6 +531,10 @@ void Session::serve(Provider *provider, const string &modelName) {
             run(turn, target, id, prompt, visible, recall, typed, userTyped,
                 handedBack);
           });
+          if (said != words.end()) {
+            result(said->second.asked, {{"_meta", {{"skink", {{"sent", true}}}}}});
+            words.erase(said);
+          }
         } catch (const system_error &) {
           // No thread to be had. Left as it is, nothing would ever run again.
           turn.running = turn.active = false;

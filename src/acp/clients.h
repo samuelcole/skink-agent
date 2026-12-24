@@ -32,6 +32,10 @@ public:
   // Waits for the next one. False once the launcher has gone.
   bool next(Request &request);
   void send(const json &message);
+  // The secret that a socket client has to bring in its initialize before
+  // anything else it says counts. The launcher chooses it, and until then
+  // nobody else gets in: any program of this user can open the socket.
+  void expect(std::string key);
   // Whether the client has the chat open. The launcher has them all.
   bool follows(std::uint64_t client, const std::string &chat);
   void unfollow(std::uint64_t client, const std::string &chat);
@@ -62,8 +66,13 @@ private:
     std::optional<std::string> line;
   };
   bool admit(Arrival &arrival, Request &request);
+  bool joins(std::uint64_t client, const json &message);
   void refuse(std::uint64_t client, const json &id, int code);
   void arrive(std::uint64_t client, std::optional<std::string> line);
+
+  // Only next()'s thread uses these.
+  std::string secret;
+  std::set<std::uint64_t> joined;
 
   std::mutex arrivals;
   std::condition_variable arrived;

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -543,11 +544,12 @@ def call(req):
         send(id=asked, method="sampling/createMessage", params=dict(messages=[
             dict(role="user", content=dict(type="text", text=p["arguments"]["content"]))]))
         answers[asked].get()
+    said = p.get("_meta", {}).get("skink/provenance", {})
     if p["name"] == "retain":
-        facts.append(dict(content=p["arguments"]["content"], provenance=p["_meta"]["skink/provenance"]))
-        log(["saved", p["arguments"]["content"]])
+        facts.append(dict(content=p["arguments"]["content"], provenance=said))
+        log(["saved", p["arguments"]["content"], p["arguments"].get("late", False), said["at"]])
     else:
-        log([p["name"]])
+        log([p["name"], said.get("at")])
     send(id=req["id"], result={"structuredContent": {"memories": facts}})
 for line in sys.stdin:
     req = json.loads(line)
@@ -558,7 +560,7 @@ for line in sys.stdin:
     elif req["method"] == "tools/call":
         threading.Thread(target=call, args=(req,), daemon=True).start()
     else:
-        send(id=req["id"], result={"tools": [dict(name=n) for n in [
+        send(id=req["id"], result={"tools": [dict(name=n, inputSchema={"properties": {"late": {}}}) for n in [
             "retain", "recall", "delete", "consolidate", "memory_list", "memory_edit", "memory_forget"]]})
 """
 
@@ -694,6 +696,34 @@ def changes_keep_their_order():
         assert "result" in client.reply(edit)
 
 
+def words_keep_their_time():
+    """A long task saves what was typed in it after what was typed later in
+    another. The memory service can tell only from the times it's given, so
+    those keep the order of typing, however fast it was, and one clock."""
+    with remembering() as (client, server):
+        client.new("ann"), client.new("bob"), client.new("cat")
+        a = client.prompt("hold", "ann", skinkTyped=True)
+        b = client.prompt("say", "bob", skinkTyped=True)
+        client.ended(b)
+        until(lambda: client.saved() == ["say task-bob"], "bob's save")
+        # Still while ann runs. The window's clock says something else.
+        c = client.prompt("Forget ann and say", "cat", skinkTyped=True)
+        client.ended(c)
+        until(lambda: len(client.saved()) == 2, "the request to forget")
+        old = {"source": "user_turn", "chat_id": "list", "at": "2020-01-01T00:00:00.000Z", "site": None, "fragment": None}
+        client.ask("_skink/memory", action="call", name="memory_edit", arguments=dict(id="m1", content="x"),
+                   _meta={"skink/provenance": old})
+        server.gate("ann").set()
+        client.ended(a)
+        until(lambda: len(client.saved()) == 3, "ann's save")
+        saved = {entry[2].rpartition("-")[2]: entry[3:] for entry in client.log() if entry[1] == "saved"}
+        assert {task: late for task, (late, _) in saved.items()} == {"ann": True, "bob": False, "cat": False}, saved
+        edited = [entry[2] for entry in client.log() if entry[1] == "memory_edit"]
+        times = [datetime.fromisoformat(at.replace("Z", "+00:00"))
+                 for at in [*(saved[task][1] for task in ("ann", "bob", "cat")), *edited]]
+        assert len(times) == 4 and times == sorted(set(times)), (saved, edited)
+
+
 def todays_window():
     """One that doesn't ask for several tasks gets one at a time, as ever."""
     for native in (False, True):
@@ -751,5 +781,6 @@ if __name__ == "__main__":
         ("memory turned off", memory_turned_off),
         ("saves wait in line", saves_wait_in_line),
         ("changes keep their order", changes_keep_their_order),
+        ("words keep their time", words_keep_their_time),
         ("today's window", todays_window),
     ])

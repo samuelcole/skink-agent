@@ -14,16 +14,20 @@ from pathlib import Path
 from together import LIMIT, Agent, agent, piece, remembering, run, until
 
 
+KEY = "test-only-" + "k" * 32
+
+
 class Second(Agent):
-    def __init__(self, window):
-        self.store, self.sessions = window.store, window.sessions
+    def __init__(self, window, key=KEY):
+        self.window, self.store, self.sessions = window, window.store, window.sessions
         self.link = socket.socket(socket.AF_UNIX)
         self.link.connect(os.environ["SKINK_SHARE_SOCKET"])
         self.lines = self.link.makefile("rw", encoding="utf-8")
         self.serial, self.writing, self.silent = 0, threading.Lock(), set()
         self.seen, self.over = [], threading.Event()
         threading.Thread(target=self.read, daemon=True).start()
-        self.ask("initialize", protocolVersion=1)
+        if key:
+            self.ask("initialize", protocolVersion=1, _meta={"skink": {"key": key}})
 
     def read(self):
         for line in self.lines:
@@ -37,9 +41,23 @@ class Second(Agent):
     def load(self, task, **more):
         return self.ask("session/load", sessionId=self.sessions[task], cwd=self.store, **more)
 
+    def types(self, what, task):
+        """Types there. The window gets it, to send or not."""
+        mine = self.prompt(what, task)
+        return mine, until(lambda: next((m for m in self.window.seen if m.get("method") == "_skink/words" and
+                                         m["id"] not in self.window.handled), None), "the window hears it")
+
     def leave(self):
         self.link.shutdown(socket.SHUT_RDWR)
         assert self.over.wait(LIMIT)
+
+
+def sends(window, words, **meta):
+    """The window puts them in its own next message."""
+    window.handled.add(words["id"])
+    p = words["params"]
+    return window.begin("session/prompt", sessionId=p["sessionId"], prompt=p["prompt"],
+                        _meta={"skinkWords": words["id"], **meta})
 
 
 @contextmanager
@@ -50,6 +68,8 @@ def sharing(started=agent, *args, **options):
         try:
             with started(*args, **options) as (window, server):
                 assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+                window.handled = set()
+                window.ask("initialize", protocolVersion=1, _meta={"skink": {"severalTasks": True, "shareKey": KEY}})
                 second = Second(window)
                 yield window, second, server
             # The window has closed stdin, and that ends it for everyone.
@@ -129,19 +149,29 @@ def big_questions_wait_for_the_window():
 
 
 def it_goes_on_with_a_task():
-    """What it says is done with the window's pages, whichever loaded last."""
+    """What's typed there goes to the window, which sends it with its own pages."""
     with sharing(agent, ["ann"]) as (window, second, server):
         window.ended(window.prompt("say", "ann"))
         pages = [{"name": "pages", "url": "http://127.0.0.1:1/mcp", "headers": []}]
         second.load("ann", mcpServers=pages)
-        a = second.prompt("search", "ann")
+        typed, words = second.types("search", "ann")
+        assert words["params"] == {"sessionId": window.sessions["ann"],
+                                   "prompt": [{"type": "text", "text": "search task-ann"}]}, words
+        assert window.listed()["ann"] == "idle" and server.asked == ["ann"], "nothing starts by itself"
+        a = sends(window, words)
+        assert second.reply(typed)["result"] == {"_meta": {"skink": {"sent": True}}}
         window.answer(window.question("ann"))
-        second.ended(a)
+        window.ended(a)
         assert server.used == [("ann", {"q": "for ann"})]
         for client in (window, second):
             until(lambda: client.statuses("ann")[-1] == "idle", "the end")
             assert asked(client, "ann") == ["say task-ann", "search task-ann"]
             assert "page-of-ann" in client.said("ann")
+        # The task remembers which words came from there.
+        logs = [json.loads(line) for file in Path(window.store).rglob("*.jsonl")
+                for line in file.read_text(encoding="utf-8").splitlines()]
+        turns = [e for e in logs if e.get("type") == "turn_start"]
+        assert [e.get("elsewhere", False) for e in turns] == [False, True], turns
         # Stop works from there too, and closing it there closes nothing here.
         a = window.prompt("hold", "ann")
         until(lambda: second.statuses("ann")[-1] == "running", "it runs")
@@ -154,14 +184,65 @@ def it_goes_on_with_a_task():
         second.refused("session/prompt", sessionId=window.sessions["ann"], prompt=[{"type": "text", "text": "x"}])
 
 
+def the_window_decides_what_is_sent():
+    with sharing(agent, ["ann", "bob"]) as (window, second, server):
+        window.new("ann"), window.new("bob")
+        second.load("ann")
+        typed, words = second.types("say", "ann")
+        window.handled.add(words["id"])
+        # Not other words than were typed, in another task, or for words nobody typed.
+        sid, text = window.sessions["ann"], words["params"]["prompt"]
+        for session, prompt, which in ((sid, [{"type": "text", "text": "say it task-ann"}], words["id"]),
+                                       (window.sessions["bob"], text, words["id"]), (sid, text, "words-9"),
+                                       (sid, text, 1)):
+            window.refused("session/prompt", sessionId=session, prompt=prompt, _meta={"skinkWords": which})
+        # It can't answer for the window.
+        second.write({"jsonrpc": "2.0", "id": words["id"], "error": {"code": 1, "message": "x"}})
+        second.ask("session/list")
+        assert not [m for m in second.seen if m.get("id") == typed]
+        window.write({"jsonrpc": "2.0", "id": words["id"], "error": {"code": -32603, "message": "Not sent. Sign in."}})
+        assert second.reply(typed)["error"]["data"] == {"reason": "not_sent", "message": "Not sent. Sign in."}
+        # Once only.
+        window.refused("session/prompt", sessionId=sid, prompt=text, _meta={"skinkWords": words["id"]})
+        assert server.asked == [] and second.statuses("ann")[-1:] != ["running"]
+        # It can't fill the agent with what the window hasn't sent.
+        many = [second.prompt("say", "ann") for _ in range(17)]
+        assert "error" in second.reply(many[-1])
+
+
+def only_with_the_key():
+    """Any program of this user can open the socket. It gets nothing without
+    the key, which only the window's own door has."""
+    with sharing(agent, ["ann"]) as (window, second, server):
+        window.new("ann")
+        sid = window.sessions["ann"]
+        for key in (None, "", "wrong", KEY[:-1], 7, {}):
+            other = Second(window, None)
+            if key is not None:
+                other.refused("initialize", protocolVersion=1, _meta={"skink": {"key": key}})
+            for method, params in (("initialize", {}), ("session/list", {}), ("skink/items", {}),
+                                   ("session/load", {"sessionId": sid, "cwd": window.store}),
+                                   ("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "x"}]})):
+                other.refused(method, **params)
+            other.stop("ann")
+            assert not [m for m in other.seen if "method" in m], other.seen
+            other.leave()
+        assert not [m for m in window.seen if m.get("method") == "_skink/words"]
+        # Nor can someone who has it choose another.
+        second.ask("initialize", protocolVersion=1, _meta={"skink": {"shareKey": "x" * 40}})
+        third = Second(window, None)
+        third.refused("initialize", protocolVersion=1, _meta={"skink": {"key": "x" * 40}})
+
+
 def it_leaves():
     """Its task goes on, and it can come back."""
     with sharing(agent, ["ann"]) as (window, second, server):
         window.new("ann")
         second.load("ann")
-        second.prompt("hold", "ann")
-        window.reaches("ann", "running")
+        _, words = second.types("hold", "ann")
         second.leave()
+        sends(window, words)
+        window.reaches("ann", "running")
         again = Second(window)
         again.load("ann")
         server.gate("ann").set()
@@ -194,7 +275,7 @@ def what_it_may_not_do():
         with second.writing:
             print("nonsense\n[]\n7\nnull", file=second.lines, flush=True)
         # It can't take several tasks at once from the window.
-        second.ask("initialize", protocolVersion=1)
+        second.ask("initialize", protocolVersion=1, _meta={"skink": {"key": KEY}})
         a, b = window.prompt("hold", "ann"), window.prompt("hold", "bob")
         until(lambda: server.now == 2, "both at once")
         for task in ("ann", "bob"):
@@ -211,14 +292,14 @@ def memories_are_the_windows():
         window.new("bob")
         second.load("bob")
         window.silent.add(window.sessions["bob"])
-        b = second.prompt("say", "bob", skinkTyped=True)
+        b = sends(window, second.types("say", "bob")[1], skinkTyped=True)
         guard = until(lambda: next((m for m in window.seen if m.get("method") == "_skink/recalled"
                                     and m["params"]["sessionId"] == window.sessions["bob"]), None), "bob's memories")
         second.answer(guard)
         second.ask("session/list")
         assert "bob" not in server.asked
         window.answer(guard)
-        second.ended(b)
+        window.ended(b)
         assert "bob" in server.asked
 
 
@@ -226,6 +307,8 @@ run([
     ("both watch", both_watch),
     ("big questions wait for the window", big_questions_wait_for_the_window),
     ("it goes on with a task", it_goes_on_with_a_task),
+    ("the window decides what is sent", the_window_decides_what_is_sent),
+    ("only with the key", only_with_the_key),
     ("it leaves", it_leaves),
     ("what it may not do", what_it_may_not_do),
     ("memories are the window's", memories_are_the_windows),
