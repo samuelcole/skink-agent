@@ -35,7 +35,6 @@ void Session::update(const string &key, string type, json data) {
 }
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
-  thread worker;
   bool sampling = false;
 
   json config = json::object();
@@ -228,6 +227,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
         require(provider && !busy);
+        // A turn that has just ended may not have let go of its state yet.
+        if (worker.joinable())
+          worker.join();
         auto key = p.at("sessionId").get<string>();
         store.erase(key);
         TaskLog::erase(storeRoot, key);
@@ -241,6 +243,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id);
       } else if (m == "session/close") {
         require(!busy);
+        // A turn that has just ended may not have let go of its state yet.
+        if (worker.joinable())
+          worker.join();
         const string key = p.at("sessionId");
         require(live.erase(key) == 1);
         turns.erase(key);

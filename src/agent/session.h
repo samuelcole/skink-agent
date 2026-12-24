@@ -66,8 +66,8 @@ private:
   };
   // What one chat's turn knows and is waiting for. Each chat has its own, kept
   // after the turn ends, until the chat is closed or deleted: a preview of the
-  // next one reads its tools. Whatever
-  // works on a turn is handed it, and never asks which chat is current.
+  // next one reads its tools. Whatever works on a turn is handed it, and never
+  // asks which chat is current.
   struct Turn {
     std::string sid;
     json catalog;
@@ -111,6 +111,9 @@ private:
     bool onlyOpening = false; // the turn asked to open an address, and no more
   };
   std::map<std::string, Turn> turns;
+  // Runs one turn or memory call. Only the thread that reads requests uses it.
+  // Joined before a turn is erased: busy clears a moment before it returns.
+  std::thread worker;
 
   // The chat last opened or prompted. Only the thread that reads requests uses
   // it: a running turn has its own sid in Turn.
