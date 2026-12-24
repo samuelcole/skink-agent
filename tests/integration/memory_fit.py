@@ -663,7 +663,13 @@ print("PASS a chat goes before a save that's being judged, and nothing waits for
 # waits for the model. The window's requests go ahead of it in their own order,
 # and it's saved once there is room.
 PRESSED_MEMORY_CHILD = BEHIND_MEMORY_CHILD.replace(
-    "for line in sys.stdin:\n", "import time\ntime.sleep(6)\nfor line in sys.stdin:\n", 1
+    "for line in sys.stdin:\n",
+    """import time
+while not os.path.exists(os.path.join(os.environ["HOME"], "go")):  # it starts when told
+    time.sleep(0.05)
+for line in sys.stdin:
+""",
+    1,
 ).replace(
     """        if name == "retain":
 """,
@@ -697,6 +703,7 @@ with tempfile.TemporaryDirectory() as root:
             assert answer["result"]["stopReason"] == "end_turn", answer
             assert not calls.exists(), "the service had started already"
             memory_state_file(root, 64 * GiB, pressured=True)
+            (root / "store/memory/go").touch()
             assert "result" in rpc(proc, 4, "_skink/memory", action="connect")
             time.sleep(1)
             origin = {"origin": "https://a.example"}
