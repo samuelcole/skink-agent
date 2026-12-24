@@ -15,7 +15,10 @@ using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
 constexpr size_t kLongPassage = 120;
-constexpr size_t kOpenPageTextLimit = 100;
+// In bytes. The browser cuts a title at 200 characters itself; this is the
+// backstop, with room for ones that take several bytes each.
+constexpr size_t kOpenPageHostLimit = 260, kOpenPagePathLimit = 500,
+                 kOpenPageTitleLimit = 800;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
 // A small model answers from whatever page it landed on, unless the question
@@ -42,36 +45,41 @@ string checkPage(const string &question) {
          "address you were given, exactly as it was: one with a part changed "
          "is a guess.]";
 }
-// A page's host or title, written by the site. Strip the hint's own "["/"]"
-// delimiters, straight and curly quotes (so a title can't close the quote
-// hint() puts around it early and have the rest read as our own words),
-// and every control character, collapse whitespace, and cap the length so
-// a long one can't crowd the rest of the hint out. Never treated as
-// instructions: hint() only names it as a fact beside the page, inside the
-// "site's own words" note.
+// A page's host, path or title, written by the site. Strip the note's own
+// "["/"]" delimiters, double quotes and curly ones, and their closest
+// lookalikes (not every one: other writing uses some of them), so a
+// title can't close the quote openPageNote() puts around it early and have the
+// rest read as our own words. Strip characters that can't be seen or that turn
+// the text around, make every control character and line break a space,
+// collapse spaces, and cap the length so a long one can't crowd the rest out.
+// Never treated as instructions: openPageNote() only names it as a fact, inside
+// the "site's own words" note.
 string siteText(const string &text, size_t limit) {
-  static const char *curlyQuotes[] = {"\xE2\x80\x98", "\xE2\x80\x99",
-                                       "\xE2\x80\x9C", "\xE2\x80\x9D"};
-  string withoutCurly = text;
-  for (const char *quote : curlyQuotes) {
-    for (size_t pos; (pos = withoutCurly.find(quote)) != string::npos;)
-      withoutCurly.erase(pos, strlen(quote));
-  }
   string stripped;
-  stripped.reserve(min(withoutCurly.size(), limit));
   bool space = true;
-  for (unsigned char c : withoutCurly) {
-    if (c == '[' || c == ']' || c == '"')
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char first = text[i];
+    const size_t length = min<size_t>(
+        text.size() - i, first < 0xC0 ? 1 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4);
+    char32_t c = length == 1 ? first : first & (0x7F >> length);
+    for (size_t k = 1; k < length; ++k)
+      c = c << 6 | (text[i + k] & 0x3F);
+    const string character = text.substr(i, length);
+    i += length;
+    static const u32string marks = U"[]\"\u2018\u2019\u201A\u201B\u201C\u201D"
+                                   U"\u201E\u201F\uFF02\uFF3B\uFF3D";
+    if (marks.find(c) != u32string::npos || c == 0x200B || c == 0x200E ||
+        c == 0x200F || (c >= 0x202A && c <= 0x202E) ||
+        (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF)
       continue;
-    char out = (c < 0x20 || c == 0x7F) ? ' ' : static_cast<char>(c);
-    if (out == ' ') {
-      if (space)
-        continue;
+    if (c <= 0x20 || (c >= 0x7F && c <= 0x9F) || c == 0x2028 || c == 0x2029) {
+      if (!space)
+        stripped += ' ';
       space = true;
     } else {
+      stripped += character;
       space = false;
     }
-    stripped += out;
   }
   while (!stripped.empty() && stripped.back() == ' ')
     stripped.pop_back();
@@ -122,6 +130,7 @@ json Session::tools() {
   json list = json::array();
   ownSearch = false;
   openPageHost.clear();
+  openPagePath.clear();
   openPageTitle.clear();
   if (live.at(sid).endpoint.first.empty())
     return list;
@@ -143,8 +152,19 @@ json Session::tools() {
   const json openPage =
       asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
   if (const string host = asString(openPage, "host"); !host.empty()) {
-    openPageHost = siteText(host, kOpenPageTextLimit);
-    openPageTitle = siteText(asString(openPage, "title"), kOpenPageTextLimit);
+    openPageHost = siteText(host, kOpenPageHostLimit);
+    // Never a query or a fragment, which can hold what someone typed or a key.
+    // The browser leaves them out too.
+    string path = asString(openPage, "path");
+    path.resize(min(path.size(), path.find_first_of("?#")));
+    // A path arrives escaped, and a model can read "%5D" as the bracket it is.
+    // A space in its place, so that what's left can't join up into another.
+    static const regex marks("%(5b|5d|22|7f|[01][0-9a-f])", regex::icase);
+    if (path.starts_with('/'))
+      openPagePath =
+          siteText(regex_replace(path.substr(0, 4 * kOpenPagePathLimit), marks, " "),
+                   kOpenPagePathLimit);
+    openPageTitle = siteText(asString(openPage, "title"), kOpenPageTitleLimit);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
