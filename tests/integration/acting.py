@@ -832,11 +832,11 @@ def a_field_without_a_name_is_told_by_what_it_holds():
     nor the saved chat gets it."""
     with chat() as c:
         c.window.targets["e2"] = dict(PLAIN, role="textbox", name="")
-        c.window.holds = "9:41 AM"
+        c.window.holds = "12 Fern Row"
         c.act(dict(ref="e2", do="type", text="10:00 AM", **WHY))
-        assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]["holds"] == "9:41 AM", c.asked
-        assert "9:41" not in json.dumps([c.said, c.lines, c.reply]), (c.said, c.lines)
-        assert "9:41" not in "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
+        assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]["holds"] == "12 Fern Row", c.asked
+        assert "Fern" not in json.dumps([c.said, c.lines, c.reply]), (c.said, c.lines)
+        assert "Fern" not in "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
 
 
 def nothing_more_after_a_no():
