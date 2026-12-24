@@ -110,6 +110,10 @@ class Server(BaseHTTPRequestHandler):
             used = s.taken is not None and len(s.calls) >= s.taken
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"used": used}})
         name, args = m["params"]["name"], m["params"]["arguments"]
+        if name == "webpane_targets":  # the browser's word on what's there, for the agent only
+            plain = {"role": "button", "name": "Next", "clickAlwaysAsks": False, "enterAlwaysAsks": False, "secret": False}
+            return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
+                "origin": "https://library.example", "document": "1", "targets": [plain for _ in args["refs"]]}}})
         s.calls.append((name, args))
         s.metas.append(m["params"].get("_meta"))
         if s.after_call is not None:
@@ -146,7 +150,8 @@ class Server(BaseHTTPRequestHandler):
         if s.taken is not None and name != "webpane_read" and len(s.calls) > s.taken:
             text, failed, more = "Not done: the user is using the page.", True, {"structuredContent": {"skink": "page_in_use", **({"site": "https://www.shop.example"} if "_page__" in name else {})}}
         self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
-                         "result": {"content": [{"type": "text", "text": text}], "isError": failed, **more}})
+                         "result": {"content": [{"type": "text", "text": text}], "isError": failed,
+                                    "structuredContent": {"ok": not failed}, **more}})
 
 
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
@@ -1159,8 +1164,13 @@ def _():
         assert r["said"] == GAVE_UP and len(r["seen"]) == (13 if "tool" in last else 12), (last, r["said"], len(r["seen"]))
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["calls"])
     # After an action it doesn't suggest asking again, which could do it twice.
-    r = run([call("webpane_act", id="3")] + looking[:10] + [{"text": ""}],
+    click = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
+    r = run([click] + looking[:10] + [{"text": ""}],
             tools=(OPEN, READ, POINT, act), recall="allow", **ONLINE)
+    assert r["asked"] == ["pages__webpane_act"] and r["calls"][0][0] == "webpane_act", (r["asked"], r["calls"])
+    # An online model is asked about in the same way as the local one, and a no is a no.
+    r2 = run([click, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny", **ONLINE)
+    assert r2["asked"] == ["pages__webpane_act"] and r2["calls"] == [], (r2["asked"], r2["calls"])
     assert r["said"] == "I couldn't finish that. Check the page before trying again.", r["said"]
     # After a no, it stays stopped.
     r = run([ANSWER], moved=looking + [{"text": ""}], recall="deny", mode="gecko")
@@ -1270,7 +1280,7 @@ def _():
 @check("a refused page ends the turn")
 def _():
     r = run([GOOD, DEAD, ANSWER], recall="deny")
-    assert r["calls"] == [] and len(r["seen"]) == 1 and r["said"].startswith("I couldn't verify"), r["said"]
+    assert r["calls"] == [] and len(r["seen"]) == 1 and r["said"] == "That page didn't open.", r["said"]
 
 
 @check("a search can be stopped")
