@@ -189,7 +189,7 @@ json Session::tools() {
   };
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
-    if (siteTool(name) && !shallow(t))
+    if (!shallow(t))
       continue;
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
         name == "pages__webpane_snapshot" || name == "pages__webpane_act" ||
@@ -421,7 +421,7 @@ string Session::execute(const string &name, const json &given) {
     update("tool_call", call);
   }
   string text;
-  bool failed = true, sentBack = false, ran = false;
+  bool failed = true, sentBack = false, redefined = false, ran = false;
   json done = {{"toolCallId", key}};
   json capturedPassage; // see tools/passage.h
   // Set only when a permission was actually asked for this call, so the
@@ -493,7 +493,7 @@ string Session::execute(const string &name, const json &given) {
       text = "Too much to point at. Point at only the line that answers the "
              "question. Say nothing else yet.";
     } else if (!chat.denied && changedSince()) {
-      sentBack = true;
+      redefined = true;
       text = "The page changed its tools, so this wasn't used. Look at the "
              "tools it has now.";
     } else if (live.at(sid).denied || denied()) {
@@ -611,7 +611,7 @@ string Session::execute(const string &name, const json &given) {
               name == "pages__browser_choose")) {
     terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (localTurn && failed && !sentBack &&
+  } else if (localTurn && failed && !redefined &&
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
     terminalReply = text == "Stopped" ? "Stopped."
