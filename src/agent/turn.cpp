@@ -599,6 +599,12 @@ common_chat_msg Session::generate(const Turn &turn, Provider &provider,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
+  if (!turn.localTurn) {
+    auto sent = messages;
+    dropOldLooks(sent);
+    return provider.generate(
+        {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped});
+  }
   return provider.generate(
       {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
 }

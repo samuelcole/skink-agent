@@ -293,6 +293,50 @@ template <class Messages> void compactResults(Messages &messages) {
   }
 }
 
+// An online AI gets a page whole each time it looks. Sent again with every
+// request, twenty looks at one page would cost the person twenty pages, so an
+// older look gives way to a newer one at the same address, and only the last
+// few pages stay. Parts of one long look belong together. Only what's sent is
+// shortened: the history keeps everything.
+inline constexpr const char *kOldLook =
+    "[Skink's note: an earlier look at a page, left out because it's old. Look "
+    "again if you need it.]";
+template <class Messages> void dropOldLooks(Messages &messages) {
+  constexpr size_t kPages = 3;
+  std::vector<std::string> whole, parts;
+  const auto in = [](const auto &list, const std::string &key) {
+    return std::find(list.begin(), list.end(), key) != list.end();
+  };
+  for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+    if (it->role != "tool" || (it->tool_name != "pages__webpane_snapshot" &&
+                               it->tool_name != "pages__webpane_read"))
+      continue;
+    // Skink's window writes these lines, before anything of the page's.
+    const std::string head = it->content.substr(0, 1500);
+    const auto url = head.find("\n\nURL: ");
+    if (url == std::string::npos)
+      continue; // nothing was read
+    const auto end = head.find('\n', url + 2);
+    const std::string page =
+        it->tool_name + head.substr(url, end == std::string::npos ? end : end - url);
+    const std::string next =
+        end == std::string::npos ? "" : head.substr(end, 40);
+    const auto digits = next.find_first_not_of("0123456789", 7);
+    const bool part = next.starts_with("\n\nPart ") && digits != std::string::npos;
+    if (in(whole, page) || whole.size() >= kPages) {
+      it->content = kOldLook;
+    } else if (part) {
+      const std::string which = page + next.substr(0, digits);
+      if (in(parts, which))
+        it->content = kOldLook;
+      else
+        parts.push_back(which);
+    } else {
+      whole.push_back(page);
+    }
+  }
+}
+
 // The relay can return a book without opening a pane. Only an actual visible
 // navigation can supersede this result, even if a later highlight succeeds.
 struct ReaderOutcome {
