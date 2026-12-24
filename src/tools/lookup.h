@@ -64,5 +64,7 @@ struct TypedAddresses {
   std::vector<std::string> earlier; // in this task's messages, oldest first
   std::vector<std::string> opened;  // of now, those tried already
 };
+// guided: url is a search from the guide the model was shown for that very site.
+// Naming the site doesn't turn it into the front page. A page typed there does.
 std::string asTyped(const std::string &url, const TypedAddresses &typed,
-                    const std::set<std::string> &seen);
+                    const std::set<std::string> &seen, bool guided = false);

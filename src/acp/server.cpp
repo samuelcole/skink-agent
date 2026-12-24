@@ -157,6 +157,21 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "skink/items") {
         require(provider);
         itemRequest(id, p);
+      } else if (m == "skink/site-guides") {
+        // From the window, never a page. It carries no words a person typed,
+        // so an address that isn't plain is refused without saying why.
+        const string action = p.at("action"), site = p.at("site");
+        if (action == "forget") {
+          require(p.size() == 2);
+          siteGuides.forget(site);
+          result(id);
+        } else {
+          require(action == "search" && p.size() == 4);
+          // On trial, so only where SKINK_SITE_GUIDES is 1.
+          const bool kept = siteGuidesOn() &&
+                            siteGuides.keepSearch(site, p.at("path"), p.at("key"));
+          result(id, {{"kept", kept}});
+        }
       } else if (m == "skink/suggestions") {
         require(provider);
         suggestionRequest(id, p);
@@ -539,6 +554,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   storeRoot = root;
   permissions.open(root);
   preferences.open(root);
+  siteGuides.open(root);
   items.open(root);
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");

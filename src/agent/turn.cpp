@@ -555,6 +555,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       registerRecall(turn, guard);
       guard.clear();
     }
+    turn.toolsLost = false;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();
     string memoryNote;
@@ -573,6 +574,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     user.content = (turn.localTurn ? hint(turn, visible) : onlineHint(turn)) +
                    memoryNote +
                    recall + question;
+    // Known before the first step, a guide can save the way there. Here only
+    // for a site the person names. Any other is told of once it's open.
+    turn.guidedSite.clear();
+    if (const string site = siteGuidesOn() ? siteGuides.named(visible) : "";
+        !site.empty())
+      if (const string known = siteGuides.shown(site); !known.empty()) {
+        user.content += known;
+        turn.guidedSite = site;
+      }
     next.push_back(user);
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
@@ -606,7 +616,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                               excerpt_detail::words(visible).size() >= kFewWords
                           ? visible
                           : priorVisible + " " + visible;
-    priorVisible = visible;
+    // A message meant for the model alone isn't their last question.
+    if (!visible.empty())
+      priorVisible = visible;
     turn.reader = {};
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
@@ -1005,6 +1017,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       next.erase(next.begin());
       break;
     }
+    // Before the lock, as in the last catch below. The first pass above has
+    // always used the preview up, so there's nothing to wait for today.
+    plan.reset();
     unique_lock lock(approval);
     require(!stopped);
     if (!visible.empty())
@@ -1029,7 +1044,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;
-    plan.reset();
     if (typed && memoryEnabled) {
       lock.unlock();
       try {
@@ -1045,6 +1059,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       response["_meta"] = {{"skinkPreviewUsed", true}};
     result(id, response);
   } catch (Truncated &) {
+    plan.reset();
     lock_guard lock(approval);
     bool cancelled = stopped;
     // Quiet record only: the client already has its own handling for
@@ -1059,7 +1074,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (...) {
     }
     closeTurn(reason);
-    plan.reset();
     busy = false;
     result(id, {{"stopReason", reason}});
   } catch (const MemoryRefusal &refusal) {
