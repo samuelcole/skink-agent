@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -730,6 +731,12 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                 meta = {"skink/provenance": now} if name == "memory_edit" else {}
                 reply = rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
                 looked = dict(checked=True) if name == "memory_edit" else {}
+                if meta:
+                    # The agent dates it, by the clock it dates messages with.
+                    at = reply["result"]["meta"]["skink/provenance"]["at"]
+                    age = time.time() - datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+                    assert -1 < age < 60, at
+                    meta = {"skink/provenance": {**now, "at": at}}
                 assert {k: v for k, v in reply.get("result", {}).items() if k not in ("memory", "forgotten")} == dict(did=name, given=arguments, meta=meta, **looked), (online, reply)
             asked = [r["messages"][-1]["content"] for r in received("first", judging=True)]
             assert len(server.requests) == len(asked) and asked == (["I like straw hats."] if online else []), asked
