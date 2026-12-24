@@ -32,10 +32,9 @@ vector<string> environment(const filesystem::path &runtime,
       "SENTENCE_TRANSFORMERS_HOME=" + utf8Path(runtime / "hf-cache" / "hub")};
 }
 
-vector<string> command(Provider &provider, const filesystem::path &runtime,
+vector<string> command(const filesystem::path &runtime,
                        const filesystem::path &storage) {
-  require(provider.id == "native" && runtime.is_absolute() &&
-          storage.is_absolute());
+  require(runtime.is_absolute() && storage.is_absolute());
   filesystem::create_directories(storage);
   return {utf8Path((runtime / python).make_preferred()),
           "-I",
@@ -56,11 +55,11 @@ vector<string> command(Provider &provider, const filesystem::path &runtime,
 }
 } // namespace
 
-MemoryService::MemoryService(Provider &provider, const atomic_bool &stop,
+MemoryService::MemoryService(const atomic_bool &stop,
                              const filesystem::path &runtime,
                              const filesystem::path &storage)
-    : model(provider), stopped(stop),
-      child(command(provider, runtime, storage), utf8Path(storage),
+    : stopped(stop),
+      child(command(runtime, storage), utf8Path(storage),
             environment(runtime, storage)) {
   request("initialize",
           {{"protocolVersion", "2025-06-18"},
@@ -80,7 +79,7 @@ void MemoryService::send(json message) {
   child.send(message.dump() + "\n", stopped);
 }
 
-json MemoryService::sample(const json &params) {
+json MemoryService::sample(Provider &judge, const json &params) {
   vector<common_chat_msg> messages;
   auto append = [&](string role, string text) {
     common_chat_msg item;
@@ -101,15 +100,15 @@ json MemoryService::sample(const json &params) {
   // out memory pressure (the model is already resident); only sampling for
   // work that arrived on its own does, via Local::generate's "memory" check.
   auto reply =
-      model.generate({inTurn ? "memory-turn" : "memory", messages, {}, {}});
+      judge.generate({inTurn ? "memory-turn" : "memory", messages, {}, {}});
   return {{"role", "assistant"},
-          {"model", "native"},
+          {"model", judge.id},
           {"stopReason", "endTurn"},
           {"content", {{"type", "text"}, {"text", reply.content}}}};
 }
 
 json MemoryService::request(string method, json params,
-                            chrono::milliseconds timeout) {
+                            chrono::milliseconds timeout, Provider *judge) {
   const string tool = params.value("name", "");
   bool sampling = tool == "retain" || tool == "delete";
   auto deadline = chrono::steady_clock::now() + timeout;
@@ -133,8 +132,8 @@ json MemoryService::request(string method, json params,
     }
     json response = {{"id", message.at("id")}};
     try {
-      require(sampling && message.at("method") == "sampling/createMessage");
-      response["result"] = sample(message.at("params"));
+      require(sampling && judge && message.at("method") == "sampling/createMessage");
+      response["result"] = sample(*judge, message.at("params"));
     } catch (...) {
       response["error"] = {{"code", -32603},
                            {"message", "Sampling unavailable"}};
@@ -143,7 +142,8 @@ json MemoryService::request(string method, json params,
   }
 }
 
-json MemoryService::call(const string &tool, json args, json meta) {
+json MemoryService::call(Provider &judge, const string &tool, json args,
+                         json meta) {
   auto result =
       request("tools/call",
               {{"name", tool},
@@ -151,7 +151,8 @@ json MemoryService::call(const string &tool, json args, json meta) {
                {"_meta", std::move(meta)}},
               tool == "recall"
                   ? 2500ms
-                  : (tool == "retain" || tool == "delete" ? 300000ms : 5000ms));
+                  : (tool == "retain" || tool == "delete" ? 300000ms : 5000ms),
+              &judge);
   require(!result.value("isError", false));
   return result.at("structuredContent");
 }

@@ -34,20 +34,20 @@ string timestamp() {
 
 // The launcher supplies the installed runtime separately. Never execute a
 // command from the store, the chat workspace or a protocol request.
-MemoryService &Session::service(Provider &provider) {
-  require(memoryEnabled && provider.id == "native");
+MemoryService &Session::service() {
+  require(memoryEnabled);
   if (!memory) {
     const string runtime = environmentVariable("SKINK_MEMORY_RUNTIME");
     require(!runtime.empty());
-    memory = make_unique<MemoryService>(provider, stopped, nativePath(runtime),
-                                        nativePath(provider.store) / "memory");
+    memory = make_unique<MemoryService>(stopped, nativePath(runtime),
+                                        nativePath(storeRoot) / "memory");
   }
   return *memory;
 }
 
 json Session::memoryControl(Provider &provider, const json &p) {
-  require(browserClient && provider.id == "native");
-  auto flag = nativePath(provider.store) / "memory-enabled";
+  require(browserClient && remembers(provider));
+  auto flag = nativePath(storeRoot) / "memory-enabled";
   string action = p.at("action");
   if (action == "status")
     return {{"enabled", memoryEnabled}};
@@ -63,7 +63,7 @@ json Session::memoryControl(Provider &provider, const json &p) {
     return json::object();
   }
   if (action == "connect") {
-    return service(provider).tools;
+    return service().tools;
   }
   require(action == "call");
   string tool = p.at("name");
@@ -80,14 +80,14 @@ json Session::memoryControl(Provider &provider, const json &p) {
   auto meta = p.value("_meta", json::object());
   json stored;
   if (tool == "map_put") {
-    const auto current = service(provider).call(
-        "map_get", {{"origin", p.at("arguments").at("origin")}});
+    const auto current = service().call(
+        provider, "map_get", {{"origin", p.at("arguments").at("origin")}});
     if (current.is_object() && current.contains("map") &&
         current.at("map").is_object())
       stored = current.at("map").value("body", json());
   }
   auto arguments = siteRecord(tool, p.at("arguments"), meta, stored);
-  return service(provider).call(tool, arguments, meta);
+  return service().call(provider, tool, arguments, meta);
 }
 
 json Session::siteRecord(const string &tool, json arguments, json &meta,
@@ -134,10 +134,16 @@ json Session::siteRecord(const string &tool, json arguments, json &meta,
   return arguments;
 }
 
+// Codex runs its own threads, so it can't answer the memory service.
+bool Session::remembers(const Provider &provider) const {
+  return provider.id == "native" ||
+         (onlineMemory && provider.id != "codex");
+}
+
 void Session::openMemory(const Provider &provider) {
-  if (provider.id != "native")
+  if (!remembers(provider))
     return;
-  auto flag = nativePath(provider.store) / "memory-enabled";
+  auto flag = nativePath(storeRoot) / "memory-enabled";
   if (fs::is_regular_file(fs::symlink_status(flag)) &&
       fs::file_size(flag) == 2) {
     ifstream input(flag, ios::binary);
@@ -198,12 +204,13 @@ bool shareSubject(const string &a, const string &b) {
                 [&](const auto &word) { return right.contains(word); });
 }
 
-string Session::recallTurn(Provider &provider, const string &text) {
+string Session::recallTurn(Turn &turn, Provider &provider, const string &text) {
+  require(remembers(provider));
   if (characters(text) > 1000)
     return {};
-  auto &svc = service(provider);
+  auto &svc = service();
   MemoryService::InTurn inTurn(svc);
-  auto result = svc.call("recall", {{"query", text}, {"top_k", 10}});
+  auto result = svc.call(provider, "recall", {{"query", text}, {"top_k", 10}});
   vector<pair<string, json>> records;
   vector<string> contents;
   size_t total = 0;
@@ -221,7 +228,7 @@ string Session::recallTurn(Provider &provider, const string &text) {
     if (!sources.contains(source) || !regex_match(at, date) ||
         !p.at("fragment").is_null() ||
         (site ? !p.at("site").is_string() : !p.at("site").is_null()) ||
-        (source == "user_turn" && chat == sid) ||
+        (source == "user_turn" && chat == turn.sid) ||
         item.value("score", 1.0) < 0.25 || content.empty() ||
         characters(content) > 1000 || total + characters(content) > 4000)
       continue;
@@ -276,13 +283,13 @@ string Session::recallTurn(Provider &provider, const string &text) {
     receipts.push_back(record.second);
   }
   if (browserClient)
-    registerRecall(contents, receipts);
-  noteRecalled(contents);
+    registerRecall(turn, contents, receipts);
+  noteRecalled(turn.sid, contents);
   // A small model answers from the older memory and skips "The user asked to
   // forget Julie", unless reminded right before the question. Reminded of a
   // memory about something else, it recites that instead.
   const string latest = newest.at("content");
-  if (userLeads && characters(latest) <= 200 &&
+  if (turn.localTurn && userLeads && characters(latest) <= 200 &&
       any_of(records.begin() + 1, records.end(), [&](const auto &older) {
         return shareSubject(latest, older.second.at("content"));
       })) {
@@ -291,11 +298,11 @@ string Session::recallTurn(Provider &provider, const string &text) {
         "thing that's in the newest memory (" +
         json(latest).dump() +
         "), it also mentions that memory, in plain words.\n";
-    if (openPageHost.empty()) {
+    if (turn.openPageHost.empty()) {
       context += reminder;
     } else {
-      heldReminder = reminder;
-      newestMemory = latest;
+      turn.heldReminder = reminder;
+      turn.newestMemory = latest;
     }
   }
   return context + "\n";
@@ -303,31 +310,34 @@ string Session::recallTurn(Provider &provider, const string &text) {
 
 // Page calls use a different channel. Wait until chrome has installed its
 // disclosure guard before exposing this context to inference.
-void Session::registerRecall(const vector<string> &contents,
+void Session::registerRecall(Turn &turn, const vector<string> &contents,
                              const json &receipts) {
   unique_lock lock(approval);
-  pending = "guard-" + to_string(++serial);
-  decision.reset();
+  turn.pending = "guard-" + to_string(++serial);
+  turn.decision.reset();
   send(
-      {{"id", pending},
+      {{"id", turn.pending},
        {"method", "_skink/recalled"},
        {"params",
-        {{"sessionId", sid}, {"contents", contents}, {"receipts", receipts}}}});
+        {{"sessionId", turn.sid},
+         {"contents", contents},
+         {"receipts", receipts}}}});
   changed.wait_for(lock, chrono::seconds(5),
-                   [this] { return stopped || decision.has_value(); });
-  pending.clear();
-  require(!stopped && decision.value_or(false));
+                   [&] { return stopped || turn.decision.has_value(); });
+  turn.pending.clear();
+  require(!stopped && turn.decision.value_or(false));
 }
 
-void Session::retainTurn(Provider &provider, const string &text) {
+void Session::retainTurn(Turn &turn, Provider &provider, const string &text) {
+  require(remembers(provider));
   if (characters(text) > 4000)
     return;
   json provenance = {{"source", "user_turn"},
-                     {"chat_id", sid},
+                     {"chat_id", turn.sid},
                      {"at", timestamp()},
                      {"site", nullptr},
                      {"fragment", nullptr}};
-  auto &svc = service(provider);
+  auto &svc = service();
   MemoryService::InTurn inTurn(svc);
-  svc.call("retain", {{"content", text}}, {{"skink/provenance", provenance}});
+  svc.call(provider, "retain", {{"content", text}}, {{"skink/provenance", provenance}});
 }
