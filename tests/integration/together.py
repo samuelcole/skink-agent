@@ -33,6 +33,11 @@ def until(check, what, seconds=LIMIT):
     raise AssertionError("never happened: " + what)
 
 
+def piece(task, n):
+    # A short beginning is held back, so the first piece is long.
+    return ("." * 200 if n == 0 else "") + f"{task}-{n}. "
+
+
 class Server(ThreadingHTTPServer):
     """The AI at /v1, and each task's own pages at /mcp, told apart by their key."""
 
@@ -109,15 +114,15 @@ class Handler(BaseHTTPRequestHandler):
                   "tool_calls")
         else:
             # Three pieces, each let go by itself.
-            pieces = [f"{task}-{n}. " for n in range(3)]
+            pieces = [piece(task, n) for n in range(3)]
             if last["role"] == "tool":
                 pieces[2] += last["content"]
-            for n, piece in enumerate(pieces):
+            for n, words in enumerate(pieces):
                 if what == "steps":
                     server.gate(f"{task}-{n}").wait(LIMIT)
                 elif what == "hold" and n == 0:
                     server.gate(task).wait(LIMIT)
-                event({"content": piece}, "stop" if n == 2 else None)
+                event({"content": words}, "stop" if n == 2 else None)
         self.wfile.write(b"data: [DONE]\n\n")
 
     def pages(self, task, request):
@@ -248,15 +253,20 @@ def words_never_cross():
     """Two answers, one piece of each at a time."""
     with agent(["ann", "bob"]) as (client, server):
         a, b = client.prompt("steps", "ann"), client.prompt("steps", "bob")
+        client.reaches("ann", "running"), client.reaches("bob", "running")
+        expected = {"ann": "", "bob": ""}
         for n in range(3):
+            assert client.listed() == {"ann": "running", "bob": "running"}
             for task in ("ann", "bob") if n % 2 else ("bob", "ann"):
                 server.gate(f"{task}-{n}").set()
-                until(lambda: f"{task}-{n}." in client.said(task) or n == 0, f"{task}'s piece {n}", 5)
-                assert client.listed() == {"ann": "running", "bob": "running"} or n == 2
+                expected[task] += piece(task, n)
+                until(lambda: client.said(task) == expected[task], f"{task}'s piece {n}")
         client.ended(a), client.ended(b)
         for task in ("ann", "bob"):
-            assert client.said(task) == f"{task}-0. {task}-1. {task}-2. ", client.said(task)
-            assert client.statuses(task)[0] == "running", client.statuses(task)
+            assert client.said(task) == expected[task]
+            asked = [p["update"]["content"]["text"] for p in client.of(task, "session/update")
+                     if p["update"]["sessionUpdate"] == "user_message_chunk"]
+            assert asked == ["steps task-" + task], asked
 
 
 def answers_find_their_task():
@@ -350,7 +360,7 @@ def one_is_stopped():
         assert client.listed()["bob"] == "running"
         server.gate("bob").set()
         client.ended(b)
-        assert client.said("bob") == "bob-0. bob-1. bob-2. "
+        assert client.said("bob") == "".join(piece("bob", n) for n in range(3))
 
 
 def quitting(crash):

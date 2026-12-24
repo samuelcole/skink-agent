@@ -93,7 +93,7 @@ void Session::describeItem(json &item) {
   item["status"] = status;
   if (!identifier.empty())
     item["taskIdentifier"] = identifier;
-  if (status != "running" && status != "waiting")
+  if (status != "running" && status != "waiting" && status != "queued")
     try {
       item["result"] = TaskLog::lastAnswer(storeRoot, key);
     } catch (...) {
@@ -102,7 +102,7 @@ void Session::describeItem(json &item) {
 }
 
 void Session::removeItem(const json &id, const string &target) {
-  require(!busy);
+  require(!occupied(""));
   drafts.read(); // throws before anything goes, if its words couldn't
   vector<string> sessions, ids;
   for (const auto &item : items.branch(target)) {
@@ -110,6 +110,7 @@ void Session::removeItem(const json &id, const string &target) {
     string key = item.value("sessionId", "");
     if (key.empty() || !chatExists(key))
       continue;
+    require(!occupied(key));
     // Checked before anything goes: deleting the rest and reporting success
     // would leave a transcript behind.
     try {

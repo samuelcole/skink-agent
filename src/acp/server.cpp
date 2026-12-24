@@ -84,7 +84,7 @@ void Session::serve(Provider *provider, const string &modelName) {
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
       if (m == "skink/preview" && id.is_null()) {
-        if (localTools && !busy) {
+        if (localTools && !occupied()) {
           settle();
           sampling = false;
           discardPreview();
@@ -92,7 +92,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         continue;
       }
-      if (!busy && preview &&
+      if (preview && !occupied() &&
           (m.starts_with("session/") || m == "_skink/prompt" ||
            m == "_skink/memory" ||
            m == "skink/discard" || m == "_goose/unstable/providers/complete")) {
@@ -130,6 +130,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         sampling = false;
       }
       if (m == "initialize") {
+        const auto asks = p.value("_meta", json::object());
+        const auto skink = asks.is_object() ? asks.value("skink", json()) : json();
+        // It can't change while a task runs by the other rule.
+        if (!occupied())
+          severalTasks =
+              skink.is_object() && skink.value("severalTasks", json()) == true;
         json body = {{"protocolVersion", 1},
                      {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                      {"agentCapabilities",
@@ -139,11 +145,13 @@ void Session::serve(Provider *provider, const string &modelName) {
                          {"delete", json::object()},
                          {"close", json::object()}}},
                        {"mcpCapabilities", {{"http", true}}}}}};
+        if (severalTasks)
+          body["_meta"]["skink"]["severalTasks"] = true;
         if (backgroundLoadActive) {
           // See modelStatusGuard: read-the-state and send-this-reply are
           // one step, ordered against the startup load's own completion.
           lock_guard<mutex> lock(modelStatusGuard);
-          body["_meta"] = {{"skink", {{"model", modelStatus}}}};
+          body["_meta"]["skink"]["model"] = modelStatus;
           result(id, body);
         } else {
           result(id, body);
@@ -154,7 +162,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             shared_ptr<Provider>(shared_ptr<void>(), provider), id, p);
         if (rest) {
           sampling = false;
-          settle();
+          settleAll();
           stopped = false;
           busy = true;
           startWork(std::move(rest));
@@ -213,23 +221,27 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id, {{"sessions", sessions}});
       } else if (m == "session/new" || m == "session/load") {
         // Decided once, here, and passed in: openChat never re-derives
-        // whether this is a peek from busy and sid itself. This
+        // whether this is a peek from what is running. This
         // allows a read-only peek even while busy is true for reasons
         // other than a running turn (memory-control work on this same
         // session) - peekTask itself (via turnRunning) already reports
         // idleTaskStatus rather than "running" for that case.
-        bool peek =
-            m == "session/load" && busy && p.value("sessionId", "") == sid;
+        const string named =
+            m == "session/load" ? p.at("sessionId").get<string>() : "";
+        const auto turn = turns.find(named);
+        const bool peek = m == "session/load" &&
+                          ((busy && named == sid) ||
+                           (turn != turns.end() && turn->second.active));
         require(provider);
-        require(peek || !busy);
+        require(peek || !occupied(named));
         if (!peek)
           settle();
         openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
-        require(provider && !busy);
+        auto key = p.at("sessionId").get<string>();
+        require(provider && !occupied(key));
         // A turn that has just ended may not have let go of its state yet.
         settle();
-        auto key = p.at("sessionId").get<string>();
         store.erase(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
@@ -241,17 +253,17 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         result(id);
       } else if (m == "session/close") {
-        require(!busy);
+        const string key = p.at("sessionId");
+        require(!occupied(key));
         // A turn that has just ended may not have let go of its state yet.
         settle();
-        const string key = p.at("sessionId");
         require(live.erase(key) == 1);
         turns.erase(key);
         result(id);
       } else if (m == "session/prompt" || m == "_skink/prompt") {
         const bool routed = m == "_skink/prompt";
-        require(!busy && (!routed || browserClient));
         string key = p.at("sessionId");
+        require(!occupied(key) && (!routed || browserClient));
         require(provider && live.contains(key));
         // This would send another provider's conversation to this one. A
         // routed prompt names its destination, which the client asked about.
@@ -398,46 +410,34 @@ void Session::serve(Provider *provider, const string &modelName) {
           const auto &route = p.at("route");
           if (route == "local") {
             require(!localTools);
-            if (!alternateLocal) {
-              const string model = storeRoot + "/../models/"
-                  "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf";
-              // Loading the local model happens here, before run() ever
-              // starts a turn. A failure here (no model file, or not enough
-              // memory) must still leave a trace and a tagged reply, exactly
-              // as a failure inside run() would, rather than escaping as a
-              // bare, unrecorded error from the top-level catch below.
-              try {
-                auto candidate = localProvider(model, storeRoot, stopped);
-                candidate->start();
-                alternateLocal = std::move(candidate);
-              } catch (const MemoryRefusal &refusal) {
-                lock_guard lock(approval);
-                recordUnstarted(turn, visible, "memory");
-                errorReply(id, -32603, memoryErrorData(refusal));
-                continue;
-              } catch (...) {
-                lock_guard lock(approval);
-                recordUnstarted(turn, visible, "failed");
-                errorReply(id, -32603, {{"reason", "turn_failed"}});
-                continue;
-              }
-            }
+            // run() loads the model, which takes seconds: other tasks' answers
+            // and Stop are read here meanwhile.
+            if (!alternateLocal)
+              alternateLocal = localProvider(
+                  storeRoot + "/../models/"
+                              "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
+                  storeRoot, stopped);
             target = {shared_ptr<void>(), alternateLocal.get()};
           } else {
             target = configuredGateway(storeRoot, stopped, route);
           }
         }
         turn.localTurn = target->id == "native";
+        turn.alternate = alternateLocal && target.get() == alternateLocal.get();
+        turn.line = severalTasks ? &lineFor(*target) : nullptr;
+        turn.first =
+            p.value("_meta", json::object()).value("skinkReply", false);
+        catalogSession = key;
         const bool typed = userTyped && remembers(*target);
         turn.quickControl.clear();
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
           turn.quickControl = p.at("_meta").value("skinkQuick", "");
-        busy = true;
+        turn.active = true;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
-        // decision reads it immediately after, with no window where busy
-        // is already true for this turn but its running mark still isn't.
+        // decision reads it immediately after, with no window where the turn
+        // is already active but its running mark still isn't.
         turn.running = true;
         turn.plan = std::exchange(preview, nullopt);
         try {
@@ -448,7 +448,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           });
         } catch (const system_error &) {
           // No thread to be had. Left as it is, nothing would ever run again.
-          turn.running = busy = false;
+          turn.running = turn.active = false;
           turn.stopped = true;
           turn.plan.reset();
           lock_guard lock(approval);
@@ -459,7 +459,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
           // Only the old UI asks this, and its memory stays with the local model.
-          require(provider && provider->id == "native" && !busy);
+          require(provider && provider->id == "native" && !occupied());
           settle();
           sampling = false;
           vector<common_chat_msg> messages;
@@ -544,7 +544,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           lock_guard lock(approval);
           result(id, {{"session", store.info(p.at("sessionId"), defaults)}});
         } else if (m == "session/extensions/add") {
-          require(!busy);
+          require(!occupied(p.at("sessionId").get<string>()));
           auto &bound = live.at(p.at("sessionId")).endpoint;
           auto incoming = endpoint(p.at("extension").at("server"));
           require(bound.first.empty() || incoming == bound);
@@ -571,7 +571,7 @@ void Session::serve(Provider *provider, const string &modelName) {
   }
   stop();
   stopFrames();
-  settle();
+  settleAll();
   discardPreview();
   closeMemory();
 }

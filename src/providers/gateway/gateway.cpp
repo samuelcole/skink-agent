@@ -1,3 +1,4 @@
+#include "net/http.h"
 #include "providers/completion.h"
 #include "providers/provider.h"
 #include <algorithm>
@@ -5,6 +6,7 @@
 #include <iostream>
 #include <regex>
 #include <stdexcept>
+#include <thread>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
@@ -20,6 +22,9 @@ string gatewayRequestApi(const string &api) {
              ? "https://api.otari.ai/api/v1"
              : api;
 }
+// How often one step is asked, and the seconds that are worth waiting between.
+constexpr int kTries = 5;
+constexpr long kLongestWait = 60;
 class Gateway final : public Provider {
   const string api, model, key;
 
@@ -31,8 +36,27 @@ public:
         api(gatewayRequestApi(endpoint)), model(model), key(key) {}
   string start() override { return model; }
   common_chat_msg generate(const Generation &step) override {
-    return chatCompletion(step, step.stop ? *step.stop : stopped, api + "/chat/completions", model, key,
-                          nullptr);
+    const auto &stop = step.stop ? *step.stop : stopped;
+    // Several tasks at once can be more than the server takes. It says so
+    // before the first word, so asking again repeats nothing.
+    for (int tries = 1;; ++tries)
+      try {
+        return chatCompletion(step, stop, api + "/chat/completions", model, key,
+                              nullptr);
+      } catch (const HttpStatus &refused) {
+        const long wait =
+            refused.retryAfter ? refused.retryAfter : 1L << (tries - 1);
+        if (refused.status != 429 || !step.held || tries == kTries ||
+            wait > kLongestWait)
+          throw;
+        (*step.held)(true);
+        const auto until =
+            chrono::steady_clock::now() + chrono::seconds(wait);
+        while (!stop && chrono::steady_clock::now() < until)
+          this_thread::sleep_for(chrono::milliseconds(20));
+        require(!stop);
+        (*step.held)(false);
+      }
   }
 };
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "agent/line.h"
 #include "learning/site_guides.h"
 #include "memory/service.h"
 #include <functional>
@@ -94,14 +95,27 @@ private:
     // it, under taskStream, before the last status is sent. Other work can
     // keep the process busy without any turn running.
     std::atomic_bool running{false};
-    // Joined before a turn is erased: busy clears a moment before it returns.
+    // True from the message that starts it until its reply is about to be sent.
+    // running clears a little earlier.
+    std::atomic_bool active{false};
+    // Joined before a turn is erased: active clears a moment before it returns.
     std::thread worker;
+    // The AI it asks, and its place there, 0 for none: see takePlace(). Null
+    // when only one task runs at a time. Only the turn's own thread uses these.
+    Line *line = nullptr;
+    std::uint64_t place = 0;
+    bool first = false; // the person's reply goes ahead of the tasks that wait
+    // Waits for a place, or for a server with too much to do.
+    std::atomic_bool queued{false};
+    // Whether catalog is what a model was given, so a preview may use it.
+    bool offered = false;
     std::optional<Preview> plan; // made for this message, and maybe of use
     json catalog;
     // The catalog as the model was last given it. A page's tool that reads
     // differently now is never used as the one the model read about.
     json shown;
     bool localTurn = false;
+    bool alternate = false; // its AI is alternateLocal
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
@@ -163,15 +177,37 @@ private:
   // and each turn's.
   std::thread worker;
   void startWork(std::function<void()> work);
-  // Waits for every thread that has ended, or was told to.
+  // Waits for every thread that has ended, and settleAll() for all of them,
+  // which were told to.
   void settle();
+  void settleAll();
 
   // The chat last opened or prompted. Only the thread that reads requests uses
   // it: a running turn has its own sid in Turn.
   std::string sid;
-  // stopped ends work that belongs to no turn. busy lets one thing run at a
-  // time, a turn or other work.
+  // For work that belongs to no turn: stopped ends it, and busy is true while
+  // there is some. No turn starts then, and it starts only when none runs.
   std::atomic_bool stopped{false}, busy{false};
+  // The window can show several tasks at work, and said so in initialize. If
+  // not, one turn runs at a time.
+  std::atomic_bool severalTasks{false};
+  // Whether something is being done that this has to wait for: by any chat, or
+  // for a window that shows several tasks, by this one.
+  bool occupied() const;
+  bool occupied(const std::string &key) const;
+  // Four tasks can use an online AI at once. The one on this computer, and
+  // Codex, take one at a time.
+  Line onlineLine{4}, localLine{1}, codexLine{1};
+  Line &lineFor(const Provider &provider) {
+    return provider.id == "native" ? localLine
+           : provider.id == "codex" ? codexLine
+                                    : onlineLine;
+  }
+  // Waits until the turn may ask its AI. It keeps the place until it ends or
+  // asks the person something. Throws if it's stopped first.
+  void takePlace(Turn &turn);
+  void leavePlace(Turn &turn);
+  void showQueued(Turn &turn, bool queued);
   std::mutex output, approval;
   // Ordering: approval, then taskStream, then pendingPermissionGuard
   // (never the reverse of any pair), and always outside output (which
@@ -193,7 +229,10 @@ private:
   std::atomic_int serial{0};
   bool localTools = false;
   std::string storeRoot;
+  // The AI on this computer, for a client whose own is online. Whoever has a
+  // place in localLine loads it.
   std::unique_ptr<Provider> alternateLocal;
+  bool alternateLoaded = false;
   // Set once in start(), never mutated after, so it needs no lock to read.
   bool backgroundLoadActive = false;
   // Pairs with modelStatus: whichever of initialize or the startup load's
@@ -301,11 +340,12 @@ private:
   void recordUnstarted(Turn &turn, const std::string &visible,
                        const std::string &stopReason);
   std::optional<Preview> preview;
+  // The chat last prompted: a preview is only made for that one.
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
   std::string instructions(const Turn &turn) const;
-  static common_chat_msg
-  generate(const Turn &turn, Provider &provider,
+  common_chat_msg
+  generate(Turn &turn, Provider &provider,
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
            const agent_cpp::ResponseCallback &chunk = {},
@@ -319,6 +359,7 @@ private:
   // the provider that started it, which its key names.
   std::string homeId;
   std::map<std::string, ChatStore> otherStores;
+  std::mutex otherStoresGuard;
   static std::string startedWith(const std::string &key);
   ChatStore &storeFor(const std::string &key);
   struct LiveChat {
@@ -361,8 +402,9 @@ private:
     void noteTyped(const std::vector<std::string> &addresses);
   };
   // The UI can return to an already mounted editor without another
-  // session/load. One prompt runs at a time. Only a successful load or new can
-  // bind a chat.
+  // session/load. Only a successful load or new can bind a chat. Only the
+  // thread that reads requests uses this map, as with turns. A turn has its
+  // own chat in it, which stays where it is.
   std::map<std::string, LiveChat> live;
   // Chats whose page was last seen asking for proof of a person. A chat can be
   // closed and opened again with the page still there. Used like live.
