@@ -27,6 +27,9 @@ for line in sys.stdin:
                 time.sleep(60)
             facts.append(dict(content=p["arguments"]["content"], provenance=p["_meta"]["skink/provenance"]))
             records.write_text(json.dumps(facts))
+        if p["name"] == "recall":
+            with records.with_name("queries").open("a") as queries:
+                queries.write(json.dumps(p["arguments"]["query"]) + "\n")
         if p["name"] == "delete":
             facts = [f for f in facts if p["arguments"]["query"] not in f["content"]]
             records.write_text(json.dumps(facts))

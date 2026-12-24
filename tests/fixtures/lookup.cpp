@@ -9,6 +9,7 @@
 #include "providers/provider.h"
 #include <cstdlib>
 #include <fstream>
+#include <thread>
 #include <nlohmann/json.hpp>
 using namespace std;
 using json = nlohmann::json;
@@ -28,12 +29,18 @@ public:
     for (const auto &m : step.messages)
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
     for (const auto &t : step.tools)
-      seen["tools"].push_back(t.name);
+      seen["tools"].push_back(t.name), seen["about"][t.name] = t.description;
     seen["speakOnly"] = step.speakOnly;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
     const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};
     if (turn.contains("fails"))
       throw runtime_error("Invalid or interrupted response");
+    // A busy machine: no answer until the step is ended, or half a minute.
+    if (turn.contains("slow"))
+      for (int n = 0; n < 1500 && !(step.stop && *step.stop); ++n)
+        this_thread::sleep_for(chrono::milliseconds(20));
+    if (turn.contains("slow") && step.stop && *step.stop)
+      throw runtime_error("Stopped");
     common_chat_msg reply;
     reply.role = "assistant";
     if (turn.contains("tool")) {
