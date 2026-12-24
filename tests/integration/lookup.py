@@ -1313,6 +1313,14 @@ def _():
     assert opened(r) == [one, cats], r["calls"]
 
 
+@check("a link a page writes in quotes opens as it was written")
+def _():
+    hub, typed, link = "https://lantern.example/hub", "https://lantern.example/long-orchard", "https://lantern.example/long-orchard-2"
+    for written in (f"'{link}'", f"({link}).", link, f'"{link}",'):
+        r = run([call("webpane_open", url=hub), READ_IT, call("webpane_open", url=link), READ_IT, ANSWER], question=f"compare {hub} and {typed}", page=f"Read {written} first.")
+        assert opened(r) == [hub, link], (written, r["calls"])
+
+
 @check("a search result on a part of the named site opens as it was found")
 def _():
     for found in ("https://sports.lantern.example/scores", "https://lantern.example/scores/today", "https://lantern.example/it's-the-scores"):
@@ -1347,7 +1355,7 @@ def _():
     r = run([call("webpane_open", url=wrote), GOOD, ANSWER], question=f"when does {typo}\u2005close?")
     assert opened(r) == [typo], r["calls"]
     # A comma further on is part of the address.
-    for typed in ("https://lantern.example/a,b;c", "lantern.example/a,b", "lantern.example/q?x=1,2"):
+    for typed in ("https://lantern.example/a,b;c", "lantern.example/a,b", "lantern.example/q?x=1,2", "lantern.example/a,http-guide"):
         r = run([call("webpane_open", url="https://lantern.example/a"), READ_IT, ANSWER], question=f"what is {typed}?")
         assert opened(r) == ["https://" + typed.removeprefix("https://")], (typed, r["calls"])
 

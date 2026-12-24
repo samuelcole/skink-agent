@@ -362,7 +362,8 @@ vector<string> addressesIn(const string &pasted) {
         at += 2;
       else if (c == '/' || c == '\\' || c == '?' || c == '#')
         path = true;
-      else if ((c == ',' || c == ';') && (!path || message.compare(at + 1, 4, "http") == 0))
+      else if ((c == ',' || c == ';') && (!path || message.compare(at + 1, 7, "http://") == 0 ||
+                                          message.compare(at + 1, 8, "https://") == 0))
         break;
     }
     string word = message.substr(from, at - from);
@@ -423,9 +424,16 @@ void noteSites(const string &text, set<string> &sites, size_t most) {
     if (from == string::npos)
       continue;
     const string near = text.substr(from, kAddress + 1);
-    const string url = near.substr(0, near.find_first_of(" \t\r\n\"<>\\"));
-    if (url.size() <= kAddress && !placeOf(url).empty())
-      sites.insert(sameAddress(url));
+    string url = near.substr(0, near.find_first_of(" \t\r\n\"<>\\"));
+    if (url.size() > kAddress || placeOf(url).empty())
+      continue;
+    sites.insert(sameAddress(url));
+    // What follows it in a sentence may not be part of it.
+    if (const auto end = url.find_last_not_of("'.,;:!?)]"); end + 1 < url.size()) {
+      url.erase(end + 1);
+      if (!placeOf(url).empty())
+        sites.insert(sameAddress(url));
+    }
   }
   const auto part = [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
