@@ -28,14 +28,13 @@ json Session::memoryErrorData(const MemoryRefusal &refusal) {
           {"required", refusal.required},
           {"available", refusal.available}};
 }
-void Session::update(string type, json data) {
+void Session::update(const string &key, string type, json data) {
   data["sessionUpdate"] = type;
   send({{"method", "session/update"},
-        {"params", {{"sessionId", sid}, {"update", data}}}});
+        {"params", {{"sessionId", key}, {"update", data}}}});
 }
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
-  thread worker;
   bool sampling = false;
 
   json config = json::object();
@@ -50,18 +49,23 @@ void Session::serve(Provider *provider, const string &modelName) {
       id = msg["id"];
       if (!msg.contains("method")) {
         lock_guard lock(approval);
-        if (!pending.empty() && id == pending && !decision) {
+        const auto asked = find_if(turns.begin(), turns.end(), [&](auto &t) {
+          return !t.second.pending.empty() && id == t.second.pending;
+        });
+        if (asked != turns.end() && !asked->second.decision) {
+          Turn &turn = asked->second;
           auto outcome = msg["result"]["outcome"];
-          decision = outcome.is_object() && outcome["outcome"] == "selected" &&
-                     outcome["optionId"] == "allow";
+          turn.decision = outcome.is_object() &&
+                          outcome["outcome"] == "selected" &&
+                          outcome["optionId"] == "allow";
           // Mark it resolved the instant the outcome is decided, not only
           // once approve() wakes up from its wait: a peek racing that
           // wakeup must never see "sent but not yet resolved" and re-send
           // an answer that already has one.
           {
             lock_guard<mutex> guard(pendingPermissionGuard);
-            if (pendingPermission)
-              pendingPermission->resolved = true;
+            if (turn.pendingPermission)
+              turn.pendingPermission->resolved = true;
           }
           changed.notify_all();
         }
@@ -131,48 +135,17 @@ void Session::serve(Provider *provider, const string &modelName) {
           result(id, body);
         }
       } else if (m == "_skink/memory") {
-        require(browserClient && provider && remembers(*provider));
-        // A page tool can need the site's saved guide while generation is
-        // waiting for that very tool. These operations never sample the model.
-        auto tool = p.value("name", "");
-        if (busy && p.at("action") == "call" &&
-            (tool.starts_with("map_") || tool.starts_with("site_tool_"))) {
-          unique_lock access(memoryAccess, try_to_lock);
-          require(access.owns_lock() && memory);
-          result(id, memoryControl(*provider, p));
-          continue;
+        // The session's own providers outlive every use of them.
+        auto rest = memoryRequest(
+            shared_ptr<Provider>(shared_ptr<void>(), provider), id, p);
+        if (rest) {
+          sampling = false;
+          if (worker.joinable())
+            worker.join();
+          stopped = false;
+          busy = true;
+          worker = thread(std::move(rest));
         }
-        // Revocation must not queue behind inference or a long retain.
-        if (p.at("action") == "disable" && busy)
-          stop();
-        else
-          require(!busy);
-        sampling = false;
-        if (worker.joinable())
-          worker.join();
-        stopped = false;
-        busy = true;
-        worker = thread([this, provider, id, p] {
-          lock_guard access(memoryAccess);
-          try {
-            auto response = memoryControl(*provider, p);
-            busy = false;
-            result(id, response);
-          } catch (const MemoryRefusal &refusal) {
-            busy = false;
-            errorReply(id, -32603, memoryErrorData(refusal));
-          } catch (const ModelMissing &) {
-            busy = false;
-            errorReply(id, -32603, {{"reason", "model_missing"}});
-          } catch (const PersonalRecord &) {
-            busy = false;
-            errorReply(id, -32603, {{"reason", "personal_details"}});
-          } catch (...) {
-            memory.reset();
-            busy = false;
-            errorReply(id, -32603);
-          }
-        });
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
         // nor a page tool can submit a grant.
@@ -184,6 +157,21 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "skink/items") {
         require(provider);
         itemRequest(id, p);
+      } else if (m == "skink/site-guides") {
+        // From the window, never a page. It carries no words a person typed,
+        // so an address that isn't plain is refused without saying why.
+        const string action = p.at("action"), site = p.at("site");
+        if (action == "forget") {
+          require(p.size() == 2);
+          siteGuides.forget(site);
+          result(id);
+        } else {
+          require(action == "search" && p.size() == 4);
+          // On trial, so only where SKINK_SITE_GUIDES is 1.
+          const bool kept = siteGuidesOn() &&
+                            siteGuides.keepSearch(site, p.at("path"), p.at("key"));
+          result(id, {{"kept", kept}});
+        }
       } else if (m == "skink/suggestions") {
         require(provider);
         suggestionRequest(id, p);
@@ -223,10 +211,14 @@ void Session::serve(Provider *provider, const string &modelName) {
         openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
         require(provider && !busy);
+        // A turn that has just ended may not have let go of its state yet.
+        if (worker.joinable())
+          worker.join();
         auto key = p.at("sessionId").get<string>();
         store.erase(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
+        turns.erase(key);
         botChecks.erase(key);
         {
           lock_guard<mutex> guard(userWordsGuard);
@@ -235,7 +227,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id);
       } else if (m == "session/close") {
         require(!busy);
-        require(live.erase(p.at("sessionId").get<string>()) == 1);
+        // A turn that has just ended may not have let go of its state yet.
+        if (worker.joinable())
+          worker.join();
+        const string key = p.at("sessionId");
+        require(live.erase(key) == 1);
+        turns.erase(key);
         result(id);
       } else if (m == "session/prompt" || m == "_skink/prompt") {
         const bool routed = m == "_skink/prompt";
@@ -312,7 +309,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           // recording: no turn ever started, and a reload has nothing
           // truthful to replay here (see README).
           sid = key;
-          update("agent_message_chunk",
+          update(key, "agent_message_chunk",
                  {{"content",
                    {{"type", "text"},
                     {"text", "I can't use part of that message, so I "
@@ -332,6 +329,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         chat.denied = false;
         sid = key;
+        Turn &turn = turns[key];
+        turn.sid = key;
         stopped = false;
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
@@ -361,7 +360,7 @@ void Session::serve(Provider *provider, const string &modelName) {
               storeFor(key).markStarted(key);
             }
             if (!already)
-              update("agent_message_chunk",
+              update(key, "agent_message_chunk",
                      {{"content", {{"type", "text"}, {"text", answer}}}});
           }
           result(id, {{"stopReason", "end_turn"}});
@@ -376,8 +375,8 @@ void Session::serve(Provider *provider, const string &modelName) {
              p.value("_meta", json::object()).value("skinkTyped", false));
         // Only browser chrome writes this private method. Public prompts
         // ignore route fields, even in a Gecko process.
-        unique_ptr<Provider> remote;
-        Provider *target = provider;
+        // The session's own providers outlive every use of them.
+        shared_ptr<Provider> target(shared_ptr<void>(), provider);
         if (routed) {
           const auto &route = p.at("route");
           if (route == "local") {
@@ -396,42 +395,41 @@ void Session::serve(Provider *provider, const string &modelName) {
                 alternateLocal = std::move(candidate);
               } catch (const MemoryRefusal &refusal) {
                 lock_guard lock(approval);
-                recordUnstarted(visible, "memory");
+                recordUnstarted(turn, visible, "memory");
                 errorReply(id, -32603, memoryErrorData(refusal));
                 continue;
               } catch (...) {
                 lock_guard lock(approval);
-                recordUnstarted(visible, "failed");
+                recordUnstarted(turn, visible, "failed");
                 errorReply(id, -32603, {{"reason", "turn_failed"}});
                 continue;
               }
             }
-            target = alternateLocal.get();
+            target = {shared_ptr<void>(), alternateLocal.get()};
           } else {
-            remote = configuredGateway(storeRoot, stopped, route);
-            target = remote.get();
+            target = configuredGateway(storeRoot, stopped, route);
           }
         }
-        localTurn = target->id == "native";
+        turn.localTurn = target->id == "native";
         const bool typed = userTyped && remembers(*target);
-        quickControl.clear();
-        if (!routed && localTurn && visible == prompt && !visible.empty() &&
-            p.contains("_meta"))
-          quickControl = p.at("_meta").value("skinkQuick", "");
+        turn.quickControl.clear();
+        if (!routed && turn.localTurn && visible == prompt &&
+            !visible.empty() && p.contains("_meta"))
+          turn.quickControl = p.at("_meta").value("skinkQuick", "");
         busy = true;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where busy
         // is already true for this turn but turnRunning still isn't.
         turnRunning = true;
-        worker = thread([this, target, keep = std::move(remote), id, prompt,
-                         visible, recall, typed, userTyped] {
-          run(*target, id, prompt, visible, recall, typed, userTyped);
+        worker = thread([this, &turn, target, id, prompt, visible, recall,
+                         typed, userTyped] {
+          run(turn, target, id, prompt, visible, recall, typed, userTyped);
         });
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
-          // The memory service never sends data to a hosted provider.
+          // Only the old UI asks this, and its memory stays with the local model.
           require(provider && provider->id == "native" && !busy);
           if (worker.joinable())
             worker.join();
@@ -548,6 +546,7 @@ void Session::serve(Provider *provider, const string &modelName) {
   if (worker.joinable())
     worker.join();
   discardPreview();
+  closeMemory();
 }
 
 void Session::start(const string &source, const string &root, bool gecko) {
@@ -555,10 +554,12 @@ void Session::start(const string &source, const string &root, bool gecko) {
   storeRoot = root;
   permissions.open(root);
   preferences.open(root);
+  siteGuides.open(root);
   items.open(root);
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
+  onlineMemory = gecko && environmentVariable("SKINK_ONLINE_MEMORY") == "1";
   auto provider = selectProvider(source, root, stopped);
   // Opt-in, gecko mode with the local provider only; everything else
   // loads exactly as before.

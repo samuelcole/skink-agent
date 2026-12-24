@@ -1,6 +1,7 @@
 #include "agent/session.h"
 #include "agent/check.h"
 #include "tools/lookup.h"
+#include "tools/passage.h"
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -107,6 +108,7 @@ void Session::replayTaskLocked(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
+  map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
   // string "type" (see parseLine), but a field beyond that can still be
   // the wrong JSON type or missing - a hand-edited or partly-written
@@ -125,6 +127,9 @@ void Session::replayTaskLocked(const string &key) {
       if (!toolCallId || toolCallId->empty() || !status)
         continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
+      if (*status == "completed" && e.contains("passage"))
+        if (auto sanitized = passage::sanitize(e.at("passage")))
+          latestPassage[*toolCallId] = *sanitized;
     } else if (type == "permission_open") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto requestId = requiredField<string>(e, "requestId");
@@ -172,7 +177,7 @@ void Session::replayTaskLocked(const string &key) {
       if (!pointing)
         answer.clear();
       if (asked)
-        update("user_message_chunk",
+        update(key, "user_message_chunk",
               {{"content", {{"type", "text"}, {"text", *question}}}});
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
@@ -182,7 +187,7 @@ void Session::replayTaskLocked(const string &key) {
       } else if (text) {
         replied = true;
         answer += *text;
-        update("agent_message_chunk",
+        update(key, "agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *text}}}});
       }
     } else if (type == "tool_call") {
@@ -203,7 +208,7 @@ void Session::replayTaskLocked(const string &key) {
       const auto step = stepText(title, site, status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
-      update("tool_call", call);
+      update(key, "tool_call", call);
       if (status == "completed" || status == "failed") {
         json upd = {{"toolCallId", id}, {"status", status}};
         if (toolRequest.contains(id)) {
@@ -213,7 +218,10 @@ void Session::replayTaskLocked(const string &key) {
         }
         if (!step.empty())
           upd["_meta"]["skink"]["step"] = step;
-        update("tool_call_update", upd);
+        if (status == "completed" && title == "pages__webpane_point" &&
+            latestPassage.contains(id))
+          upd["_meta"]["skink"]["passage"] = latestPassage.at(id);
+        update(key, "tool_call_update", upd);
       }
     } else if (type == "tool_status") {
       const auto name = toolNames.find(eventField<string>(e, "toolCallId", ""));
@@ -239,13 +247,14 @@ void Session::replayTaskLocked(const string &key) {
       if (replied && !note.empty())
         note = "\n\n" + note;
       if (asked && !note.empty())
-        update("agent_message_chunk", {{"content", {{"type", "text"}, {"text", note}}}});
+        update(key, "agent_message_chunk",
+               {{"content", {{"type", "text"}, {"text", note}}}});
       // An answer cut off at the length limit is still an answer there.
       const bool finished =
           stopReason == "end_turn" || stopReason == "max_tokens";
       if (finished && directions && !trimmed(*directions).empty() &&
           trimmed(*directions) != trimmed(answer))
-        update("agent_message_chunk",
+        update(key, "agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *directions}}}});
       // Only a finished question is followed by that extra turn.
       unpointed = unpointed && asked && finished;
@@ -280,7 +289,8 @@ void Session::peekTask(const string &key) {
   optional<PendingPermission> snapshot;
   {
     lock_guard<mutex> guard(pendingPermissionGuard);
-    snapshot = pendingPermission;
+    if (const auto turn = turns.find(key); turn != turns.end())
+      snapshot = turn->second.pendingPermission;
   }
   if (snapshot && snapshot->stillPending()) {
     sendTask(key, "waiting", nullopt,
@@ -308,9 +318,8 @@ pair<string, string> Session::taskState(const string &key) {
   try {
     if (turnRunning && key == sid) {
       lock_guard<mutex> guard(pendingPermissionGuard);
-      status = pendingPermission && pendingPermission->stillPending()
-                   ? "waiting"
-                   : "running";
+      const auto &asked = turns.at(key).pendingPermission;
+      status = asked && asked->stillPending() ? "waiting" : "running";
     }
     auto header = TaskLog::readHeaderFor(storeRoot, key);
     if (!header.is_null() && header.contains("identifier")) {
@@ -481,6 +490,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   vector<common_chat_msg> restored;
   bool recalled = false;
   vector<string> guard, recalledTexts;
+  vector<vector<string>> typedBefore;
   PersonalTerms said;
   const json *offline = nullptr;
   if (load) {
@@ -500,6 +510,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
           guard.push_back(turn.at("assistant"));
       }
       said.hear(turn.at("user"));
+      typedBefore.push_back(addressesIn(turn.at("user").get<string>()));
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -512,7 +523,9 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
   sid = key;
-  noteRecalled(recalledTexts);
+  for (const auto &addresses : typedBefore)
+    live.at(key).noteTyped(addresses);
+  noteRecalled(key, recalledTexts);
   {
     lock_guard<mutex> guard(userWordsGuard);
     userWords.try_emplace(key, UserWords{std::move(said), {}});
