@@ -659,6 +659,20 @@ def a_page_handed_back():
             if not restart:
                 note = c.reply.split("[You left this step", 1)[1].split("]", 1)[0]
                 assert "Search" in note and "Place hold" in note and "Next" not in note and "made-up words" not in note, note
+    # Handing it back is no yes to the click that was left: that asks again, or
+    # not, by the site's own limit, as any other call does.
+    for limits, answer, questions, steps in ((None, "deny", 1, []), (None, "allow", 1, [SENT_NEXT]), (OWN, "deny", 0, [SENT_NEXT])):
+        with chat(limits) as c:
+            c.window.results = [taken]
+            c.asked, c.said, c.updates, c.answer = [], [], [], "allow"
+            script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[NEXT]))])
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
+            assert len(c.window.calls) == 1 and c.updates[-1]["_meta"]["skink"].get("left") is True, c.updates
+            c.window.calls.clear()
+            c.asked, c.reply, c.answer = [], "", answer
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
+            sent = [args["actions"][0] for name, args, _ in c.window.calls if name == "webpane_act"]
+            assert (len(c.asked), sent) == (questions, steps), (limits, answer, c.asked, sent, c.reply)
     # A message instead of an answer is no yes, and leaves nothing to hand back.
     with chat() as c:
         offers(c)
