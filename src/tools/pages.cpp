@@ -326,9 +326,11 @@ struct Session::Page : Tool {
   Page(Session &session, json t) : def(std::move(t)), session(session) {}
   string get_name() const override { return def.at("name"); }
   common_chat_tool get_definition() const override {
-    const bool online = session.siteToolsOnline() && siteTool(get_name());
+    // Page text is marked as the site's too. The small local model used the
+    // tools as well with this as without.
+    const bool marked = session.searches() && siteTool(get_name());
     return {get_name(),
-            (online ? siteWords : "") + def.value("description", ""),
+            (marked ? siteWords : "") + def.value("description", ""),
             def.at("inputSchema").dump()};
   }
 
