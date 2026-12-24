@@ -1388,8 +1388,23 @@ def _():
     r = run([GOOD, OAK, READ_IT, ANSWER], taken=1, question="when do the central library and oak hill close on tuesday?")
     before, after = r["seen"][2], r["seen"][3]
     assert "pages__webpane_read" in before["tools"] and "pages__webpane_read" not in after["tools"], (before["tools"], after["tools"])
-    note = after["messages"][-1]["content"]
-    assert "haven't checked it yet" in note and "couldn't find out" not in note, note[-500:]
+    # Asked afresh, with only what was read: no calls of its own to go on from.
+    note = after["messages"][-1]
+    assert note["role"] == "user" and "closes at 8 p.m." in note["content"] and OAK["args"]["url"] in note["content"], note
+    assert "haven't checked it yet" in note["content"] and "couldn't find out" not in note["content"], note["content"][-600:]
+    assert not after["tools"] and not any(m["role"] == "tool" for m in after["messages"]), after
+
+
+@check("with a page read already, taking the next one ends the looking")
+def _():
+    asked, some = "when do the central library and oak hill close on tuesday?", {"text": "The library closes at 8 p.m. I haven't checked Oak Hill yet."}
+    r = run([GOOD, READ_IT, OAK, some], taken=2, question=asked)
+    assert r["seen"][-1]["tools"] == [] and asked_with(r["seen"][-1]).endswith(asked), r["seen"][-1]
+    assert r["said"] == some["text"] + "\n\n" + LEFT, r["said"]
+    # What Nemotron wrote there, and a promise: neither is an answer, and Skink's own words are enough.
+    for words in ('<|tool_call>call:pages__webpane_open{url:<|"|>https://oak.example/hours<|"|>}<tool_call|>', "I will check Oak Hill next."):
+        r = run([GOOD, READ_IT, OAK, {"text": words}], taken=2, question=asked)
+        assert r["said"] == LEFT and len(r["seen"]) == 4, (r["said"], len(r["seen"]))
 
 
 @check("a page the person is using leaves one more search, not search after search")

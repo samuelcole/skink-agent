@@ -41,6 +41,16 @@ string checkPage(const string &question) {
          "address you were given, exactly as it was: one with a part changed "
          "is a guess.]";
 }
+chrono::seconds permissionTimeout() {
+  if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
+    try {
+      return chrono::seconds(stoll(env));
+    } catch (...) {
+    }
+  }
+  return chrono::seconds(90);
+}
+} // namespace
 // A page's host or title, written by the site. Strip the hint's own "["/"]"
 // delimiters, straight and curly quotes (so a title can't close the quote
 // hint() puts around it early and have the rest read as our own words),
@@ -81,16 +91,6 @@ string siteText(const string &text, size_t limit) {
     --cut;
   return stripped.substr(0, cut) + "…";
 }
-chrono::seconds permissionTimeout() {
-  if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
-    try {
-      return chrono::seconds(stoll(env));
-    } catch (...) {
-    }
-  }
-  return chrono::seconds(90);
-}
-} // namespace
 json Session::mcp(string method, json params) {
   const auto &[pageUrl, pageAuth] = live.at(sid).endpoint;
   string key = "page-" + to_string(++serial);
@@ -180,10 +180,13 @@ json Session::tools() {
     if (t.at("name") != "pages__webpane_open" &&
         t.at("name") != "pages__webpane_point" &&
         // Once is enough: a small model read the same page seven times, or
-        // searched six, looking for what's on another one.
-        !(searchedWhileTaken && t.at("name") == kSearchTool) &&
-        !(readWhileTaken && (t.at("name") == "pages__webpane_read" ||
-                             t.at("name") == "pages__webpane_snapshot")))
+        // searched six, looking for what's on another one. With nothing left
+        // to use, it's asked for its answer: see turn.cpp.
+        !(localTurn && (searchedWhileTaken || hasRead) &&
+          t.at("name") == kSearchTool) &&
+        !(localTurn && hasRead &&
+          (t.at("name") == "pages__webpane_read" ||
+           t.at("name") == "pages__webpane_snapshot")))
       rest.push_back(std::move(t));
   return rest;
 }
@@ -407,7 +410,7 @@ string Session::execute(const string &name, const json &given) {
         if (permissionOutcome != "allowed")
           return false;
         // A yes hands the page back.
-        pageTaken = readWhileTaken = searchedWhileTaken = false;
+        pageTaken = hasRead = searchedWhileTaken = false;
         leftNote.clear();
         live.at(sid).leftUndone = nullptr;
         return true;
@@ -674,15 +677,21 @@ string Session::execute(const string &name, const json &given) {
     else // its host isn't plain enough to repeat
       terminalReply = "Opened that page.";
   }
-  if (localTurn && pageTaken && !failed &&
-      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
-    readWhileTaken = true;
+  const bool looked =
+      name == "pages__webpane_read" || name == "pages__webpane_snapshot";
   if (localTurn && pageTaken && !failed && name == kSearchTool)
     searchedWhileTaken = true;
+  string context;
+  if (localTurn) {
+    context = toolContext(name, text, excerptQuestion);
+    if (looked && !failed) {
+      hasRead = true;
+      readText = (readText.size() > 12288 ? "" : readText) + context + "\n\n";
+    }
+  }
   catalog = tools();
   if (!localTurn)
     return text;
-  auto context = toolContext(name, text, excerptQuestion);
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its
   // tools, it put a lamp in the cart when asked the price.
@@ -697,16 +706,14 @@ string Session::execute(const string &name, const json &given) {
                "tool. Otherwise read the page. Never change anything they "
                "didn't ask to change.]";
   // Added after a long page is cut to fit, so it's never what's cut.
-  const bool looked =
-      name == "pages__webpane_read" || name == "pages__webpane_snapshot";
   if (!failed && terminalReply.empty()) {
-    if (pageTaken && (looked || name == kSearchTool))
+    if (pageTaken && name == kSearchTool)
       context += "\n\n[Skink's note, not the page's. " + quotedQuestion +
                  "Answer now from what you've read. You can't open more pages "
                  "yet. If something they asked is on a page you haven't "
                  "opened, say you haven't checked it yet. It isn't missing, so "
                  "never say it wasn't found.]";
-    else if (searched && looked)
+    else if (searched && looked && !pageTaken)
       context += checkPage(quotedQuestion);
   }
   return context;

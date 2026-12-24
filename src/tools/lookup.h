@@ -35,6 +35,9 @@ std::string stepText(const std::string &tool, const std::string &site,
                      const std::string &status);
 // The host of an http(s) address, without "www."; empty if there is none.
 std::string siteOf(const std::string &url);
+// Words from a site, or an address, made safe to put inside one of Skink's
+// notes and cut to `limit`: see pages.cpp.
+std::string siteText(const std::string &text, size_t limit);
 // "example.org/page" as "https://example.org/page". People and small models
 // leave the scheme out, and the browser opens only full addresses. Anything
 // that isn't plainly a site's name comes back unchanged.

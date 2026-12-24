@@ -112,7 +112,9 @@ private:
   bool pageTaken = false;
   std::string leftNote;
   std::string found; // what this turn's searches returned
-  bool readWhileTaken = false, searchedWhileTaken = false, leftOnly = false;
+  // hasRead: since the turn began, or the last yes, after which it may differ.
+  bool hasRead = false, searchedWhileTaken = false, leftOnly = false;
+  std::string readText; // what this turn's reading of pages returned
   bool unpointedRead = false;
   bool sentBackPoint = false;
   bool searched = false;
