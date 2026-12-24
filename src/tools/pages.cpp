@@ -21,6 +21,10 @@ constexpr size_t kOpenPageHostLimit = 260, kOpenPagePathLimit = 500,
                  kOpenPageTitleLimit = 800;
 const string searchName = "pages__tale_fyi_page__search_tales";
 namespace {
+// The notes are in English, and a small model takes its language from them.
+const char *const kTheirLanguage =
+    "Write the whole answer in the language of the user's question, whatever "
+    "language the page or these notes are in.";
 // A small model answers from whatever page it landed on, unless the question
 // is right beside the page.
 string checkPage(const string &question) {
@@ -665,8 +669,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (turn.localTurn && canLookUp(turn) && name == "pages__webpane_point" &&
       !sentBack && !botChecks.contains(turn.sid) &&
       turn.terminalReply.empty() && !live.at(turn.sid).denied)
-    text += "\nAnswer in the language of the user's question, even if the page "
-            "is in another.";
+    text += string("\n") + kTheirLanguage;
   if (turn.localTurn && canLookUp(turn) && name == kSearchTool && !failed)
     turn.searched = true;
   if (!turn.quickControl.empty() && !failed &&
@@ -723,6 +726,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (turn.searched && !failed && turn.terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     context += checkPage(turn.quotedQuestion);
+  // Beside the page too: some answers come before anything is pointed at.
+  if (turn.localTurn && canLookUp(turn) && !failed &&
+      turn.terminalReply.empty() &&
+      (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
+    context += string("\n\n[Skink's note, not the page's. ") + kTheirLanguage + "]";
   return context;
 }
 pair<string, string> Session::endpoint(const json &server) {
