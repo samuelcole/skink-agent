@@ -65,6 +65,8 @@ class Online(BaseHTTPRequestHandler):
         assert self.headers["Authorization"] == "Bearer key-" + name
         self.server.requests.append((name, request))
         judging = request["messages"][0]["content"] == JUDGE
+        if judging:
+            time.sleep(self.server.judge_waits)
         if judging and self.server.judge_fails:
             self.send_response(503)
             self.end_headers()
@@ -100,7 +102,7 @@ class Online(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    server.requests, server.judge_fails, server.searches = [], False, []
+    server.requests, server.judge_fails, server.judge_waits, server.searches = [], False, 0, []
     asked, answers = [], ["allow"]
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
     make_runtime(runtime, SERVICE)
@@ -301,6 +303,46 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         sent, = received("first")
         assert "I like copper pans." in json.dumps(sent) and starting not in json.dumps(sent)
         assert list(facts())[-1] == "What pans do I like?"
+
+    # Nor do messages wait for the window's own requests to memory, which are
+    # done in turn, or for a slow judge.
+    slow.write_text("5")
+    with start("first") as rpc:
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        recall = dict(action="call", name="recall", arguments=dict(query="mugs"))
+        rpc.write(id=2, method=CONTROL, params=recall)
+        assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
+        began = time.monotonic()
+        say(rpc, "I like enamel mugs.", sid=sid)
+        assert time.monotonic() - began < 4
+        assert "I like enamel mugs." not in json.dumps(rpc.answered(2)[0]["result"])
+    slow.write_text("3")
+    with start("first") as rpc:
+        server.judge_waits = 6
+        say(rpc, "I like linen cloths.")
+        deadline = time.monotonic() + 10
+        while "linen" not in json.dumps(received("first", judging=True)):
+            assert time.monotonic() < deadline, "it was never judged"
+            time.sleep(.1)
+        began = time.monotonic()
+        rpc.write(id=2, method=CONTROL, params=recall)
+        assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
+        say(rpc, "What cloths do I like?", typed=False)
+        assert time.monotonic() - began < 1
+        assert "I like linen cloths." in json.dumps(rpc.answered(2)[0]["result"])
+        assert time.monotonic() - began > 1, "the judge was too quick to show anything"
+    server.judge_waits = 0
+    # A request that's waiting is answered when memory is turned off.
+    slow.write_text("60")
+    with start("first") as rpc:
+        rpc.write(id=2, method=CONTROL, params=recall)
+        began = time.monotonic()
+        assert "result" in rpc(CONTROL, action="disable")[0]
+        assert "error" in rpc.answered(2)[0] and "error" in rpc(CONTROL, **recall)[0]
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        rpc.write(id=3, method=CONTROL, params=recall)
+        assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
+    assert time.monotonic() - began < 5, "closing waited for memory"
 
     # Turned off, or the window closed, while it's starting: neither waits.
     slow.write_text("60")

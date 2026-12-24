@@ -131,65 +131,17 @@ void Session::serve(Provider *provider, const string &modelName) {
           result(id, body);
         }
       } else if (m == "_skink/memory") {
-        require(browserClient && provider && remembers(*provider));
-        // A page tool can need the site's saved guide while generation is
-        // waiting for that very tool. These operations never sample the model.
-        auto tool = p.value("name", "");
-        // Answered once the service has started. Chats go on meanwhile.
-        if (p.at("action") == "connect") {
-          unique_lock guard(memoryGuard);
-          require(memoryEnabled);
-          if (memoryTools.is_null()) {
-            memoryWaiting.push_back(id);
-            beginMemory(guard);
-          } else {
-            result(id, memoryTools);
-          }
-          continue;
+        // The session's own providers outlive every use of them.
+        auto rest = memoryRequest(
+            shared_ptr<Provider>(shared_ptr<void>(), provider), id, p);
+        if (rest) {
+          sampling = false;
+          if (worker.joinable())
+            worker.join();
+          stopped = false;
+          busy = true;
+          worker = thread(std::move(rest));
         }
-        if (busy && p.at("action") == "call" &&
-            (tool.starts_with("map_") || tool.starts_with("site_tool_"))) {
-          unique_lock access(memoryAccess, try_to_lock);
-          require(access.owns_lock() && memory);
-          result(id, memoryControl(*provider, p, access));
-          continue;
-        }
-        // Revocation must not queue behind inference or a long retain.
-        if (p.at("action") == "disable" && busy)
-          stop();
-        else
-          require(!busy);
-        sampling = false;
-        if (worker.joinable())
-          worker.join();
-        stopped = false;
-        busy = true;
-        worker = thread([this, provider, id, p] {
-          // Turning memory off ends a save that's under way, not waits for it.
-          unique_lock access(memoryAccess, defer_lock);
-          if (p.at("action") != "disable")
-            access.lock();
-          try {
-            auto response = memoryControl(*provider, p, access);
-            busy = false;
-            result(id, response);
-          } catch (const MemoryRefusal &refusal) {
-            busy = false;
-            errorReply(id, -32603, memoryErrorData(refusal));
-          } catch (const ModelMissing &) {
-            busy = false;
-            errorReply(id, -32603, {{"reason", "model_missing"}});
-          } catch (const PersonalRecord &) {
-            busy = false;
-            errorReply(id, -32603, {{"reason", "personal_details"}});
-          } catch (...) {
-            if (!access.owns_lock())
-              access.lock();
-            dropMemory();
-            busy = false;
-            errorReply(id, -32603);
-          }
-        });
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
         // nor a page tool can submit a grant.

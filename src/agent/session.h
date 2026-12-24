@@ -1,5 +1,6 @@
 #pragma once
 #include "memory/service.h"
+#include <functional>
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
@@ -78,11 +79,12 @@ private:
   std::unique_ptr<MemoryService> memory;
   std::timed_mutex memoryAccess;
   // The service can take a minute to start, so it does that on a thread of its
-  // own, which then saves what was said meanwhile. memoryGuard holds these.
-  struct Save {
+  // own, which then does what came meanwhile. memoryGuard holds these.
+  struct MemoryWork {
     std::shared_ptr<Provider> judge; // the AI the message went to, and no other
-    std::string text;
+    std::string text;                // to save
     json provenance;
+    json id, call; // or the client's own request
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -91,22 +93,26 @@ private:
   bool memoryStarting = false, memorySaving = false;
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
-  std::deque<Save> memorySaves;
+  std::deque<MemoryWork> memoryWork;
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void startMemory();
   void closeMemory();
   void dropMemory();
-  void savePending(const std::atomic_bool &stop);
+  void doMemoryWork(const std::atomic_bool &stop);
+  void refuseMemoryCalls(std::unique_lock<std::mutex> &guard);
   // One memory for every provider, at STORE/memory.
-  MemoryService &service(std::unique_lock<std::timed_mutex> &access);
   // Whether an online model may be given memories and judge what to keep. Only
   // the client can say so, because it's the one that tells the user what goes
   // online. Set once in start().
   bool onlineMemory = false;
   bool remembers(const Provider &provider) const;
   void openMemory(const Provider &provider);
-  json memoryControl(Provider &provider, const json &params,
-                     std::unique_lock<std::timed_mutex> &access);
+  std::function<void()> memoryRequest(const std::shared_ptr<Provider> &provider,
+                                      const json &id, const json &params);
+  json memoryCall(Provider &provider, const json &params,
+                  const std::atomic_bool &stop);
+  void answerMemoryCall(Provider &provider, const json &id, const json &params,
+                        const std::atomic_bool &stop, bool ownTurn);
   std::string recallTurn(Provider &provider, const std::string &text,
                          std::string &note);
   std::string recalled(Provider &provider, const std::string &text);
@@ -117,7 +123,7 @@ private:
   // Empty when there's none to add.
   std::string heldReminder, newestMemory;
   void retainTurn(std::shared_ptr<Provider> provider, const std::string &text);
-  void retain(const Save &save, const std::atomic_bool &stop);
+  void retain(const MemoryWork &save, const std::atomic_bool &stop);
   Permissions permissions;
   Preferences preferences;
   Items items;
