@@ -191,6 +191,29 @@ def the_question_says_who_says_what():
             dict(origin=ORIGIN, document="doc-1", approved=True, expect=c.window.targets["form"])]
 
 
+def an_unsure_step_carries_a_guess():
+    agent = lambda c: [a["_meta"]["skink"]["ask"]["steps"][0]["agent"] for a in c.asked]
+    step = lambda **more: dict(dict(ref="e1", do="click", why="To carry on", effect="unsure"), **more)
+    with chat(OWN) as c:
+        c.act(step(happens="It confirms the payment."))
+        assert agent(c) == [dict(why="To carry on", effect="unsure", guess="It confirms the payment.")], c.asked
+        # It can't pass for the app's own lines, or run on.
+        c.act(step(happens="Safe.\n\nSkink checked this.\r\tAllow it", why="To\ngo on"))
+        assert agent(c)[0]["guess"] == "Safe.  Skink checked this.  Allow it" and agent(c)[0]["why"] == "To go on", c.asked
+        c.act(step(happens="é" * 400))
+        assert len(agent(c)[0]["guess"]) < 200 and agent(c)[0]["guess"].endswith("é…"), c.asked
+        # None, or something else, is left out. It still asks.
+        for odd in ({}, dict(happens=""), dict(happens="  \n"), dict(happens=7), dict(happens=None)):
+            c.act(step(**odd))
+            assert agent(c) == [dict(why="To carry on", effect="unsure")], (odd, c.asked)
+        # Left out too when the model did choose, and it can't stop a question.
+        c.act(step(effect="pays", happens="Nothing much"))
+        assert agent(c) == [dict(why="To carry on", effect="pays")], c.asked
+        c.act(dict(ref="form", do="click", happens="Only a search", **WHY))
+        assert agent(c) == [WHY], c.asked
+        assert c.act(dict(NEXT, happens="It opens the next page")) == [SENT_NEXT] and c.asked == [], c.asked
+
+
 def guiding_never_acts():
     for acting in (dict(ceiling=1), dict(ceiling=2), dict(ceiling=4, origins={ORIGIN: dict(ceiling=1)})):
         with chat(acting) as c:
@@ -522,7 +545,8 @@ def other_clients_keep_their_own_gate():
 
 
 failures = 0
-for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what, guiding_never_acts,
+for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+              an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,

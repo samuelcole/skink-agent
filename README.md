@@ -147,6 +147,8 @@ How far Skink may go on a site has three levels: `guide` (it shows people where,
 
 Even at `act_on_own` an action asks if it isn't declared harmless (`effect` is anything but `none`) or types a line break. It also asks if a click, or pressing Enter or Space, would send a `POST` form, is in a form or on a page with password, card or payment fields, or couldn't be checked. Skink never types into a password or card field, or presses a key that would change one (Space, Backspace, Delete), at any level: a batch that would is sent back, and the user fills it in. That's for now, and `neverTypes()` in `src/tools/page_actions.cpp` is the one place that decides it.
 
+The model can say what an action will do in `happens`, before it picks `effect`. When the effect is `unsure`, the question carries that as `agent.guess`, on one line. It's the model's own text, which a page can influence, so the window shows it as plain text, labeled as a guess, and it never changes whether the action asks.
+
 An action that always asks never shares a yes, at either level. A list ends before it, it gets a question of its own, and a no ends the batch. After a yes it runs, and the actions behind it are handed back to the model, which has to look at the page again before proposing them.
 
 These checks can miss something. A button that acts only through a page's script looks like any other, so if the model also calls it harmless, at `act_on_own` it runs without a question. That's an accepted risk of that choice, and `tests/integration/acting.py` records it. At `act_with_ok` the same button asks.

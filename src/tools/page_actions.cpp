@@ -79,6 +79,15 @@ string PageStep::words() const {
                           : "type into " + on;
 }
 
+// The model's words are shown beside the app's own, so they can't start a line
+// that looks like one of them.
+static string oneLine(string text) {
+  for (char &c : text)
+    if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f)
+      c = ' ';
+  return text;
+}
+
 string parseSteps(const json &args, vector<PageStep> &steps) {
   const auto actions = args.find("actions");
   if (actions == args.end() || !actions->is_array() || actions->empty())
@@ -118,11 +127,16 @@ string parseSteps(const json &args, vector<PageStep> &steps) {
     }
     if (blank(step.why))
       return n + " needs a short why; the user sees it.";
-    step.why = shorten(step.why, kMostWhy);
+    step.why = shorten(oneLine(step.why), kMostWhy);
     // Anything that isn't plainly called harmless asks, no answer included.
     step.effect = stringAt(given, "effect");
     if (!oneOf(step.effect, kEffects))
       step.effect = "unsure";
+    // A guess never replaces the question or softens it, so one that's missing
+    // or malformed is left out.
+    if (const string guess = stringAt(given, "happens");
+        step.effect == "unsure" && !blank(guess))
+      step.guess = shorten(oneLine(guess), kMostWhy);
     steps.push_back(std::move(step));
   }
   return "";
@@ -211,6 +225,8 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
     one["page"] = {
         {"role", step.role}, {"name", step.name}, {"under", step.under}};
     one["agent"] = {{"why", step.why}, {"effect", step.effect}};
+    if (!step.guess.empty())
+      one["agent"]["guess"] = step.guess;
     shown.push_back(std::move(one));
   }
   return {{"kind", "actions"},
