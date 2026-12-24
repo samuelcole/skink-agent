@@ -660,6 +660,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
             "the status now.";
+  // The very last words: these notes are in English, and so were the answers to
+  // most questions that weren't.
+  if (turn.localTurn && canLookUp(turn) && name == "pages__webpane_point" &&
+      !sentBack && !botChecks.contains(turn.sid) &&
+      turn.terminalReply.empty() && !live.at(turn.sid).denied)
+    text += "\nAnswer in the language of the user's question, even if the page "
+            "is in another.";
   if (turn.localTurn && canLookUp(turn) && name == kSearchTool && !failed)
     turn.searched = true;
   if (!turn.quickControl.empty() && !failed &&

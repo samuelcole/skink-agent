@@ -1469,6 +1469,21 @@ def _():
         assert opened(r) == shown == ["https://" + TYPED], (old_ui, shown, r["calls"])
 
 
+@check("the last words before a small model answers from a page ask for the question's language")
+def _():
+    line = "Answer in the language of the user's question, even if the page is in another."
+    after = lambda r: [m["content"] for q in r["seen"] for m in q["messages"] if m["role"] == "tool"]
+    for script, question in (([GOOD, READ_IT, FOUND, ANSWER], "Wann schließt https://library.example/hours heute?"),
+                             ([SEARCH, GOOD, READ_IT, FOUND, ANSWER], "Wann schließt die Bibliothek heute?")):
+        r = run(script, question=question)
+        told = after(r)
+        assert told[-1].endswith(line), told[-1]
+        assert not any(line in words for words in told if "Highlighted" not in words), told
+    # Online models get no such notes.
+    r = run([GOOD, READ_IT, FOUND, ANSWER], question="Wann schließt https://library.example/hours heute?", online=True)
+    assert line not in str(r["seen"]) + str(r["online"]), r["seen"][-1]
+
+
 # Each check has its own agents, servers and folders.
 with ThreadPoolExecutor(4) as pool:
     results = list(pool.map(result, checks))
