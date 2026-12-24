@@ -9,7 +9,8 @@ class Codex final : public Provider {
   using Deadline = std::chrono::steady_clock::time_point;
   std::string model;
   std::string directory, buffer, threadId, session;
-  Json expected, catalog;
+  Json expected;
+  nlohmann::ordered_json catalog;
   std::unique_ptr<Cli> cli;
   int serial = 0;
 

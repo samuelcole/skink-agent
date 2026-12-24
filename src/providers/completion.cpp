@@ -22,7 +22,7 @@ ChatPayload::ChatPayload(const Generation &step) {
     tools.push_back({{"type", "function"},
                      {"function",
                       {{"name", t.name},
-                       {"parameters", json::parse(t.parameters)},
+                       {"parameters", nlohmann::ordered_json::parse(t.parameters)},
                        {"description", t.description}}}});
 }
 
@@ -152,11 +152,11 @@ common_chat_msg chatCompletion(const Generation &step,
   stream.on_chunk = step.chunk;
   stream.key = key;
   stream.msg.role = "assistant";
-  json request = {{"model", model},
-                  {"messages", std::move(payload.messages)},
-                  {"temperature", 0},
-                  {"stream", true},
-                  {"max_tokens", 1024}};
+  nlohmann::ordered_json request = {{"model", model},
+                                    {"messages", std::move(payload.messages)},
+                                    {"temperature", 0},
+                                    {"stream", true},
+                                    {"max_tokens", 1024}};
   if (!payload.tools.empty()) {
     request["tools"] = std::move(payload.tools);
     if (step.speakOnly)
@@ -166,7 +166,7 @@ common_chat_msg chatCompletion(const Generation &step,
   if (local)
     local->complete(request.dump(), stopped, line);
   else
-    postJson(url, "Bearer " + key, request, &stopped, line);
+    postBody(url, "Bearer " + key, request.dump(), &stopped, line);
   require(stream.done);
   if (stream.reason == "length")
     throw Truncated{};

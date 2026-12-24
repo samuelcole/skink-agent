@@ -148,7 +148,7 @@ common_chat_msg Codex::generate(const Generation &step) try {
     threadId = thread.at("thread").at("id");
     session = sid;
   }
-  Json data = {
+  nlohmann::ordered_json data = {
       {"messages",
        Json(messages.begin() + (reuse ? expected.size() : 0), messages.end())}};
   if (!reuse || tools != catalog)

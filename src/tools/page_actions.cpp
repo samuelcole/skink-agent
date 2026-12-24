@@ -204,8 +204,32 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
              : "Nothing on the page now matches: " + missing +
                    ". Take a fresh webpane_snapshot and use refs from it.";
 }
+static nlohmann::ordered_json ordered(const json &schema) {
+  if (!schema.is_object())
+    return schema;
+  nlohmann::ordered_json out;
+  for (const auto &[key, value] : schema.items()) {
+    if (key != "properties" || !value.is_object()) {
+      out[key] = key == "items" ? ordered(value) : nlohmann::ordered_json(value);
+      continue;
+    }
+    auto &properties = out[key] = nlohmann::ordered_json::object();
+    if (const auto first = schema.find("required");
+        first != schema.end() && first->is_array())
+      for (const auto &name : *first)
+        if (name.is_string() && value.contains(name.get<string>()))
+          properties[name.get<string>()] = ordered(value.at(name.get<string>()));
+    for (const auto &[name, property] : value.items())
+      if (!properties.contains(name))
+        properties[name] = ordered(property);
+  }
+  return out;
+}
+string orderedSchema(const json &schema) { return ordered(schema).dump(); }
+
+bool effectAsks(const string &effect) { return effect != "none"; }
 bool alwaysAsks(const PageStep &step) {
-  return step.effect != "none" || !step.alwaysAsks.empty();
+  return effectAsks(step.effect) || !step.alwaysAsks.empty();
 }
 
 bool neverTypes(const PageStep &step) {

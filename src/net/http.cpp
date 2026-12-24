@@ -50,12 +50,17 @@ int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
 string postJson(const string &url, const string &auth,
                 const nlohmann::json &payload, const atomic_bool *stop,
                 const LineHandler &line, const HttpOptions &options) {
+  return postBody(url, auth, payload.dump(), stop, line, options);
+}
+
+string postBody(const string &url, const string &auth, const string &body,
+                const atomic_bool *stop, const LineHandler &line,
+                const HttpOptions &options) {
   require(!stop || !*stop);
   unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(),
                                                    curl_easy_cleanup);
   auto h = c.get();
   require(h);
-  string body = payload.dump();
   Body b{h, line, stop, {}};
   unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, "Content-Type: application/json"),

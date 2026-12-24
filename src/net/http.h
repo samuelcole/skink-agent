@@ -17,6 +17,11 @@ struct HttpOptions {
   std::vector<std::string> headers;
   long timeoutSeconds = 0; // 0 keeps postJson's own limit
 };
+// `body` is JSON already, for when the order of its fields matters.
+std::string postBody(const std::string &url, const std::string &auth,
+                     const std::string &body, const std::atomic_bool *stop,
+                     const LineHandler &line = {},
+                     const HttpOptions &options = {});
 std::string postJson(const std::string &url, const std::string &auth,
                      const nlohmann::json &payload,
                      const std::atomic_bool *stop,
