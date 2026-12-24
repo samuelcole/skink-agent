@@ -364,8 +364,8 @@ std::string Session::instructions(const Turn &turn) const {
                     : "");
 }
 // The model's answer to a yes-or-no question, asked alone: "yes", "no", or empty
-// if it said something else. Beside a message, a small one overlooked it. With
-// plain, it has to be the whole reply.
+// if it said something else. Beside a message, a small one overlooked it. A yes
+// starts work, so it has to be the whole reply. So does a no with plain.
 string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
                         bool plain) {
   if (chrono::steady_clock::now() >= turn.judgeBy)
@@ -388,14 +388,14 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
       clock.join();
     }
   } join{done, clock};
-  string word;
+  string word, first;
   try {
     for (const unsigned char c :
          provider.generate({turn.sid, {asked}, {}, {}, false, &over}).content)
       if (isalpha(c) || c >= 0x80)
         word += static_cast<char>(tolower(c));
-      else if (!plain && !word.empty())
-        break;
+      else if (first.empty())
+        first = word;
   } catch (const ModelMissing &) {
     throw;
   } catch (const MemoryRefusal &) {
@@ -404,7 +404,9 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
     word.clear(); // no answer, so nothing is concluded from it
   }
   require(!stopped);
-  return word == "yes" || word == "no" ? word : "";
+  if (word == "yes" || word == "no")
+    return word;
+  return !plain && first == "no" ? first : "";
 }
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,

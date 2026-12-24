@@ -1954,6 +1954,10 @@ def _():
     r = run([GOOD, READ_IT, FOUND, {"text": "It closes at 8 p.m."}, {"text": "No, that's a new question."}, ANSWER], taken=2, then_free=True,
             question="when does the central library close?", then="who runs it?")
     assert asked_with(r["seen"][5]).endswith("who runs it?") and "cut short" not in asked_with(r["seen"][5]), asked_with(r["seen"][5])[-600:]
+    # A yes with more to it starts nothing: the words are answered as they are.
+    r = run([GOOD, READ_IT, FOUND, {"text": "It closes at 8 p.m."}, {"text": "Yes, they are thanking it."}, ANSWER], taken=2, then_free=True,
+            question="when does the central library close?", then="thanks")
+    assert asked_with(r["seen"][5]).endswith("thanks") and len(r["calls"]) == 3 and not r["searches"], asked_with(r["seen"][5])[-600:]
 
 
 @check("asked to go on and for something more, both are the question")
