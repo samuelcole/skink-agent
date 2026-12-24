@@ -605,6 +605,7 @@ def the_chat_says_what_was_done():
     with chat() as c:
         c.act(NEXT, typing, on_ask=lambda: c.limit(dict(ceiling=1)))
         assert c.lines == [left("Left 2 things alone")], c.lines
+        assert c.reply.startswith("Skink couldn't press “Next”. Nothing was done."), c.reply
     # Nothing was tried, so there's nothing to list.
     with chat(dict(ceiling=1)) as c:
         c.act(NEXT)
@@ -1029,6 +1030,9 @@ def only_a_window_that_offers_it_goes_further():
             assert "always asks first" in text and not c.asked, (saved, text)
             c.act(NEXT)
             assert len(c.asked) == 1, saved
+            # Nor does "without asking first" carry over to a smaller step up.
+            c.level("guide")
+            assert c.level("act_with_ok")[0] == "completed" and len(c.asked) == 1, (saved, c.asked)
     # A lower limit still holds.
     with chat(dict(ceiling=1), offers=False) as c:
         assert c.act(NEXT) == [] and not c.asked

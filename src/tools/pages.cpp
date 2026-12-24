@@ -728,8 +728,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         ended = "the user lowered how far you may act on this site";
       if (!ended.empty())
         tellLeft(i);
-      if (!ended.empty() && i > 0)
-        out.reply = partly;
+      if (!ended.empty())
+        out.reply = i > 0 ? partly : didNot(step, false);
       return !ended.empty();
     };
     const auto changed = [&] {
@@ -1457,11 +1457,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     turn.unpointedRead = false;
   if (turn.localTurn && failed && !left && turn.terminalReply.empty()) {
     const bool refused = turn.chat->denied;
-    if ((name == "pages__webpane_act" && !unmade &&
-         !asksForPerson(turn.sid)) ||
-        (name == "pages__webpane_open" && refused)) {
+    if (name == "pages__webpane_act" && !unmade && !asksForPerson(turn.sid)) {
       turn.terminalReply = "Skink couldn't tell whether that worked. Look at "
                            "the page before trying again.";
+    } else if (name == "pages__webpane_open" && refused) {
+      turn.terminalReply = "That page didn't open.";
     } else if (name == "pages__webpane_point" && !refused && !sentBack) {
       // The answer matters more than the highlight.
       text += "\nNothing is highlighted. Copy a shorter exact passage from "

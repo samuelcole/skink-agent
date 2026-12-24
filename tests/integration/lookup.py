@@ -1280,7 +1280,7 @@ def _():
 @check("a refused page ends the turn")
 def _():
     r = run([GOOD, DEAD, ANSWER], recall="deny")
-    assert r["calls"] == [] and len(r["seen"]) == 1 and r["said"].startswith("I couldn't verify"), r["said"]
+    assert r["calls"] == [] and len(r["seen"]) == 1 and r["said"] == "That page didn't open.", r["said"]
 
 
 @check("a search can be stopped")
