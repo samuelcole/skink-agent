@@ -186,9 +186,10 @@ void Session::replayTaskLocked(const string &key) {
       bool echo = true; // absent: an ordinary turn, show it as usual.
       if (e.contains("echo"))
         echo = requiredField<bool>(e, "echo").value_or(false);
-      asked = question && !question->empty() && echo;
+      const bool looked = eventField<bool>(e, "looked", false);
+      asked = question && (!question->empty() || looked) && echo;
       replied = false;
-      pointing = unpointed && question && question->empty();
+      pointing = unpointed && question && question->empty() && !looked;
       unpointed = false;
       directions.reset();
       if (!pointing)
@@ -325,8 +326,13 @@ json Session::handBackMeta(const string &tool, const string &site,
 // A step left at the end of the last turn can be taken up after a restart too.
 void Session::restoreLeft(const string &key) {
   auto &chat = live.at(key);
+  bool looked = false; // a look leaves what was left as it was
   for (const auto &e : chat.task.readEvents()) {
     const auto type = eventField<string>(e, "type", "");
+    if (type == "turn_start")
+      looked = eventField<bool>(e, "looked", false);
+    if (looked && type != "hand_back")
+      continue;
     if (type == "turn_start") {
       chat.leftUndone = nullptr;
       chat.leftAsked.clear();
