@@ -196,6 +196,9 @@ private:
     // restart needs: see TaskLog::handBack.
     json leftUndone;
     std::string leftAsked;
+    // Whether the window was told so. A turn that was stopped or failed ends
+    // before that, and then there's nothing to take up.
+    bool leftOffered = false;
     // Addresses the person typed in this task, oldest first, and sites that
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
@@ -279,8 +282,11 @@ private:
   // replays.
   void replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
+  std::string yesOrNo(Provider &provider, const std::string &question);
   bool meansGoOn(Provider &provider, const std::string &message,
                  const std::string &asked);
+  bool answeredAll(Provider &provider, const std::string &asked,
+                   const std::string &answer);
   bool pageUsed();
   std::string openSite() const;
   static json handBackMeta(const std::string &tool, const std::string &site);

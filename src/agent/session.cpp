@@ -311,6 +311,7 @@ void Session::restoreLeft(const string &key) {
     if (type == "turn_start") {
       chat.leftUndone = nullptr;
       chat.leftAsked.clear();
+      chat.leftOffered = false;
     } else if (type == "hand_back") {
       const auto tool = eventField<string>(e, "tool", "");
       const auto url = eventField<string>(e, "url", "");
@@ -321,6 +322,7 @@ void Session::restoreLeft(const string &key) {
                           {"site", eventField<string>(e, "site", "")},
                           {"shown", tool}};
       chat.leftAsked = eventField<string>(e, "asked", "");
+      chat.leftOffered = true;
     }
   }
 }

@@ -1303,7 +1303,11 @@ def _():
     r = run([call("web_search", query="hours"), OAK, call("shop_example_page__buy"), GOOD, ANSWER], tools=(OPEN, READ, POINT, act),
             taken=0, freed_by="shop_example_page__buy", recall="allow", question="check oak hill's hours, then buy the lamp")
     assert [c[0] for c in r["calls"]] == ["webpane_open", "shop_example_page__buy", "webpane_open"], r["calls"]
-    assert r["said"] == ANSWER["text"], r["said"]
+    # Another page opened, but never the one that was left.
+    assert r["said"] == ANSWER["text"] + "\n\n" + LEFT and offers(r["updates"]) == [(OPENS, LEFT)], r["said"]
+    r = run([call("web_search", query="hours"), OAK, call("shop_example_page__buy"), OAK, ANSWER], tools=(OPEN, READ, POINT, act),
+            taken=0, freed_by="shop_example_page__buy", recall="allow", question="check oak hill's hours, then buy the lamp")
+    assert r["said"] == ANSWER["text"] and not offers(r["updates"]), r["said"]
 
 
 @check("asked only to open a page, it says the person is using this one")
@@ -1518,7 +1522,7 @@ def _():
     cut = {  # what ran, and how many calls came before they used the page
         "opening": ([GOOD, READ_IT, OAK, part], 2, LEFT),
         "reading": ([GOOD, READ_IT, part, FOUND], 1, ""),
-        "a snapshot": ([GOOD, picture, part, FOUND], 1, ""),
+        "a snapshot": ([GOOD, picture, part], 1, ""),
         "a highlight": ([GOOD, READ_IT, FOUND, part], 2, ""),
         "the highlight Skink asks for itself": ([GOOD, READ_IT, part, FOUND], 2, ""),
         "a site's tool": ([GOOD, READ_IT, buy, part], 2, LEFT_ALONE),
@@ -1526,7 +1530,8 @@ def _():
         "a search": ([call("web_search", query="hours"), part], 0, ""),
     }
     for step, (script, taken, line) in cut.items():
-        r = run(script + [OAK, READ_IT, FOUND, ANSWER], tools=(OPEN, READ, POINT, snapshot, act), taken=taken, then_free=True, recall="allow",
+        # Without a step to name, the model is asked if any part is still open.
+        r = run(script + ([] if line else [YES]) + [OAK, READ_IT, FOUND, ANSWER], tools=(OPEN, READ, POINT, snapshot, act), taken=taken, then_free=True, recall="allow",
                 question=asked, then=HANDED, open_page=open_page)
         assert [text for _, text in offers(r["updates"])] == [line], (step, offers(r["updates"]))
         assert offers(r["updates"]) == offers(r["replay"])[:1], (step, offers(r["replay"]))
@@ -1547,13 +1552,37 @@ def _():
         assert offers(r["updates"]) == [({"doing": "Back to library.example"}, r["said"])], offers(r["updates"])
 
 
+@check("handed back when all of it was answered, it says so instead of starting over")
+def _():
+    asked = "when does the central library close on tuesday?"
+    r = run([GOOD, READ_IT, FOUND, ANSWER, NO], taken=2, then_free=True, question=asked, then=HANDED)
+    said = [u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk"]
+    assert said[-1] == "There's nothing left to do." and len(r["calls"]) == 3, (said, r["calls"])
+    judged = asked_with(r["seen"][4])
+    assert asked in judged and ANSWER["text"] in judged and not r["seen"][4]["tools"], judged
+    # Typed, it's the same.
+    r = run([GOOD, READ_IT, FOUND, ANSWER, YES, NO], taken=2, then_free=True, question=asked, then="keep going")
+    assert "There's nothing left to do." in json.dumps(r["replay"][-1]) and len(r["calls"]) == 3, r["replay"][-1]
+    # Anything but a plain no means going on.
+    for words in ("Hard to say.", "No, the second one isn't checked yet."):
+        r = run([GOOD, READ_IT, FOUND, ANSWER, {"text": words}, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=HANDED)
+        assert r["calls"][3] == ("webpane_open", OAK["args"]) and "nothing left" not in json.dumps(r["replay"]), (words, r["calls"])
+
+
+@check("a long question can be gone on with too")
+def _():
+    asked = "when do the central library and oak hill close on tuesday? " + "I'm meeting someone there after work. " * 25
+    r = run([GOOD, READ_IT, FOUND, ANSWER, YES, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=HANDED)
+    assert r["calls"][3] == ("webpane_open", OAK["args"]) and asked_with(r["seen"][5]).strip().endswith(asked.strip()), asked_with(r["seen"][5])[-300:]
+
+
 @check("cut short without a step to name, it goes on after a restart too")
 def _():
     asked = "when do the central library and oak hill close on tuesday?"
     r = run([GOOD, READ_IT, FOUND, {"text": "The Central Library closes at 8 p.m."}], taken=2, then_free=True, question=asked,
-            open_page={"host": "library.example"}, then=HANDED, restart=[OAK, READ_IT, FOUND, ANSWER])
+            open_page={"host": "library.example"}, then=HANDED, restart=[YES, OAK, READ_IT, FOUND, ANSWER])
     assert offers(r["reopened"]) == [({"doing": "Back to library.example"}, "")], r["reopened"]
-    assert asked_with(r["seen"][4]).endswith(asked) and GOES_ON in asked_with(r["seen"][4]), asked_with(r["seen"][4])
+    assert asked_with(r["seen"][5]).endswith(asked) and GOES_ON in asked_with(r["seen"][5]), asked_with(r["seen"][5])
     assert r["calls"][3] == ("webpane_open", OAK["args"]), r["calls"]
 
 

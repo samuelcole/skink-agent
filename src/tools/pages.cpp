@@ -449,8 +449,12 @@ string Session::execute(const string &name, const json &given) {
           return false;
         // A yes hands the page back.
         pageTaken = hasRead = searchedWhileTaken = false;
-        leftNote.clear();
-        live.at(sid).leftUndone = nullptr;
+        // A page that was to be opened still hasn't been.
+        const auto &undone = live.at(sid).leftUndone;
+        if (undone.is_object() && undone.at("name") != "pages__webpane_open") {
+          leftNote.clear();
+          live.at(sid).leftUndone = nullptr;
+        }
         return true;
       };
       if (browserApprovals || !siteTool(name))
@@ -515,6 +519,14 @@ string Session::execute(const string &name, const json &given) {
              r.contains("structuredContent") &&
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
+      if (!failed && name == "pages__webpane_open") {
+        const auto &undone = live.at(sid).leftUndone;
+        if (undone.is_object() && undone.at("name") == name &&
+            undone.at("arguments") == args) {
+          leftNote.clear();
+          live.at(sid).leftUndone = nullptr;
+        }
+      }
       if (left) {
         pageTaken = true;
         if (name != "pages__webpane_point") {

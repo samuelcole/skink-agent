@@ -340,29 +340,49 @@ std::string Session::instructions() const {
                       "what you have, and from search results as they are."
                     : "");
 }
+// The model's answer to a yes-or-no question, asked alone: "yes", "no", or empty
+// if it said something else. Beside a message, a small one overlooked it.
+string Session::yesOrNo(Provider &provider, const string &question) {
+  common_chat_msg asked;
+  asked.role = "user";
+  asked.content = question + " Answer with one word, yes or no.";
+  // The whole reply: "No, Oak Hill isn't checked yet" isn't a plain no.
+  string word;
+  try {
+    for (const unsigned char c :
+         provider.generate({sid, {asked}, {}, {}}).content)
+      if (isalpha(c) || c >= 0x80)
+        word += static_cast<char>(tolower(c));
+  } catch (const ModelMissing &) {
+    throw;
+  } catch (const MemoryRefusal &) {
+    throw;
+  } catch (const exception &) {
+    word.clear(); // no answer, so nothing is concluded from it
+  }
+  require(!stopped);
+  return word == "yes" || word == "no" ? word : "";
+}
 // Whether a message sent after an answer was cut short asks for the rest of it.
 bool Session::meansGoOn(Provider &provider, const string &message,
                         const string &asked) {
-  if (message.empty() || message.size() > 600)
-    return false; // one that long is a request of its own
-  common_chat_msg question;
-  question.role = "user";
-  question.content =
-      "An assistant was cut short while working on this request:\n" + asked +
-      "\n\nThe user has now written:\n" + message +
-      "\n\nAre they telling it to carry on with that request? Thanks, a "
-      "remark or a new question means no. Answer with one word, yes or no.";
-  try {
-    auto reply = provider.generate({sid, {question}, {}, {}}).content;
-    require(!stopped);
-    const auto from = reply.find_first_not_of(" \t\r\n*\"'");
-    return from != string::npos && reply.size() >= from + 3 &&
-           tolower(reply[from]) == 'y' && tolower(reply[from + 1]) == 'e' &&
-           tolower(reply[from + 2]) == 's';
-  } catch (const exception &) {
-    require(!stopped);
-    return false; // their message is answered as it is
-  }
+  // One that long is a request of its own.
+  return !message.empty() && message.size() <= 600 &&
+         yesOrNo(provider,
+                 "An assistant was cut short while working on this request:\n" +
+                     asked + "\n\nThe user has now written:\n" + message +
+                     "\n\nAre they telling it to carry on with that request? "
+                     "Thanks, a remark or a new question means no.") == "yes";
+}
+// Whether nothing is left of a request. In doubt, something is.
+bool Session::answeredAll(Provider &provider, const string &asked,
+                          const string &answer) {
+  return !answer.empty() &&
+         yesOrNo(provider,
+                 "A user asked:\n" + asked + "\n\nThey got this answer:\n" +
+                     answer.substr(0, 4000) +
+                     "\n\nIs any part of what they asked still unanswered, or "
+                     "said to be not checked or not found?") == "no";
 }
 // The open page's site, as Skink's own sentences name one.
 string Session::openSite() const { return siteOf("https://" + openPageHost); }
@@ -618,15 +638,22 @@ void Session::run(Provider &provider, json id, string question, string visible,
     catalogSession = sid;
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
-    const json undone = exchange(chat.leftUndone, json());
+    json undone = exchange(chat.leftUndone, json());
+    if (!exchange(chat.leftOffered, false))
+      undone = json();
     // The button says so. Typed, the model is asked that alone first: told in
     // a note beside the message, a small one ignored "go on" and took the work
     // up on "thanks".
     const bool goesOn =
         localTurn && undone.is_object() && !chat.leftAsked.empty() &&
         (handedBack || meansGoOn(provider, visible, chat.leftAsked));
+    // Nothing was refused by name, so the answer may have been whole.
+    const bool nothingLeft =
+        goesOn && undone.at("name") == "" && !next.empty() &&
+        next.back().role == "assistant" &&
+        answeredAll(provider, chat.leftAsked, next.back().content);
     const string asked = goesOn ? chat.leftAsked : visible;
-    chat.leftAsked = asked.size() > 600 ? "" : asked;
+    chat.leftAsked = asked.size() > 4000 ? "" : asked;
     const bool reopens =
         goesOn && undone.at("name") == "pages__webpane_open" &&
         undone.at("arguments").contains("url") &&
@@ -640,7 +667,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
           (handedBack
                ? "[The user gave the page back to you. Your last answer was "
                  "cut short: do the parts of what they asked that you haven't "
-                 "answered yet.]\n"
+                 "answered yet. If none are left, say so in a few words.]\n"
            : !localTurn && undone.is_object()
                ? "[Your last answer was cut short, because the user was using "
                  "the page. If they want you to carry on, do the parts of what "
@@ -682,7 +709,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
       opening = {};
     onlyOpening = opening.whole;
     int left = 12;
-    terminalReply.clear();
+    terminalReply = nothingLeft ? "There's nothing left to do." : "";
     failedOpens = 0;
     typedNow = addressesIn(visible);
     typedOpened.clear();
@@ -781,6 +808,10 @@ void Session::run(Provider &provider, json id, string question, string visible,
               try {
                 reply = provider.generate(
                     {sid, last, decay_t<decltype(offered)>{}, {}});
+              } catch (const ModelMissing &) {
+                throw;
+              } catch (const MemoryRefusal &) {
+                throw;
               } catch (const exception &) {
                 // Empty or cut off. What's left to say is below.
                 reply = {};
@@ -1180,6 +1211,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
             (said.empty() || leftNote.empty() ? "" : "\n\n") + leftNote;
         said += note;
         const auto &left = chat.leftUndone;
+        chat.leftOffered = true;
         const auto tool = left.at("name").get<string>();
         const auto &args = left.at("arguments");
         // An address can hold a secret anywhere in it, so one from a page isn't
