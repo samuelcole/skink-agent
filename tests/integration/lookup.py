@@ -2419,6 +2419,7 @@ def _():
             ("what does (http://[::1]:8080/) say", "http://[::1]:8080/"),
             ("when does library.example close?", "https://library.example"),
             ("is https://nas.local:443/ up?", "https://nas.local/"),
+            ("is https://nas.local:443/ up?", "HTTPS://nas.local/"),
             ("compare http://nas.local/a with 192.168.1.10/b", "http://192.168.1.10/b")):
         for online in (False, True):
             assert told(question, url, online=online) == [typed], (question, online)
@@ -2429,6 +2430,8 @@ def _():
             ("is 192.168.1.10 up?", "http://192.168.1.1/"),
             ("is 192.168.1.10 up?", "http://192.168.1.100/"),
             ("is 192.168.1.10 up?", "http://192.168.1.10:443/"),
+            ("open nas.local:80", "HTTPS://nas.local/"),
+            ("open localhost:80", "Https://localhost/"),
             # Inside a longer link, it's whoever wrote the link that named it.
             ("what's new on https://news.example/?next=http://192.168.1.1/x today?", "http://192.168.1.1/x"),
             ("what's new on news.example/a?next=192.168.1.1 today?", "http://192.168.1.1/"),

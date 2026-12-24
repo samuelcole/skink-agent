@@ -721,7 +721,8 @@ bool placeTyped(const set<string> &places, const string &url) {
   const string host = hostOf(url);
   if (host.empty())
     return false;
-  const string usual = url.starts_with("https") ? ":443" : ":80";
+  // It has a host, so it starts with http:// or https://, in any capitals.
+  const string usual = url[4] == ':' ? ":80" : ":443";
   const string written = portOf(url), port = written.empty() ? usual : written;
   return places.contains(host + port) ||
          (port == usual && places.contains(host));
