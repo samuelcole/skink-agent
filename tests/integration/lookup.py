@@ -91,6 +91,9 @@ class Server(BaseHTTPRequestHandler):
                 s.release.wait(30)
             return self.reply(s.search_status, {"results": s.results} if s.search_status == 200 else {})
         if m["method"] == "tools/list":
+            s.lists += 1
+            if s.lists in s.lists_fail:
+                return self.reply(200 if s.lists_bad else 500, {"jsonrpc": "2.0", "id": m["id"], "result": {}})
             result = {"tools": s.tools}
             if s.raw_meta is not None:
                 result["_meta"] = s.raw_meta
@@ -106,11 +109,17 @@ class Server(BaseHTTPRequestHandler):
         if name == "webpane_open":
             failed = "dead" in args["url"]
             shown = {"url": args["url"], "title": "Hours"}
+            if "gone" in args["url"]:
+                shown["status"] = 404
+            if "jump.example" in args["url"]:
+                shown["url"] = "https://libary.example/"
             if "broken" in args["url"]:
                 shown["status"] = 500
             if "unseen" in args["url"]:
                 del shown["title"]
             text = "The page did not load." if failed else json.dumps(shown)
+            # The new window calls a site's error a failure, and still says which. The old one doesn't call it that.
+            failed = failed or (s.new_window and "status" in shown)
         elif name in ("webpane_read", "webpane_snapshot"):
             text = s.page
         elif name == "webpane_point":
@@ -126,7 +135,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None):
+        other=None, memories=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=()):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -141,12 +150,19 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     list has one for each turn, None for no page, and the last one stays.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
     testing a malformed reply the real browser would never send.
-    memories are what the memory service recalls, newest last."""
+    memories are what the memory service recalls, newest last.
+    nudge is a message for the model alone, that the person never sees, sent
+    before then. lists_fail says which of the window's lists of tools fail,
+    counted from 1, and lists_bad that they come back without a list.
+    learns has it keep and use site guides. tell is what the window tells it about
+    sites before the first question."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches = [], []
+    server.new_window = learns  # guides are only in the new window
     server.later = later
+    server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
@@ -160,7 +176,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         requests.touch()  # some turns never ask the model
         env = dict(os.environ, SKINK_TEST_SCRIPT=str(script_file), SKINK_TEST_REQUESTS=str(requests),
                    SKINK_TEST_SEARCH_URL=base + "/search")
-        for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui)):
+        for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
+                         ("SKINK_SITE_GUIDES", learns)):
             env.pop(name, None)
             if on:
                 env[name] = "1"
@@ -210,6 +227,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
+        told = [rpc("skink/site-guides", **what)[0] for what in tell]
         prompt = [dict(type="text", text=question)]
         if recall:
             prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]), resource=dict(
@@ -226,6 +244,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             second = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
             rpc("session/prompt", sessionId=second, prompt=[dict(type="text", text=other)])
             rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
+        if nudge:
+            rpc("session/prompt", sessionId=sid, prompt=[dict(
+                type="text", text=nudge, annotations=dict(audience=["assistant"]))])
         if then:
             rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=then)])
         if moved:
@@ -238,11 +259,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         assert proc.wait(20) == 0
         seen = [json.loads(line) for line in requests.read_text(encoding="utf-8").splitlines()]
         log = "".join(p.read_text(encoding="utf-8") for p in Path(root, "store").rglob("*.jsonl"))
+        guides = {p.name: json.loads(p.read_text(encoding="utf-8"))["searches"]
+                  for p in Path(root, "store/site-guides").glob("*.json")}
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
-                online=server.online_seen)
+                online=server.online_seen, guides=guides, told=told)
 
 
 def steps(updates):
@@ -1187,6 +1210,47 @@ def _():
     assert "narwhal" in reads[0] and "falcon" not in reads[0], "first chat"
     assert "falcon" in reads[1] and "narwhal" not in reads[1], "second chat"
     assert "narwhal" in reads[2] and "falcon" not in reads[2], "the follow-up used the other chat's question"
+    # A message the person never saw isn't their last question.
+    r = run([*turn, {"text": "Done."}, *turn], page="Page text:\n" + page, question="tell me about falcon",
+            nudge="Finish what you started.", then="but why?")
+    assert len(r["seen"]) == 7, len(r["seen"])
+    read = r["seen"][5]["messages"][-1]["content"]
+    assert "falcon" in read, "the follow-up lost the question before the nudge"
+
+
+@check("an action that worked is told as done, even if the list of tools after it fails")
+def _():
+    # The first list opens the turn, the second follows the page opening. One
+    # that fails once is asked for again, and nothing is lost.
+    r = run([GOOD, READ_IT, FOUND, ANSWER], lists_fail=(2,))
+    assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], r["calls"]
+    assert r["said"] == ANSWER["text"] and "No more tools" not in json.dumps(r["seen"]), r["said"]
+    # Failing again, it does nothing more: the page may be another by now. That
+    # goes for a call in the same reply too, in either window.
+    order = tool("shop_page__order")
+    both = {**GOOD, "also": call("shop_page__order")}
+    for bad in (False, True):  # an error, and an answer without a list
+        for old in (False, True):
+            r = run([both, ANSWER], tools=(OPEN, READ, order), old_ui=old, mode="gecko",
+                    lists_fail=(2, 3), lists_bad=bad)
+            assert [c[0] for c in r["calls"]] == ["webpane_open"], (bad, old, r["calls"])
+            ends = [u["status"] for u in r["updates"] if u["sessionUpdate"] == "tool_call_update"]
+            assert ends == ["completed", "failed"], (bad, old, ends)
+            if old:  # which says so itself when a site's action isn't done
+                assert r["said"].startswith("The site action did not complete."), r["said"]
+            else:
+                told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"]
+                assert '"title": "Hours"' in told[0] and "No more tools" in told[0], (bad, told)
+                assert told[1].startswith("Not done."), (bad, told)
+                assert r["seen"][1]["tools"] == [] and r["said"] == ANSWER["text"], (bad, r["seen"][1]["tools"], r["said"])
+            assert "No more tools" not in json.dumps(r["updates"]) + json.dumps(r["replay"]), "shown to the person"
+    # The next message starts afresh, also for an online model, whose chat
+    # keeps what it was told.
+    for online in (False, True):
+        r = run([GOOD, ANSWER, READ_IT, ANSWER], lists_fail=(2, 3), then="what does it say?", online=online)
+        assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (online, r["calls"])
+        assert r["seen"][1]["tools"] == [] and "pages__webpane_read" in r["seen"][2]["tools"], online
+        assert "until the user's next message" in r["seen"][1]["messages"][-1]["content"], online
 
 
 @check("steps read in plain words, live and after a reload")
@@ -1425,6 +1489,32 @@ def _():
         assert opened(r) == [typo, "https://library.example/hours"], (ask, r["calls"])
     r = run([call("webpane_open", url=wrote), GOOD, ANSWER], question=f"when does {typo}\u2005close?")
     assert opened(r) == [typo], r["calls"]
+    # So do they in other scripts, where often no space follows, and the model
+    # copies the address right.
+    page, other = "https://library.example/hours", "https://library.example/rooms"
+    for ask in (f"متى تغلق المكتبة حسب {page}؟", f"متى تغلق {page}، من فضلك؟", f"図書館（{page}）は何時に閉まりますか？", f"{page}を見て、何時に閉まるか教えて",
+                f"「{page}」は何時まで？", f"图书馆几点关门？{page}。谢谢", f"图书馆几点关门：{page}，谢谢", f"पुस्तकालय कब बंद होता है {page}।धन्यवाद", f"ห้องสมุดปิดกี่โมงตาม{page}ครับ",
+                f"도서관은 언제 닫아요? {page}에서", "библиотека «library.example/hours»…", "図書館は何時まで？library.example/hours？", f"see {page}😀"):
+        for online in (False, True):
+            r = run([call("webpane_open", url=page), READ_IT, call("webpane_open", url=other), READ_IT, FOUND, ANSWER], question=ask, online=online)
+            assert opened(r) == [page, other], (ask, r["calls"])
+    r = run([call("webpane_open", url="https://library.example/"), READ_IT, call("webpane_open", url=other), READ_IT, FOUND, ANSWER], question="https://library.example/を見て")
+    assert opened(r) == ["https://library.example/", other], r["calls"]
+    for ask in (f"図書館（{typo}）は何時に閉まりますか？", f"{typo}を見て"):
+        r = run([call("webpane_open", url=typo), GOOD, ANSWER], question=ask)
+        assert opened(r) == [typo] and r["said"] == "That page didn't open.", (ask, r["calls"], r["said"])
+    # Letters, brackets and dashes from beyond ASCII can be in an address too.
+    for typed, copied in (("https://lantern.example/wiki/さくら（曲）", "https://lantern.example/wiki/さくら(曲)"), ("https://lantern.example/wiki/Köln", "https://lantern.example/wiki/Koln"),
+                          ("https://lantern.example/wiki/हिन्दी", "https://lantern.example/wiki/हिनदी"), ("https://lantern.example/wiki/Paris\u2013Dakar", "https://lantern.example/wiki/Paris-Dakar"),
+                          ("https://lantern.example/كتب/ليل", "https://lantern.example/كتب/لیل")):
+        for ask in (f"what is {typed} about?", f"（{typed}）", f"{typed}؟", f"「{typed}」。"):
+            r = run([call("webpane_open", url=copied), READ_IT, FOUND, ANSWER], question=ask)
+            assert opened(r) == [typed], (ask, r["calls"])
+            r = run([call("webpane_open", url=typed), READ_IT, FOUND, ANSWER], question=ask)
+            assert opened(r) == [typed], (ask, r["calls"])
+    for typed, ask in (("https://éclair.example/", "what's on éclair.example today?"), ("https://bücher.example/neu", "（https://bücher.example/neu）は？"), ("https://bücher.example/neu", "what is https://bücher.example/neu؟")):
+        r = run([call("webpane_open", url=typed), READ_IT, FOUND, ANSWER], question=ask)
+        assert opened(r) == [typed], (ask, r["calls"])
     # A comma further on is part of the address.
     for typed in ("https://lantern.example/a,b;c", "lantern.example/a,b", "lantern.example/q?x=1,2", "lantern.example/a,http-guide"):
         r = run([call("webpane_open", url="https://lantern.example/a"), READ_IT, ANSWER], question=f"what is {typed}?")
@@ -1482,6 +1572,68 @@ def _():
     # Online models get no such notes.
     r = run([GOOD, READ_IT, FOUND, ANSWER], question="Wann schließt https://library.example/hours heute?", online=True)
     assert line not in str(r["seen"]) + str(r["online"]), r["seen"][-1]
+
+
+@check("the window can say where a site's search is, and that a site is forgotten")
+def _():
+    site = "https://library.example"
+    search = dict(action="search", site=site, path="/search", key="q")
+    ask = dict(mode="gecko", learns=True, question="does library.example have Emma?")
+    note = 'A search can be opened at "/search?q={words}"'
+    for online in (False, True):
+        r = run([call("webpane_open", url=site + "/search?q=Emma"), READ_IT, FOUND, {"text": "Yes, it has Emma."}],
+                tell=[search, dict(search, path="/ana/search"), dict(search, site="https://nas.local")], online=online, **ask)
+        assert r["told"] == [{"kept": True}, {"kept": False}, {"kept": False}], r["told"]
+        assert note in r["seen"][0]["messages"][-1]["content"], r["seen"][0]["messages"][-1]
+        assert list(r["guides"]) == ["https-library.example.json"] and [(s["path"], s["key"]) for s in r["guides"]["https-library.example.json"]] == [("/search", "q")], r["guides"]
+        assert "Emma" not in str(r["guides"])
+        # Naming the site doesn't turn its search into its front page. A page they typed still comes first.
+        assert opened(r) == [site + "/search?q=Emma"], r["calls"]
+        typed = run([call("webpane_open", url=site + "/search?q=Emma"), READ_IT, FOUND, ANSWER], tell=[search], online=online,
+                    **{**ask, "question": f"does {site}/new list Emma?"})
+        assert opened(typed) == [site + "/new"], typed["calls"]
+        # Once: the site it opened is the one it was told about.
+        assert str(r["seen"][-1]["messages"]).count("saved notes on how") == 1
+        # A site nobody named is told of only once it's open.
+        r = run([GOOD, READ_IT, FOUND, ANSWER], tell=[search], online=online, **{**ask, "question": "when does the library close today?"})
+        assert "saved notes" not in str(r["seen"][0]) and note in str(r["seen"][1]["messages"]), r["seen"][1]
+    # Off, naming a site opens its front page first, as it did before guides.
+    r = run([call("webpane_open", url=site + "/search?q=Emma"), READ_IT, FOUND, ANSWER], tell=[search], **{**ask, "learns": False})
+    assert opened(r) == [site], r["calls"]
+    # The site they named is down: no other is opened instead.
+    down = "https://dead-library.example"
+    for online in (False, True):
+        r = run([call("webpane_open", url=down + "/search?q=Emma"), call("web_search", query="Emma"), GOOD, READ_IT, ANSWER],
+                tell=[dict(search, site=down)], online=online, **{**ask, "question": "does dead-library.example have Emma?"})
+        assert opened(r) == [down + "/search?q=Emma"] and not r["searches"], (r["calls"], r["searches"])
+        assert r["said"] == "That page didn't open.", r["said"]
+    # Its search is gone, but the site answers: what they typed comes next.
+    for online in (False, True):
+        r = run([call("webpane_open", url=site + "/search?q=gone"), call("webpane_open", url=site), READ_IT, FOUND, ANSWER], tell=[search], online=online, **ask)
+        assert opened(r) == [site + "/search?q=gone", site] and r["said"] != "That page didn't open.", (r["calls"], r["said"])
+        told = str(r["seen"][1]["messages"][-1])
+        assert f"Open {site} instead" in told and "open another search result" not in told, told
+    # With the window's tools lost as well, nothing more can be opened, so it isn't told to. The search still counts as missed.
+    r = run([call("webpane_open", url=site + "/search?q=gone"), ANSWER], tell=[search], lists_fail=(2, 3), **ask)
+    told = r["seen"][1]["messages"][-1]["content"]
+    assert "until the user's next message" in told and "instead.]" not in told and opened(r) == [site + "/search?q=gone"], (told, r["calls"])
+    assert r["guides"]["https-library.example.json"][0]["misses"] == 1, r["guides"]
+    # Any other error could be a page that wants a person, so it stays, and no other site is opened.
+    r = run([call("webpane_open", url=site + "/search?q=broken"), call("web_search", query="Emma"), GOOD, READ_IT, ANSWER], tell=[search], **ask)
+    assert opened(r) == [site + "/search?q=broken"] and not r["searches"] and r["said"] == "That page didn't open.", (r["calls"], r["said"])
+    # A site that resembles one they typed can't use its own guide to get in first.
+    r = run([call("webpane_open", url="https://jump.example/a"), call("webpane_open", url="https://libary.example/search?q=Emma"), READ_IT, FOUND, ANSWER],
+            tell=[dict(search, site="https://libary.example")], **{**ask, "question": "do https://jump.example/a and library.example have Emma?"})
+    assert opened(r) == ["https://jump.example/a", site], r["calls"]
+    # Not found, or down, once: it's kept, and the turn still ends with an answer.
+    for page in ("gone", "dead"):
+        r = run([call("webpane_open", url=site + "/search?q=" + page), ANSWER], tell=[search], **ask)
+        assert r["guides"]["https-library.example.json"][0]["misses"] == 1 and r["said"], r["guides"]
+    r = run([ANSWER], tell=[search, dict(action="forget", site=site)], **ask)
+    assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
+    # Off, nothing is kept.
+    r = run([ANSWER], tell=[search], **{**ask, "learns": False})
+    assert r["told"] == [{"kept": False}] and not r["guides"]
 
 
 # Each check has its own agents, servers and folders.

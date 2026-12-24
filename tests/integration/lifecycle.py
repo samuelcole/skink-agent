@@ -52,7 +52,8 @@ def exercise(root, source):
                     env=env,
                     timeout=10,
                 )
-                assert rejected.returncode and not rejected.stdout
+                assert rejected.returncode == 4, rejected
+                assert rejected.stdout.split() == [b"skink-agent", b"in", b"use"]
                 if forced:
                     proc.kill()
                 else:

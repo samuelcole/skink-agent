@@ -1,6 +1,8 @@
 #include "tools/lookup.h"
 #include "net/http.h"
+#include "platform/text.h"
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstdlib>
 #include <ctime>
@@ -331,6 +333,41 @@ int miscopied(const string &a, const string &b, bool sameEnding) {
   return apart <= slips(full.size()) || cut ? apart : INT_MAX;
 }
 } // namespace
+namespace {
+// An address without what follows it in scripts that put no space there: a full
+// stop, a question mark or a bracket, by Unicode's own classes. Letters of any
+// script can be part of an address, and marks between those can too.
+string withoutMarks(const string &word) {
+  const auto plain = [](char32_t c) { return c < 0x80; };
+  const auto text = codePoints(word);
+  u32string kept;
+  bool letters = false; // some beyond ASCII so far
+  size_t marks = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char32_t c = text[i];
+    if (!plain(c) && (isWord(c) || isMark(c))) {
+      letters = true;
+    } else if (!plain(c)) {
+      // As in "Paris\u2013Dakar"
+      const bool inside = !kept.empty() && i + 1 < text.size() &&
+                          plain(kept.back()) && isWord(kept.back()) &&
+                          plain(text[i + 1]) && isWord(text[i + 1]) &&
+                          text.compare(i + 1, 4, U"http") != 0;
+      if (!letters && !inside)
+        break;
+      ++marks;
+    }
+    kept += c;
+  }
+  // Two can be a pair of brackets. An odd one on the end isn't.
+  while (!kept.empty() && !plain(kept.back()) && !isWord(kept.back()) &&
+         !isMark(kept.back()) && marks % 2 == 1) {
+    kept.pop_back();
+    --marks;
+  }
+  return utf8(kept);
+}
+} // namespace
 vector<string> addressesIn(const string &pasted) {
   constexpr size_t most = 50;
   // Spaces and marks from beyond ASCII that end an address in pasted text.
@@ -381,6 +418,17 @@ vector<string> addressesIn(const string &pasted) {
     if (const auto start = min(lower.find("http://"), lower.find("https://"));
         start != string::npos)
       word.erase(0, start);
+    else {
+      // "いつ？library.example", but not "éclair.example"
+      const auto text = codePoints(word);
+      size_t first = 0;
+      while (first < text.size() && !(text[first] < 0x80 && isWord(text[first])))
+        ++first;
+      if (first > 0 && first < text.size() && text[first - 1] >= 0x80 &&
+          !isWord(text[first - 1]) && !isMark(text[first - 1]))
+        word = utf8(u32string_view(text).substr(first));
+    }
+    word = withoutMarks(word);
     for (bool more = true; more;) {
       more = false;
       for (const auto &mark : before)
@@ -469,8 +517,22 @@ void noteSites(const string &text, set<string> &sites, size_t most) {
     at = to;
   }
 }
+void trimToCopy(vector<string> &typed, const string &url) {
+  if (placeOf(url).empty())
+    return;
+  const bool whole = url.find_first_of("/?#", url.find("://") + 3) == string::npos;
+  for (auto &address : typed)
+    for (const string &copy : {url, whole ? url + "/" : url}) {
+      // A "/" may be where the model stopped short, unless it's the first.
+      const bool first = copy.find('/', copy.find("://") + 3) == copy.size() - 1;
+      if ((copy.back() != '/' || first) && address.size() > copy.size() &&
+          address.starts_with(copy) &&
+          static_cast<unsigned char>(address[copy.size()]) >= 0x80)
+        address = copy;
+    }
+}
 string asTyped(const string &url, const TypedAddresses &typed,
-               const set<string> &seen) {
+               const set<string> &seen, bool guided) {
   if (url.size() > kAddress || placeOf(url).empty())
     return url;
   const string wanted = sameAddress(url), place = placeOf(url);
@@ -504,13 +566,15 @@ string asTyped(const string &url, const TypedAddresses &typed,
   if (const string *address = nearest(typed.now, true))
     return *address;
   // The site they named: first what they typed, then wherever the model goes.
-  bool named = false, tried = false;
+  bool named = false, tried = false, page = false;
   const string *next = nullptr;
   int least = INT_MAX;
   for (const auto &address : typed.now) {
     if (!sameSite(placeOf(address), place))
       continue;
     named = true;
+    const auto rest = address.find_first_of("/?#", address.find("://") + 3);
+    page = page || (rest != string::npos && rest + 1 < address.size());
     if (opened(address)) {
       tried = true;
       continue;
@@ -522,7 +586,7 @@ string asTyped(const string &url, const TypedAddresses &typed,
   }
   if (named) {
     // A search or a page gave this very address, or this part of the site.
-    const bool given = seen.contains(wanted) ||
+    const bool given = (guided && !page) || seen.contains(wanted) ||
                        (seen.contains(siteOf(url)) &&
                         none_of(typed.now.begin(), typed.now.end(), [&](const auto &address) {
                           return placeOf(address) == place;
