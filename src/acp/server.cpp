@@ -391,6 +391,9 @@ void Session::serve(Provider *provider, const string &modelName) {
             !visible.empty() &&
             (!browserClient ||
              p.value("_meta", json::object()).value("skinkTyped", false));
+        // Set by the window's own button, never by words: see handBackMeta.
+        const bool handedBack =
+            p.value("_meta", json::object()).value("skinkHandBack", false);
         // Only browser chrome writes this private method. Public prompts
         // ignore route fields, even in a Gecko process.
         unique_ptr<Provider> remote;
@@ -442,8 +445,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         // is already true for this turn but turnRunning still isn't.
         turnRunning = true;
         worker = thread([this, &turn, target, keep = std::move(remote), id,
-                         prompt, visible, recall, typed, userTyped] {
-          run(turn, *target, id, prompt, visible, recall, typed, userTyped);
+                         prompt, visible, recall, typed, userTyped, handedBack] {
+          run(turn, *target, id, prompt, visible, recall, typed, userTyped,
+              handedBack);
         });
       } else if (m.starts_with("_goose/unstable/")) {
         m.erase(0, string("_goose/unstable/").size());

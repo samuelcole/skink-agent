@@ -62,13 +62,15 @@ class Window(BaseHTTPRequestHandler):
 
 
 class Chat:
-    serial, reply, answers, lines_of = 0, "", (), None
+    serial, reply, answers, lines_of, see = 0, "", (), None, None
 
     def rpc(self, method, **params):
         self.serial += 1
         self.send(id=self.serial, method=method, params=params)
         for line in self.proc.stdout:
             msg = json.loads(line)
+            if self.see:
+                self.see(msg)
             if msg.get("id") == self.serial:
                 return msg
             if msg.get("method") == "session/request_permission":
@@ -493,11 +495,12 @@ def stops_when_something_changes():
             assert len(c.act(*three)) == 2, reason
             assert "1. Done" in c.said[0][1] and "2. Skipped" in c.said[0][1] and "3. Not done" in c.said[0][1], c.said
             assert "made up" not in c.said[0][1], c.said
-    # The person took the page: the window's own words go through as they are.
+    # The person took the page: it's left to them, and the answer says so.
     with chat(OWN) as c:
         c.window.results = [dict(isError=True, content=[dict(type="text", text="They are using it.")],
                                  structuredContent=dict(skink="page_in_use"))]
-        assert len(c.act(*three)) == 1 and c.said[0] == ("failed", "They are using it."), c.said
+        assert len(c.act(*three)) == 1 and c.said[0][0] == "failed" and c.said[0][1].startswith("Not done: the user is using the page now"), c.said
+        assert c.reply.endswith("Skink left library.example to you."), c.reply
     # What was already done is never lost, or a model could do it twice.
     for broken in (dict(isError=True, content=[dict(type="text", text="They are using it.")],
                         structuredContent=dict(skink="page_in_use")), None):
@@ -505,8 +508,8 @@ def stops_when_something_changes():
             c.window.results = [dict(structuredContent=dict(ok=True)), broken]
             assert len(c.act(*three)) == 2, c.said
             assert c.said[0][0] == "failed" and "1. Done" in c.said[0][1], (broken, c.said)
-            assert c.said[0][1].startswith("They are using it." if broken else "Stopped partway."), c.said
-            assert c.reply == ("You have the page, so Skink stopped partway." if broken
+            assert c.said[0][1].startswith("Not done: the user is using" if broken else "Stopped partway."), c.said
+            assert c.reply == ("OK\n\nSkink left library.example to you." if broken
                                else "Skink did part of that, then stopped. Look at the page before going on."), c.reply
     # A bot check partway still hands the page to the person.
     with chat(OWN) as c:
@@ -626,6 +629,42 @@ def what_was_done_survives_a_full_disk():
         assert len(c.window.calls) == 1 and c.said and "1. Done" in c.said[-1][1], c.said
 
 
+def a_page_handed_back():
+    taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
+                 structuredContent=dict(skink="page_in_use", site=ORIGIN))
+    typing = dict(ref="e2", do="type", text="made-up words", **WHY)
+    def offers(c):
+        c.offers = []
+        def see(line):
+            back = line.get("params", {}).get("update", {}).get("_meta", {}).get("skink", {}).get("handBack")
+            if back is not None:
+                c.offers.append(back)
+        c.see = see
+    for restart in (False, True):
+        with chat(OWN) as c:
+            offers(c)
+            c.window.results = [dict(structuredContent=dict(ok=True)), taken]
+            assert len(c.act(NEXT, typing, dict(ref="form", do="click", **WHY))) == 2, c.said
+            assert c.offers == [dict(doing="Back to library.example", page="library_example")], c.offers
+            assert c.updates[-1]["_meta"]["skink"]["left"] is True, c.updates
+            log = "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
+            assert not any("made-up words" in line for line in log.splitlines() if '"turn_start"' not in line and '"hand_back"' not in line), log
+            if restart:
+                c.open(c.sid)
+            c.reply, c.asked = "", []
+            assert c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
+                         _meta=dict(skinkHandBack=True))["result"]["stopReason"] == "end_turn"
+            # Only what didn't happen, and a fresh look first.
+            assert "Read the page first" in c.reply, c.reply
+            if not restart:
+                note = c.reply.split("[You left this step", 1)[1].split("]", 1)[0]
+                assert "Search" in note and "Place hold" in note and "Next" not in note and "made-up words" not in note, note
+    # A message instead of an answer is no yes, and leaves nothing to hand back.
+    with chat() as c:
+        offers(c)
+        assert c.act(NEXT, answer="reply") == [] and c.reply == "" and c.offers == [], (c.reply, c.offers)
+
+
 def a_reply_closes_the_question():
     typing = dict(ref="e2", do="type", text="ferns", **WHY)
     def next_prompt(c, text):
@@ -726,7 +765,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

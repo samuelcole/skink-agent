@@ -2,7 +2,8 @@
 // A user message ending in "CALL [{"name":…,"arguments":{…}},…]" makes exactly
 // those calls, one model step each. One ending in "SHOW" or "REPORT_PROMPT"
 // gets back the whole user message the model was sent, hint() and recalled
-// text included. Any other message opens a page twice.
+// text included, and so does one about a step that was left to the person. Any
+// other message opens a page twice.
 #include "providers/provider.h"
 using namespace std;
 class Scripted final : public Provider {
@@ -17,7 +18,8 @@ public:
     while (user > 0 && step.messages[user - 1].role != "user")
       --user;
     const string words = user ? step.messages[user - 1].content : "";
-    if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW")) {
+    if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW") ||
+        words.contains("[You left this step")) {
       reply.content = words;
       if (step.chunk)
         step.chunk(reply.content);

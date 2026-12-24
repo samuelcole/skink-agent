@@ -102,6 +102,14 @@ private:
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
+    // The person used the page while this turn ran, so the browser refused to
+    // open, point at or act on one. leftNote is what they're told at the end.
+    bool pageTaken = false;
+    std::string leftNote;
+    std::string searchText; // what this turn's searches returned
+    // hasRead: since the turn began, or the last yes, after which it may differ.
+    bool hasRead = false, searchedWhileTaken = false, leftOnly = false;
+    std::vector<std::string> readPages; // what this turn read, oldest first
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
@@ -257,6 +265,15 @@ private:
     // What Skink asked about when the person wrote back instead of answering,
     // for their next message only: a small model forgets its own calls.
     std::string proposed;
+    // The call that was left because the person was using the page, and what
+    // they had asked for. If they hand the page back next, a local model gets
+    // both again, since its history keeps no calls. The task log keeps what a
+    // restart needs: see TaskLog::handBack.
+    json leftUndone;
+    std::string leftAsked;
+    // Whether the window was told so. A turn that was stopped or failed ends
+    // before that, and then there's nothing to take up.
+    bool leftOffered = false;
     // Addresses the person typed in this task, oldest first, and sites that
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
@@ -302,6 +319,21 @@ private:
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
   void replayTask(const std::string &key);
+  void restoreLeft(const std::string &key);
+  std::string yesOrNo(Turn &turn, Provider &provider, const std::string &question);
+  bool meansGoOn(Turn &turn, Provider &provider, const std::string &message,
+                 const std::string &asked);
+  bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
+                   const std::string &answer);
+  bool pageUsed(Turn &turn);
+  std::string openSite(const Turn &turn) const;
+  // page: which page the offer is about, in the form the window gives its tools.
+  static json handBackMeta(const std::string &tool, const std::string &site,
+                           const std::string &page);
+  // Whether the call does something on the site that's open.
+  static bool actsOnSite(const std::string &name) {
+    return siteTool(name) || name == "pages__webpane_act";
+  }
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still
   // inside that same critical section - re-sends the exact same pending
@@ -352,7 +384,7 @@ private:
                json id, const std::string &modelName);
   void run(Turn &turn, Provider &provider, json id, std::string question,
            std::string visible, std::string recall, bool typed,
-           bool userTyped);
+           bool userTyped, bool handedBack);
   void stop();
   void registerRecall(Turn &turn, const std::vector<std::string> &contents,
                       const json &receipts = json::array());
@@ -363,6 +395,13 @@ private:
   // the same outcome to the live tool_call_update that replay's own
   // _meta.skink.permission already carries for the same call.
   std::string approve(Turn &turn, json tool);
+  // The person took the page, so this call was left to them. `shown` goes
+  // beside their words if they hand it back; it's never saved.
+  void leavePage(Turn &turn, const std::string &name, const json &args,
+                 const std::string &site, const std::string &shown,
+                 const std::string &page = "");
+  // A yes to a question hands the page back.
+  void pageReturned(Turn &turn);
   // The tool's result when the person wrote back instead of answering.
   // proposed: what was asked about. done: what had run before it.
   std::string repliedInstead(Turn &turn, const std::string &proposed,
@@ -377,6 +416,8 @@ private:
     bool failed = true;
     bool unmade = false; // sent back before anything was done or asked
     std::string seen; // the window's own words, if they ended it
+    // The person took the page: where, and the steps that didn't happen.
+    std::string leftOn, leftSteps;
     // What a small model is spared from putting in its own words.
     std::string reply;
     std::optional<std::pair<std::string, ActingLevel>> level;
