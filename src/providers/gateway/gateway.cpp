@@ -31,7 +31,7 @@ public:
         api(gatewayRequestApi(endpoint)), model(model), key(key) {}
   string start() override { return model; }
   common_chat_msg generate(const Generation &step) override {
-    return chatCompletion(step, stopped, api + "/chat/completions", model, key,
+    return chatCompletion(step, step.stop ? *step.stop : stopped, api + "/chat/completions", model, key,
                           nullptr);
   }
 };

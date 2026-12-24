@@ -431,8 +431,9 @@ void Session::recordUnstarted(const string &visible, const string &stopReason) {
   } catch (...) {
   }
 }
-void Session::run(Provider &provider, json id, string question, string visible,
+void Session::run(shared_ptr<Provider> judge, json id, string question, string visible,
                   string recall, bool typed, bool userTyped) {
+  auto &provider = *judge;
   auto &chat = live.at(sid);
   noteUserWords(visible, userTyped);
   if (!recall.empty())
@@ -544,12 +545,11 @@ void Session::run(Provider &provider, json id, string question, string visible,
     }
     catalog = tools();
     heldReminder.clear();
+    string memoryNote;
     if (typed && memoryEnabled) {
-      lock_guard access(memoryAccess);
       try {
-        recall = recallTurn(provider, visible);
+        recall = recallTurn(provider, visible, memoryNote);
       } catch (...) {
-        memory.reset();
         recall.clear();
       }
     }
@@ -558,7 +558,7 @@ void Session::run(Provider &provider, json id, string question, string visible,
     catalogSession = sid;
     // The hints are for a small model. An online one has the rule once, in its
     // instructions.
-    user.content = (localTurn ? hint(visible) : "") + recall + question;
+    user.content = (localTurn ? hint(visible) : "") + memoryNote + recall + question;
     next.push_back(user);
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
@@ -1009,11 +1009,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
     plan.reset();
     if (typed && memoryEnabled) {
       lock.unlock();
-      lock_guard access(memoryAccess);
       try {
-        retainTurn(provider, visible);
+        retainTurn(judge, visible);
       } catch (...) {
-        memory.reset();
       }
       lock.lock();
     }

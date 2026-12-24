@@ -12,6 +12,7 @@
 #include "tools/tool_context.h"
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <future>
 #include <map>
 #include <mutex>
@@ -37,7 +38,7 @@ private:
   // peek's own "is this session running" check must not report
   // "running" for unrelated busy work that happens to share the process.
   std::atomic_bool turnRunning{false};
-  std::mutex output, approval, memoryAccess;
+  std::mutex output, approval;
   // Ordering: approval, then taskStream, then pendingPermissionGuard
   // (never the reverse of any pair), and always outside output (which
   // send()/update() takes inside it). Not a leaf itself - it nests
@@ -72,24 +73,51 @@ private:
   json modelStatus;
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false, memoryEnabled = false;
+  // The service, once it has started. A save holds memoryAccess throughout.
+  // Taken before memoryGuard, never the reverse.
   std::unique_ptr<MemoryService> memory;
+  std::timed_mutex memoryAccess;
+  // The service can take a minute to start, so it does that on a thread of its
+  // own, which then saves what was said meanwhile. memoryGuard holds these.
+  struct Save {
+    std::shared_ptr<Provider> judge; // the AI the message went to, and no other
+    std::string text;
+    json provenance;
+  };
+  std::mutex memoryGuard;
+  std::condition_variable memoryChanged;
+  std::thread memoryStarter;
+  std::atomic_bool memoryStopped{false};
+  bool memoryStarting = false, memorySaving = false;
+  json memoryTools;                 // null until it has started
+  std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
+  std::deque<Save> memorySaves;
+  void beginMemory(std::unique_lock<std::mutex> &guard);
+  void startMemory();
+  void closeMemory();
+  void dropMemory();
+  void savePending(const std::atomic_bool &stop);
   // One memory for every provider, at STORE/memory.
-  MemoryService &service();
+  MemoryService &service(std::unique_lock<std::timed_mutex> &access);
   // Whether an online model may be given memories and judge what to keep. Only
   // the client can say so, because it's the one that tells the user what goes
   // online. Set once in start().
   bool onlineMemory = false;
   bool remembers(const Provider &provider) const;
   void openMemory(const Provider &provider);
-  json memoryControl(Provider &provider, const json &params);
-  std::string recallTurn(Provider &provider, const std::string &text);
+  json memoryControl(Provider &provider, const json &params,
+                     std::unique_lock<std::timed_mutex> &access);
+  std::string recallTurn(Provider &provider, const std::string &text,
+                         std::string &note);
+  std::string recalled(Provider &provider, const std::string &text);
   // With a page open, recallTurn() keeps its reminder of the newest memory
   // here instead of sending it: beside the question, it makes a small model
   // answer from memory and never read the page. run() adds it only if the
   // model answers without a tool and shares a word with the newest memory.
   // Empty when there's none to add.
   std::string heldReminder, newestMemory;
-  void retainTurn(Provider &provider, const std::string &text);
+  void retainTurn(std::shared_ptr<Provider> provider, const std::string &text);
+  void retain(const Save &save, const std::atomic_bool &stop);
   Permissions permissions;
   Preferences preferences;
   Items items;
@@ -303,7 +331,7 @@ private:
   // and busy must already have been refused before this is called.
   void openChat(Provider &provider, const json &p, bool load, bool peek,
                json id, const std::string &modelName);
-  void run(Provider &provider, json id, std::string question,
+  void run(std::shared_ptr<Provider> judge, json id, std::string question,
            std::string visible, std::string recall, bool typed,
            bool userTyped);
   void stop();

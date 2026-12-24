@@ -42,9 +42,10 @@ public:
   }
   void prepare(const atomic_bool &stop) override { worker.prepare(stop); }
   common_chat_msg generate(const Generation &step) override {
+    const auto &stop = step.stop ? *step.stop : stopped;
     if (step.session == "memory")
-      waitWhilePressured(stopped);
-    return chatCompletion(step, stopped, "", "local", "", &worker);
+      waitWhilePressured(stop);
+    return chatCompletion(step, stop, "", "local", "", &worker);
   }
 };
 
