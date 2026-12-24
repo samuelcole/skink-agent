@@ -1096,12 +1096,12 @@ def _():
     # A long page is cut to fit. The note isn't part of what's cut.
     r = run([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], page="x" * 20_000)
     assert "exactly that one" in r["seen"][3]["messages"][-1]["content"], "lost on a long page"
-    # A page that was already open is no search result.
+    # A page that was already open can be about something else too.
     r = run([READ_IT, ANSWER])
-    assert "exactly that one" not in r["seen"][1]["messages"][-1]["content"], "said without a search"
+    assert "exactly that one" in r["seen"][1]["messages"][-1]["content"], "only said after a search"
 
 
-@check("the check follows any way of reading a page, and only the turn that searched")
+@check("the check follows any way of reading a page, with or without a search")
 def _():
     search = call("web_search", query="library hours")
     r = run([search, GOOD, call("webpane_snapshot"), ANSWER], tools=(OPEN, READ, tool("webpane_snapshot")))
@@ -1110,7 +1110,8 @@ def _():
     r = run([search, GOOD, READ_IT, FOUND, ANSWER, READ_IT, FOUND, ANSWER], then="and what's on this page?")
     late = [m["content"] for seen in r["seen"][5:] for m in seen["messages"]]
     assert len(r["seen"]) == 8 and any(c.startswith("The Central Library") for c in late), r["seen"][5:]
-    assert not any("exactly that one" in c or "The user asked:" in c for c in late), late
+    assert any("exactly that one" in c and "what's on this page?" in c for c in late), late
+    assert not any("when does the library close today?" in c for c in late if "exactly that one" in c), late
     # A long question isn't repeated, in part or in full. The check still is.
     r = run([search, GOOD, READ_IT, FOUND, ANSWER], question="when does it close? " + "é" * 300)
     read = r["seen"][3]["messages"][-1]["content"]
@@ -1151,6 +1152,58 @@ def _():
     assert opening == ["Searching the web", "Opening dead.example", "Opening library.example", "Reading the page",
                        "Finding the passage"], opening
     assert "my secret question" not in r["log"] and "/hours" not in r["log"], "the log kept a query or an address"
+
+
+def looks(r):
+    return [m["content"] for seen in r["seen"] for m in seen["messages"][-1:] if "nowhere on the page" in m["content"]]
+
+
+ORCHARD = "New books\nLow Tide\nMarisol Ortega\nPrice: $24.00\nCafé Olé, 12 mm drill bit"
+
+
+@check("an answer is looked at again when words of the question aren't on the page")
+def _():
+    wrong, right = {"text": "Firelight Hymn by Marisol Ortega is $24.00."}, {"text": "Firelight Hymn isn't listed there.", "again": True}
+    ask = "How much is Firelight Hymn by Marisol Ortega at https://lantern.example/books?"
+    for script in ([GOOD, READ_IT, wrong, right], [GOOD, READ_IT, call("webpane_point", text="Price: $24.00"), wrong, right]):
+        r = run(script, question=ask, page=ORCHARD)
+        told = looks(r)
+        assert r["said"] == right["text"] and len(told) == 1, (r["said"], told)
+        assert '"Firelight", "Hymn"' in told[0] and "Marisol" not in told[0] and "lantern" not in told[0], told
+        # The answer it replaced is never seen, live or later, and nor is the note.
+        everything = json.dumps(r["updates"]) + json.dumps(r["replay"])
+        assert wrong["text"] not in everything and "nowhere on the page" not in everything, everything
+        assert r["seen"][-1]["tools"] in ([], ["pages__webpane_point"]), r["seen"][-1]["tools"]
+
+
+@check("looking again never costs the answer")
+def _():
+    good = {"text": "Low Tide is $24.00."}
+    for second in ({"text": "", "again": True}, {"fails": True, "again": True}, {"text": "Let me check the page again.", "again": True},
+                   {"tool": "pages__webpane_open", "args": {"url": "https://other.example"}, "again": True}):
+        r = run([GOOD, READ_IT, FOUND, good, second], question="How much is Low Tide?", page=ORCHARD)
+        assert r["said"] == good["text"], (second, r["said"])
+        assert sum(name == "webpane_open" for name, _ in r["calls"]) == 1, r["calls"]
+    # Every word is there, or nothing was read: nothing to look for.
+    r = run([GOOD, READ_IT, FOUND, good, {"text": "Changed.", "again": True}], question="Low Tide price?", page=ORCHARD)
+    assert r["said"] == good["text"] and not looks(r), r["said"]
+    r = run([{"text": "It's a novel."}, {"text": "Changed.", "again": True}], question="What is Firelight Hymn?")
+    assert r["said"] == "It's a novel." and not looks(r), r["said"]
+
+
+@check("the words looked for can be in any language")
+def _():
+    for ask, page, there, missing in (
+            ("¿Cuánto cuesta el CAFÉ OLÉ?", ORCHARD, ["CAFÉ", "OLÉ"], ["Cuánto", "cuesta"]),
+            ("Is there a 12mm drill bit?", ORCHARD, ["12mm", "drill"], ["there"]),
+            ("Is there a 14mm drill bit?", ORCHARD, ["drill"], ["14mm"]),
+            ("Is there art inside?", "A cart, parts and there", ["there"], ["art", "inside"]),
+            ("抹茶ラテはいくらですか？", "メニュー 抹茶ラテ 500円", ["抹茶"], ["はいくらですか"]),
+            ("متى يفتح المتحف؟", "المتحف مفتوح", ["المتحف"], ["متى", "يفتح"])):
+        r = run([GOOD, READ_IT, FOUND, ANSWER, {"text": "Seen.", "again": True}], question=ask, page=page)
+        told = looks(r)
+        assert r["said"] == "Seen." and len(told) == 1, (ask, r["said"], told)
+        assert all(f'"{w}"' in told[0] for w in missing) and not any(f'"{w}' in told[0] for w in there), (ask, told)
 
 
 # Each check has its own agents, servers and folders.

@@ -528,9 +528,10 @@ string Session::execute(const string &name, const json &given) {
   if (localTurn)
     reader.observe(name, failed, text);
   if (!failed && (name == "pages__webpane_read" ||
-                  name == "pages__webpane_snapshot"))
+                  name == "pages__webpane_snapshot")) {
     unpointedRead = true;
-  else if (!failed && (name == "pages__webpane_point" ||
+    pageText += "\n" + text;
+  } else if (!failed && (name == "pages__webpane_point" ||
                        name == "pages__webpane_open" ||
                        name == "pages__webpane_close"))
     unpointedRead = false;
@@ -569,7 +570,7 @@ string Session::execute(const string &name, const json &given) {
   // that was named. Said whenever the model points to answer, not only
   // after a search: a guide, or any other navigation Skink chose itself
   // without the user watching, is just as able to land on the wrong item.
-  if (name == "pages__webpane_point" && !failed)
+  if (localTurn && name == "pages__webpane_point" && !failed)
     text += "\n" + quotedQuestion +
             "If they named a place or a business, begin with who runs that "
             "site, by the name in the page's title, such as \"Oakdale Museum "

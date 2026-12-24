@@ -2,6 +2,7 @@
 #include <atomic>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <vector>
 
 // Looking things up on the web: the search the agent brings itself, and the
 // words for it. Kept here, not in a UI, so every UI that can show a page gets
@@ -46,3 +47,12 @@ struct OpenRequest {
   bool whole = false; // nothing else was asked
 };
 OpenRequest openRequest(const std::string &message);
+
+// The words of a question that are nowhere in a page's text, in any language:
+// compared as written, with no list of which words matter. In writing without
+// spaces, the stretches that share no two characters in a row with the page.
+// Addresses are left out. Empty when nothing was read.
+std::vector<std::string> missingWords(const std::string &question,
+                                      const std::string &page);
+// Hands those words to the model with its unseen answer, to look at it again.
+std::string lookAgain(const std::vector<std::string> &missing);

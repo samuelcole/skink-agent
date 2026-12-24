@@ -109,6 +109,10 @@ private:
   int failedOpens = 0;
   bool unpointedRead = false;
   bool sentBackPoint = false;
+  // All the text of the pages read this turn, and whether an answer from them
+  // has been looked at again for what the person asked about.
+  std::string pageText;
+  bool lookedAgain = false;
   // Repeated beside the question whenever Skink reads or points at a page to
   // answer it. Empty if it's too long for that.
   std::string quotedQuestion;

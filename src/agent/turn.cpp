@@ -573,6 +573,8 @@ void Session::run(Provider &provider, json id, string question, string visible,
     failedOpens = 0;
     unpointedRead = false;
     sentBackPoint = false;
+    pageText.clear();
+    lookedAgain = false;
     quotedQuestion =
         visible.empty() || visible.size() > 600
             ? ""
@@ -845,6 +847,32 @@ void Session::run(Provider &provider, json id, string question, string visible,
                         (rest.content.empty() ? "" : "\n\n" + rest.content);
                   }
                   return rest;
+                }
+              }
+              // A long answer already on screen stands as it is.
+              if (got.tool_calls.empty() && !streaming && !lookedAgain &&
+                  !live.at(sid).denied) {
+                lookedAgain = true;
+                if (const auto missing = missingWords(visible, pageText);
+                    !missing.empty()) {
+                  auto again = sent;
+                  again.push_back(got);
+                  common_chat_msg note;
+                  note.role = "user";
+                  note.content = lookAgain(missing);
+                  again.push_back(note);
+                  try {
+                    const auto second = provider.generate(
+                        {sid, again, decltype(tools){}, {}});
+                    if (second.tool_calls.empty() && !silent(second.content) &&
+                        !writesCommand(second.content) &&
+                        !endsOnPromise(second.content) &&
+                        !onlyOffers(second.content))
+                      got.content = second.content;
+                  } catch (...) {
+                    // The first answer is better than none.
+                  }
+                  require(!stopped);
                 }
               }
               if (got.tool_calls.empty()) {

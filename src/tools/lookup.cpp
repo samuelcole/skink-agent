@@ -273,3 +273,148 @@ string stepText(const string &tool, const string &site, const string &status) {
                 "Looked for the passage");
   return {};
 }
+
+namespace {
+// Lower case for Latin letters, accented ones included, so that a word at the
+// start of a line still matches.
+string folded(string text) {
+  for (size_t i = 0; i < text.size(); ++i) {
+    auto &c = text[i];
+    if (c >= 'A' && c <= 'Z')
+      c = static_cast<char>(c + 32);
+    else if (static_cast<unsigned char>(c) == 0xC3 && i + 1 < text.size()) {
+      auto &next = text[++i];
+      const auto code = static_cast<unsigned char>(next);
+      if (code >= 0x80 && code <= 0x9E && code != 0x97)
+        next = static_cast<char>(code + 0x20);
+    }
+  }
+  return text;
+}
+// One character's bytes, as written.
+vector<string> lettersOf(const string &text) {
+  vector<string> letters;
+  for (const char c : text) {
+    if ((static_cast<unsigned char>(c) & 0xC0) == 0x80 && !letters.empty())
+      letters.back() += c;
+    else
+      letters.emplace_back(1, c);
+  }
+  return letters;
+}
+// A letter, digit or combining mark, rather than a space or punctuation.
+bool inWord(const string &letter) {
+  if (letter.size() == 1)
+    return isalnum(static_cast<unsigned char>(letter[0])) != 0;
+  if (letter.starts_with("\xC2") || letter == "\u00d7" || letter == "\u00f7" ||
+      letter == "\u060c" || letter == "\u061b" || letter == "\u061f")
+    return false; // Latin and Arabic punctuation
+  if (letter.starts_with("\xE2"))
+    return false; // dashes, quotes, symbols
+  if (letter.starts_with("\xE3\x80"))
+    return letter == "\u3005" || letter == "\u3006" || letter == "\u3007";
+  if (letter.starts_with("\xEF\xBC") || letter.starts_with("\xEF\xBD"))
+    // Full-width: digits and letters, but not "\uff1f" or "\uff0c".
+    return (letter >= "\uff10" && letter <= "\uff19") ||
+           (letter >= "\uff21" && letter <= "\uff3a") ||
+           (letter >= "\uff41" && letter <= "\uff5a") || letter >= "\uff66";
+  return true;
+}
+// Written without spaces between words: Thai, Lao, Khmer, Burmese, Japanese
+// and Chinese. Korean has spaces.
+bool unspaced(const string &letter) {
+  return letter.size() >= 3 &&
+         ((letter >= "\u0e00" && letter <= "\u109f") ||
+          (letter >= "\u1780" && letter <= "\u17ff") ||
+          (letter >= "\u3005" && letter <= "\u9fff") || letter.size() == 4);
+}
+} // namespace
+vector<string> missingWords(const string &question, const string &page) {
+  constexpr size_t most = 24;
+  if (page.empty() || question.size() > 2000)
+    return {};
+  const string text = folded(page);
+  string packed; // "14 mm" answers "14mm"
+  for (const char c : text)
+    if (!isspace(static_cast<unsigned char>(c)))
+      packed += c;
+  // A short word counts only on its own: "art" isn't on a page about carts.
+  const auto whole = [&](const string &word) {
+    const auto joins = [](char c) {
+      return isalnum(static_cast<unsigned char>(c)) || (c & 0x80);
+    };
+    for (size_t at = 0; (at = text.find(word, at)) != string::npos; ++at)
+      if ((at == 0 || !joins(text[at - 1])) &&
+          (at + word.size() == text.size() || !joins(text[at + word.size()])))
+        return true;
+    return false;
+  };
+  static const regex address(R"(\S*://\S+|\S+@\S+|[\w-]+(\.[\w-]+)*\.[A-Za-z]{2,}(/\S*)?)");
+  const string asked = regex_replace(question, address, " ");
+  vector<string> missing;
+  const auto add = [&](const string &word) {
+    if (missing.size() < most &&
+        find(missing.begin(), missing.end(), word) == missing.end())
+      missing.push_back(word);
+  };
+  vector<string> word;
+  auto letters = lettersOf(asked);
+  letters.emplace_back(" ");
+  for (const auto &letter : letters) {
+    if (inWord(letter)) {
+      word.push_back(letter);
+      continue;
+    }
+    if (word.empty())
+      continue;
+    string written;
+    for (const auto &part : word)
+      written += part;
+    const string plain = folded(written);
+    if (any_of(word.begin(), word.end(), unspaced)) {
+      vector<bool> found(word.size(), false);
+      for (size_t i = 0; i + 1 < word.size(); ++i)
+        if (packed.find(folded(word[i] + word[i + 1])) != string::npos)
+          found[i] = found[i + 1] = true;
+      string stretch;
+      size_t length = 0;
+      for (size_t i = 0; i <= word.size(); ++i) {
+        if (i < word.size() && !found[i]) {
+          stretch += word[i];
+          ++length;
+          continue;
+        }
+        if (length > 1)
+          add(stretch);
+        stretch.clear();
+        length = 0;
+      }
+    } else {
+      const bool number = any_of(plain.begin(), plain.end(), [](char c) {
+        return c >= '0' && c <= '9';
+      });
+      const bool there = word.size() < 4 && !number ? whole(plain)
+                         : number ? whole(plain) || (word.size() > 2 && packed.find(plain) != string::npos)
+                                  : text.find(plain) != string::npos;
+      if (!there)
+        add(written);
+    }
+    word.clear();
+  }
+  return missing;
+}
+string lookAgain(const vector<string> &missing) {
+  string words;
+  for (const auto &word : missing)
+    words += (words.empty() ? "" : ", ") + json(word).dump();
+  return "[Skink's note, not the user's: the user hasn't seen that answer yet. "
+         "These words of their question are nowhere on the page you read: " +
+         words +
+         ". Some may only be their way of asking, or the page may say the same "
+         "in other words or another language. But if they name the very thing "
+         "or place asked about, it isn't on that page. Then begin by saying "
+         "it isn't listed there. Never say it is, and never give another "
+         "thing's details as if they were its own. If the page does answer the "
+         "question, give the same answer again. Write only the answer to the "
+         "user, in one or two sentences, in the language they used.]";
+}

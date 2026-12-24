@@ -24,6 +24,16 @@ public:
   }
   string start() override { return "fixture"; }
   common_chat_msg generate(const Generation &step) override {
+    // Asked to look at its answer again, it repeats it, unless the script says
+    // what it does then. Only then is the request recorded.
+    const auto &last = step.messages.back();
+    if (last.role == "user" && last.content.find("nowhere on the page") != string::npos &&
+        !(next < script.size() && script.at(next).contains("again"))) {
+      common_chat_msg same;
+      same.role = "assistant";
+      same.content = step.messages.at(step.messages.size() - 2).content;
+      return same;
+    }
     json seen = {{"messages", json::array()}, {"tools", json::array()}};
     for (const auto &m : step.messages)
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
