@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <regex>
+#include <set>
 
 using namespace std;
 using namespace std::chrono_literals;
@@ -31,6 +32,13 @@ string timestamp() {
   char stamp[32];
   strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
   return stamp;
+}
+// The person's own changes to what Skink remembers. Nothing they typed before
+// one may be saved after it: that could undo it.
+bool changesMemories(const json &call) {
+  static const set<string> tools{"retain", "delete", "memory_edit",
+                                 "memory_forget"};
+  return tools.contains(call.at("name").get<string>());
 }
 } // namespace
 
@@ -231,8 +239,15 @@ bool Session::doMemoryWork() {
         }
         const auto call = request();
         auto first = std::move(*call);
-        memoryWork.erase(call);
-        putBack(std::move(next));
+        const auto after = memoryWork.erase(call);
+        if (changesMemories(first.call))
+          // Losing what waited is the smaller harm.
+          memoryWork.erase(
+              remove_if(memoryWork.begin(), after,
+                        [](const auto &work) { return work.id.is_null(); }),
+              after);
+        else
+          putBack(std::move(next));
         next = std::move(first);
       } catch (...) {
         // No model: the service says so, and it's asked again later.
@@ -367,6 +382,10 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const auto &p = work.call;
   auto &provider = *work.judge;
   const string tool = p.at("name");
+  if (changesMemories(p)) {
+    lock_guard guard(memoryGuard);
+    unjudged.clear();
+  }
   // Without the model, the memory service decides by crude rules and still
   // reports success. Refuse first, so the client can send the call again.
   if (tool == "retain" || tool == "delete")
@@ -689,8 +708,9 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
       return;
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
+    // Nor does it wait for earlier messages to be asked about again.
     if (!service || memoryStarting || memoryBusy || memoryTools.is_null() ||
-        service->isJudging()) {
+        service->isJudging() || leftUnjudged(*save.judge)) {
       memoryWork.push_back(std::move(save));
       beginMemory(guard);
       return;
@@ -715,39 +735,85 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     beginMemory(guard);
 }
 
-// A message its AI didn't judge is asked about again once that AI has judged a
-// later one: it works then, and no other AI is sent the words.
+// Whether this AI has yet to judge an earlier message. Call with memoryGuard.
+bool Session::leftUnjudged(const Provider &judge) const {
+  return !unjudged.empty() && unjudged.front().judge->id == judge.id;
+}
+
+// Saves one message. Returns false if nothing was stored because its AI gave no
+// answer. Throws CallUnsent if nothing was stored and it can be done again now.
+// After anything else it may have been stored, so it mustn't be sent again: the
+// service would take that as the person saying it once more, and undo what they
+// have corrected or forgotten since.
+bool Session::saveMessage(MemoryService &service, const MemoryWork &save,
+                          const atomic_bool &stop, bool inTurn) {
+  try {
+    const json result =
+        service.call(*save.judge, stop, "retain", {{"content", save.text}},
+                     {{"skink/provenance", save.provenance}}, inTurn);
+    return result.value("stored", true) ||
+           !result.value("reason", "").starts_with("Not judged yet");
+  } catch (const CallStopped &stopped) {
+    if (stopped.judged || memoryStopped)
+      throw;
+    throw CallUnsent();
+  }
+}
+
+// Messages are stored in the order they were typed, or not at all. One that its
+// AI didn't judge is asked about again right before that AI's next one. It's
+// dropped once anything later may have been stored, or waits for another AI: a
+// later "Forget ..." must win. No other AI is sent it.
 void Session::retain(MemoryService &service, MemoryWork &save,
                      const atomic_bool &stop, bool inTurn) {
-  const auto later = [&] {
+  for (;;) {
+    MemoryWork earlier;
+    {
+      lock_guard guard(memoryGuard);
+      if (!leftUnjudged(*save.judge))
+        break;
+      earlier = std::move(unjudged.front());
+      unjudged.pop_front();
+    }
+    // The same AI, but perhaps signed in again since.
+    earlier.judge = save.judge;
+    bool stored = true;
+    try {
+      stored = saveMessage(service, earlier, stop, inTurn);
+    } catch (const CallUnsent &) {
+      lock_guard guard(memoryGuard);
+      unjudged.push_front(std::move(earlier));
+      throw;
+    } catch (...) {
+      if (memoryStopped)
+        throw;
+      if (service.hasEnded())
+        throw CallUnsent(); // this one was never sent
+    }
+    if (!stored) { // it still gives no answer
+      lock_guard guard(memoryGuard);
+      unjudged.push_front(std::move(earlier));
+      break;
+    }
+  }
+  bool stored = true;
+  const auto settle = [&] {
     lock_guard guard(memoryGuard);
-    if (memoryEnabled && ++save.asked < 3 && unjudged.size() < 100)
-      unjudged.push_back(std::move(save));
+    if (stored || !leftUnjudged(*save.judge))
+      unjudged.clear();
+    if (stored || !memoryEnabled)
+      return;
+    unjudged.push_back(std::move(save));
+    if (unjudged.size() > 100)
+      unjudged.pop_front();
   };
-  json result;
   try {
-    result = service.call(*save.judge, stop, "retain", {{"content", save.text}},
-                          {{"skink/provenance", save.provenance}}, inTurn);
+    stored = saveMessage(service, save, stop, inTurn);
   } catch (const CallUnsent &) {
     throw;
   } catch (...) {
-    // Stopped by the person. Any other failure could be this message's doing.
-    if (stop && !memoryStopped)
-      later();
+    settle();
     throw;
   }
-  if (!result.value("stored", true) &&
-      result.value("reason", "").starts_with("Not judged yet"))
-    return later();
-  lock_guard guard(memoryGuard);
-  for (auto it = unjudged.begin(); it != unjudged.end();) {
-    if (it->judge->id != save.judge->id) {
-      ++it;
-      continue;
-    }
-    // The same AI, but perhaps signed in again since.
-    it->judge = save.judge;
-    memoryWork.push_back(std::move(*it));
-    it = unjudged.erase(it);
-  }
+  settle();
 }

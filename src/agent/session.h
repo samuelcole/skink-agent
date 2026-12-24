@@ -220,7 +220,6 @@ private:
     json id = nullptr, call = nullptr; // or the client's own request
     PersonalTerms terms = {}; // what the user said, for a site's record
     bool guide = false;
-    int asked = 0; // how often its judge gave no answer
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -233,7 +232,9 @@ private:
   std::deque<MemoryWork> memoryWork;
   // What no AI has judged yet. The service stores nothing of it, because it
   // could hold a password, so it's only here, and gone once the agent closes.
-  std::vector<MemoryWork> unjudged;
+  // In the order it was typed, and all said to one AI: see retain().
+  std::deque<MemoryWork> unjudged;
+  bool leftUnjudged(const Provider &judge) const;
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
@@ -260,6 +261,8 @@ private:
                        const std::string &text);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
+  bool saveMessage(MemoryService &service, const MemoryWork &save,
+                   const std::atomic_bool &stop, bool inTurn);
   void retain(MemoryService &service, MemoryWork &save,
               const std::atomic_bool &stop, bool inTurn);
   Permissions permissions;
