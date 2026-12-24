@@ -93,6 +93,20 @@ if os.name == "posix":
             )
         finally:
             os.close(fd)
+        # The app tells someone that Skink is already open from these words.
+        with open(root / "store/codex/chats.json.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for mode, out in (("gecko", b"skink-agent in use\n"), ("acp", b"")):
+                busy = subprocess.run(
+                    [binary, mode, "--codex", root / "store"],
+                    input=b"",
+                    env={k: v for k, v in env.items() if k != "SENTINEL_FD"},
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                assert (busy.returncode, busy.stdout) == (4, out), busy
+                assert str(root).encode() not in busy.stderr, busy
         (root / "codex").write_text("not executable")
         env["PATH"] = os.pathsep.join([str(root), str(fixture)])
         del env["SENTINEL_FD"]

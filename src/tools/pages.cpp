@@ -90,6 +90,11 @@ string siteText(const string &text, size_t limit) {
     --cut;
   return stripped.substr(0, cut) + "…";
 }
+// An online model's chat keeps this, so it has to stay true later on.
+const char *const kToolsLost =
+    "[Skink's note, not the page's. No more tools can be used until the "
+    "user's next message. Say what was done and answer only from what you "
+    "have. If that isn't enough, say you couldn't finish.]";
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {
@@ -471,6 +476,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     };
     if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;
+    } else if (turn.toolsLost) {
+      // Asked for in the same reply as the call that lost them.
+      sentBack = failed = true;
+      text = "Not done.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
       // Nor is this one made, and no hint should suggest a way around it.
@@ -723,11 +732,30 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     else // its host isn't plain enough to repeat
       turn.terminalReply = "Opened that page.";
   }
-  turn.catalog = tools(turn);
+  // Whether a guide's search worked is known now, whatever happens to the list.
   if (siteGuidesOn() && called && !stopped && name == "pages__webpane_open" &&
       args.contains("url") && args.at("url").is_string() &&
       !botChecks.contains(turn.sid))
     siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
+  // What was done is done, and is told as it went. Failing here would lose the
+  // answer, and the person might ask for the same thing twice. Asked twice,
+  // then nothing more is done this turn: the page may be another by now, and
+  // what may be done there isn't known.
+  for (int tries = 2; tries && !turn.toolsLost; --tries)
+    try {
+      turn.catalog = tools(turn);
+      break;
+    } catch (...) {
+      require(!stopped);
+      turn.toolsLost = tries == 1;
+    }
+  if (turn.toolsLost) {
+    turn.catalog = json::array();
+    turn.ownSearch = false;
+    return (turn.localTurn ? toolContext(name, text, turn.excerptQuestion)
+                           : text) +
+           "\n\n" + kToolsLost;
+  }
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
