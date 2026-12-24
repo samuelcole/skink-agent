@@ -398,8 +398,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
     // the address that opens.
-    const auto &task = live.at(turn.sid);
+    auto &task = live.at(turn.sid);
     const string wanted = fullAddress(args.at("url"));
+    trimToCopy(turn.typedNow, wanted);
+    trimToCopy(task.typedAddresses, wanted);
     const bool guided = siteGuidesOn() && !turn.guidedSite.empty() &&
                         siteOrigin(wanted) == turn.guidedSite &&
                         siteGuides.searching(wanted);
