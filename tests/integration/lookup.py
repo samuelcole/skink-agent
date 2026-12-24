@@ -1214,6 +1214,10 @@ def _():
         assert told["role"] == "tool" and json.loads(told["content"])["title"] == "Hours", (fails, told)
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"], (fails, r["calls"])
         assert r["said"] == ANSWER["text"], (fails, r["said"])
+    # The page may have changed, so its own tools go. The rest stay.
+    r = run([GOOD, ANSWER], tools=(OPEN, READ, tool("shop_page__order")), lists_fail=(2,))
+    before, after = (set(seen["tools"]) for seen in r["seen"])
+    assert before - after == {"pages__shop_page__order"} and after < before, (before, after)
 
 
 @check("steps read in plain words, live and after a reload")

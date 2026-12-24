@@ -128,13 +128,15 @@ bool Session::siteTool(const string &name) {
 }
 json Session::tools(Turn &turn) {
   json list = json::array();
+  // Asked for first: if it can't be had, the turn keeps what it knew.
+  const bool pages = !live.at(turn.sid).endpoint.first.empty();
+  auto reply = pages ? mcp(turn, "tools/list", json::object()) : json();
   turn.ownSearch = false;
   turn.openPageHost.clear();
   turn.openPagePath.clear();
   turn.openPageTitle.clear();
-  if (live.at(turn.sid).endpoint.first.empty())
+  if (!pages)
     return list;
-  auto reply = mcp(turn, "tools/list", json::object());
   const auto asString = [](const json &obj, const char *key) -> string {
     return obj.is_object() && obj.value(key, json()).is_string()
                ? obj.at(key).get<string>()
@@ -695,7 +697,20 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     else // its host isn't plain enough to repeat
       turn.terminalReply = "Opened that page.";
   }
-  turn.catalog = tools(turn);
+  // What was done is done, and is told as it went. Failing here would lose the
+  // answer, and the person might ask for the same thing twice.
+  try {
+    turn.catalog = tools(turn);
+  } catch (...) {
+    require(!stopped);
+    // The page may be another by now. A site's own tools, and what they may do
+    // unasked, belong to the page they came with.
+    auto kept = json::array();
+    for (auto &tool : turn.catalog)
+      if (!siteTool(tool.at("name")))
+        kept.push_back(std::move(tool));
+    turn.catalog = std::move(kept);
+  }
   if (!turn.localTurn)
     return text;
   auto context = toolContext(name, text, turn.excerptQuestion);

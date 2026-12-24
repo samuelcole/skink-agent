@@ -604,7 +604,9 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
                               excerpt_detail::words(visible).size() >= kFewWords
                           ? visible
                           : priorVisible + " " + visible;
-    priorVisible = visible;
+    // A message meant for the model alone isn't their last question.
+    if (!visible.empty())
+      priorVisible = visible;
     turn.reader = {};
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
@@ -1003,6 +1005,9 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
       next.erase(next.begin());
       break;
     }
+    // Before the lock, as in the last catch below. The first pass above has
+    // always used the preview up, so there's nothing to wait for today.
+    plan.reset();
     unique_lock lock(approval);
     require(!stopped);
     if (!visible.empty())
@@ -1027,7 +1032,6 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;
-    plan.reset();
     if (typed && memoryEnabled) {
       lock.unlock();
       lock_guard access(memoryAccess);
@@ -1045,6 +1049,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
       response["_meta"] = {{"skinkPreviewUsed", true}};
     result(id, response);
   } catch (Truncated &) {
+    plan.reset();
     lock_guard lock(approval);
     bool cancelled = stopped;
     // Quiet record only: the client already has its own handling for
@@ -1059,7 +1064,6 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     } catch (...) {
     }
     closeTurn(reason);
-    plan.reset();
     busy = false;
     result(id, {{"stopReason", reason}});
   } catch (const MemoryRefusal &refusal) {
