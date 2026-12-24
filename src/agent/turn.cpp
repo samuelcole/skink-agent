@@ -442,8 +442,10 @@ void Session::recordUnstarted(Turn &turn, const string &visible,
   } catch (...) {
   }
 }
-void Session::run(Turn &turn, Provider &provider, json id, string question,
-                  string visible, string recall, bool typed, bool userTyped) {
+void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
+                  string question, string visible, string recall, bool typed,
+                  bool userTyped) {
+  auto &provider = *judge;
   auto &chat = live.at(turn.sid);
   noteUserWords(turn.sid, visible, userTyped);
   if (!recall.empty())
@@ -556,12 +558,11 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     turn.toolsLost = false;
     turn.catalog = tools(turn);
     turn.heldReminder.clear();
+    string memoryNote;
     if (typed && memoryEnabled) {
-      lock_guard access(memoryAccess);
       try {
-        recall = recallTurn(turn, provider, visible);
+        recall = recallTurn(turn, provider, visible, memoryNote);
       } catch (...) {
-        memory.reset();
         recall.clear();
       }
     }
@@ -571,6 +572,7 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
     user.content = (turn.localTurn ? hint(turn, visible) : onlineHint(turn)) +
+                   memoryNote +
                    recall + question;
     // Known before the first step, a guide can save the way there. Here only
     // for a site the person names. Any other is told of once it's open.
@@ -1045,11 +1047,9 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     chat.lastProvider = provider.id;
     if (typed && memoryEnabled) {
       lock.unlock();
-      lock_guard access(memoryAccess);
       try {
-        retainTurn(turn, provider, visible);
+        retainTurn(turn, judge, visible);
       } catch (...) {
-        memory.reset();
       }
       lock.lock();
     }
