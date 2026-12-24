@@ -1263,6 +1263,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             args.at("url").is_string() &&
             placeTyped(chat.typedPlaces, args.at("url")))
           asked["_meta"]["skink"]["typed"] = true;
+        // Then the window gives the whole of a long page: see toolContext(),
+        // which cuts it for the local model only.
+        if (name == "pages__webpane_snapshot" && !turn.localTurn)
+          asked["_meta"]["skink"]["online"] = true;
         r = mcp(turn, "tools/call", asked);
       }
       failed = r.value("isError", false);

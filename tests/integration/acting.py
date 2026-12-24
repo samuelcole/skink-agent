@@ -29,7 +29,7 @@ class Window(BaseHTTPRequestHandler):
         reply = {}
         if request["method"] == "tools/list":
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
-                "webpane_open", "webpane_read", "webpane_act", "webpane_point", "set_site_level",
+                "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
                 "webpane_targets", "webpane_tool_run")]))
         elif request["method"] == "tools/call":
             p = request["params"]
@@ -1089,6 +1089,9 @@ def a_long_errand_goes_on_while_it_gets_somewhere():
     act, look = ("webpane_act", dict(actions=[NEXT])), ("webpane_read", {})
     with chat(OWN) as c:
         assert len(c.do(*[look, act] * 14)) == 14 and c.reply == "OK", (len(c.window.calls), c.reply)
+        # The small AI gets a long page in parts: see gateway.py for the others.
+        c.do(("webpane_snapshot", {}))
+        assert c.window.calls == [("webpane_snapshot", {}, None)], c.window.calls
         # Only looking around still ends, also after something was done.
         c.do(*[look] * 30)
         assert len(c.window.calls) == 11, len(c.window.calls)
