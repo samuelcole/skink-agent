@@ -411,10 +411,13 @@ string lookAgain(const vector<string> &missing) {
          "These words of their question are nowhere on the page you read: " +
          words +
          ". Some may only be their way of asking, or the page may say the same "
-         "in other words or another language. But if they name the very thing "
-         "or place asked about, it isn't on that page. Then begin by saying "
-         "it isn't listed there. Never say it is, and never give another "
-         "thing's details as if they were its own. If the page does answer the "
-         "question, give the same answer again. Write only the answer to the "
-         "user, in one or two sentences, in the language they used.]";
+         "in other words or another language. If they name the very thing asked "
+         "about, it isn't on that page: say so, naming that thing. Never say "
+         "it's listed, and never give another thing's details as if they were "
+         "its own. If they name the place asked about, the page is another "
+         "place's: say whose it is, what it says, and that you couldn't find "
+         "it for the place they named. Otherwise your answer stands: write it "
+         "again word for word, with whose page it's from if it said so. Write "
+         "only the answer to the user, in one or two sentences, in the "
+         "language they used.]";
 }
