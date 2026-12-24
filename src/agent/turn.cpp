@@ -415,14 +415,16 @@ string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
                      "\n\nAre they telling it to carry on with that request? "
                      "Thanks, a remark or a new question means no.");
 }
-// Whether a message that says to carry on asks for something else as well. In
-// doubt it does, so that no words of theirs are lost.
+// Whether a message that says to carry on asks for something else as well, or
+// corrects the request: "no, I meant Sundays". In doubt it does, so that no
+// words of theirs are lost.
 bool Session::asksMore(Turn &turn, Provider &provider, const string &message) {
   return yesOrNo(turn, provider,
                  "A user told an assistant to carry on with its work, in these "
                  "words:\n" + message +
-                     "\n\nDo those words also ask for something else, such as "
-                     "another fact or another thing to do?") != "no";
+                     "\n\nDo those words also ask for something else, or change "
+                     "or correct what was wanted, such as another fact, another "
+                     "day or another thing to do?") != "no";
 }
 // Whether nothing is left of a request. In doubt, something is.
 bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
