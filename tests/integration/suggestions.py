@@ -275,6 +275,7 @@ with tempfile.TemporaryDirectory() as root:
         json.dumps({**good, "suggestions": [{**first, "reason": 3}]}).encode(),
         json.dumps({**good, "suggestions": [{**first, "key": ""}]}).encode(),
         json.dumps({**good, "dismissed": [{"source": "first_day"}]}).encode(),
+        json.dumps({**good, "suggestions": [{**first, "checked": "yes"}]}).encode(),
         json.dumps({**good, "decided": {}}).encode(),
         json.dumps({**good, "decided": [{"source": "first_day", "outcome": "picked"}]}).encode(),
         json.dumps({**good, "decided": [{"source": "first_day", "outcome": "ignored",
