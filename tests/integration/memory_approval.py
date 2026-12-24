@@ -62,6 +62,8 @@ class Server(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if request["method"] == "tools/list":
             result = dict(tools=[dict(name="webpane_open", inputSchema=dict(type="object"))])
+        elif request["method"] == "skink/page_used":
+            result = dict(used=False)
         else:
             if hasattr(self.server, "ready"):
                 self.server.ready.clear()

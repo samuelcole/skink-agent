@@ -477,12 +477,15 @@ with tempfile.TemporaryDirectory() as root:
         both = agent.items()[-1]
         log = store / "tasks" / f"{both['sessionId']}.jsonl"
         lines = log.read_text(encoding="utf-8").splitlines()
-        lines += [json.dumps({"type": "turn_start", "question": "and?"}),
+        lines += [json.dumps({"type": "turn_start", "question": "Handed back the page", "handedBack": True}),
+                  json.dumps({"type": "turn_end", "stopReason": "end_turn"}),
+                  json.dumps({"type": "turn_start", "question": "and?"}),
                   json.dumps({"type": "text", "text": "The bittern and the heron"}),
                   json.dumps({"type": "turn_end", "stopReason": "end_turn"})]
         log.write_text("\n".join(lines) + "\n", encoding="utf-8")
         agent.item(action="update", id=both["identifier"], state="archived")
         assert find("heron bittern")[0][1]["text"] == "bittern and the heron"
+        assert find("handed") == [], "what a button sends isn't something they said"
         assert agent.items(archived=True, query="gardening")[0]["url"].endswith("/gardening")
         assert find("") == [] and find(" ?! ") == []
         assert len(find("what about")) == 1, "words this common still count on their own"
