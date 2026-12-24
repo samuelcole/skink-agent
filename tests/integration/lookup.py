@@ -2325,6 +2325,21 @@ def _():
         assert opened(r) == shown == ["https://" + TYPED], (old_ui, shown, r["calls"])
 
 
+@check("the last words before a small model answers from a page ask for the question's language")
+def _():
+    line = "Write the whole answer in the language of the user's question, whatever language the page or these notes are in."
+    after = lambda r: [m["content"] for q in r["seen"] for m in q["messages"] if m["role"] == "tool"]
+    for script, question in (([GOOD, READ_IT, FOUND, ANSWER], "Wann schließt https://library.example/hours heute?"),
+                             ([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], "Wann schließt die Bibliothek heute?")):
+        r = run(script, question=question)
+        told = after(r)
+        assert told[-1].endswith(line), told[-1]
+        assert told[-2].endswith(line + "]"), told[-2]
+    # Online models get no such notes.
+    r = run([GOOD, READ_IT, FOUND, ANSWER], question="Wann schließt https://library.example/hours heute?", online=True)
+    assert line not in str(r["seen"]) + str(r["online"]), r["seen"][-1]
+
+
 @check("the window can say where a site's search is, and that a site is forgotten")
 def _():
     site = "https://library.example"
