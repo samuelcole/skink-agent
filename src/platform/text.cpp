@@ -65,6 +65,12 @@ bool isWord(char32_t c) {
   return flags.is_letter || flags.is_number;
 }
 
+bool isMark(char32_t c) {
+  // The two joiners shape the letters around them, in Persian and Hindi.
+  return c == 0x200c || c == 0x200d ||
+         (c >= 0x80 && unicode_cpt_flags_from_cpt(c).is_accent_mark);
+}
+
 char32_t lower(char32_t c) {
   if (c < 0x80)
     return c >= 'A' && c <= 'Z' ? c + 32 : c;
