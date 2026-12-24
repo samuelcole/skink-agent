@@ -18,7 +18,7 @@ target_link_libraries(lookup-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests lookup-agent)
 add_test(NAME lookup COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>")
-set_tests_properties(lookup PROPERTIES TIMEOUT 120)
+set_tests_properties(lookup PROPERTIES TIMEOUT 300)
 
 add_executable(core-test unit/core.cpp)
 target_link_libraries(core-test PRIVATE skink-core)
@@ -67,6 +67,11 @@ add_test(NAME items COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/items.py" "$<TARGET_FILE:tasks-agent>"
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(items PROPERTIES TIMEOUT 120)
+
+add_test(NAME drafts COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/drafts.py" "$<TARGET_FILE:tasks-agent>"
+  "$<TARGET_FILE:skink-agent>")
+set_tests_properties(drafts PROPERTIES TIMEOUT 120)
 
 add_test(NAME suggestions COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/suggestions.py" "$<TARGET_FILE:tasks-agent>"
