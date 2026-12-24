@@ -14,7 +14,11 @@ std::string utf8Path(const std::filesystem::path &path);
 // characters outside the system's code page.
 std::string environmentVariable(const char *name);
 void initializePlatform();
+// Throws StoreInUse if another process has it.
 void lockStore(const std::filesystem::path &directory);
+struct StoreInUse : std::runtime_error {
+  StoreInUse() : std::runtime_error("Another process is using this store") {}
+};
 // Deletes a file if it exists.
 void removeFile(const std::filesystem::path &path);
 void saveStore(const std::filesystem::path &path, const std::string &data);

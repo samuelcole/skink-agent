@@ -7,12 +7,12 @@
 #include <thread>
 using namespace std;
 namespace {
+using namespace std::chrono;
 // The memory-service session samples the model in the background. While the
 // machine is under memory pressure, hold off rather than compete with
 // whatever the user is doing. Interactive chat turns never wait here.
-void waitWhilePressured(const atomic_bool &stopped) {
-  using namespace std::chrono;
-  const auto deadline = steady_clock::now() + minutes(10);
+void waitWhilePressured(const atomic_bool &stopped,
+                        steady_clock::time_point deadline) {
   while (memoryState().pressured) {
     if (stopped.load())
       throw runtime_error("Stopped while waiting for memory pressure to clear");
@@ -42,9 +42,26 @@ public:
   }
   void prepare(const atomic_bool &stop) override { worker.prepare(stop); }
   common_chat_msg generate(const Generation &step) override {
-    if (step.session == "memory")
-      waitWhilePressured(stopped);
-    return chatCompletion(step, stopped, "", "local", "", &worker);
+    const auto &stop = step.stop ? *step.stop : stopped;
+    // Background work also lets a chat go first, and then starts over.
+    const bool background =
+        step.session == "memory" || step.session == "memory-behind";
+    // The memory service gives up on a judge after 90 s, so there is no use in
+    // keeping memory busy for longer.
+    const auto deadline =
+        steady_clock::now() +
+        (step.session == "memory-behind" ? seconds(85) : seconds(600));
+    for (;;) {
+      if (step.session == "memory")
+        waitWhilePressured(stop, deadline);
+      try {
+        return chatCompletion(step, stop, "", "local", "", &worker, background);
+      } catch (const Inference::Yielded &) {
+        if (stop.load() || steady_clock::now() >= deadline)
+          throw runtime_error("Stopped while a chat had the model");
+        this_thread::sleep_for(milliseconds(50));
+      }
+    }
   }
 };
 

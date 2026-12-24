@@ -18,7 +18,7 @@ target_link_libraries(lookup-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests lookup-agent)
 add_test(NAME lookup COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>")
-set_tests_properties(lookup PROPERTIES TIMEOUT 120)
+set_tests_properties(lookup PROPERTIES TIMEOUT 300)
 
 add_executable(core-test unit/core.cpp)
 target_link_libraries(core-test PRIVATE skink-core)
@@ -66,6 +66,11 @@ add_test(NAME items COMMAND Python3::Interpreter
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(items PROPERTIES TIMEOUT 120)
 
+add_test(NAME drafts COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/drafts.py" "$<TARGET_FILE:tasks-agent>"
+  "$<TARGET_FILE:skink-agent>")
+set_tests_properties(drafts PROPERTIES TIMEOUT 120)
+
 add_test(NAME suggestions COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/suggestions.py" "$<TARGET_FILE:tasks-agent>"
   "$<TARGET_FILE:skink-agent>")
@@ -109,7 +114,17 @@ add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(shared-memory PROPERTIES TIMEOUT 120)
+add_executable(site-guides-test unit/site_guides.cpp)
+target_link_libraries(site-guides-test PRIVATE skink-core)
+add_dependencies(agent-tests site-guides-test)
+add_test(NAME site-guides COMMAND site-guides-test)
+
 add_executable(page-safety-test unit/page_safety.cpp)
 target_link_libraries(page-safety-test PRIVATE skink-core)
 add_dependencies(agent-tests page-safety-test)
 add_test(NAME page-safety-rules COMMAND page-safety-test)
+
+add_executable(addresses-test unit/addresses.cpp)
+target_link_libraries(addresses-test PRIVATE skink-core)
+add_dependencies(agent-tests addresses-test)
+add_test(NAME addresses COMMAND addresses-test)

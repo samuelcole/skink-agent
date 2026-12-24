@@ -19,8 +19,10 @@ add_library(skink-core STATIC
   storage/tasks.cpp
   storage/preferences.cpp
   storage/items.cpp
+  storage/drafts.cpp
   storage/search.cpp
   storage/suggestions.cpp
+  learning/site_guides.cpp
   platform/platform.cpp
   platform/text.cpp
   net/http.cpp
