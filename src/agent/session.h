@@ -216,6 +216,7 @@ private:
   void runMemory();
   bool startMemory();
   bool doMemoryWork();
+  void putBack(MemoryWork &&work);
   void refuseMemory(std::unique_lock<std::mutex> &guard);
   void closeMemory();
   std::shared_ptr<MemoryService> currentMemory(); // null once it has ended

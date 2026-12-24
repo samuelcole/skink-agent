@@ -178,18 +178,20 @@ void Session::closeMemory() {
   memoryStopped = false;
 }
 
+// To be done next. Guides stay ahead of everything else, so that new ones keep
+// their order. Call with memoryGuard.
+void Session::putBack(MemoryWork &&work) {
+  const auto place =
+      work.guide ? memoryWork.begin()
+                 : find_if(memoryWork.begin(), memoryWork.end(),
+                           [](const auto &other) { return !other.guide; });
+  memoryWork.insert(place, std::move(work));
+}
+
 // Does what came while the service was starting or busy, in order. A message
 // is judged by the AI it was said to. Returns whether the service has to be
 // started again, because it ended with work left.
 bool Session::doMemoryWork() {
-  // Guides stay ahead of everything else, so that new ones keep their order.
-  const auto putBack = [this](MemoryWork &&work) {
-    const auto place =
-        work.guide ? memoryWork.begin()
-                   : find_if(memoryWork.begin(), memoryWork.end(),
-                             [](const auto &other) { return !other.guide; });
-    memoryWork.insert(place, std::move(work));
-  };
   for (;;) {
     MemoryWork next;
     {
@@ -675,6 +677,9 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
+    // Turned off: it mustn't be saved when it's turned on again.
+    if (!memoryEnabled)
+      return;
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     if (!service || memoryStarting || memoryBusy || memoryTools.is_null() ||
@@ -697,9 +702,8 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   // Only this one is part of the turn, so a cancel ends nothing else.
   unique_lock guard(memoryGuard);
   memoryBusy = false;
-  // Not once memory is off: it would be saved when it's turned on again.
   if (unsent && memoryEnabled)
-    memoryWork.push_front(std::move(save));
+    putBack(std::move(save));
   if (!memoryWork.empty() || !memoryWaiting.empty())
     beginMemory(guard);
 }
