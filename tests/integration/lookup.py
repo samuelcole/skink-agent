@@ -1576,6 +1576,32 @@ def _():
     assert r["calls"][3] == ("webpane_open", OAK["args"]) and asked_with(r["seen"][5]).strip().endswith(asked.strip()), asked_with(r["seen"][5])[-300:]
 
 
+@check("going on, an answer that nothing was looked up for is never shown: it's a guess")
+def _():
+    asked = "when do the central library and oak hill close on tuesday?"
+    part, guess = {"text": "The Central Library closes at 8 p.m."}, {"text": "Oak Hill closes at half past three. " * 9}
+    for words, judged in ((HANDED, [YES]), ("keep going", [YES, YES])):
+        r = run([GOOD, READ_IT, FOUND, part] + judged + [guess, OAK, READ_IT, FOUND, ANSWER], taken=2, then_free=True, question=asked, then=words)
+        assert "half past three" not in r["log"] + json.dumps(r["replay"]), "the guess was shown"
+        assert len(r["searches"]) == 1 and r["searches"][0][0]["query"] == asked, r["searches"]
+        assert r["calls"][3:] == [("webpane_open", OAK["args"]), ("webpane_read", {}), ("webpane_point", FOUND["args"])], r["calls"]
+
+
+@check("what was cut short stays with its own task while another one runs")
+def _():
+    asked, between = "when do the central library and oak hill close on tuesday?", "when does the glass show open?"
+    part = {"text": "The Central Library closes at 8 p.m."}
+    for script, taken, judged in (([GOOD, READ_IT, FOUND, part], 2, [YES]), ([GOOD, READ_IT, OAK, part], 2, [])):
+        # In the other task the person uses the page too, and it's cut short with a question of its own.
+        r = run(script + [{"text": "On March 14."}] + judged + [OAK, READ_IT, FOUND, ANSWER], taken=taken, then_free=True,
+                question=asked, other=between, then=HANDED)
+        handed = [asked_with(m) for m in r["seen"][len(script) + 1:]]
+        assert any(told.endswith(asked) and GOES_ON in told for told in handed), handed
+        assert not any(between in told or "March 14" in told for told in handed), handed
+        # And what was read for the first isn't told to the second.
+        assert "closes at 8 p.m." not in json.dumps(r["seen"][len(script)]), r["seen"][len(script)]
+
+
 @check("cut short without a step to name, it goes on after a restart too")
 def _():
     asked = "when do the central library and oak hill close on tuesday?"

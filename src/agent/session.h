@@ -27,6 +27,104 @@ public:
   void start(const std::string &source, const std::string &root, bool gecko);
 
 private:
+  // Guards each turn's pendingPermission: the one awaiting an answer, if any,
+  // published outside the approval mutex (which approve() releases for up to 90 seconds
+  // while changed.wait_for actually waits, so a concurrent mid-turn
+  // session/load never has to wait on a pending permission either).
+  std::mutex pendingPermissionGuard;
+  struct PendingPermission {
+    std::string requestId, toolCallId, title;
+    json message;
+    // sent only once the request line has actually been written (never
+    // re-sent before that); resolved once an answer, a timeout or stop()
+    // has decided its outcome (never re-sent after that either, even if
+    // the worker hasn't yet woken from its wait to notice).
+    bool sent = false;
+    bool resolved = false;
+    // Set the same instant as sent, to the same wall-clock limit
+    // approve()'s own wait_for gives up at. A peek (or session/list)
+    // checks this directly, instead of relying on resolved alone: the
+    // gap between that wait_for returning on a timeout and approve()
+    // actually setting resolved is real wall-clock time with
+    // pendingPermissionGuard free in between (nothing holds it across the
+    // wait), so sent-and-not-yet-resolved alone can't tell an expired
+    // request from one still genuinely pending. Past this deadline, no
+    // observer may treat the request as pending, whatever resolved says.
+    std::chrono::steady_clock::time_point deadline;
+    // True only while a request both has been sent and hasn't already
+    // been decided one way or another, including by its own deadline:
+    // the one check every outside observer of a pending permission
+    // (peekTask, session/list's "waiting") must share. resolved itself
+    // is set by whichever of three outcomes decides it first,
+    // synchronously, the instant it does: an answer (server.cpp's
+    // request_permission reply handler), a cancel (stop()), or - only
+    // when neither of those got there first - approve()'s own timeout,
+    // set right after its wait_for gives up.
+    bool stillPending() const {
+      return sent && !resolved && std::chrono::steady_clock::now() < deadline;
+    }
+  };
+  // What one chat's turn knows and is waiting for. Each chat has its own, kept
+  // after the turn ends, until the chat is closed or deleted: a preview of the
+  // next one reads its tools. Whatever works on a turn is handed it, and never
+  // asks which chat is current.
+  struct Turn {
+    std::string sid;
+    json catalog;
+    bool localTurn = false;
+    // The request this turn waits on, and its answer. Under approval.
+    std::string pending;
+    std::optional<bool> decision;
+    // Under pendingPermissionGuard.
+    std::optional<PendingPermission> pendingPermission;
+    // With a page open, recallTurn() keeps its reminder of the newest memory
+    // here instead of sending it: beside the question, it makes a small model
+    // answer from memory and never read the page. run() adds it only if the
+    // model answers without a tool and shares a word with the newest memory.
+    // Empty when there's none to add.
+    std::string heldReminder, newestMemory;
+    bool ownSearch = false;
+    // The page open beside the chat, from the page server's tools/list reply
+    // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
+    // before openPageNote() reads it: never treated as instructions. Empty
+    // host means no page is open.
+    std::string openPageHost, openPagePath, openPageTitle;
+    std::string terminalReply;
+    std::string lastToolName;
+    // This turn's looking up: pages that wouldn't open, whether the last page
+    // read still has to be pointed at, and whether a search has run.
+    int failedOpens = 0;
+    // The person used the page while this turn ran, so the browser refused to
+    // open, point at or act on one. leftNote is what they're told at the end.
+    bool pageTaken = false;
+    std::string leftNote;
+    std::string searchText; // what this turn's searches returned
+    // hasRead: since the turn began, or the last yes, after which it may differ.
+    bool hasRead = false, searchedWhileTaken = false, leftOnly = false;
+    std::vector<std::string> readPages; // what this turn read, oldest first
+    bool unpointedRead = false;
+    bool sentBackPoint = false;
+    bool searched = false;
+    // Addresses in this turn's message, and which of them were tried.
+    std::vector<std::string> typedNow, typedOpened;
+    // Repeated beside what a search led to. Empty if it's too long for that.
+    std::string quotedQuestion;
+    // For picking which part of a long page answers the question: this turn's
+    // own words, plus the turn before it when this one has few of its own (a
+    // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
+    // never shown to the model and never length-capped.
+    std::string excerptQuestion;
+    ReaderOutcome reader;
+    std::string quickControl;
+    bool onlyOpening = false; // the turn asked to open an address, and no more
+  };
+  std::map<std::string, Turn> turns;
+  // Runs one turn or memory call. Only the thread that reads requests uses it.
+  // Joined before a turn is erased: busy clears a moment before it returns.
+  std::thread worker;
+
+  // The chat last opened or prompted. Only the thread that reads requests uses
+  // it: a running turn has its own sid in Turn.
   std::string sid;
   std::atomic_bool stopped{false}, busy{false};
   // True only from the moment a turn's own worker thread is actually
@@ -54,12 +152,9 @@ private:
   // while it waits.
   std::mutex taskStream;
   std::condition_variable changed;
-  std::string pending;
-  std::optional<bool> decision;
-  int serial = 0;
-  json catalog;
+  // Numbers every request this process sends, so no two chats' can match.
+  std::atomic_int serial{0};
   bool localTools = false;
-  bool localTurn = false;
   std::string storeRoot;
   std::unique_ptr<Provider> alternateLocal;
   // Set once in start(), never mutated after, so it needs no lock to read.
@@ -82,14 +177,9 @@ private:
   bool remembers(const Provider &provider) const;
   void openMemory(const Provider &provider);
   json memoryControl(Provider &provider, const json &params);
-  std::string recallTurn(Provider &provider, const std::string &text);
-  // With a page open, recallTurn() keeps its reminder of the newest memory
-  // here instead of sending it: beside the question, it makes a small model
-  // answer from memory and never read the page. run() adds it only if the
-  // model answers without a tool and shares a word with the newest memory.
-  // Empty when there's none to add.
-  std::string heldReminder, newestMemory;
-  void retainTurn(Provider &provider, const std::string &text);
+  std::string recallTurn(Turn &turn, Provider &provider,
+                         const std::string &text);
+  void retainTurn(Turn &turn, Provider &provider, const std::string &text);
   Permissions permissions;
   Preferences preferences;
   Items items;
@@ -102,52 +192,21 @@ private:
   void removeItem(const json &id, const std::string &target);
   void eraseChat(const std::string &key);
   bool browserApprovals = false;
-  bool ownSearch = false;
-  // The page open beside the chat, from the page server's tools/list reply
-  // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
-  // before openPageNote() reads it: never treated as instructions. Empty host
-  // means no page is open.
-  std::string openPageHost, openPagePath, openPageTitle;
-  std::string openPageNote() const;
-  std::string onlineHint() const;
-  std::string terminalReply;
-  std::string lastToolName;
-  // This turn's looking up: pages that wouldn't open, whether the last page
-  // read still has to be pointed at, and whether a search has run.
-  int failedOpens = 0;
-  // The person used the page while this turn ran, so the browser refused to
-  // open, point at or act on one. leftNote is what they're told at the end.
-  bool pageTaken = false;
-  std::string leftNote;
-  std::string found; // what this turn's searches returned
-  // hasRead: since the turn began, or the last yes, after which it may differ.
-  bool hasRead = false, searchedWhileTaken = false, leftOnly = false;
-  std::vector<std::string> readPages; // what this turn read, oldest first
-  bool unpointedRead = false;
-  bool sentBackPoint = false;
-  bool searched = false;
-  // Addresses in this turn's message, and which of them were tried.
-  std::vector<std::string> typedNow, typedOpened;
-  // Repeated beside what a search led to. Empty if it's too long for that.
-  std::string quotedQuestion;
+  std::string openPageNote(const Turn &turn) const;
+  std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
   // actions itself, has its own search and its own rule for online models.
-  bool searches() const {
-    return localTurn || (browserClient && !browserApprovals);
+  bool searches(const Turn &turn) const {
+    return turn.localTurn || (browserClient && !browserApprovals);
   }
-  // For picking which part of a long page answers the question: this turn's
-  // own words, plus the turn before it when this one has few of its own (a
-  // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
-  // never shown to the model and never length-capped.
-  std::string excerptQuestion;
-  bool canLookUp() const;
-  void pointAtAnswer(Provider &provider,
+  bool canLookUp(const Turn &turn) const;
+  void pointAtAnswer(Turn &turn, Provider &provider,
                      const std::vector<common_chat_msg> &messages);
-  void record(const std::string &visible, const std::string &note);
+  void record(Turn &turn, const std::string &visible, const std::string &note);
   // Saves and logs a question that failed before run() could start its turn.
-  void recordUnstarted(const std::string &visible, const std::string &stopReason);
-  ReaderOutcome reader;
+  void recordUnstarted(Turn &turn, const std::string &visible,
+                       const std::string &stopReason);
   struct Preview {
     std::string token, session;
     json catalog;
@@ -156,10 +215,8 @@ private:
   };
   std::optional<Preview> preview;
   std::string catalogSession;
-  std::string quickControl;
-  bool onlyOpening = false; // the turn asked to open an address, and no more
-  std::string hint(const std::string &asked) const;
-  std::string instructions() const;
+  std::string hint(const Turn &turn, const std::string &asked) const;
+  std::string instructions(const Turn &turn) const;
   void anticipate(Provider &, const json &);
   void discardPreview();
   static bool siteTool(const std::string &name);
@@ -212,7 +269,8 @@ private:
   // Chats whose page was last seen asking for proof of a person. A chat can be
   // closed and opened again with the page still there. Used like live.
   std::set<std::string> botChecks;
-  void noteRecalled(const std::vector<std::string> &texts);
+  void noteRecalled(const std::string &key,
+                    const std::vector<std::string> &texts);
   // The user's own words in each chat this process has seen, never saved. They
   // outlive a reload, and a site's map can be saved while a turn is running,
   // so they have their own lock. Nothing else is locked while it's held.
@@ -223,53 +281,15 @@ private:
   };
   std::mutex userWordsGuard;
   std::map<std::string, UserWords> userWords;
-  void noteUserWords(const std::string &visible, bool typed);
-  void noteTypedIntoPage(const json &args);
+  void noteUserWords(const std::string &key, const std::string &visible,
+                     bool typed);
+  void noteTypedIntoPage(Turn &turn, const json &args);
   // Why a call must not run whatever anyone approves, or empty.
-  std::string refusal(const std::string &name, const json &args);
+  std::string refusal(Turn &turn, const std::string &name, const json &args);
   // Strips what's about the user from a site's saved map or tool.
   // stored is the site's current map, or null.
   json siteRecord(const std::string &tool, json arguments, json &meta,
                   const json &stored);
-
-  // The permission currently awaiting an answer, if any, published outside
-  // the approval mutex (which approve() releases for up to 90 seconds
-  // while changed.wait_for actually waits, so a concurrent mid-turn
-  // session/load never has to wait on a pending permission either).
-  std::mutex pendingPermissionGuard;
-  struct PendingPermission {
-    std::string requestId, toolCallId, title;
-    json message;
-    // sent only once the request line has actually been written (never
-    // re-sent before that); resolved once an answer, a timeout or stop()
-    // has decided its outcome (never re-sent after that either, even if
-    // the worker hasn't yet woken from its wait to notice).
-    bool sent = false;
-    bool resolved = false;
-    // Set the same instant as sent, to the same wall-clock limit
-    // approve()'s own wait_for gives up at. A peek (or session/list)
-    // checks this directly, instead of relying on resolved alone: the
-    // gap between that wait_for returning on a timeout and approve()
-    // actually setting resolved is real wall-clock time with
-    // pendingPermissionGuard free in between (nothing holds it across the
-    // wait), so sent-and-not-yet-resolved alone can't tell an expired
-    // request from one still genuinely pending. Past this deadline, no
-    // observer may treat the request as pending, whatever resolved says.
-    std::chrono::steady_clock::time_point deadline;
-    // True only while a request both has been sent and hasn't already
-    // been decided one way or another, including by its own deadline:
-    // the one check every outside observer of a pending permission
-    // (peekTask, session/list's "waiting") must share. resolved itself
-    // is set by whichever of three outcomes decides it first,
-    // synchronously, the instant it does: an answer (server.cpp's
-    // request_permission reply handler), a cancel (stop()), or - only
-    // when neither of those got there first - approve()'s own timeout,
-    // set right after its wait_for gives up.
-    bool stillPending() const {
-      return sent && !resolved && std::chrono::steady_clock::now() < deadline;
-    }
-  };
-  std::optional<PendingPermission> pendingPermission;
 
   void sendTask(const std::string &key, const std::string &status,
                const std::optional<std::string> &stopReason = std::nullopt,
@@ -282,13 +302,13 @@ private:
   // replays.
   void replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
-  std::string yesOrNo(Provider &provider, const std::string &question);
-  bool meansGoOn(Provider &provider, const std::string &message,
+  std::string yesOrNo(Turn &turn, Provider &provider, const std::string &question);
+  bool meansGoOn(Turn &turn, Provider &provider, const std::string &message,
                  const std::string &asked);
-  bool answeredAll(Provider &provider, const std::string &asked,
+  bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
-  bool pageUsed();
-  std::string openSite() const;
+  bool pageUsed(Turn &turn);
+  std::string openSite(const Turn &turn) const;
   static json handBackMeta(const std::string &tool, const std::string &site);
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still
@@ -330,7 +350,7 @@ private:
   void result(json id, json body = json::object());
   void errorReply(json id, int code, json data = nullptr);
   static json memoryErrorData(const MemoryRefusal &refusal);
-  void update(std::string type, json data);
+  void update(const std::string &key, std::string type, json data);
   void serve(Provider *provider, const std::string &modelName);
   // peek is decided once by the caller (never re-derived here): a
   // session/load of the session currently busy running a turn in this
@@ -338,22 +358,22 @@ private:
   // and busy must already have been refused before this is called.
   void openChat(Provider &provider, const json &p, bool load, bool peek,
                json id, const std::string &modelName);
-  void run(Provider &provider, json id, std::string question,
+  void run(Turn &turn, Provider &provider, json id, std::string question,
            std::string visible, std::string recall, bool typed,
            bool userTyped, bool handedBack);
   void stop();
-  void registerRecall(const std::vector<std::string> &contents,
+  void registerRecall(Turn &turn, const std::vector<std::string> &contents,
                       const json &receipts = json::array());
-  json mcp(std::string method, json params);
-  json tools();
+  json mcp(Turn &turn, std::string method, json params);
+  json tools(Turn &turn);
   // Returns the resolved outcome ("allowed", "denied", "expired" or
   // "cancelled"), not just whether it was allowed, so a caller can attach
   // the same outcome to the live tool_call_update that replay's own
   // _meta.skink.permission already carries for the same call.
-  std::string approve(json tool);
+  std::string approve(Turn &turn, json tool);
   struct Page;
-  std::unique_ptr<agent_cpp::Tool> page(json definition);
-  std::string execute(const std::string &name, const json &args);
+  std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
+  std::string execute(Turn &turn, const std::string &name, const json &args);
   struct FrameRoute {
     std::string extension, resourceUri;
   };
