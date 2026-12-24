@@ -376,11 +376,11 @@ void Session::anticipate(Provider &provider, const json &p) {
   if (key != catalogSession || !live.contains(key) || words.empty() ||
       words.size() > 512 || token.empty() || token.size() > 64)
     return;
-  if (live.at(key).lastProvider != provider.id)
+  // A chat closed and opened again has no turn until its next message.
+  const auto found = turns.find(key);
+  if (found == turns.end() || live.at(key).lastProvider != provider.id)
     return;
-  // There is one: only run() sets catalogSession, and a chat's turn goes only
-  // when the chat does.
-  Turn &turn = turns.at(key);
+  Turn &turn = found->second;
   auto messages = live.at(key).history;
   common_chat_msg system, user;
   system.role = "system";

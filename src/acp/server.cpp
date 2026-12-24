@@ -241,7 +241,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id);
       } else if (m == "session/close") {
         require(!busy);
-        require(live.erase(p.at("sessionId").get<string>()) == 1);
+        const string key = p.at("sessionId");
+        require(live.erase(key) == 1);
+        turns.erase(key);
         result(id);
       } else if (m == "session/prompt" || m == "_skink/prompt") {
         const bool routed = m == "_skink/prompt";
