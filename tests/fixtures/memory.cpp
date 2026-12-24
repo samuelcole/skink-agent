@@ -2,8 +2,12 @@
 // A user message ending in "CALL [{"name":…,"arguments":{…}},…]" makes exactly
 // those calls, one model step each. One ending in "SHOW" or "REPORT_PROMPT"
 // gets back the whole user message the model was sent, hint() and recalled
-// text included. Any other message opens a page twice.
+// text included. A request with "WAIT FOR STOP" anywhere in the user message,
+// also in a question about it, gets no answer until it's ended: by Stop, or by
+// that question's own time limit. Any other message opens a page twice.
 #include "providers/provider.h"
+#include <chrono>
+#include <thread>
 using namespace std;
 class Scripted final : public Provider {
 public:
@@ -17,6 +21,11 @@ public:
     while (user > 0 && step.messages[user - 1].role != "user")
       --user;
     const string words = user ? step.messages[user - 1].content : "";
+    if (words.find("WAIT FOR STOP") != string::npos) {
+      while (!stopped && !(step.stop && *step.stop))
+        this_thread::sleep_for(chrono::milliseconds(20));
+      throw runtime_error("Stopped");
+    }
     if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW")) {
       reply.content = words;
       if (step.chunk)
