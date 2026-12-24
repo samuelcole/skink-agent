@@ -16,6 +16,9 @@ struct Generation {
   // The tools are listed, because some servers refuse a chat that used tools
   // without them, but none may be called.
   bool speakOnly = false;
+  // Ends this step instead of the provider's own flag, for work that outlives
+  // the turn it came from.
+  const std::atomic_bool *stop = nullptr;
 };
 
 struct Truncated {};

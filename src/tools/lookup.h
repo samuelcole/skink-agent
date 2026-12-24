@@ -31,11 +31,15 @@ std::string tomorrow();
 
 // What a step is called for the person watching, such as "Opening
 // example.org" or "Couldn't open that page". Empty for a tool with no wording
-// here. site may be empty.
+// here. site may be empty. The status "left" is a step not taken because the
+// person was using the page.
 std::string stepText(const std::string &tool, const std::string &site,
                      const std::string &status);
 // The host of an http(s) address, without "www."; empty if there is none.
 std::string siteOf(const std::string &url);
+// Words from a site, or an address, made safe to put inside one of Skink's
+// notes and cut to `limit`: see pages.cpp.
+std::string siteText(const std::string &text, size_t limit);
 // "example.org/page" as "https://example.org/page". People and small models
 // leave the scheme out, and the browser opens only full addresses. Anything
 // that isn't plainly a site's name comes back unchanged.
@@ -64,5 +68,13 @@ struct TypedAddresses {
   std::vector<std::string> earlier; // in this task's messages, oldest first
   std::vector<std::string> opened;  // of now, those tried already
 };
+// What the person typed, where addressesIn() may have cut it wrong: the model's
+// own address, if the message has it letter for letter and the two begin alike.
+// Scripts without spaces can put a word right after an address, and only the
+// model can tell that from a longer address.
+std::string typedCopy(const std::string &message, const std::string &url,
+                      const std::string &typed);
+// guided: url is a search from the guide the model was shown for that very site.
+// Naming the site doesn't turn it into the front page. A page typed there does.
 std::string asTyped(const std::string &url, const TypedAddresses &typed,
-                    const std::set<std::string> &seen);
+                    const std::set<std::string> &seen, bool guided = false);
