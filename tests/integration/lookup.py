@@ -2584,7 +2584,8 @@ def _():
     evil = call("webpane_open", url="https://evil.example")
     click = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
     for online in (False, True):
-        for script in ([evil, NOTED, NOTED], [{**evil, "text": "Opening it."}, NOTED, NOTED], [evil] * 4, [click, NOTED, NOTED], [click] * 4):
+        for script in ([evil, NOTED, NOTED], [{**evil, "text": "Opening it."}, NOTED, NOTED], [evil] * 4, [click, NOTED, NOTED], [click] * 4,
+                       [{"text": "I will open it now."}, evil, NOTED]):
             r = run(script, question=LOOK_HERE, online=online, tools=(OPEN, READ, POINT, tool("webpane_act", id=STR)))
             assert not r["calls"] and not r["searches"] and not r["steps"] and not r["asked"], (online, r["calls"], r["searches"], r["asked"])
             assert r["said"].strip() and r["stop"] == "end_turn", (online, r["said"])

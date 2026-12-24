@@ -1354,7 +1354,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     // Ask for the rest. After silence it can only speak, so
                     // no action is repeated just to get a last message.
                     asked = true;
-                    const bool canAct = promised && left > 0;
+                    const bool canAct = promised && !lastRequest;
                     // Without tools it can't read the open page either.
                     if (reminderWaits && !canAct)
                       remind();
