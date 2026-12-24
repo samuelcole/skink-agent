@@ -156,7 +156,7 @@ def finds_and_reads_one():
             assert "Still going" not in found[1] and "Allotment" not in found[1], found
             assert "User: How long does it roast?" in read[1], read
             assert f'Passage pointed at on https://recipes.example/marrow: "{PASSAGE}"' in read[1], read
-            assert 'Name the task it came from: "Cook a stuffed marrow now"' in read[1], read
+            assert 'answer with: In your task "Cook a stuffed marrow now"' in read[1], read
             assert a.steps == ["Looked in your completed tasks",
                                'Read your task "Cook a stuffed marrow now"'], a.steps
             steps, sid = a.steps, a.sid
