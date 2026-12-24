@@ -231,6 +231,9 @@ private:
     // and what the person's settings for that site were then. Once they choose
     // something else, their choice counts and this doesn't: see actingLevel().
     std::map<std::string, std::pair<ActingLevel, Permissions::Acting>> levels;
+    // Sites where the person said no to Skink going further in this chat, with
+    // their settings then. It doesn't ask again unless they change those.
+    std::map<std::string, Permissions::Acting> raisesDenied;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can

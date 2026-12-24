@@ -438,7 +438,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return permission == "allowed";
   };
   constexpr const char *partly =
-      "I did part of that, then stopped. Look at the page before going on.";
+      "Skink did part of that, then stopped. Look at the page before going "
+      "on.";
   // A step that always asks never shares a yes: a list ends before it, it gets
   // a question of its own, and nothing after it was planned for the page it
   // leaves behind.
@@ -500,13 +501,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         if ((alone || listAsked) && !ask(shown)) {
           const bool expired = permission == "expired";
           out.text = "Denied. Do not retry.";
-          out.reply = expired ? "I didn't get an answer, so I haven't done that."
-                              : "Okay, I haven't done that.";
+          out.reply = expired ? "There was no answer, so Skink didn't do that."
+                              : "Okay, Skink didn't do that.";
           if (!report.empty()) {
             out.text += "\n\nBefore that:" + report;
-            out.reply = expired ? "I did the first part. I didn't get an answer "
-                                  "about the rest, so I left it."
-                                : "Okay. I did the first part and left the rest.";
+            out.reply = expired ? "Skink did the first part. There was no answer "
+                                  "about the rest, so Skink left it."
+                                : "Okay. Skink did the first part and left the rest.";
           }
           return out;
         }
@@ -562,7 +563,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       out.text = out.seen = said;
       if (!report.empty()) {
         out.text += "\n\nBefore that:" + report;
-        out.reply = partly;
+        out.reply = facts.is_object() && facts.value("skink", json()) == "page_in_use"
+                        ? "You're using this page, so Skink stopped partway. "
+                          "Say \"go on\" when you're ready."
+                        : partly;
       }
       return out;
     }
@@ -640,6 +644,12 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
   if (*to > allowed.limit)
     return tooFar(allowed.limit);
   if (*to > from && allowed.askBeforeRaising) {
+    auto &refused = live.at(turn.sid).raisesDenied;
+    const auto before = refused.find(page->origin);
+    if (before != refused.end() && before->second == allowed)
+      return unmade("The user already said no to this on " + page->origin +
+                    ", so they weren't asked again. Only they can change it "
+                    "now, with the slider for this site. Nothing changed.");
     json request = call;
     request["_meta"]["skink"]["ask"] = {
         {"kind", "level"},
@@ -650,10 +660,12 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
         {"agent", {{"why", shorten(reason, 300)}}}};
     permission = approve(turn, request);
     if (permission != "allowed") {
+      if (permission == "denied")
+        live.at(turn.sid).raisesDenied[page->origin] = allowed;
       out.text = "Denied. Do not retry.";
       out.reply = permission == "expired"
-                      ? "I didn't get an answer, so I haven't done that."
-                      : "Okay, I haven't done that.";
+                      ? "There was no answer, so Skink didn't do that."
+                      : "Okay, Skink didn't do that.";
       return out;
     }
     // They may have lowered the limit while the question was up.

@@ -267,7 +267,7 @@ def what_matters_never_shares_a_yes():
             c.answers = ["allow", "deny"][-len(questions):]
             assert len(c.act(*batch)) == 2 and shown(c) == questions, (questions, c.said)
             assert c.said[0][1].startswith("Denied.") and "2. Done" in c.said[0][1] and "3." not in c.said[0][1], c.said
-            assert c.reply == "Okay. I did the first part and left the rest.", c.reply
+            assert c.reply == "Okay. Skink did the first part and left the rest.", c.reply
             # First in line, nothing comes before its question.
             c.answers = ["deny"]
             assert c.act(pay, NEXT) == [] and shown(c) == [1], c.said
@@ -365,6 +365,7 @@ def only_the_person_can_allow_more():
             "origin": ORIGIN, "from": "act_with_ok", "to": "act_on_own"}, agent=dict(why="You asked me to")), c.asked
         c.act(NEXT)
         assert len(c.asked) == 1, "a refused raise still counted"
+    with chat(dict(ceiling=4)) as c:
         assert c.level("act_on_own")[0] == "completed" and len(c.asked) == 1, c.said
         assert '"Do it for me"' in c.said[0][1], c.said
         assert c.updates[-1]["_meta"]["skink"]["level"] == dict(origin=ORIGIN, level="act_on_own"), c.updates
@@ -442,6 +443,29 @@ def a_reload_keeps_the_level():
         assert c.act(NEXT) and c.asked == [], "a reload forgot what the person agreed to"
 
 
+def a_no_to_going_further_lasts():
+    refused = lambda c: c.level("act_on_own")[0] == "failed" and c.asked == []
+    with chat(dict(ceiling=4)) as c:
+        c.level("act_on_own", answer="deny")
+        assert len(c.asked) == 1
+        assert refused(c) and "already said no" in c.said[-1][1], ("asked again after a no", c.asked, c.said)
+        c.level("guide")
+        assert c.level("act_with_ok")[0] == "failed" and c.asked == [], "asked for a smaller step after a no"
+        c.open(c.sid)
+        assert refused(c), "a reload forgot the no"
+        # It's for that site, in that chat.
+        c.window.page = dict(origin="https://other.example", document="doc-2")
+        assert c.level("act_on_own")[0] == "completed" and len(c.asked) == 1, "one site's no reached another"
+        c.window.page = dict(origin=ORIGIN, document="doc-1")
+        assert refused(c)
+        # The person can still move the slider, and then it needn't ask.
+        c.limit(dict(ceiling=4, origins={ORIGIN: dict(ceiling=4, useAsDefault=True)}))
+        assert c.act(NEXT) and c.asked == [], "their own choice didn't count"
+        c.open()
+        c.limit(dict(ceiling=4))
+        assert c.level("act_on_own")[0] == "completed" and len(c.asked) == 1, "another chat got the no"
+
+
 def stops_when_something_changes():
     three = [NEXT, dict(ref="e2", do="type", text="ferns", **WHY), NEXT]
     with chat(OWN) as c:
@@ -473,7 +497,8 @@ def stops_when_something_changes():
             assert len(c.act(*three)) == 2, c.said
             assert c.said[0][0] == "failed" and "1. Done" in c.said[0][1], (broken, c.said)
             assert c.said[0][1].startswith("They are using it." if broken else "Stopped partway."), c.said
-            assert c.reply == "I did part of that, then stopped. Look at the page before going on.", c.reply
+            assert c.reply == ("You're using this page, so Skink stopped partway. Say \"go on\" when you're ready." if broken
+                               else "Skink did part of that, then stopped. Look at the page before going on."), c.reply
     # A bot check partway still hands the page to the person.
     with chat(OWN) as c:
         check = json.dumps(dict(url=ORIGIN + "/captcha/", title="Just a moment..."), indent=1).replace("{\n", "{\n\n", 1)
@@ -494,7 +519,7 @@ def stops_when_something_changes():
     # After a no, it says so, and the next message starts afresh.
     with chat() as c:
         c.act(NEXT, answer="deny")
-        assert c.reply == "Okay, I haven't done that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
+        assert c.reply == "Okay, Skink didn't do that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
         assert c.act(NEXT) == [SENT_NEXT] and c.reply == "OK", c.reply
     # A window that doesn't say it worked hasn't said it worked.
     with chat(OWN) as c:
@@ -550,7 +575,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              stops_when_something_changes, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
