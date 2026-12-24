@@ -4,9 +4,12 @@
 // gets back the whole user message the model was sent, hint() and recalled
 // text included. A request with "WAIT FOR STOP" anywhere in the user message,
 // also in a question about it, gets no answer until it's ended: by Stop, or by
-// that question's own time limit. Any other message opens a page twice.
+// that question's own time limit. Asked by the memory service whether to keep a
+// message, it says yes, as typed, and that each word starting with "secret-" is
+// a password. Any other message opens a page twice.
 #include "providers/provider.h"
 #include <chrono>
+#include <regex>
 #include <thread>
 using namespace std;
 class Scripted final : public Provider {
@@ -25,6 +28,19 @@ public:
       while (!stopped && !(step.stop && *step.stop))
         this_thread::sleep_for(chrono::milliseconds(20));
       throw runtime_error("Stopped");
+    }
+    if (step.messages.front().content.find(
+            "You decide whether a message a person typed") != string::npos) {
+      auto secrets = nlohmann::json::array();
+      static const regex secret(R"(\bsecret-\w+)");
+      for (sregex_iterator it(words.begin(), words.end(), secret), end; it != end;
+           ++it)
+        secrets.push_back(it->str());
+      reply.content = nlohmann::json{{"keep", true},
+                                     {"facts", nlohmann::json::array()},
+                                     {"secrets", secrets}}
+                          .dump();
+      return reply;
     }
     if (words.ends_with("REPORT_PROMPT") || words.ends_with("SHOW")) {
       reply.content = words;
