@@ -65,6 +65,22 @@ optional<ActingLevel> levelFromName(const json &name) {
   return nullopt;
 }
 
+// What's typed, as the question can show it: without marks that nobody sees, or
+// that turn the words around them. Joiners stay, since scripts and emoji need them.
+static string seenOnly(string text) {
+  static const array<string_view, 19> unseen = {
+      "\u200b", "\u200e", "\u200f", "\u061c", "\u202a", "\u202b", "\u202c",
+      "\u202d", "\u202e", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064",
+      "\u2066", "\u2067", "\u2068", "\u2069", "\ufeff"};
+  for (const auto mark : unseen)
+    for (size_t at; (at = text.find(mark)) != string::npos;)
+      text.erase(at, mark.size());
+  erase_if(text, [](unsigned char c) {
+    return (c < 0x20 && c != '\n' && c != '\r' && c != '\t') || c == 0x7f;
+  });
+  return text;
+}
+
 json PageStep::request() const {
   json out = {{"ref", ref}, {"do", act}};
   if (act == "type")
@@ -110,7 +126,7 @@ string parseSteps(const json &args, vector<PageStep> &steps) {
     if (step.act == "type") {
       if (!given.contains("text") || !given.at("text").is_string())
         return n + " needs text to type.";
-      step.text = given.at("text");
+      step.text = seenOnly(given.at("text"));
       if (characters(step.text) > kMostTyped)
         return n + ": type at most " + to_string(kMostTyped) +
                " characters at a time, so the user can read it all.";

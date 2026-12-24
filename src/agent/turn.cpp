@@ -445,9 +445,11 @@ bool Session::surelyHarmless(Turn &turn, const LivePage &page,
                      "\nThe button: " + step.role + " " +
                      (step.name.empty() ? "with no words on it" : quoted(step.name, 256)) +
                      "\n\nCould pressing it buy or pay for something, show "
-                     "something to other people, send or submit something, "
-                     "remove, delete or change something that's kept, or "
-                     "reserve, book or cancel something? If you can't tell, "
+                     "something to other people, send something to someone, "
+                     "remove or delete something of theirs, or reserve, book "
+                     "or cancel something? Only changing what the page shows, "
+                     "like the next page, more of a list, a filter or another "
+                     "step that can still be left, is a no. If you can't tell, "
                      "say yes.",
                  true) == "no"; // plain: "No, unless it saves" has to ask
 }
