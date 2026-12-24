@@ -1,4 +1,5 @@
 #include "acp/clients.h"
+#include <algorithm>
 #include <iostream>
 #include <optional>
 using namespace std;
@@ -31,7 +32,9 @@ bool Clients::allowed(json &message) {
   const json params = message.value("params", json::object());
   if (!message.contains("method")) {
     // An answer. serve() checks which question it may be for.
-    message = pick(message, {"jsonrpc", "id", "result"});
+    const json result = message.value("result", json());
+    message = pick(message, {"jsonrpc", "id"});
+    message["result"] = pick(result, {"outcome"});
     return true;
   }
   if (!message.at("method").is_string() || !params.is_object())
@@ -66,6 +69,22 @@ bool Clients::allowed(json &message) {
     return false;
   message["params"] = std::move(kept);
   return true;
+}
+
+bool Clients::ordinary(const json &question) {
+  try {
+    const auto &ask =
+        question.at("/params/toolCall/_meta/skink/ask"_json_pointer);
+    const auto &steps = ask.at("steps");
+    return ask.at("kind") == "actions" && steps.is_array() && !steps.empty() &&
+           ranges::all_of(steps, [](const json &step) {
+             const auto &reasons = step.at("browser").at("alwaysAsks");
+             return step.at("agent").at("effect") == "none" &&
+                    reasons.is_array() && reasons.empty();
+           });
+  } catch (const json::exception &) {
+    return false;
+  }
 }
 
 Clients::Clients(const string &path)
@@ -175,9 +194,17 @@ void Clients::send(const json &message) {
   if (!shown(message.at("method")))
     return;
   const string chat = message.at("params").at("sessionId");
+  // So that it can say where the question is answered.
+  string theirs = line;
+  if (message.at("method") == "session/request_permission" &&
+      !ordinary(message)) {
+    auto marked = message;
+    marked["params"]["_meta"]["skink"]["atTheComputer"] = true;
+    theirs = marked.dump();
+  }
   for (const auto &[client, chats] : following)
     if (chats.contains(chat) && (!only || *only == client))
-      listener.send(client, line);
+      listener.send(client, theirs);
 }
 
 bool Clients::follows(uint64_t client, const string &chat) {

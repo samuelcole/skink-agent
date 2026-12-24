@@ -72,6 +72,10 @@ if(NOT WIN32)
   target_link_libraries(local-listener-test PRIVATE skink-core)
   add_dependencies(agent-tests local-listener-test)
   add_test(NAME local-listener COMMAND local-listener-test)
+  add_executable(clients-test unit/clients.cpp)
+  target_link_libraries(clients-test PRIVATE skink-core)
+  add_dependencies(agent-tests clients-test)
+  add_test(NAME clients COMMAND clients-test)
   add_test(NAME sharing COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/sharing.py" "$<TARGET_FILE:skink-agent>"
     "$<TARGET_FILE:tasks-agent>")

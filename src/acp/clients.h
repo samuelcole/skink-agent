@@ -51,6 +51,10 @@ public:
   // Leaves in a socket client's message only what it may say. False if it may
   // not ask for this at all.
   static bool allowed(json &message);
+  // Whether a socket client may answer this question. Only one about page
+  // actions where every step is known to be ordinary: what pays, posts, sends
+  // or deletes, or can't be told, waits for the person at the computer.
+  static bool ordinary(const json &question);
 
 private:
   struct Arrival {

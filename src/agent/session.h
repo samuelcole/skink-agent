@@ -501,6 +501,8 @@ private:
   // Null unless the launcher asked for a socket that others can use.
   std::unique_ptr<Clients> clients;
   bool receive(Clients::Request &request);
+  // Whether the question it waits on may be answered away from the computer.
+  bool forAnyClient(const Turn &turn);
   void send(json msg);
   void result(json id, json body = json::object());
   void errorReply(json id, int code, json data = nullptr);

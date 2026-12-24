@@ -92,24 +92,32 @@ def both_watch():
         assert not second.of("bob", "session/update") and not second.of("bob", "_skink/task")
 
 
-def either_answers():
+def big_questions_wait_for_the_window():
+    """A site's own tool doesn't say what it does, so the second client sees
+    the question but can't settle it, with a yes or a no. The window can."""
     with sharing(agent, ["ann", "bob"]) as (window, second, server):
-        for n, (first, other) in enumerate([(second, window), (window, second)], 1):
+        for n, choice in enumerate(["allow", "deny"], 1):
             a = window.prompt("search", "ann")
             if n == 1:
                 window.question("ann")
                 second.load("ann")
             until(lambda: len({m["id"] for m in second.seen if m.get("method") == "session/request_permission"}) == n,
                   "the question")
-            question = first.question("ann")
-            assert other.question("ann")["id"] == question["id"]
-            first.answer(question)
+            question = second.question("ann")
+            assert question["params"]["_meta"]["skink"]["atTheComputer"] is True
+            assert window.question("ann")["id"] == question["id"]
+            assert "_meta" not in window.question("ann")["params"]
+            used = len(server.used)
+            for tried in ("allow", "deny"):
+                second.answer(question, tried)
+            second.ask("session/list")
+            assert window.listed()["ann"] == "waiting" and len(server.used) == used
+            window.answer(question, choice)
             window.ended(a)
             for client in (window, second):
                 until(lambda: client.statuses("ann")[-3:] == ["waiting", "running", "idle"], "it's settled")
-            other.answer(question, "deny")
-            assert len(server.used) == n
-        # A question in a chat it hasn't opened isn't its to answer.
+            assert len(server.used) == 1
+        # Nor one in a chat it hasn't opened.
         b = window.prompt("search", "bob")
         question = window.question("bob")
         second.answer(question)
@@ -117,7 +125,7 @@ def either_answers():
         assert window.listed()["bob"] == "waiting"
         window.answer(question, "deny")
         window.ended(b)
-        assert len(server.used) == 2
+        assert len(server.used) == 1
 
 
 def it_goes_on_with_a_task():
@@ -216,7 +224,7 @@ def memories_are_the_windows():
 
 run([
     ("both watch", both_watch),
-    ("either answers", either_answers),
+    ("big questions wait for the window", big_questions_wait_for_the_window),
     ("it goes on with a task", it_goes_on_with_a_task),
     ("it leaves", it_leaves),
     ("what it may not do", what_it_may_not_do),

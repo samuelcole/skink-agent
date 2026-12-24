@@ -45,6 +45,11 @@ void Session::startWork(function<void()> work) {
     throw;
   }
 }
+bool Session::forAnyClient(const Turn &turn) {
+  lock_guard guard(pendingPermissionGuard);
+  return turn.pendingPermission &&
+         Clients::ordinary(turn.pendingPermission->message);
+}
 bool Session::receive(Clients::Request &request) {
   if (clients)
     return clients->next(request);
@@ -77,7 +82,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Only the window can say that it keeps memories off its pages.
         if (guest && (asked == turns.end() ||
                       !asked->second.pending.starts_with("approval-") ||
-                      !clients->follows(request.client, asked->first)))
+                      !clients->follows(request.client, asked->first) ||
+                      !forAnyClient(asked->second)))
           continue;
         if (asked != turns.end() && !asked->second.decision) {
           Turn &turn = asked->second;
