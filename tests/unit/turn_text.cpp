@@ -42,5 +42,5 @@ int main() {
   require(claimsOpened("open example.org", "Skink has opened the page."));
   require(!endsOnPromise("A skink will find shade when it's hot."));
   require(!onlyOffers("A skink can drop its tail."));
-  require(!claimsOpened("when does it open?", "Skink opened the page."));
+  require(!claimsOpened("when does the library close?", "Skink opened the page."));
 }
