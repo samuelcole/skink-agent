@@ -842,12 +842,12 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
                                                          draft) +
                                     "]"
                         : repeated
-                            ? "[Skink's note, not the user's: that's the "
-                              "answer you gave them before, and they wrote "
-                              "again. If they mean another one, or another "
-                              "time or place, this page is the wrong one: "
-                              "call pages__web_search now, naming the one "
-                              "they mean. If not, give the answer.]"
+                            ? "[Skink's note, not the user's: that's nearly "
+                              "the answer you gave before. If it's what they "
+                              "ask now, give it. If they mean another one, or "
+                              "another time or place, this page is the wrong "
+                              "one: call pages__web_search now, naming the "
+                              "one they mean.]"
                         : offered
                             ? "[Skink's note, not the user's: you only offered. "
                               "Do what the user asked now. If it's something "
@@ -876,7 +876,8 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
                   if (rest.tool_calls.empty() &&
                       (silent(rest.content) || unfinished(rest.content) ||
                        onlyOffers(rest.content))) {
-                    turn.unpointedRead = false; // nothing to point at
+                    if (!repeated)
+                      turn.unpointedRead = false; // nothing to point at
                     rest.content = repeated ? got.content
                                    : !draft.empty() ? draft
                                    : denied ? "Okay, I stopped there."
@@ -887,8 +888,12 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
                                            : "I couldn't finish that. Try "
                                              "asking again.";
                   }
-                  if (!rest.tool_calls.empty())
+                  if (!rest.tool_calls.empty()) {
                     rest.content.clear();
+                    // If looking again comes to nothing, this is still one.
+                    if (repeated)
+                      draft = got.content;
+                  }
                   // Words already on screen stay, and the rest goes below.
                   spoke = spoke || streaming;
                   chunk(rest.content);

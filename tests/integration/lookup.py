@@ -845,7 +845,7 @@ def _():
             assert "A page is already open" not in earlier and HOURS["path"] not in json.dumps(seen[1]), seen[1]
 
 
-AGAIN = "that's the answer you gave them before"
+AGAIN = "that's nearly the answer you gave before"
 SEEN = {"text": "The library closes at 8 p.m. on Tuesday."}
 
 
@@ -869,6 +869,16 @@ def _():
     for last in ({"text": " "}, {"fails": True}):
         r = run([*first, READ_IT, FOUND, same, last], **ask)
         assert notes(r) == 1 and "".join(shown(r)) == SEEN["text"] + same["text"], (last, shown(r))
+    # It came from the page, so it's still pointed at if it wasn't yet.
+    r = run([*first, READ_IT, same, {"text": " "}, FOUND], **ask)
+    assert r["seen"][-1]["tools"] == ["pages__webpane_point"] and r["calls"][-1][0] == "webpane_point", r["calls"]
+    # The search finds nothing and it goes quiet: the answer it had isn't lost.
+    r = run([*first, READ_IT, FOUND, same, call("web_search", query="library Dock Road hours"), {"text": " "}, {"text": " "}], results=[], **ask)
+    assert "".join(shown(r)) == SEEN["text"] + same["text"], shown(r)
+    # Nor is one lost that differs only in its day and time.
+    other_day = {"text": "The library closes at 5 p.m. on Saturday."}
+    r = run([*first, READ_IT, FOUND, other_day, other_day], open_page=HOURS, then="and on Saturday?")
+    assert notes(r) == 1 and "".join(shown(r)) == SEEN["text"] + other_day["text"], shown(r)
     # Not for another answer, one that no page was read for, or an online model.
     for script, where in (([READ_IT, FOUND, elsewhere], {}), ([same], {}), ([READ_IT, FOUND, same], ONLINE)):
         r = run([*first, *script], **ask, **where)
