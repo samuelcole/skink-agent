@@ -132,6 +132,7 @@ private:
     // have changed the page: for the AI, and as the person is told if it stops
     // there. A small one said a message was sent when it had only been typed.
     std::string undoneSteps, undoneShown;
+    bool movedOn = false; // something was done on a page since the last request
     // Password, code and card fields the AI wanted to type in, by name.
     std::vector<std::string> yours;
     // Presses the AI has heard have an empty box beside them. Once is enough:

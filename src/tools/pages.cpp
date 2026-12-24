@@ -904,6 +904,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (r.value("isError", json(false)) == false && facts.is_object() &&
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
+      turn.movedOn = true;
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;

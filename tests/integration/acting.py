@@ -1085,6 +1085,19 @@ def says_it_was_not_done_only_when_nothing_was_sent():
         assert "may or may not have happened" in c.said[0][1] and not c.lines[0]["text"].startswith("Couldn't"), (c.said, c.lines)
 
 
+def a_long_errand_goes_on_while_it_gets_somewhere():
+    act, look = ("webpane_act", dict(actions=[NEXT])), ("webpane_read", {})
+    with chat(OWN) as c:
+        assert len(c.do(*[look, act] * 14)) == 14 and c.reply == "OK", (len(c.window.calls), c.reply)
+        # Only looking around still ends, also after something was done.
+        c.do(*[look] * 30)
+        assert len(c.window.calls) == 11, len(c.window.calls)
+        c.do(act, *[look] * 30)
+        assert len(c.window.calls) <= 12, len(c.window.calls)
+        # And nothing goes on for ever.
+        assert len(c.do(*[act] * 90)) == 59, len(c.window.calls)
+
+
 def the_rest_of_a_list_is_named():
     typing = dict(ref="e2", do="type", text="made-up", **WHY)
     for reason in ("covered", "stale", "no such reason"):
@@ -1104,7 +1117,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

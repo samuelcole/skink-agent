@@ -11,18 +11,29 @@ using namespace agent_cpp;
 using json = nlohmann::json;
 namespace {
 struct Refresh {};
+// How many times a turn asks its AI: twelve to begin with. Each time something
+// was done on a page there are eight more from there, so a long errand goes on
+// while it gets somewhere, and one that only looks around ends. Never more than
+// kMostRequests in all.
+constexpr int kRequests = 12, kAfterStep = 8, kMostRequests = 60;
 struct Limit : Callback {
-  int &left;
+  int &left, &asked;
+  bool &moved;
   const json &catalog;
   const atomic_bool &stopped;
   json initial = catalog;
-  Limit(int &n, const json &catalog, const atomic_bool &stopped)
-      : left(n), catalog(catalog), stopped(stopped) {}
+  Limit(int &n, int &asked, bool &moved, const json &catalog,
+        const atomic_bool &stopped)
+      : left(n), asked(asked), moved(moved), catalog(catalog),
+        stopped(stopped) {}
   void before_llm_call(vector<common_chat_msg> &) override {
     require(!stopped);
     if (initial != catalog)
       throw Refresh{};
+    if (exchange(moved, false))
+      left = max(left, min(kAfterStep, kMostRequests - asked));
     require(left-- > 0);
+    ++asked;
   }
   // A step can take away what the model was about to use next: the person took
   // the page, or it changed. Calling it anyway once failed the whole answer.
@@ -995,7 +1006,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         }))
       opening = {};
     turn.onlyOpening = opening.whole;
-    int left = 12;
+    int left = kRequests, requests = 0;
+    turn.movedOn = false;
     turn.terminalReply = nothingLeft ? "There's nothing left to do." : "";
     turn.replied = false;
     turn.askedFirst.clear();
@@ -1041,7 +1053,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       for (auto &t : turn.catalog)
         pages.push_back(page(turn, t));
       vector<unique_ptr<Callback>> callbacks;
-      callbacks.push_back(make_unique<Limit>(left, turn.catalog, turn.stopped));
+      callbacks.push_back(make_unique<Limit>(
+          left, requests, turn.movedOn, turn.catalog, turn.stopped));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
