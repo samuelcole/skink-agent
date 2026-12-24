@@ -713,20 +713,24 @@ void Session::run(Provider &provider, json id, string question, string visible,
                 require(!stopped);
                 return said;
               };
-              // Right before the question, where a small model heeds it.
+              // Right before the question, where a small model heeds it. Always
+              // possible today. If something is ever put after the question,
+              // the answer goes without the reminder rather than failing.
               const auto remind = [&] {
                 auto &asked = sent.back().content;
-                require(asked.ends_with("\n" + question));
-                asked.insert(asked.size() - question.size() - 1, heldReminder);
+                const bool questionLast = asked.ends_with("\n" + question);
+                if (questionLast)
+                  asked.insert(asked.size() - question.size() - 1,
+                               heldReminder);
                 heldReminder.clear();
                 reminderWaits = false;
+                return questionLast;
               };
               auto got = ask();
               // Answered without a tool, so not from the open page, and it
               // shares a word with the newest memory. Ask again, reminded.
               if (reminderWaits && got.tool_calls.empty() &&
-                  shareSubject(got.content, newestMemory)) {
-                remind();
+                  shareSubject(got.content, newestMemory) && remind()) {
                 opening.clear();
                 try {
                   got = ask();
