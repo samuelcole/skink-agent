@@ -1038,7 +1038,11 @@ def only_a_window_that_offers_it_goes_further():
         assert c.act(NEXT) == [] and not c.asked
 
 
-def says_it_was_not_done_only_when_nothing_was_sent():
+def a_stop_just_before_a_step_sends_nothing():
+    """Paused at an exact point through a FIFO (SKINK_TEST_GATE_ACT). Windows
+    has none, and the agent's gates do nothing there."""
+    if not hasattr(os, "mkfifo"):
+        return print("skipped on Windows: ", end="")
     with tempfile.TemporaryDirectory() as folder:
         gate = os.path.join(folder, "gate")
         os.mkfifo(gate)
@@ -1080,6 +1084,9 @@ def says_it_was_not_done_only_when_nothing_was_sent():
             assert len(c.offers) == 1 and len(c.window.calls) == 1, c.offers
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
             assert len(c.window.calls) == 1 and len(c.offers) == 2, (c.window.calls, c.offers)
+
+
+def says_it_was_not_done_only_when_nothing_was_sent():
     # Sent, and then the whole window went away: it may have happened, even
     # though the word to cancel it couldn't be sent either.
     with chat(OWN) as c:
@@ -1124,12 +1131,12 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
-    except AssertionError as error:
+    except Exception as error:
         failures += 1
         print("FAILED", check.__name__, "line", error.__traceback__.tb_next.tb_lineno
-              if error.__traceback__.tb_next else "?", str(error)[:500])
+              if error.__traceback__.tb_next else "?", repr(error)[:500])
 sys.exit(bool(failures))
