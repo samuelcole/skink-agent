@@ -56,7 +56,8 @@ size_t lastSentence(const string &text, size_t end) {
 }
 // Whether a reply stops at saying what it's about to do: its last sentence is
 // "I will summarize…" and nothing follows. An offer that waits for the person
-// ("I'll look again if you like") is a fine place to stop.
+// ("I'll look again if you like") is a fine place to stop. It may call itself
+// Skink, since it's asked not to say "I".
 bool endsOnPromise(const string &text) {
   const auto end = text.find_last_not_of(" \t\r\n.!:*");
   if (end == string::npos)
@@ -71,12 +72,13 @@ bool endsOnPromise(const string &text) {
   for (char &c : lower)
     c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
   if (lower.find("i will ") == string::npos &&
+      lower.find("skink ") == string::npos &&
       lower.find("ll ") == string::npos &&
       lower.find(" going to ") == string::npos &&
       lower.find("let me ") == string::npos)
     return false;
   static const regex promise(
-      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me) (now |then |first |also |just |go ahead and )?(search|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
+      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me|skink will|skink('|’)ll|skink is going to) (now |then |first |also |just |go ahead and )?(search|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
       regex::icase);
   static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
                            regex::icase);
@@ -110,7 +112,7 @@ bool claimsOpened(const string &asked, const string &text) {
       R"(\b(open|go to|take me to|bring up|pull up|show me|visit|load)\b)",
       regex::icase);
   static const regex claim(
-      R"((\bi( have|('|’)ve)?( now| just)? opened\b|^\W*(successfully )?opened (the (page|site|website|link)|your|that|this (page|site|website|link)|it\b|https?:|[a-z0-9-]+\.[a-z])|\bsuccessfully opened\b|\b(page|site|website|link) is (now )?open(ed)?\W*$))",
+      R"((\b(i|skink)( have| has|('|’)ve|('|’)s)?( now| just)? opened\b|^\W*(successfully )?opened (the (page|site|website|link)|your|that|this (page|site|website|link)|it\b|https?:|[a-z0-9-]+\.[a-z])|\bsuccessfully opened\b|\b(page|site|website|link) is (now )?open(ed)?\W*$))",
       regex::icase);
   const string start = text.substr(0, 300);
   return regex_search(asked.substr(0, 300), ask) && regex_search(start, claim);
@@ -123,7 +125,7 @@ bool onlyOffers(const string &text) {
       (text.find(" can ") == string::npos && text.find("ere") == string::npos))
     return false;
   static const regex offer(
-      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) ([a-z-]+ ){0,3}(draft|toast|email|note|text|message|letter|speech|card)( (for|to)( [^ ,;:"“\n]+){1,6})?)",
+      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we|skink) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) ([a-z-]+ ){0,3}(draft|toast|email|note|text|message|letter|speech|card)( (for|to)( [^ ,;:"“\n]+){1,6})?)",
       regex::icase);
   static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
                            regex::icase);
@@ -161,6 +163,17 @@ bool actedSince(const vector<common_chat_msg> &messages) {
 }
 } // namespace
 namespace {
+// How an online model answers: the person is reading the page, and the chat is
+// there for what the page can't say. Not said to the local model, which stops
+// looking things up when its instructions say how to talk. A nudge: nothing
+// checks or rewrites the answer.
+const char *const kOnlineTalk =
+    " If the page beside the chat shows the answer, give it in one short line, "
+    "and add only what that page doesn't show: a sum, a comparison, something "
+    "from another page, a catch they'd miss, or which part has no answer. If "
+    "no page shows it, or they ask for detail or a list, answer in full. No "
+    "emoji, and no link to the page that's open. Don't call yourself \"I\" or "
+    "\"me\", except in words you write for them to send.";
 // What an online model is told about looking things up. The local model's
 // rules, without the steps and repeats it needs to keep to them.
 const char *const kOnlineLookUp =
@@ -264,12 +277,12 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
         "and schedules use only the line for the day asked about. Search for "
         "things to buy right away. Only for event tickets, a table, or a "
         "person to hire such as a sitter or dentist, first ask which city if "
-        "none was named. Answer greetings and feelings directly and kindly. "
+        "none was named. Answer greetings and feelings directly and kindly, "
+        "and thanks in a few plain words, not with your last answer again. "
         "Asked to word an email, a toast or a note, write it out. To plan an "
         "event or a trip together, suggest one specific idea, say why, "
         "and ask one question. Asked for a favorite or a suggestion, pick the "
-        "one most people praise, say why in a few words, and add that it's a "
-        "matter of opinion.]\n";
+        "one most people praise, and say why in a few words, without \"I\".]\n";
   }
   // The notes above are about finding things out. Following only those, a small
   // model asked for the picture books read the page and pressed nothing, or
@@ -379,6 +392,7 @@ std::string Session::instructions(const Turn &turn) const {
           : turn.localTurn  ? "Look up facts on the web. Answer other requests "
                          "directly."
                        : kOnlineLookUp) +
+         (turn.localTurn ? "" : kOnlineTalk) +
          (siteToolsOnline(turn) &&
                   any_of(turn.catalog.begin(), turn.catalog.end(),
                          [](const auto &t) { return siteTool(t.at("name")); })
@@ -1377,13 +1391,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                        onlyOffers(rest.content))) {
                     turn.unpointedRead = false; // nothing to point at
                     rest.content = !draft.empty() ? draft
-                                   : denied ? "Okay, I stopped there."
+                                   : denied ? "Stopped."
                                    : acted ? kNothingToAdd
                                    // Still only an offer: better than an error.
                                    : offered ? (streaming ? string{}
                                                           : got.content)
-                                           : "I couldn't finish that. Try "
-                                             "asking again.";
+                                           : "That didn't work. Try asking "
+                                             "again.";
                   }
                   if (!rest.tool_calls.empty())
                     rest.content.clear();
@@ -1430,8 +1444,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   if (lastRequest)
                     reply.tool_calls.clear();
                   if (reply.tool_calls.empty()) {
-                    reply.content = "I found the book remotely, but I couldn't "
-                                    "confirm it opened in the pane.";
+                    reply.content = "The book was found, but it may not have "
+                                    "opened beside the chat.";
                     if (chunk)
                       chunk(reply.content);
                   }
@@ -1473,11 +1487,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 reply.content = lastWords(reply.content);
                 if (reply.content.empty())
                   reply.content =
-                      turn.chat->denied ? "Okay, I stopped there."
+                      turn.chat->denied ? "Stopped."
                       : actedSince(messages)
-                          ? "I couldn't finish that. Check the page before "
+                          ? "That didn't work. Check the page before "
                             "trying again."
-                          : "I couldn't finish that. Try asking again.";
+                          : "That didn't work. Try asking again.";
                 chunk(reply.content);
               } else {
                 reply = generate(turn, provider, messages, tools, chunk);
@@ -1497,7 +1511,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               }
               reply.content.clear();
               if (reply.tool_calls.empty()) {
-                reply.content = "I couldn't apply that browser control.";
+                reply.content = "That control didn't work.";
                 if (chunk)
                   chunk(reply.content);
               }

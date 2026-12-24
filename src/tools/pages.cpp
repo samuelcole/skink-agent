@@ -436,9 +436,9 @@ string Session::repliedInstead(Turn &turn, const string &proposed,
                                const string &done) {
   turn.chat->proposed = proposed;
   turn.askedFirst = done.empty()
-                        ? "I asked first, and haven't done it."
-                        : "I did the first part, asked about the rest, and "
-                          "haven't done that.";
+                        ? "Skink asked first, and hasn't done it."
+                        : "Skink did the first part, asked about the rest, "
+                          "and hasn't done that.";
   return "Not done. The user wrote back instead of answering, and their "
          "message comes next. It isn't a yes: if you still want to do this, "
          "make the call again and they'll be asked." +
@@ -1407,8 +1407,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
     turn.terminalReply = text == "Stopped" ? "Stopped."
-                                      : "I couldn't verify that action. "
-                                        "Check the page before trying again.";
+                                      : "Skink couldn't tell whether that worked. "
+                                        "Look at the page before trying again.";
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
@@ -1469,7 +1469,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     } else if (name == "pages__webpane_open") {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
-                            ? "I couldn't open any of the pages I tried."
+                            ? "None of those pages opened."
                             : "That page didn't open.";
       else if (!sentBack && typedInstead.empty())
         text += "\nThis page didn't open, and the user can't see it. If you "
@@ -1485,9 +1485,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       !asksForPerson(turn.sid) && turn.terminalReply.empty() &&
       !turn.chat->denied)
     text += "\nNow reply to the user in one or two sentences: the answer, and "
-            "briefly why. If people disagree on it, pick one side, say why, "
-            "and say it's a matter of opinion. Don't mention the page, your "
-            "tools or your steps.";
+            "briefly why. If people disagree on it, pick one side and say "
+            "why. Asked to judge something, say what most people would find "
+            "and which facts on the page make it so. If the page lacks a fact "
+            "they asked for, say that. Don't mention yourself, your tools or "
+            "your steps.";
   // Said after that: before it, the model took a similar place for the one
   // that was named.
   if (turn.searched && name == "pages__webpane_point" && !failed)
@@ -1495,7 +1497,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             "If they named a place or a business, begin with who runs that "
             "site, by the name in the page's title, such as \"Oakdale Museum "
             "says\". If that's a different place or branch from the one they "
-            "named, add \"I couldn't find that for\" and the place they named. "
+            "named, add \"Nothing was found for\" and the place they named. "
             "If the page didn't say what they asked, or lists only other days, "
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
@@ -1527,7 +1529,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     const auto body = json::parse(text, nullptr, false);
     const auto opened = noToolSummaryReply(result);
     if (turn.chat->denied)
-      turn.terminalReply = "Okay, I didn't open it.";
+      turn.terminalReply = "Okay, Skink didn't open it.";
     else if (failed)
       turn.terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)
