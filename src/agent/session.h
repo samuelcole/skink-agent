@@ -3,6 +3,7 @@
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
+#include "storage/drafts.h"
 #include "storage/items.h"
 #include "storage/permissions.h"
 #include "storage/preferences.h"
@@ -176,6 +177,8 @@ private:
   Preferences preferences;
   Items items;
   void itemRequest(const json &id, const json &p);
+  Drafts drafts;
+  void draftRequest(const json &id, const json &p);
   Suggestions suggestions;
   void suggestionRequest(const json &id, const json &p);
   void seedFirstDaySuggestions();

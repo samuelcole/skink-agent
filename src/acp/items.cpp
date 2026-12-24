@@ -42,6 +42,32 @@ void Session::itemRequest(const json &id, const json &p) {
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});
+  } catch (const DraftsUnreadable &) {
+    errorReply(id, -32603, {{"reason", "drafts_unreadable"}});
+  }
+}
+
+// The words the person hasn't sent. Only an ACP client reaches these too, and
+// they go nowhere else: no turn, log or model is given them.
+void Session::draftRequest(const json &id, const json &p) {
+  try {
+    if (p.empty()) {
+      result(id, drafts.read());
+      return;
+    }
+    const bool reply = p.contains("id");
+    require(p.at("action") == "set" && p.size() == (reply ? 3 : 2));
+    string item;
+    if (reply) {
+      item = p.at("id").get<string>();
+      items.branch(item); // throws unless it's there
+    }
+    drafts.set(item, p.at("text").get<string>());
+    result(id);
+  } catch (const ItemsUnreadable &) {
+    errorReply(id, -32603, {{"reason", "items_unreadable"}});
+  } catch (const DraftsUnreadable &) {
+    errorReply(id, -32603, {{"reason", "drafts_unreadable"}});
   }
 }
 
@@ -77,8 +103,10 @@ void Session::describeItem(json &item) {
 
 void Session::removeItem(const json &id, const string &target) {
   require(!busy);
-  vector<string> sessions;
+  drafts.read(); // throws before anything goes, if its words couldn't
+  vector<string> sessions, ids;
   for (const auto &item : items.branch(target)) {
+    ids.push_back(item.at("identifier"));
     string key = item.value("sessionId", "");
     if (key.empty() || !chatExists(key))
       continue;
@@ -101,6 +129,7 @@ void Session::removeItem(const json &id, const string &target) {
   // transcript with no item.
   for (const auto &key : sessions)
     eraseChat(key);
+  drafts.remove(ids);
   items.remove(target);
   result(id);
 }

@@ -179,6 +179,19 @@ A chat stays in the store of the provider that started it, which its `sessionId`
 
 Only an ACP client can call `skink/items`. No page tool or model output reaches it, and the list is never sent to a model.
 
+### Unsent words
+
+`STORE/items/drafts.json` holds what the person has typed and not sent, so a client can bring it back after a restart and store nothing itself: `version`, `new` (the box for a new item) and `items` (each item's reply, by its `identifier`). A box that's empty isn't there. It has a file of its own so that typing never rewrites the list. The words are kept exactly as typed, up to 64 KB for each box.
+
+`skink/drafts` reads and changes them, in a process with a provider. It works while a turn runs:
+
+- No params: `{new?, items}`.
+- `{"action": "set", id?, text}`: `{}`. Without an `id` it's the box for a new item. Empty text clears the box. A client does that when the person sends the words, since the agent doesn't match them to a prompt.
+
+Completing or archiving an item keeps its words. Removing it deletes them, with those of everything under it. `drafts_unreadable` is the counterpart of `items_unreadable`. The list still works then, but an item can't be removed, since its words might be left behind.
+
+Only an ACP client can call it. The words are never sent to a model, and never written to a chat or a task log.
+
 ### Suggestions
 
 `STORE/items/suggestions.json` holds what Skink offers that isn't on the list yet. A store nobody has used starts with three. `skink/suggestions` works in a process with a provider, with or without a model file:

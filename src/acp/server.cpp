@@ -188,6 +188,9 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "skink/items") {
         require(provider);
         itemRequest(id, p);
+      } else if (m == "skink/drafts") {
+        require(provider);
+        draftRequest(id, p);
       } else if (m == "skink/suggestions") {
         require(provider);
         suggestionRequest(id, p);
@@ -571,6 +574,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   permissions.open(root);
   preferences.open(root);
   items.open(root);
+  drafts.open(root);
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";
