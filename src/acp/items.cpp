@@ -121,8 +121,7 @@ void Session::removeItem(const json &id, const string &target) {
     sessions.push_back(std::move(key));
   }
   // A turn that has just ended may not have let go of its state yet.
-  if (worker.joinable())
-    worker.join();
+  settle();
   if (preview)
     discardPreview();
   // The item last: stopping part way leaves one to remove again, never a

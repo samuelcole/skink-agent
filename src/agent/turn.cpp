@@ -376,7 +376,7 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
   // Ends the question once time is up, or the person stops the turn.
   atomic_bool over{false}, done{false};
   thread clock([&] {
-    while (!done && !stopped && chrono::steady_clock::now() < turn.judgeBy)
+    while (!done && !turn.stopped && chrono::steady_clock::now() < turn.judgeBy)
       this_thread::sleep_for(chrono::milliseconds(20));
     over = true;
   });
@@ -403,7 +403,7 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
   } catch (...) {
     word.clear(); // no answer, so nothing is concluded from it
   }
-  require(!stopped);
+  require(!turn.stopped);
   if (word == "yes" || word == "no")
     return word;
   return !plain && first == "no" ? first : "";
@@ -455,7 +455,7 @@ bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
 // Tells the window that what was left can be handed back, and logs it. note is
 // the end of the answer, with turn.leftNote in it, or empty.
 void Session::offerHandBack(Turn &turn, const string &note) {
-  auto &chat = live.at(turn.sid);
+  auto &chat = *turn.chat;
   auto &left = chat.leftUndone;
   chat.leftOffered = true;
   const auto tool = left.at("name").get<string>();
@@ -486,12 +486,12 @@ string Session::openSite(const Turn &turn) const {
 bool Session::pageUsed(Turn &turn) {
   if (turn.pageTaken)
     return true;
-  if (browserApprovals || live.at(turn.sid).endpoint.first.empty())
+  if (browserApprovals || turn.chat->endpoint.first.empty())
     return false;
   try {
     return mcp(turn, "skink/page_used", json::object()).value("used", false);
   } catch (const exception &) {
-    require(!stopped);
+    require(!turn.stopped);
     return false; // a browser that can't say
   }
 }
@@ -504,7 +504,7 @@ void Session::pointAtAnswer(Turn &turn, Provider &provider,
   const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
                           [&](const auto &t) { return t.at("name") == point; });
   if (!turn.localTurn || !turn.unpointedRead || !turn.terminalReply.empty() ||
-      it == turn.catalog.end() || live.at(turn.sid).denied || stopped)
+      it == turn.catalog.end() || turn.chat->denied || turn.stopped)
     return;
   turn.unpointedRead = false;
   turn.sentBackPoint = true; // no second try here: a broad highlight beats none
@@ -518,9 +518,9 @@ void Session::pointAtAnswer(Turn &turn, Provider &provider,
       "you read, that your answer came from. Say nothing else.]";
   asked.push_back(note);
   try {
-    auto reply = provider.generate(
-        {turn.sid, asked, {page(turn, *it)->get_definition()}, {}});
-    if (stopped || reply.tool_calls.empty() ||
+    auto reply = generate(turn, provider, asked,
+                          {page(turn, *it)->get_definition()});
+    if (turn.stopped || reply.tool_calls.empty() ||
         reply.tool_calls.front().name != point)
       return;
     execute(turn, point, json::parse(reply.tool_calls.front().arguments));
@@ -528,6 +528,16 @@ void Session::pointAtAnswer(Turn &turn, Provider &provider,
     // The answer stands. A stop is noticed right after this.
   }
   turn.lastToolName.clear();
+}
+
+// The only way a turn asks its model, so that stopping it always works.
+common_chat_msg Session::generate(const Turn &turn, Provider &provider,
+                                  const vector<common_chat_msg> &messages,
+                                  const vector<common_chat_tool> &tools,
+                                  const ResponseCallback &chunk,
+                                  bool speakOnly) {
+  return provider.generate(
+      {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
 }
 
 // Preview only the local provider. No transport, agent loop, callbacks or
@@ -553,9 +563,12 @@ void Session::anticipate(Provider &provider, const json &p) {
   vector<common_chat_tool> definitions;
   for (auto &tool : turn.catalog)
     definitions.push_back(page(turn, tool)->get_definition());
-  stopped = false;
-  auto task = async(launch::async, [key, messages, definitions, &provider] {
-    return provider.generate({key, messages, definitions, {}});
+  // The turn that uses this preview goes on with the same flag, so stopping
+  // one stops the other.
+  turn.stopped = false;
+  auto task = async(launch::async, [key, messages, definitions, &provider,
+                                    stop = &turn.stopped] {
+    return provider.generate({key, messages, definitions, {}, false, stop});
   });
   preview.emplace(
       Preview{token, key, turn.catalog, std::move(messages), std::move(task)});
@@ -563,9 +576,12 @@ void Session::anticipate(Provider &provider, const json &p) {
 void Session::discardPreview() {
   if (!preview)
     return;
-  stopped = true;
+  const auto found = turns.find(preview->session);
+  if (found != turns.end())
+    found->second.stopped = true;
   preview.reset(); // Join before reusing the provider.
-  stopped = false;
+  if (found != turns.end())
+    found->second.stopped = false;
 }
 
 // Approval must already be held: this mutates chat.history and the store,
@@ -574,7 +590,7 @@ void Session::discardPreview() {
 void Session::record(Turn &turn, const string &visible, const string &note) {
   if (visible.empty())
     return;
-  auto &chat = live.at(turn.sid);
+  auto &chat = *turn.chat;
   storeFor(turn.sid).commit(turn.sid, visible, note, chat.recalled);
   common_chat_msg user, assistant;
   user.role = "user";
@@ -593,13 +609,13 @@ void Session::recordUnstarted(Turn &turn, const string &visible,
   }
   try {
     lock_guard<mutex> stream(taskStream);
-    auto &chat = live.at(turn.sid);
+    auto &chat = *turn.chat;
     chat.task.turnStart(visible);
     if (!visible.empty())
       update(turn.sid, "user_message_chunk",
              {{"content", {{"type", "text"}, {"text", visible}}}});
     chat.task.turnEnd(stopReason);
-    sendTask(turn.sid, taskStatusForStopReason(stopReason), stopReason);
+    sendTask(turn.sid, turn.chat->task, taskStatusForStopReason(stopReason), stopReason);
   } catch (...) {
   }
 }
@@ -607,12 +623,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   string question, string visible, string recall, bool typed,
                   bool userTyped, bool handedBack) {
   auto &provider = *judge;
-  auto &chat = live.at(turn.sid);
+  auto &chat = *turn.chat;
   noteUserWords(turn.sid, visible, userTyped);
   if (!recall.empty())
-    noteRecalled(turn.sid, {recall});
-  auto plan = std::move(preview);
-  preview.reset();
+    noteRecalled(chat, {recall});
+  auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
@@ -642,7 +657,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // turnRunning re-check, under the same lock) must never see
       // turnRunning still true once this turn is already closed, even
       // though the terminal _skink/task itself hasn't gone out yet.
-      turnRunning = false;
+      turn.running = false;
     }
     // Test-only: taskStream is released here, same as it would be for
     // any real peek landing in this exact gap - turnRunning already
@@ -653,9 +668,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     try {
       lock_guard<mutex> stream(taskStream);
       if (logged)
-        sendTask(turn.sid, taskStatusForStopReason(stopReason), stopReason);
+        sendTask(turn.sid, turn.chat->task, taskStatusForStopReason(stopReason), stopReason);
       else
-        sendTask(turn.sid, "failed", "failed");
+        sendTask(turn.sid, turn.chat->task, "failed", "failed");
     } catch (...) {
     }
   };
@@ -689,7 +704,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     try {
       lock_guard<mutex> stream(taskStream);
-      sendTask(turn.sid, "running");
+      sendTask(turn.sid, turn.chat->task, "running");
     } catch (...) {
     }
     vector<common_chat_msg> next;
@@ -713,7 +728,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const auto userIndex = next.size();
     common_chat_msg user;
     user.role = "user";
-    auto &guard = live.at(turn.sid).restoreGuard;
+    auto &guard = turn.chat->restoreGuard;
     if (!guard.empty()) {
       registerRecall(turn, guard);
       guard.clear();
@@ -802,11 +817,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         recall = recallTurn(turn, provider, asked, memoryNote);
       } catch (...) {
+        require(!turn.stopped);
         recall.clear();
       }
     }
     if (!recall.empty())
-      live.at(turn.sid).recalled = true;
+      turn.chat->recalled = true;
     catalogSession = turn.sid;
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
@@ -898,8 +914,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;
     turn.typedOpened.clear();
-    live.at(turn.sid).noteTyped(turn.typedNow);
-    notePlaces(visible, live.at(turn.sid).typedPlaces);
+    turn.chat->noteTyped(turn.typedNow);
+    notePlaces(visible, turn.chat->typedPlaces);
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = false;
@@ -912,7 +928,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // to pick which part of a long page answers it. Kept per task (live.at
     // (turn.sid)), not on the Session itself: one Session serves many tasks, and
     // one task's words must never pick another's excerpt.
-    auto &priorVisible = live.at(turn.sid).priorVisible;
+    auto &priorVisible = turn.chat->priorVisible;
     constexpr size_t kFewWords = 8;
     turn.excerptQuestion = priorVisible.empty() ||
                               excerpt_detail::words(asked).size() >= kFewWords
@@ -932,7 +948,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       for (auto &t : turn.catalog)
         pages.push_back(page(turn, t));
       vector<unique_ptr<Callback>> callbacks;
-      callbacks.push_back(make_unique<Limit>(left, turn.catalog, stopped));
+      callbacks.push_back(make_unique<Limit>(left, turn.catalog, turn.stopped));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
@@ -967,12 +983,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // The person has the page and there's nothing left to look with.
             // Asked to go on from its own calls, a small model wrote another
             // one, twice. So it's asked afresh, with only what it read.
-            if (turn.localTurn && turn.pageTaken && !live.at(turn.sid).denied &&
+            if (turn.localTurn && turn.pageTaken && !turn.chat->denied &&
                 offered.empty() && !turn.readPages.empty()) {
               auto last = messages;
               while (last.back().role != "user")
                 last.pop_back();
-              const auto &undone = live.at(turn.sid).leftUndone;
+              const auto &undone = turn.chat->leftUndone;
               const bool page = undone.is_object() &&
                                 undone.at("name") == "pages__webpane_open";
               string read, next;
@@ -995,8 +1011,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   "you'll do next.]\n" +
                   asked;
               try {
-                reply = provider.generate(
-                    {turn.sid, last, decay_t<decltype(offered)>{}, {}});
+                reply = generate(turn, provider, last, {}, {});
               } catch (const ModelMissing &) {
                 throw;
               } catch (const MemoryRefusal &) {
@@ -1005,7 +1020,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // Empty or cut off. What's left to say is below.
                 reply = {};
               }
-              require(!stopped);
+              require(!turn.stopped);
               reply.role = "assistant";
               reply.tool_calls.clear();
               // Nothing worth saying: leftNote says what matters.
@@ -1026,7 +1041,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   plan->generation.get();
                 } catch (...) {
                 }
-                require(!stopped);
+                require(!turn.stopped);
               }
               reply.role = "assistant";
               auto &call = reply.tool_calls.emplace_back();
@@ -1056,7 +1071,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               } catch (...) {
                 // A failed preview never substitutes for a confirmed request.
               }
-              require(!stopped);
+              require(!turn.stopped);
               if (reused && !reply.tool_calls.empty())
                 reply.content.clear();
               if (reused && !verifyControl && chunk && !reply.content.empty())
@@ -1088,18 +1103,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // late in it.
               bool reminderWaits = ranNothing && !turn.heldReminder.empty();
               const auto ask = [&] {
-                auto said = provider.generate(
-                    {turn.sid, sent, tools, [&](const string &text) {
-                       if (streaming)
-                         return chunk(text);
-                       opening += text;
-                       if (reminderWaits || mustLook || opening.size() <= limit ||
-                           untrue(opening))
-                         return;
-                       streaming = true;
-                       chunk(opening);
-                     }});
-                require(!stopped);
+                auto said = generate(
+                    turn, provider, sent, tools, [&](const string &text) {
+                      if (streaming)
+                        return chunk(text);
+                      opening += text;
+                      if (reminderWaits || mustLook ||
+                          opening.size() <= limit || untrue(opening))
+                        return;
+                      streaming = true;
+                      chunk(opening);
+                    });
+                require(!turn.stopped);
                 return said;
               };
               // Right before the question, where a small model heeds it. Always
@@ -1126,7 +1141,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 } catch (...) {
                   // The first answer is better than none, unless the person
                   // stopped it or part of a second one is on screen.
-                  if (stopped || streaming)
+                  if (turn.stopped || streaming)
                     throw;
                 }
               }
@@ -1175,7 +1190,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 const bool wroteCall = writesCommand(got.content);
                 // After an action, "I'll start the book" describes what was
                 // done. Asking again could do it twice.
-                const bool denied = live.at(turn.sid).denied;
+                const bool denied = turn.chat->denied;
                 const auto unfinished = [&](const string &said) {
                   return endsOnPromise(said) || untrue(said);
                 };
@@ -1226,14 +1241,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                 "give the user the answer.]";
                     again.push_back(note);
                     try {
-                      rest = provider.generate(
-                          {turn.sid, again, canAct ? tools : decltype(tools){},
-                           {}});
+                      rest = generate(turn, provider, again,
+                                      canAct ? tools : decltype(tools){});
                     } catch (...) {
                       // An empty or cut-off reply. What's left is below.
                       rest = {};
                     }
-                    require(!stopped);
+                    require(!turn.stopped);
                     if (!canAct)
                       rest.tool_calls.clear();
                   }
@@ -1291,7 +1305,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 auto bounded = messages;
                 compactResults(bounded);
                 if (turn.reader.remoteOnly) {
-                  reply = provider.generate({turn.sid, bounded, tools, {}});
+                  reply = generate(turn, provider, bounded, tools);
                   reply.content.clear();
                   if (lastRequest)
                     reply.tool_calls.clear();
@@ -1308,7 +1322,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                             : kOpening);
                 }
               } else if (verifyControl) {
-                reply = provider.generate({turn.sid, messages, tools, {}});
+                reply = generate(turn, provider, messages, tools);
               } else if (turn.localTurn) {
                 reply = held(messages, kOpening);
               } else if (lastRequest) {
@@ -1316,11 +1330,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 last.back().content += kLastStep;
                 try {
                   // Not streamed: it's checked before anyone sees it.
-                  reply = provider.generate({turn.sid, last, tools, {}, true});
+                  reply = generate(turn, provider, last, tools, {}, true);
                 } catch (const EmptyReply &) {
                   reply.role = "assistant";
                 }
-                require(!stopped);
+                require(!turn.stopped);
                 if (!reply.tool_calls.empty()) {
                   // Forbidden, but called anyway, so its words are a plan.
                   // Asked once more with no tools listed, which some servers
@@ -1328,36 +1342,36 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   reply = {};
                   reply.role = "assistant";
                   try {
-                    auto again = provider.generate(
-                        {turn.sid, last, decay_t<decltype(offered)>{}, {}});
+                    auto again = generate(turn, provider, last,
+                                          decay_t<decltype(offered)>{});
                     if (again.tool_calls.empty())
                       reply.content = again.content;
                   } catch (const exception &) {
                   }
-                  require(!stopped);
+                  require(!turn.stopped);
                 }
                 reply.content = lastWords(reply.content);
                 if (reply.content.empty())
                   reply.content =
-                      live.at(turn.sid).denied ? "Okay, I stopped there."
+                      turn.chat->denied ? "Okay, I stopped there."
                       : actedSince(messages)
                           ? "I couldn't finish that. Check the page before "
                             "trying again."
                           : "I couldn't finish that. Try asking again.";
                 chunk(reply.content);
               } else {
-                reply = provider.generate({turn.sid, messages, tools, chunk});
+                reply = generate(turn, provider, messages, tools, chunk);
               }
             }
             if (verifyControl) {
-              require(!stopped);
+              require(!turn.stopped);
               if (reply.tool_calls.empty()) {
                 // No tool ran. Replan once without prior receipts, retaining
                 // the real user request and all normal tool checks.
                 vector<common_chat_msg> retry{messages.front(),
                                               messages.back()};
-                reply = provider.generate({turn.sid, retry, tools, {}});
-                require(!stopped);
+                reply = generate(turn, provider, retry, tools);
+                require(!turn.stopped);
                 if (!matchesControl(reply.tool_calls, turn.quickControl))
                   reply.tool_calls.clear();
               }
@@ -1428,10 +1442,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // always used the preview up, so there's nothing to wait for today.
     plan.reset();
     unique_lock lock(approval);
-    require(!stopped);
+    require(!turn.stopped);
     if (!visible.empty())
       storeFor(turn.sid).commit(turn.sid, visible, next.back().content,
-                                live.at(turn.sid).recalled);
+                                turn.chat->recalled);
     if (turn.localTurn) {
       auto receipt = next.back().content;
       next.resize(userIndex);
@@ -1469,7 +1483,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   } catch (Truncated &) {
     plan.reset();
     lock_guard lock(approval);
-    bool cancelled = stopped;
+    bool cancelled = turn.stopped;
     // Quiet record only: the client already has its own handling for
     // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
     // Best-effort: record() touches live[turn.sid] and the store, so it must run
@@ -1516,7 +1530,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // deadlocking a cancel against this very turn.
     plan.reset();
     lock_guard lock(approval);
-    bool cancelled = stopped;
+    bool cancelled = turn.stopped;
     // turnEnded already true here means the turn actually succeeded
     // (closeTurn("end_turn") already ran) and it was only the reply after
     // it - result() itself - that threw, landing here. The real,
@@ -1565,16 +1579,28 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
   }
 }
-void Session::stop() {
+void Session::stop(Turn &turn) {
   lock_guard lock(approval);
-  stopped = true;
+  turn.stopped = true;
   // See the answer handler in server.cpp: mark it resolved the instant a
   // cancel decides the outcome, not only once approve() wakes up.
   {
     lock_guard<mutex> guard(pendingPermissionGuard);
-    for (auto &[key, turn] : turns)
-      if (turn.pendingPermission)
-        turn.pendingPermission->resolved = true;
+    if (turn.pendingPermission)
+      turn.pendingPermission->resolved = true;
   }
   changed.notify_all();
+}
+void Session::stop() {
+  stopped = true;
+  for (auto &[key, turn] : turns)
+    if (turn.running)
+      stop(turn);
+}
+void Session::settle() {
+  if (worker.joinable())
+    worker.join();
+  for (auto &[key, turn] : turns)
+    if (turn.worker.joinable())
+      turn.worker.join();
 }

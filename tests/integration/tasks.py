@@ -757,6 +757,100 @@ print("PASS (f2) a waiting chat can't be closed, and a closed one opens again")
 
 
 # ---------------------------------------------------------------------------
+# (f3) Stopping a chat stops that chat only, whichever was opened last.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "stop"
+    server = pages_server()
+    chat = dict(cwd=str(store), mcpServers=[pages_entry(server)])
+    thinking = Path(root) / "thinking"
+    agent = Agent(store, env={"SKINK_TEST_THINKING": str(thinking)})
+
+    def begins(times):
+        """The model has been asked this many times."""
+        deadline = time.monotonic() + 30
+        while (thinking.read_text().count("began") if thinking.exists() else 0) < times:
+            assert time.monotonic() < deadline, "the model was never asked"
+            time.sleep(.02)
+
+    def replies(*ids):
+        """What each request got, in whatever order they came."""
+        got = {}
+        while got.keys() != set(ids):
+            msg = agent.recv()
+            if "method" not in msg and msg.get("id") in ids:
+                got[msg["id"]] = msg
+        return got
+
+    def reply(id_):
+        return replies(id_)[id_]
+
+    def ask(id_, sid):
+        agent.request(id_, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        while (msg := agent.recv()).get("method") != "session/request_permission":
+            assert "method" in msg, msg
+        return msg["id"]
+
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        reply(1)
+        sids = []
+        for id_ in (2, 3):
+            agent.request(id_, "session/new", **chat)
+            sids.append(reply(id_)["result"]["sessionId"])
+        for running, other in (sids, sids[::-1]):
+            question = ask(4, running)
+            agent.request(5, "session/cancel", sessionId=other)
+            assert "result" in reply(5)
+            before = server.tool_calls
+            agent.answer(question, "allow")
+            assert reply(4)["result"]["stopReason"] == "end_turn"
+            assert server.tool_calls == before + 1
+            # And its own stop still ends it, and only this turn of it.
+            ask(6, running)
+            agent.request(7, "session/cancel", sessionId=running)
+            ended = replies(6, 7)
+            assert ended[6]["result"]["stopReason"] == "cancelled", ended
+            assert server.tool_calls == before + 1
+
+            # Right after it was sent, while the model thinks, and while it
+            # waits for an answer begun before the message was. A stop that
+            # names no chat, or not one that's open, ends nothing.
+            for began, wait in ((False, False), (False, True), (True, False), (True, True)):
+                meta = {}
+                thinking.unlink(missing_ok=True)
+                if began:
+                    agent.send(dict(jsonrpc="2.0", method="skink/preview", params=dict(
+                        sessionId=running, words="wait-please", token="t")))
+                    meta = dict(_meta=dict(skinkPreview="t"))
+                    begins(1)
+                agent.request(8, "session/prompt", sessionId=running,
+                              prompt=[{"type": "text", "text": "wait-please"}], **meta)
+                if wait:
+                    begins(1)
+                    time.sleep(.2)
+                for id_, params in ((9, {}), (10, dict(sessionId=7)), (11, dict(sessionId=other))):
+                    agent.request(id_, "session/cancel", **params)
+                    assert "result" in reply(id_), params
+                agent.request(12, "session/cancel", sessionId=running)
+                ended = replies(8, 12)
+                assert ended[8]["result"]["stopReason"] == "cancelled", (began, wait, ended)
+                # The message waited for the answer already begun, and asked for
+                # no other.
+                if began or wait:
+                    assert thinking.read_text() == "began\n", (began, wait, thinking.read_text())
+            # None of it lingers.
+            agent.request(13, "session/prompt", sessionId=running,
+                          prompt=[{"type": "text", "text": "hello"}])
+            assert reply(13)["result"]["stopReason"] == "end_turn"
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (f3) stopping a chat leaves the others alone")
+
+
+# ---------------------------------------------------------------------------
 # (g) preferences: read empty, replace, a stale revision fails, a bad key
 # and an oversize value are rejected, and a value survives a restart (main
 # process and --setup).
