@@ -838,8 +838,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                            "page before trying again.";
     } else if (name == "pages__webpane_point" && !refused && !sentBack) {
       // The answer matters more than the highlight.
-      text += "\nNothing is highlighted. Copy a shorter exact passage from "
-              "what you read, or answer without pointing.";
+      text += "\nNothing new is highlighted. Try once more as that says, or "
+              "answer without pointing.";
     } else if (name == "pages__webpane_open") {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
@@ -985,6 +985,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                  "never say it wasn't found.]";
     else if (turn.searched && looked)
       context += checkPage(turn.quotedQuestion);
+    // Beside the page that was already open, a small model says "it isn't
+    // here" and stops. Said here, where it heeds it, and not to someone who
+    // gave an address: they meant that page.
+    else if (looked && canLookUp(turn) && !turn.openPageHost.empty() &&
+             turn.typedNow.empty())
+      context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion +
+                 "If this page is about another one than they mean, or doesn't "
+                 "say, don't tell them that: call pages__web_search for the "
+                 "one they mean. If it says, answer from it.]";
   }
   return context + known;
 }
