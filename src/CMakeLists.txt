@@ -9,6 +9,7 @@ add_library(skink-core STATIC
   memory/site_privacy.cpp
   tools/frames.cpp
   tools/lookup.cpp
+  tools/passage.cpp
   tools/pages.cpp
   tools/disclosure.cpp
   tools/bot_check.cpp
@@ -17,6 +18,7 @@ add_library(skink-core STATIC
   storage/tasks.cpp
   storage/preferences.cpp
   storage/items.cpp
+  storage/search.cpp
   storage/suggestions.cpp
   platform/platform.cpp
   platform/text.cpp
