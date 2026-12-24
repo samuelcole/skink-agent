@@ -1,7 +1,9 @@
 #pragma once
 #include <atomic>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <string>
+#include <vector>
 
 // Looking things up on the web: the search the agent brings itself, and the
 // words for it. Kept here, not in a UI, so every UI that can show a page gets
@@ -46,3 +48,19 @@ struct OpenRequest {
   bool whole = false; // nothing else was asked
 };
 OpenRequest openRequest(const std::string &message);
+
+// Every web address in a message, in order, each once and as it was written,
+// with https:// in front of one that has no scheme. Not email addresses.
+std::vector<std::string> addressesIn(const std::string &message);
+// Adds every site that a page or a list of search results mentions.
+void noteSites(const std::string &text, std::set<std::string> &sites);
+// The address to open when the model asks for url. A model writes an address
+// out again and can get it wrong, so one that the person typed is opened as
+// they typed it. Correction only ever goes towards what they typed.
+struct TypedAddresses {
+  std::vector<std::string> now;     // in the message being answered
+  std::vector<std::string> earlier; // in this task's messages, oldest first
+  std::vector<std::string> opened;  // of now, those tried already
+};
+std::string asTyped(const std::string &url, const TypedAddresses &typed,
+                    const std::set<std::string> &seen);

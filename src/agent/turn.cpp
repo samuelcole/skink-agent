@@ -571,6 +571,9 @@ void Session::run(Provider &provider, json id, string question, string visible,
     int left = 12;
     terminalReply.clear();
     failedOpens = 0;
+    typedNow = addressesIn(visible);
+    typedOpened.clear();
+    live.at(sid).noteTyped(typedNow);
     unpointedRead = false;
     sentBackPoint = false;
     searched = false;

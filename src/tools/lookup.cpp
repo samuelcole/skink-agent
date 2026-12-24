@@ -1,6 +1,7 @@
 #include "tools/lookup.h"
 #include "net/http.h"
 #include <algorithm>
+#include <climits>
 #include <cstdlib>
 #include <ctime>
 #include <regex>
@@ -223,6 +224,232 @@ OpenRequest openRequest(const string &message) {
   if (!found.whole && !paused && !full && !regex_search(rest, more))
     return {};
   return found;
+}
+namespace {
+// A site with its port, since two ports on one computer are two sites.
+string placeOf(const string &url) {
+  const string site = siteOf(url);
+  if (site.empty())
+    return {};
+  const auto from = url.find("://") + 3;
+  const string whole = url.substr(from, url.find_first_of("/\\?#", from) - from);
+  const auto colon = whole.rfind(':');
+  if (colon == string::npos || whole.find_first_of("]@", colon) != string::npos)
+    return site;
+  const string port = whole.substr(colon);
+  return port == ":" || port == ":80" || port == ":443" ? site : site + port;
+}
+// The same for two ways to write one address: the scheme, "www.", capitals in
+// the site and a slash at the end don't count.
+string sameAddress(const string &url) {
+  const auto from = url.find("://");
+  const auto path = url.find_first_of("/\\?#", from + 3);
+  string rest = path == string::npos ? "" : url.substr(path);
+  if (!rest.empty() && rest.back() == '/')
+    rest.pop_back();
+  return placeOf(url) + rest;
+}
+bool sameSite(const string &a, const string &b) {
+  return a == b || a.ends_with("." + b) || b.ends_with("." + a);
+}
+int lettersApart(const string &a, const string &b) {
+  vector<int> row(b.size() + 1);
+  for (size_t j = 0; j <= b.size(); ++j)
+    row[j] = static_cast<int>(j);
+  for (size_t i = 1; i <= a.size(); ++i) {
+    int corner = row[0];
+    row[0] = static_cast<int>(i);
+    for (size_t j = 1; j <= b.size(); ++j) {
+      const int above = row[j];
+      row[j] = min({above + 1, row[j - 1] + 1, corner + (a[i - 1] != b[j - 1])});
+      corner = above;
+    }
+  }
+  return row[b.size()];
+}
+// How far one site's name is from another's, or INT_MAX when they are plainly
+// two sites. Short names a letter apart, such as nbc and bbc, are.
+int miscopied(const string &a, const string &b) {
+  const auto labels = [](const string &site) {
+    vector<string> parts{""};
+    for (const char c : site)
+      if (c == '.')
+        parts.emplace_back();
+      else
+        parts.back() += c;
+    return parts;
+  };
+  auto left = labels(a), right = labels(b);
+  const auto named = [](const vector<string> &parts) {
+    return parts.size() > 1 && !parts.back().empty() &&
+           all_of(parts.back().begin(), parts.back().end(),
+                  [](char c) { return c >= 'a' && c <= 'z'; });
+  };
+  if (!named(left) || !named(right))
+    return INT_MAX; // a number, a port or a name on this computer
+  // Only what differs counts: two people's pages on one host share the rest.
+  if (left.back() == right.back()) {
+    while (left.size() > 1 && right.size() > 1 && left.back() == right.back()) {
+      left.pop_back();
+      right.pop_back();
+    }
+  } else {
+    for (auto *parts : {&left, &right}) {
+      const bool country = parts->back().size() == 2;
+      parts->pop_back();
+      if (country && parts->size() > 1 && parts->back().size() <= 3)
+        parts->pop_back(); // the "co" of co.uk
+    }
+  }
+  const auto joined = [](const vector<string> &parts) {
+    string name;
+    for (const auto &part : parts)
+      name += (name.empty() ? "" : ".") + part;
+    return name;
+  };
+  const string one = joined(left), other = joined(right);
+  const string &brief = one.size() < other.size() ? one : other;
+  const string &full = one.size() < other.size() ? other : one;
+  const int apart = lettersApart(one, other);
+  const int most = full.size() < 6 ? 0 : min<int>(4, static_cast<int>(full.size()) / 5);
+  // A word left off either end, such as "the".
+  const bool cut = brief.size() >= 5 && 3 * brief.size() > 2 * full.size() &&
+                   (full.starts_with(brief) || full.ends_with(brief));
+  return apart <= most || cut ? apart : INT_MAX;
+}
+} // namespace
+vector<string> addressesIn(const string &message) {
+  constexpr size_t most = 50;
+  static const vector<string> before = {"<", "(", "[", "{", "\"", "'", "`", "*", "“", "‘", "«"};
+  static const vector<string> after = {".", ",", ";", ":", "!", "?", ">", "}", "\"", "'", "`", "*",
+                                       "”", "’", "»", "…", "'s", "’s"};
+  vector<string> found;
+  set<string> known;
+  for (size_t at = 0; at < message.size() && found.size() < most;) {
+    const size_t from = message.find_first_not_of(" \t\r\n", at);
+    if (from == string::npos)
+      break;
+    at = min(message.find_first_of(" \t\r\n", from), message.size());
+    string word = message.substr(from, at - from);
+    if (word.find('.') == string::npos && word.find("://") == string::npos)
+      continue;
+    // "see:https://example.org" and "[here](https://example.org)"
+    string lower = word;
+    for (auto &c : lower)
+      if (c >= 'A' && c <= 'Z')
+        c = static_cast<char>(c - 'A' + 'a');
+    if (const auto scheme = min(lower.find("http://"), lower.find("https://"));
+        scheme != string::npos)
+      word.erase(0, scheme);
+    for (bool more = true; more;) {
+      more = false;
+      for (const auto &mark : before)
+        if (word.starts_with(mark)) {
+          word.erase(0, mark.size());
+          more = true;
+        }
+      for (const auto &mark : after)
+        if (word.ends_with(mark)) {
+          word.erase(word.size() - mark.size());
+          more = true;
+        }
+      // A bracket that opened inside the address belongs to it.
+      if ((word.ends_with(")") && word.find('(') == string::npos) ||
+          (word.ends_with("]") && word.find('[') == string::npos)) {
+        word.pop_back();
+        more = true;
+      }
+    }
+    if (word.empty() || word.size() > kAddress)
+      continue;
+    const string address = fullAddress(word);
+    if (!siteOf(address).empty() && known.insert(sameAddress(address)).second)
+      found.push_back(address);
+  }
+  return found;
+}
+void noteSites(const string &text, set<string> &sites) {
+  constexpr size_t most = 5000, longest = 253;
+  const auto part = [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '.' || c == '-';
+  };
+  for (size_t at = 0; at < text.size() && sites.size() < most;) {
+    if (!part(text[at])) {
+      ++at;
+      continue;
+    }
+    size_t to = at;
+    while (to < text.size() && part(text[to]))
+      ++to;
+    size_t end = to;
+    while (end > at && (text[end - 1] == '.' || text[end - 1] == '-'))
+      --end;
+    if (end - at <= longest) {
+      const string word = text.substr(at, end - at);
+      const auto dot = word.rfind('.');
+      if (dot != string::npos && word.size() - dot > 2 &&
+          all_of(word.begin() + static_cast<ptrdiff_t>(dot) + 1, word.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+          }))
+        sites.insert(siteOf("https://" + word));
+    }
+    at = to;
+  }
+}
+string asTyped(const string &url, const TypedAddresses &typed,
+               const set<string> &seen) {
+  if (url.size() > kAddress || placeOf(url).empty())
+    return url;
+  const string wanted = sameAddress(url), place = placeOf(url);
+  for (const auto &address : typed.now)
+    if (sameAddress(address) == wanted)
+      return address;
+  for (auto it = typed.earlier.rbegin(); it != typed.earlier.rend(); ++it)
+    if (sameAddress(*it) == wanted)
+      return *it;
+  // The site they named: first what they typed, then wherever the model goes.
+  const string *best = nullptr;
+  int least = INT_MAX;
+  bool named = false;
+  for (const auto &address : typed.now) {
+    if (!sameSite(placeOf(address), place))
+      continue;
+    named = true;
+    if (find(typed.opened.begin(), typed.opened.end(), address) != typed.opened.end())
+      continue;
+    if (const int apart = lettersApart(sameAddress(address), wanted); apart < least) {
+      least = apart;
+      best = &address;
+    }
+  }
+  if (best)
+    return *best;
+  if (named || any_of(typed.earlier.begin(), typed.earlier.end(), [&](const auto &address) {
+        return sameSite(placeOf(address), place);
+      }))
+    return url;
+  // A search or a page gave this site, so it's no miscopy.
+  if (seen.contains(siteOf(url)))
+    return url;
+  for (const auto *addresses : {&typed.now, &typed.earlier}) {
+    bool tie = false;
+    for (const auto &address : *addresses) {
+      const int apart = miscopied(placeOf(address), place);
+      if (apart == INT_MAX || apart > least)
+        continue;
+      if (apart == least) {
+        tie |= placeOf(address) != placeOf(*best);
+        continue;
+      }
+      least = apart;
+      best = &address;
+      tie = false;
+    }
+    if (best)
+      return tie ? url : *best;
+  }
+  return url;
 }
 string siteOf(const string &url) {
   const auto lower = [](string text) {

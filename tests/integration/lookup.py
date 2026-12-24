@@ -506,7 +506,7 @@ def _():
 
 @check("it says what the browser reported, not that it worked")
 def _():
-    for site, said in (("dead.example", "I couldn't open that page."), ("unseen.example", "I couldn't open that page."),
+    for site, said in (("dead.example", "That page didn't open."), ("unseen.example", "That page didn't open."),
                        ("broken.example", "That page opened, but the site answered with an error."),
                        ("https://under_score.example/a", "Opened that page.")):
         r = run([{"text": "I have opened the page."}], question=f"open {site}")
@@ -532,9 +532,9 @@ def _():
 @check("asked whether a missing page exists, it tries the page first")
 def _():
     ask = "Open https://dead.example/missing.html with webpane_open and tell me whether it exists."
-    r = run([{"text": "That page didn't open."}], question=ask)
+    r = run([ANSWER], question=ask)
     assert r["calls"] == [("webpane_open", {"url": "https://dead.example/missing.html"})], r["calls"]
-    assert r["said"] == "That page didn't open." and len(r["seen"]) == 1, r["said"]
+    assert r["said"] == "That page didn't open." and r["seen"] == [], r["said"]
 
 
 @check("a message that only mentions an address opens nothing by itself")
@@ -1196,7 +1196,32 @@ def _():
             question="when does dead-libary.example say it closes?")
     assert opened(r) == ["https://dead-libary.example"], r["calls"]
     assert r["searches"] == [], r["searches"]
-    assert r["said"] == "I couldn't open that page.", r["said"]
+    assert r["said"] == "That page didn't open.", r["said"]
+
+
+@check("asked to look for the right address after a typo, it searches and opens what it found")
+def _():
+    # Close enough to the typo to look like a miscopy of it.
+    right, typo = "https://deanlibrary-hours.example", "deadlibary-hours.example"
+    results = [{"title": "Library hours", "url": right, "snippet": "Hours"}]
+    for where in ({}, ONLINE):
+        r = run([call("webpane_open", url=typo), call("web_search", query="library hours"), call("webpane_open", url=right), READ_IT, FOUND, ANSWER],
+                question=f"when does {typo} say it closes?", then="look for the right address then", results=results, **where)
+        assert opened(r) == ["https://" + typo, right] and len(r["searches"]) == 1, (where, r["calls"], r["searches"])
+        assert r["said"] == "That page didn't open.", r["said"]
+    # With two addresses typed, one that fails doesn't stop the other.
+    r = run([DEAD, GOOD, READ_IT, FOUND, ANSWER], question="compare dead.example/hours and library.example/hours")
+    assert opened(r) == ["https://dead.example/hours", "https://library.example/hours"] and r["said"] == ANSWER["text"], (r["calls"], r["said"])
+
+
+@check("capitals and a slash at the end stay as typed, and https:// is added only if left out")
+def _():
+    for typed, opens in (("TheCopperKettleBookshop.example", "https://TheCopperKettleBookshop.example"),
+                         (TYPED + "/", f"https://{TYPED}/"), ("www." + TYPED, "https://www." + TYPED),
+                         (f"http://{TYPED}/Books/", f"http://{TYPED}/Books/"), (TYPED + "'s", "https://" + TYPED)):
+        for wrote in (MISCOPIED, "https://" + TYPED, f"https://{TYPED}/"):
+            r = run([call("webpane_open", url=wrote), READ_IT, PRICE], question=f"how much is The Long Orchard at {typed}?")
+            assert opened(r) == [opens], (typed, wrote, r["calls"])
 
 
 @check("after the typed address, other pages open as the model asks")
@@ -1246,6 +1271,12 @@ def _():
     r = run([call("webpane_open", url=TYPED), READ_IT, FOUND, PRICE, call("webpane_open", url=MISCOPIED), READ_IT, FOUND, PRICE],
             question=f"how much is The Long Orchard at {TYPED}?", then="open their site again and look for Low Tide")
     assert opened(r) == ["https://" + TYPED] * 2, r["calls"]
+    # The newest message names another site. That one opens, and the earlier one doesn't take its place.
+    for wrote, opens in (("https://library.example/hours", "https://library.example/hours"), ("https://libary.example/hours", "https://library.example/hours"),
+                         (MISCOPIED, "https://" + TYPED)):
+        r = run([call("webpane_open", url=TYPED), READ_IT, FOUND, PRICE, call("webpane_open", url=wrote), READ_IT, FOUND, ANSWER],
+                question=f"how much is The Long Orchard at {TYPED}?", then="and when does library.example/hours say it closes?")
+        assert opened(r) == ["https://" + TYPED, opens], (wrote, r["calls"])
 
 
 # Each check has its own agents, servers and folders.

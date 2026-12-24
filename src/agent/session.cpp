@@ -481,6 +481,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   vector<common_chat_msg> restored;
   bool recalled = false;
   vector<string> guard, recalledTexts;
+  vector<vector<string>> typedBefore;
   PersonalTerms said;
   const json *offline = nullptr;
   if (load) {
@@ -500,6 +501,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
           guard.push_back(turn.at("assistant"));
       }
       said.hear(turn.at("user"));
+      typedBefore.push_back(addressesIn(turn.at("user").get<string>()));
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -512,6 +514,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
   sid = key;
+  for (const auto &addresses : typedBefore)
+    live.at(key).noteTyped(addresses);
   noteRecalled(recalledTexts);
   {
     lock_guard<mutex> guard(userWordsGuard);
