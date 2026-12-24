@@ -543,13 +543,18 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         rpc.write(id=2, method=CONTROL, params=recall)
         rpc.write(id=3, method=CONTROL, params=slow_save)
         rpc.write(id=4, method=CONTROL, params=dict(action="call", name="memory_forget", arguments=dict(id="m1")))
+        # Read meanwhile: a pipe on Windows holds less than these answers, and
+        # the agent would wait for room.
+        replies = []
+        reader = threading.Thread(target=lambda: replies.extend(rpc.answered(n)[0] for n in (2, 3, 4)), daemon=True)
+        reader.start()
         # The service does calls side by side, so the save has to be done, and
         # not only sent, by the time the other arrives.
         until(lambda: "memory_forget" in [name for name, _ in called()], "it was never forgotten")
         assert "I like wool hats." in facts(), "it didn't wait for the save"
         server.judge_waits = 0
-        for n in (2, 3, 4):
-            assert "result" in rpc.answered(n)[0]
+        reader.join(10)
+        assert len(replies) == 3 and all("result" in reply for reply in replies), replies
         assert [name for name, _ in called()] == ["recall", "retain", "memory_forget"]
 
     # What the user said in a chat stays out of a site's map, also when the
