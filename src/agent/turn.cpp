@@ -976,6 +976,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         // Another step left meanwhile is the newer one.
         if (!chat.leftUndone.is_object())
           chat.leftUndone = turn.takingUp;
+        if (!chat.leftUndone.is_object())
+          return; // it went to the page meanwhile, so it's never offered again
         turn.leftNote.clear(); // the answer it would end was cut off
         offerHandBack(turn, "");
       };

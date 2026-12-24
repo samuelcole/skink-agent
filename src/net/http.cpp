@@ -41,6 +41,18 @@ struct Body {
     }
   }
 };
+// Called once there's a connection, just before the request goes out.
+struct Sending {
+  const atomic_bool *stop;
+  bool started = false;
+};
+int beforeSending(void *ctx, char *, char *, int, int) {
+  auto &sending = *static_cast<Sending *>(ctx);
+  if (sending.stop && *sending.stop)
+    return CURL_PREREQFUNC_ABORT;
+  sending.started = true;
+  return CURL_PREREQFUNC_OK;
+}
 int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   return *static_cast<const atomic_bool *>(ctx) ? 1 : 0;
 }
@@ -50,7 +62,8 @@ int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
 string postJson(const string &url, const string &auth,
                 const nlohmann::json &payload, const atomic_bool *stop,
                 const LineHandler &line, const HttpOptions &options) {
-  require(!stop || !*stop);
+  if (stop && *stop)
+    throw NotSent();
   unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(),
                                                    curl_easy_cleanup);
   auto h = c.get();
@@ -82,7 +95,14 @@ string postJson(const string &url, const string &auth,
     curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progress);
   }
+  Sending sending{stop};
+  // Without it nobody could tell what was sent, so nothing is.
+  require(curl_easy_setopt(h, CURLOPT_PREREQDATA, &sending) == CURLE_OK &&
+          curl_easy_setopt(h, CURLOPT_PREREQFUNCTION, beforeSending) ==
+              CURLE_OK);
   auto code = curl_easy_perform(h);
+  if (!sending.started)
+    throw NotSent();
   long status = 0;
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
   if (status && (status < 200 || status >= 300))

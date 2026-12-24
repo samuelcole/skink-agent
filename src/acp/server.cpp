@@ -132,6 +132,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         sampling = false;
       }
       if (m == "initialize") {
+        offersOnOwn =
+            p.value("/clientCapabilities/_meta/skink/onItsOwn"_json_pointer,
+                    json()) == true;
         json body = {{"protocolVersion", 1},
                      {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                      {"agentCapabilities",

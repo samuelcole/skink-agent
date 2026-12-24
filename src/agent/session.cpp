@@ -342,7 +342,11 @@ void Session::restoreLeft(const string &key) {
       chat.leftUndone = {{"name", tool}, {"arguments", args},
                           {"site", eventField<string>(e, "site", "")},
                           {"page", eventField<string>(e, "page", "")},
-                          {"shown", tool},
+                          // Which step it was isn't written down.
+                          {"shown", tool == "pages__webpane_act"
+                                        ? "a click or typing on the page; "
+                                          "which one wasn't saved, so ask"
+                                        : tool},
                           {"known", !url.empty()}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;

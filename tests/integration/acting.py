@@ -46,6 +46,8 @@ class Window(BaseHTTPRequestHandler):
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
                 if result is None:
+                    if s.during:
+                        s.during()
                     return self.connection.close()  # it went away before answering
                 if s.during:
                     s.during()
@@ -134,7 +136,7 @@ class Chat:
 
 
 @contextmanager
-def chat(acting=None, old_window=False, mode="gecko"):
+def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
@@ -147,6 +149,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
                               bare=dict(role="button", name="Next"))
         threading.Thread(target=window.serve_forever, args=(0.02,), daemon=True).start()
         env = {k: v for k, v in os.environ.items() if k != "SKINK_BROWSER_APPROVALS"}
+        env.update(more)
         if old_window:
             env["SKINK_BROWSER_APPROVALS"] = "1"
         c = Chat()
@@ -157,7 +160,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
             try:
                 if mode == "gecko":
                     assert c.proc.stdout.readline().startswith("skink-agent ")
-                c.rpc("initialize", protocolVersion=1)
+                c.rpc("initialize", protocolVersion=1, **(OFFERS if offers else {}))
                 if acting is not None:
                     c.limit(acting)
                 c.open()
@@ -167,6 +170,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
                 window.shutdown()
 
 
+OFFERS = dict(clientCapabilities=dict(_meta=dict(skink=dict(onItsOwn=True))))
 OWN = dict(ceiling=4, origins={ORIGIN: dict(ceiling=4, useAsDefault=True)})
 
 
@@ -512,7 +516,7 @@ def stops_when_something_changes():
             assert c.said[0][0] == "failed" and "1. Done" in c.said[0][1], (broken, c.said)
             assert c.said[0][1].startswith("Not done: the user is using" if broken else "Stopped partway."), c.said
             assert c.reply == ("OK\n\nSkink left library.example to you." if broken
-                               else "Skink did part of that, then stopped. Look at the page before going on."), c.reply
+                               else "Skink did part of that, then stopped. Look at the page before going on.\n\nNot done yet: “Next”."), c.reply
     # A bot check partway still hands the page to the person.
     with chat(OWN) as c:
         check = json.dumps(dict(url=ORIGIN + "/captcha/", title="Just a moment..."), indent=1).replace("{\n", "{\n\n", 1)
@@ -1015,13 +1019,92 @@ def other_clients_keep_their_own_gate():
             assert [name for name, *_ in c.window.calls] == ["webpane_tool_run"], (how, c.window.calls)
 
 
+def only_a_window_that_offers_it_goes_further():
+    """Another window's saved "Do it for me" is no more than asking first."""
+    for saved in (OWN, dict(ceiling=4), dict(ceiling=4, askBeforeRaising=False)):
+        with chat(saved, offers=False) as c:
+            assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1, (saved, c.asked)
+            assert c.act(NEXT, answer="deny") == [], saved
+            status, text = c.level("act_on_own")
+            assert "always asks first" in text and not c.asked, (saved, text)
+            c.act(NEXT)
+            assert len(c.asked) == 1, saved
+    # A lower limit still holds.
+    with chat(dict(ceiling=1), offers=False) as c:
+        assert c.act(NEXT) == [] and not c.asked
+
+
+def says_it_was_not_done_only_when_nothing_was_sent():
+    with tempfile.TemporaryDirectory() as folder:
+        gate = os.path.join(folder, "gate")
+        os.mkfifo(gate)
+        with chat(OWN, SKINK_TEST_GATE_ACT=gate) as c:
+            def stop(msg):
+                update = msg.get("params", {}).get("update", {})
+                # The call itself is announced as a step too, before any of it.
+                if update.get("sessionUpdate") == "tool_call_update" and update.get("_meta", {}).get("skink", {}).get("step"):
+                    c.see = None
+                    c.send(method="session/cancel", params=dict(sessionId=c.sid))
+                    time.sleep(0.5)  # it's read before the step goes on
+                    with open(gate, "w") as held:
+                        held.write("go")
+            c.see = stop
+            assert c.act(NEXT, NEXT, ended="cancelled") == [], c.window.calls
+            assert c.lines[0]["text"].startswith("Couldn't"), c.lines
+    # So a click that was left to them is still theirs to hand back.
+    with tempfile.TemporaryDirectory() as folder:
+        gate = os.path.join(folder, "gate")
+        os.mkfifo(gate)
+        with chat(OWN, SKINK_TEST_GATE_ACT=gate) as c:
+            c.offers, stops = [], [False, True]
+            def see(msg):
+                update = msg.get("params", {}).get("update", {})
+                skink = update.get("_meta", {}).get("skink", {})
+                if skink.get("handBack") is not None:
+                    c.offers.append(skink["handBack"])
+                if update.get("status") == "in_progress" and skink.get("step", "").startswith("Clicking"):
+                    if stops.pop(0):
+                        c.send(method="session/cancel", params=dict(sessionId=c.sid))
+                        time.sleep(0.5)
+                    with open(gate, "w") as held:
+                        held.write("go")
+            c.see = see
+            c.window.results = [dict(isError=True, content=[dict(type="text", text="They are using it.")],
+                                     structuredContent=dict(skink="page_in_use", site=ORIGIN))]
+            script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[NEXT]))])
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
+            assert len(c.offers) == 1 and len(c.window.calls) == 1, c.offers
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
+            assert len(c.window.calls) == 1 and len(c.offers) == 2, (c.window.calls, c.offers)
+    # Sent, and then the whole window went away: it may have happened, even
+    # though the word to cancel it couldn't be sent either.
+    with chat(OWN) as c:
+        c.window.results, c.window.during = [None], c.window.socket.close
+        c.do(("webpane_act", dict(actions=[NEXT])))
+        assert len(c.window.calls) == 1, c.window.calls
+        assert "may or may not have happened" in c.said[0][1] and not c.lines[0]["text"].startswith("Couldn't"), (c.said, c.lines)
+
+
+def the_rest_of_a_list_is_named():
+    typing = dict(ref="e2", do="type", text="made-up", **WHY)
+    for reason in ("covered", "stale", "no such reason"):
+        with chat(OWN) as c:
+            c.window.results = [dict(isError=True, structuredContent=dict(ok=False, reason=reason))]
+            c.act(NEXT, typing)
+            assert "Not done yet: “Search”" in c.reply, (reason, c.reply)
+    with chat(OWN) as c:
+        c.window.results = [dict(structuredContent=dict(ok=True)), dict(isError=True, structuredContent=dict(ok=False, reason="covered"))]
+        c.act(NEXT, typing)
+        assert "Not done yet" not in c.reply, c.reply
+
+
 failures = 0
 for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

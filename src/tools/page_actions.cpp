@@ -298,7 +298,7 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
 }
 
 static const char *whyNot(const string &reason) {
-  static const array<pair<string_view, const char *>, 11> known = {{
+  static const array<pair<string_view, const char *>, 12> known = {{
       {"bad_value", "the box doesn't take that. A date is written 2027-01-14 "
                     "and a time 14:30"},
       {"needs_keyboard", "it takes a real key press, which only the user can "
@@ -315,6 +315,7 @@ static const char *whyNot(const string &reason) {
       {"not_text", "it isn't a text field"},
       {"now_asks", "the page changed the form around it, so it now needs the "
                    "user's OK"},
+      {"unsent", "it was never sent to the page"},
   }};
   for (const auto &[key, words] : known)
     if (key == reason)

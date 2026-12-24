@@ -139,13 +139,19 @@ json Session::mcp(Turn &turn, string method, json params) {
                                       &turn.stopped));
     require(reply.at("id") == key);
     return std::move(reply.at("result")); // never copied: see shallow()
+  } catch (const NotSent &) {
+    throw; // nothing to cancel
   } catch (...) {
-    if (method == "tools/call")
-      postJson(pageUrl, pageAuth,
-               {{"jsonrpc", "2.0"},
-                {"method", "notifications/cancelled"},
-                {"params", {{"requestId", key}}}},
-               nullptr);
+    try {
+      if (method == "tools/call")
+        postJson(pageUrl, pageAuth,
+                 {{"jsonrpc", "2.0"},
+                  {"method", "notifications/cancelled"},
+                  {"params", {{"requestId", key}}}},
+                 nullptr);
+    } catch (...) {
+      // The first error counts: this one would say that nothing was sent.
+    }
     throw;
   }
 }
@@ -524,8 +530,16 @@ string Session::refusal(Turn &turn, const string &name, const json &args) {
              ? disclosureRefusal
              : "";
 }
+Permissions::Acting Session::acting(const string &origin) const {
+  auto allowed = permissions.acting(origin);
+  if (browserClient && !browserApprovals && !offersOnOwn) {
+    allowed.limit = min(allowed.limit, ActingLevel::WithOk);
+    allowed.start = min(allowed.start, ActingLevel::WithOk);
+  }
+  return allowed;
+}
 ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
-  const auto allowed = permissions.acting(origin);
+  const auto allowed = acting(origin);
   const auto &levels = turn.chat->levels;
   const auto it = levels.find(origin);
   return it != levels.end() && it->second.second == allowed
@@ -575,7 +589,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("How far you may act couldn't be read from the user's "
                   "settings.");
   if (*level < ActingLevel::WithOk) {
-    const auto limit = permissions.acting(page->origin).limit;
+    const auto limit = acting(page->origin).limit;
     return unmade(
         "Clicking and typing on " + page->origin + " needs " +
         levelWords(ActingLevel::WithOk) + ". You're set to " +
@@ -660,6 +674,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       "Skink did part of that, then stopped. Look at the page before going "
       "on.";
   const auto leaveUndone = [&](size_t from) {
+    if (from >= steps.size())
+      return;
     for (size_t j = from; j < steps.size(); ++j)
       turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
     turn.undoneShown = notDoneYet(steps, from);
@@ -720,6 +736,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       tell(step, StepEnd::Not);
       ended = turn.stopped ? "the user stopped it" : "an earlier step didn't happen";
       out.reply = i > 0 ? partly : didNot(step, true);
+      leaveUndone(i + 1);
     };
     if (ended.empty()) {
       const bool starts = alone || i >= listEnd;
@@ -745,6 +762,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
               leaveToThem(step);
               ended = "an earlier step didn't happen";
               out.reply = partly;
+              leaveUndone(i + 1);
               continue;
             }
           }
@@ -822,10 +840,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     // It may happen even if the turn is stopped before saying so. What was left
     // to the person must never be offered again after that, not even as "the
     // rest of what you asked": going through the request again could do it twice.
+    // Only a step that certainly didn't happen leaves it as it was.
+    const auto before = pair(turn.takingUp, turn.chat->leftUndone);
     for (json *undone : {&turn.takingUp, &turn.chat->leftUndone})
       if (undone->is_object() && undone->at("name") == "pages__webpane_act")
         *undone = nullptr;
     tell(step, StepEnd::Doing);
+    testGate("SKINK_TEST_GATE_ACT");
     json r;
     try {
       r = mcp(
@@ -841,6 +862,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
              {"approved", alone},
              {"expect", step.target}}}}}});
       require(r.is_object());
+    } catch (const NotSent &) {
+      r = {{"structuredContent", {{"ok", false}, {"reason", "unsent"}}}};
     } catch (...) {
       // No answer, or stopped while waiting for one: it may or may not have
       // happened, and the steps before it did.
@@ -895,6 +918,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
               skipped(reason.is_string() ? reason.get<string>() : "") + ".";
     const auto end = endFor(reason.is_string() ? reason.get<string>() : "");
     tell(step, end);
+    if (end == StepEnd::Not)
+      tie(turn.takingUp, turn.chat->leftUndone) = before;
     if (reason == "private")
       leaveToThem(step);
     if (i > 0)
@@ -903,6 +928,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       out.reply = didNot(step, reason == "changed" || reason == "stale");
     // Later steps were planned for a page where this one worked.
     ended = turn.stopped ? "the user stopped it" : "an earlier step didn't happen";
+    leaveUndone(i + 1);
   }
   out.failed = !ended.empty() && !lookFirst;
   out.text = (ended.empty() ? "Finished." : "Stopped partway.") + report +
@@ -944,6 +970,9 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
     return unmade("You can only change this for the site that's open, " +
                   page->origin + ". Nothing changed.");
   const auto tooFar = [&](ActingLevel limit) {
+    if (!offersOnOwn && limit == ActingLevel::WithOk)
+      return unmade("Skink always asks first here, and nobody can change that "
+                    "yet. Nothing changed.");
     return unmade("The most the user allows on " + page->origin + " is " +
                   levelWords(limit) +
                   ". Only they can allow more, so ask them. Nothing changed.");
@@ -951,7 +980,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
   Permissions::Acting allowed;
   ActingLevel from;
   try {
-    allowed = permissions.acting(page->origin);
+    allowed = acting(page->origin);
     from = actingLevel(turn, page->origin);
   } catch (...) {
     return unmade("How far you may act couldn't be read from the user's "
@@ -990,7 +1019,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
       return out;
     }
     // They may have lowered the limit while the question was up.
-    allowed = permissions.acting(page->origin);
+    allowed = acting(page->origin);
     if (*to > allowed.limit)
       return tooFar(allowed.limit);
   }
