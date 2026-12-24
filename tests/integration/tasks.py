@@ -757,6 +757,61 @@ print("PASS (f2) a waiting chat can't be closed, and a closed one opens again")
 
 
 # ---------------------------------------------------------------------------
+# (f3) Stopping a chat stops that chat only, whichever was opened last.
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "stop"
+    server = pages_server()
+    chat = dict(cwd=str(store), mcpServers=[pages_entry(server)])
+    agent = Agent(store)
+
+    def replies(*ids):
+        """What each request got, in whatever order they came."""
+        got = {}
+        while got.keys() != set(ids):
+            msg = agent.recv()
+            if "method" not in msg and msg.get("id") in ids:
+                got[msg["id"]] = msg
+        return got
+
+    def reply(id_):
+        return replies(id_)[id_]
+
+    def ask(id_, sid):
+        agent.request(id_, "session/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "search-please"}])
+        while (msg := agent.recv()).get("method") != "session/request_permission":
+            assert "method" in msg, msg
+        return msg["id"]
+
+    try:
+        agent.request(1, "initialize", protocolVersion=1)
+        reply(1)
+        sids = []
+        for id_ in (2, 3):
+            agent.request(id_, "session/new", **chat)
+            sids.append(reply(id_)["result"]["sessionId"])
+        for running, other in (sids, sids[::-1]):
+            question = ask(4, running)
+            agent.request(5, "session/cancel", sessionId=other)
+            assert "result" in reply(5)
+            before = server.tool_calls
+            agent.answer(question, "allow")
+            assert reply(4)["result"]["stopReason"] == "end_turn"
+            assert server.tool_calls == before + 1
+            # And its own stop still ends it, and only this turn of it.
+            ask(6, running)
+            agent.request(7, "session/cancel", sessionId=running)
+            ended = replies(6, 7)
+            assert ended[6]["result"]["stopReason"] == "cancelled", ended
+            assert server.tool_calls == before + 1
+    finally:
+        agent.close()
+        server.shutdown()
+print("PASS (f3) stopping a chat leaves the others alone")
+
+
+# ---------------------------------------------------------------------------
 # (g) preferences: read empty, replace, a stale revision fails, a bad key
 # and an oversize value are rejected, and a value survives a restart (main
 # process and --setup).

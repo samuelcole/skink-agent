@@ -106,7 +106,7 @@ chrono::seconds permissionTimeout() {
 }
 } // namespace
 json Session::mcp(Turn &turn, string method, json params) {
-  const auto &[pageUrl, pageAuth] = live.at(turn.sid).endpoint;
+  const auto &[pageUrl, pageAuth] = turn.chat->endpoint;
   string key = "page-" + to_string(++serial);
   try {
     auto reply = json::parse(postJson(pageUrl, pageAuth,
@@ -114,7 +114,7 @@ json Session::mcp(Turn &turn, string method, json params) {
                                        {"id", key},
                                        {"method", method},
                                        {"params", params}},
-                                      &stopped));
+                                      &turn.stopped));
     require(reply.at("id") == key);
     return reply.at("result");
   } catch (...) {
@@ -137,7 +137,7 @@ json Session::tools(Turn &turn) {
   turn.openPageHost.clear();
   turn.openPagePath.clear();
   turn.openPageTitle.clear();
-  if (live.at(turn.sid).endpoint.first.empty())
+  if (turn.chat->endpoint.first.empty())
     return list;
   auto reply = mcp(turn, "tools/list", json::object());
   const auto asString = [](const json &obj, const char *key) -> string {
@@ -173,7 +173,7 @@ json Session::tools(Turn &turn) {
         siteText(asString(openPage, "title"), kOpenPageTitleLimit);
     // The model is told this address, so it's no miscopy of a typed one.
     noteSites("https://" + turn.openPageHost + turn.openPagePath,
-              live.at(turn.sid).seenSites, 2);
+              turn.chat->seenSites, 2);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
@@ -221,7 +221,7 @@ string Session::approve(Turn &turn, json tool) {
     turn.pendingPermission =
         PendingPermission{turn.pending, toolCallId, title, message};
   }
-  auto &chat = live.at(turn.sid);
+  auto &chat = *turn.chat;
   // Only true once permissionOpen below has actually run: the tail of
   // this function must then close it out and report "running" again,
   // but never when nothing was ever opened (a cancel that raced in
@@ -241,11 +241,11 @@ string Session::approve(Turn &turn, json tool) {
     // below) means the turn is already ending: never log this request as
     // open, announce it as waiting, or actually send it - there is no
     // one left who could still be asked about it.
-    if (!stopped) {
+    if (!turn.stopped) {
       if (chat.task.isOpen()) {
         chat.task.permissionOpen(turn.pending, toolCallId);
         opened = true;
-        sendTask(turn.sid, "waiting", nullopt,
+        sendTask(turn.sid, turn.chat->task, "waiting", nullopt,
                 json{{"requestId", turn.pending},
                      {"toolCallId", toolCallId},
                      {"title", title}});
@@ -262,7 +262,7 @@ string Session::approve(Turn &turn, json tool) {
     }
   }
   changed.wait_for(lock, permissionTimeout(),
-                   [&] { return stopped || turn.decision.has_value(); });
+                   [&] { return turn.stopped || turn.decision.has_value(); });
   // Test-only: widens the real gap between wait_for giving up just above
   // and resolved actually being set just below - pendingPermissionGuard
   // is free for the whole of it, so a peek (or session/list) landing
@@ -278,7 +278,7 @@ string Session::approve(Turn &turn, json tool) {
   {
     lock_guard<mutex> guard(pendingPermissionGuard);
     if (turn.pendingPermission && !turn.pendingPermission->resolved &&
-        !stopped && !turn.decision.has_value())
+        !turn.stopped && !turn.decision.has_value())
       turn.pendingPermission->resolved = true;
   }
   // Test-only: widens the window between the wait above returning
@@ -286,8 +286,8 @@ string Session::approve(Turn &turn, json tool) {
   // a peek deterministically inside it, including the timeout path.
   testGate("SKINK_TEST_GATE_APPROVE");
   string requestId = turn.pending;
-  bool allowed = !stopped && turn.decision.value_or(false);
-  string outcome = stopped                ? "cancelled"
+  bool allowed = !turn.stopped && turn.decision.value_or(false);
+  string outcome = turn.stopped                ? "cancelled"
                    : turn.decision.has_value() ? (allowed ? "allowed" : "denied")
                                            : "expired";
   turn.pending.clear();
@@ -305,7 +305,7 @@ string Session::approve(Turn &turn, json tool) {
   if (opened && chat.task.isOpen()) {
     lock_guard<mutex> stream(taskStream);
     chat.task.permissionClose(requestId, outcome);
-    sendTask(turn.sid, "running");
+    sendTask(turn.sid, turn.chat->task, "running");
   }
   return outcome;
 }
@@ -328,10 +328,21 @@ struct Session::Page : Tool {
 unique_ptr<Tool> Session::page(Turn &turn, json definition) {
   return make_unique<Page>(*this, turn, std::move(definition));
 }
-void Session::noteRecalled(const string &key, const vector<string> &texts) {
+bool Session::asksForPerson(const string &key) {
+  lock_guard<mutex> guard(userWordsGuard);
+  return botChecks.contains(key);
+}
+void Session::noteBotCheck(const string &key, bool asks) {
+  lock_guard<mutex> guard(userWordsGuard);
+  if (asks)
+    botChecks.insert(key);
+  else
+    botChecks.erase(key);
+}
+void Session::noteRecalled(LiveChat &chat, const vector<string> &texts) {
   // Enough for a long chat: about a hundred recalls.
   constexpr size_t most = 2000;
-  auto &kept = live.at(key).recalledTexts;
+  auto &kept = chat.recalledTexts;
   for (const auto &text : texts)
     if (find(kept.begin(), kept.end(), text) == kept.end())
       kept.push_back(text);
@@ -367,8 +378,8 @@ void Session::noteTypedIntoPage(Turn &turn, const json &args) {
       userWords[turn.sid].terms.type(action.at("text"));
 }
 string Session::refusal(Turn &turn, const string &name, const json &args) {
-  const auto &chat = live.at(turn.sid);
-  if (botChecks.contains(turn.sid) && actsOnPage(name))
+  const auto &chat = *turn.chat;
+  if (asksForPerson(turn.sid) && actsOnPage(name))
     return botCheckRefusal;
   vector<string> typed;
   {
@@ -381,13 +392,13 @@ string Session::refusal(Turn &turn, const string &name, const json &args) {
              : "";
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
-  require(!stopped && given.is_object());
+  require(!turn.stopped && given.is_object());
   json args = given;
   if (name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
     // the address that opens.
-    const auto &task = live.at(turn.sid);
+    const auto &task = *turn.chat;
     const string address = asTyped(fullAddress(args.at("url")),
                                    {turn.typedNow, task.typedAddresses,
                                     turn.typedOpened},
@@ -412,7 +423,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       update["_meta"]["skink"]["step"] = step;
   };
   describe(call, "pending");
-  auto &chat = live.at(turn.sid);
+  auto &chat = *turn.chat;
   {
     // Logged before it's sent, both under one lock: see the text-chunk
     // lambda in turn.cpp for why. The live update keeps the call's full,
@@ -438,7 +449,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // The old UI guards what its own tools send. It never sees the agent's
       // search. The new one leaves asking to the agent, whoever searches.
       const bool disclosure =
-          live.at(turn.sid).recalled &&
+          turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
       const auto ask = [&] {
@@ -470,7 +481,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Nor is this one made, and no hint should suggest a way around it.
       sentBack = true;
       text = why;
-    } else if (!live.at(turn.sid).denied && turn.localTurn && canLookUp(turn) &&
+    } else if (!turn.chat->denied && turn.localTurn && canLookUp(turn) &&
                !turn.sentBackPoint &&
                name == "pages__webpane_point" && args.contains("text") &&
                args.at("text").is_string() &&
@@ -481,8 +492,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.sentBackPoint = sentBack = true;
       text = "Too much to point at. Point at only the line that answers the "
              "question. Say nothing else yet.";
-    } else if (live.at(turn.sid).denied || denied()) {
-      live.at(turn.sid).denied = true;
+    } else if (turn.chat->denied || denied()) {
+      turn.chat->denied = true;
       text = "Denied. Do not retry.";
     } else {
       if (name == "pages__webpane_act")
@@ -493,7 +504,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (turn.ownSearch && name == kSearchTool)
         turn.catalog = tools(turn);
       if (turn.ownSearch && name == kSearchTool) {
-        const auto found = searchWeb(args, stopped);
+        const auto found = searchWeb(args, turn.stopped);
         r = {{"isError", found.failed},
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
       } else {
@@ -525,9 +536,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       }
       if (const auto check = showsBotCheck(name, text)) {
         if (!*check) {
-          botChecks.erase(turn.sid);
+          noteBotCheck(turn.sid, false);
         } else {
-          botChecks.insert(turn.sid);
+          noteBotCheck(turn.sid, true);
           // Only the person may pass it, so the turn ends here, and so does
           // any follow-up the client would send without them.
           chat.denied = true;
@@ -584,11 +595,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
-  if (botChecks.contains(turn.sid)) {
+  if (asksForPerson(turn.sid)) {
     // The reply is already set, or the model may look at the page again.
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
-    live.at(turn.sid).denied = true;
+    turn.chat->denied = true;
     turn.terminalReply =
         "The site action did not complete. Check the page before trying again.";
   } else if (turn.localTurn && failed &&
@@ -626,8 +637,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                        name == "pages__webpane_close"))
     turn.unpointedRead = false;
   if (turn.localTurn && failed && turn.terminalReply.empty()) {
-    const bool refused = live.at(turn.sid).denied;
-    if ((name == "pages__webpane_act" && !botChecks.contains(turn.sid)) ||
+    const bool refused = turn.chat->denied;
+    if ((name == "pages__webpane_act" && !asksForPerson(turn.sid)) ||
         (name == "pages__webpane_open" && refused)) {
       turn.terminalReply = "I couldn't verify that browser action. Check the "
                            "page before trying again.";
@@ -651,8 +662,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // its steps to the person instead of answering.
   if (turn.localTurn && canLookUp(turn) && name == "pages__webpane_point" &&
       !sentBack &&
-      !botChecks.contains(turn.sid) && turn.terminalReply.empty() &&
-      !live.at(turn.sid).denied)
+      !asksForPerson(turn.sid) && turn.terminalReply.empty() &&
+      !turn.chat->denied)
     text += "\nNow reply to the user in one or two sentences: the answer, and "
             "briefly why. If people disagree on it, pick one side, say why, "
             "and say it's a matter of opinion. Don't mention the page, your "
@@ -688,7 +699,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     result.content = text;
     const auto body = json::parse(text, nullptr, false);
     const auto opened = noToolSummaryReply(result);
-    if (live.at(turn.sid).denied)
+    if (turn.chat->denied)
       turn.terminalReply = "Okay, I didn't open it.";
     else if (failed)
       turn.terminalReply = "That page didn't open.";
@@ -713,7 +724,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.catalog = tools(turn);
       break;
     } catch (...) {
-      require(!stopped);
+      require(!turn.stopped);
       turn.toolsLost = tries == 1;
     }
   if (turn.toolsLost) {

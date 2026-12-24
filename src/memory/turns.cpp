@@ -466,17 +466,17 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   {
     unique_lock guard(memoryGuard);
     beginMemory(guard);
-    while (memoryStarting && !stopped &&
+    while (memoryStarting && !turn.stopped &&
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
     late = memoryStarting;
   }
   // In short steps, so that a cancel doesn't wait for a save, or start a
   // lookup that it then ends along with the service.
-  while (!late && !stopped && !access.owns_lock())
+  while (!late && !turn.stopped && !access.owns_lock())
     if (!access.try_lock_for(50ms))
       late = chrono::steady_clock::now() >= deadline;
-  require(!stopped);
+  require(!turn.stopped);
   if (late) {
     note = "Skink's memory of earlier chats isn't ready yet, so nothing from "
            "it is here. Never say that you don't remember, that you weren't "
@@ -498,7 +498,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
 string Session::recalled(Turn &turn, Provider &provider, const string &text) {
   auto &svc = *memory;
   MemoryService::InTurn inTurn(svc);
-  auto result = svc.call(provider, stopped, "recall", {{"query", text}, {"top_k", 10}});
+  auto result = svc.call(provider, turn.stopped, "recall",
+                         {{"query", text}, {"top_k", 10}});
   vector<pair<string, json>> records;
   vector<string> contents;
   size_t total = 0;
@@ -572,7 +573,7 @@ string Session::recalled(Turn &turn, Provider &provider, const string &text) {
   }
   if (browserClient)
     registerRecall(turn, contents, receipts);
-  noteRecalled(turn.sid, contents);
+  noteRecalled(*turn.chat, contents);
   // A small model answers from the older memory and skips "The user asked to
   // forget Julie", unless reminded right before the question. Reminded of a
   // memory about something else, it recites that instead.
@@ -611,9 +612,9 @@ void Session::registerRecall(Turn &turn, const vector<string> &contents,
          {"contents", contents},
          {"receipts", receipts}}}});
   changed.wait_for(lock, chrono::seconds(5),
-                   [&] { return stopped || turn.decision.has_value(); });
+                   [&] { return turn.stopped || turn.decision.has_value(); });
   turn.pending.clear();
-  require(!stopped && turn.decision.value_or(false));
+  require(!turn.stopped && turn.decision.value_or(false));
 }
 
 // Saves what was said now, or once the service has started or is done with
@@ -643,7 +644,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     try {
       require(memory != nullptr);
       MemoryService::InTurn inTurn(*memory);
-      retain(save, stopped);
+      retain(save, turn.stopped);
     } catch (...) {
       dropMemory();
     }

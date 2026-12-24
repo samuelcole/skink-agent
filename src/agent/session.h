@@ -66,12 +66,31 @@ private:
       return sent && !resolved && std::chrono::steady_clock::now() < deadline;
     }
   };
+  struct Preview {
+    std::string token, session;
+    json catalog;
+    std::vector<common_chat_msg> messages;
+    std::future<common_chat_msg> generation;
+  };
+  struct LiveChat;
   // What one chat's turn knows and is waiting for. Each chat has its own, kept
   // after the turn ends, until the chat is closed or deleted: a preview of the
   // next one reads its tools. Whatever works on a turn is handed it, and never
   // asks which chat is current.
   struct Turn {
     std::string sid;
+    // Its chat, set as each turn starts, so that the thread that runs it never
+    // looks in live: chats can be opened and closed meanwhile.
+    LiveChat *chat = nullptr;
+    // Ends this turn, or the preview it may use, and nothing else.
+    std::atomic_bool stopped{false};
+    // True from just before the turn's thread starts until closeTurn clears
+    // it, under taskStream, before the last status is sent. Other work can
+    // keep the process busy without any turn running.
+    std::atomic_bool running{false};
+    // Joined before a turn is erased: busy clears a moment before it returns.
+    std::thread worker;
+    std::optional<Preview> plan; // made for this message, and maybe of use
     json catalog;
     bool localTurn = false;
     // The request this turn waits on, and its answer. Under approval.
@@ -115,22 +134,18 @@ private:
     bool onlyOpening = false; // the turn asked to open an address, and no more
   };
   std::map<std::string, Turn> turns;
-  // Runs one turn or memory call. Only the thread that reads requests uses it.
-  // Joined before a turn is erased: busy clears a moment before it returns.
+  // Runs what belongs to no turn. Only the thread that reads requests uses it,
+  // and each turn's.
   std::thread worker;
+  // Waits for every thread that has ended, or was told to.
+  void settle();
 
   // The chat last opened or prompted. Only the thread that reads requests uses
   // it: a running turn has its own sid in Turn.
   std::string sid;
+  // stopped ends work that belongs to no turn. busy lets one thing run at a
+  // time, a turn or other work.
   std::atomic_bool stopped{false}, busy{false};
-  // True only from the moment a turn's own worker thread is actually
-  // spawned (set synchronously on the dispatch thread, before the
-  // thread starts) until closeTurn clears it, under taskStream, before
-  // the terminal status is sent - never true for busy memory-control or
-  // sampling work, which sets busy but never this: session/list and a
-  // peek's own "is this session running" check must not report
-  // "running" for unrelated busy work that happens to share the process.
-  std::atomic_bool turnRunning{false};
   std::mutex output, approval;
   // Ordering: approval, then taskStream, then pendingPermissionGuard
   // (never the reverse of any pair), and always outside output (which
@@ -239,16 +254,16 @@ private:
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(Turn &turn, const std::string &visible,
                        const std::string &stopReason);
-  struct Preview {
-    std::string token, session;
-    json catalog;
-    std::vector<common_chat_msg> messages;
-    std::future<common_chat_msg> generation;
-  };
   std::optional<Preview> preview;
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
   std::string instructions(const Turn &turn) const;
+  static common_chat_msg
+  generate(const Turn &turn, Provider &provider,
+           const std::vector<common_chat_msg> &messages,
+           const std::vector<common_chat_tool> &tools,
+           const agent_cpp::ResponseCallback &chunk = {},
+           bool speakOnly = false);
   void anticipate(Provider &, const json &);
   void discardPreview();
   static bool siteTool(const std::string &name);
@@ -291,8 +306,11 @@ private:
   std::map<std::string, LiveChat> live;
   // Chats whose page was last seen asking for proof of a person. A chat can be
   // closed and opened again with the page still there. Used like live.
+  // userWordsGuard guards it.
   std::set<std::string> botChecks;
-  void noteRecalled(const std::string &key,
+  bool asksForPerson(const std::string &key);
+  void noteBotCheck(const std::string &key, bool asks);
+  void noteRecalled(LiveChat &chat,
                     const std::vector<std::string> &texts);
   // The user's own words in each chat this process has seen, never saved. They
   // outlive a reload, and a site's map can be saved while a turn is running,
@@ -315,7 +333,8 @@ private:
   json siteRecord(const std::string &tool, json arguments, json &meta,
                   const json &stored, PersonalTerms terms);
 
-  void sendTask(const std::string &key, const std::string &status,
+  void sendTask(const std::string &key, const TaskLog &log,
+               const std::string &status,
                const std::optional<std::string> &stopReason = std::nullopt,
                const json &waiting = nullptr);
   // Replays one session's task log as standard ACP session/updates, under
@@ -376,7 +395,8 @@ private:
   void run(Turn &turn, std::shared_ptr<Provider> judge, json id, std::string question,
            std::string visible, std::string recall, bool typed,
            bool userTyped);
-  void stop();
+  void stop(Turn &turn);
+  void stop(); // everything
   void registerRecall(Turn &turn, const std::vector<std::string> &contents,
                       const json &receipts = json::array());
   json mcp(Turn &turn, std::string method, json params);

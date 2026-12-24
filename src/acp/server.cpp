@@ -75,8 +75,7 @@ void Session::serve(Provider *provider, const string &modelName) {
       auto p = msg.value("params", json::object());
       if (m == "skink/preview" && id.is_null()) {
         if (localTools && !busy) {
-          if (worker.joinable())
-            worker.join();
+          settle();
           sampling = false;
           discardPreview();
           anticipate(*provider, p);
@@ -99,8 +98,13 @@ void Session::serve(Provider *provider, const string &modelName) {
           discardPreview();
       }
       if (m == "session/cancel") {
-        if (busy && p["sessionId"] == sid)
-          stop();
+        const auto &named = p["sessionId"];
+        const auto turn =
+            named.is_string() ? turns.find(named.get<string>()) : turns.end();
+        if (turn != turns.end() && turn->second.running)
+          stop(turn->second);
+        else if (busy && named == sid)
+          stopped = true; // work that belongs to no turn
         if (!id.is_null())
           result(id);
         continue;
@@ -140,8 +144,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             shared_ptr<Provider>(shared_ptr<void>(), provider), id, p);
         if (rest) {
           sampling = false;
-          if (worker.joinable())
-            worker.join();
+          settle();
           stopped = false;
           busy = true;
           worker = thread(std::move(rest));
@@ -191,30 +194,28 @@ void Session::serve(Provider *provider, const string &modelName) {
             m == "session/load" && busy && p.value("sessionId", "") == sid;
         require(provider);
         require(peek || !busy);
-        if (!peek && worker.joinable())
-          worker.join();
+        if (!peek)
+          settle();
         openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
         require(provider && !busy);
         // A turn that has just ended may not have let go of its state yet.
-        if (worker.joinable())
-          worker.join();
+        settle();
         auto key = p.at("sessionId").get<string>();
         store.erase(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
         turns.erase(key);
-        botChecks.erase(key);
         {
           lock_guard<mutex> guard(userWordsGuard);
+          botChecks.erase(key);
           userWords.erase(key);
         }
         result(id);
       } else if (m == "session/close") {
         require(!busy);
         // A turn that has just ended may not have let go of its state yet.
-        if (worker.joinable())
-          worker.join();
+        settle();
         const string key = p.at("sessionId");
         require(live.erase(key) == 1);
         turns.erase(key);
@@ -303,8 +304,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           continue;
         }
         require(!prompt.empty());
-        if (worker.joinable())
-          worker.join();
+        settle();
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
         auto &chat = live.at(key);
@@ -316,7 +316,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         sid = key;
         Turn &turn = turns[key];
         turn.sid = key;
-        stopped = false;
+        turn.chat = &chat;
+        stopped = turn.stopped = false;
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);
@@ -405,9 +406,10 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where busy
-        // is already true for this turn but turnRunning still isn't.
-        turnRunning = true;
-        worker = thread([this, &turn, target, id, prompt, visible, recall,
+        // is already true for this turn but its running mark still isn't.
+        turn.running = true;
+        turn.plan = std::exchange(preview, nullopt);
+        turn.worker = thread([this, &turn, target, id, prompt, visible, recall,
                          typed, userTyped] {
           run(turn, target, id, prompt, visible, recall, typed, userTyped);
         });
@@ -416,8 +418,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (m == "providers/complete") {
           // Only the old UI asks this, and its memory stays with the local model.
           require(provider && provider->id == "native" && !busy);
-          if (worker.joinable())
-            worker.join();
+          settle();
           sampling = false;
           vector<common_chat_msg> messages;
           auto add = [&](string role, string content) {
@@ -528,8 +529,7 @@ void Session::serve(Provider *provider, const string &modelName) {
   }
   stop();
   stopFrames();
-  if (worker.joinable())
-    worker.join();
+  settle();
   discardPreview();
   closeMemory();
 }
