@@ -636,6 +636,11 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   constexpr const char *partly =
       "Skink did part of that, then stopped. Look at the page before going "
       "on.";
+  const auto leaveUndone = [&](size_t from) {
+    for (size_t j = from; j < steps.size(); ++j)
+      turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
+    turn.undoneShown = notDoneYet(steps, from);
+  };
   // A step that always asks never shares a yes: a list ends before it, it gets
   // a question of its own, and nothing after it was planned for the page it
   // leaves behind.
@@ -702,6 +707,27 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
               out.reply = partly;
               continue;
             }
+          }
+          // Before anyone is asked: the AI may have forgotten a box, or mean
+          // to leave it. Which one matters isn't for Skink to say.
+          string beside;
+          for (const auto &name : step.empty)
+            beside += (beside.empty() ? "" : ", ") + json(name).dump();
+          if (step.act == "click" && !beside.empty() &&
+              turn.emptyTold.insert(step.name + "\n" + beside).second) {
+            report += n + "Not done yet: " + step.words() +
+                      ". Empty beside it: " + beside +
+                      ". Fill in what the user gave for it, or send the same "
+                      "action again if it's meant to be empty.";
+            leaveUndone(i);
+            if (i == 0) {
+              out.unmade = true;
+              out.text = "Nothing was done." + report;
+              return out;
+            }
+            lookFirst = true;
+            ended = "look at the page again first, then propose it anew";
+            continue;
           }
           shown = {step};
         } else {
@@ -807,9 +833,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
-        for (size_t j = i + 1; j < steps.size(); ++j)
-          turn.undoneSteps += (j == i + 1 ? "" : ", then ") + steps[j].words();
-        turn.undoneShown = notDoneYet(steps, i + 1);
+        leaveUndone(i + 1);
         ended = "look at the page again first, then propose it anew";
       }
       continue;

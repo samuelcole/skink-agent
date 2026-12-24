@@ -1,4 +1,5 @@
 #include "page_actions.h"
+#include "lookup.h"
 #include <algorithm>
 #include <array>
 #include <regex>
@@ -166,9 +167,15 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
       targets->size() != steps.size())
     return "The page couldn't be checked.";
   string missing;
+  const json empties = found.value("empty", json());
   for (size_t i = 0; i < steps.size(); ++i) {
     const auto &target = (*targets)[i];
     auto &step = steps[i];
+    step.empty.clear();
+    if (empties.is_array() && i < empties.size() && empties[i].is_array())
+      for (const auto &name : empties[i])
+        if (name.is_string() && step.empty.size() < 5)
+          step.empty.push_back(siteText(name.get<string>(), 60));
     if (!target.is_object() || stringAt(target, "role").empty()) {
       missing += (missing.empty() ? "" : ", ") + step.ref;
       continue;
@@ -226,6 +233,8 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
     one["page"] = {
         {"role", step.role}, {"name", step.name}, {"under", step.under}};
     one["agent"] = {{"why", step.why}, {"effect", step.effect}};
+    if (!step.empty.empty())
+      one["page"]["empty"] = step.empty;
     if (!step.guess.empty())
       one["agent"]["guess"] = step.guess;
     shown.push_back(std::move(one));

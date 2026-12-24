@@ -802,6 +802,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.askedFirst.clear();
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
+    turn.emptyTold.clear();
     turn.failedOpens = 0;
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;

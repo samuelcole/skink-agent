@@ -41,7 +41,7 @@ class Window(BaseHTTPRequestHandler):
                     reply = dict(error=dict(code=-32601, message="no such tool"))
                 else:
                     reply = dict(result=dict(content=[], structuredContent=dict(s.page, targets=[
-                        s.targets.get(ref) for ref in p["arguments"]["refs"]])))
+                        s.targets.get(ref) for ref in p["arguments"]["refs"]], **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
@@ -138,6 +138,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
+        window.empty = {}
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
                               card=dict(PLAIN, role="textbox", secret=True, clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
@@ -671,6 +672,37 @@ def what_was_not_done_is_said():
         assert c.reply == "OK", c.reply
 
 
+def an_empty_box_is_told_before_the_press():
+    """A model posted a review with the book's name blank, and said it was
+    done. What's empty is a fact: it hears it once, and decides."""
+    post, typing = dict(ref="form", do="click", **WHY), dict(ref="e2", do="type", text="made-up words", **WHY)
+    def tell(c, *actions):
+        c.asked, c.said, c.reply, c.lines = [], [], "", []
+        c.window.calls.clear()
+        script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=list(a))) for a in actions])
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
+        return [args["actions"][0]["ref"] for name, args, _ in c.window.calls if name == "webpane_act"]
+    for limits in (None, OWN):
+        with chat(limits) as c:
+            c.window.empty = dict(form=["Book \u201cname\u201d\n[x]", "Date"])
+            # Told once, and nobody is asked about a press that may not be meant.
+            assert tell(c, [post]) == [] and c.asked == [], (c.said, c.asked)
+            assert "Empty beside it: \"Book name x\", \"Date\"" in c.said[0][1], c.said
+            assert "Not done yet: “Place hold”." in c.reply, c.reply
+            # Meant after all: the same press again goes on as ever, and the person sees it too.
+            assert tell(c, [post], [post]) == ["form"] and len(c.asked) == 1, (c.said, c.asked)
+            assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]["empty"] == ["Book name x", "Date"], c.asked
+            assert "Not done yet" not in c.reply, c.reply
+            # After other steps, which are done and said.
+            assert tell(c, [typing, post]) == ["e2"], c.said
+            assert "1. Done" in c.said[0][1] and "Empty beside it" in c.said[0][1], c.said
+            # Filled in, there's nothing to say. Nor about a press that needs no yes.
+            c.window.empty = dict(form=[], e1=["Search"])
+            assert tell(c, [post]) == ["form"], c.said
+            if limits:
+                assert tell(c, [NEXT]) == ["e1"] and c.asked == [], c.said
+
+
 def a_page_handed_back():
     taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
                  structuredContent=dict(skink="page_in_use", site=ORIGIN))
@@ -821,7 +853,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

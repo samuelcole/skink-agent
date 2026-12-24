@@ -22,6 +22,8 @@ struct PageStep {
   // From the window, never the model. Empty until describeSteps().
   std::string role, name, under;
   std::vector<std::string> alwaysAsks;
+  // The boxes beside a button that have nothing in them, by name.
+  std::vector<std::string> empty;
   nlohmann::json target; // the window's whole answer, to be sent back as it was
 
   // What the page is sent: nothing that's only for the person.
