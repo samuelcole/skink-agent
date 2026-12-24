@@ -653,10 +653,18 @@ string siteOf(const string &url) {
   site = lower(std::move(site));
   if (site.size() > 255)
     return {}; // longer than any host name
+  // Skink says this name itself, so a model mustn't get a sentence into it.
+  if (any_of(site.begin(), site.end(), [](unsigned char c) {
+        return c < 0x80 && !isalnum(c) &&
+               string_view(".-_:[]").find(c) == string_view::npos;
+      }))
+    return {};
   return site.starts_with("www.") ? site.substr(4) : site;
 }
 
 string stepText(const string &tool, const string &site, const string &status) {
+  if (status == "left")
+    return "Left the page to you";
   const bool done = status == "completed", failed = status == "failed";
   const auto pick = [&](const char *doing, const char *did, const char *not_) {
     return string(failed ? not_ : done ? did : doing);
