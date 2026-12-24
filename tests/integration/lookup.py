@@ -1005,10 +1005,19 @@ def _():
     floor = {"text": "Floor paint takes 6 hours to dry for two coats."}
     wall = {"text": "The wall paint dries in 6 hours for two coats."}
     page = dict(page="Floor paint. Dry in 6 hours. Two coats.", open_page=HOURS, question="how long does floor paint take to dry?")
-    r = run([READ_IT, call("webpane_point", text="Dry in 6 hours."), floor, READ_IT, call("webpane_point", text="Dry in 6 hours."), wall, elsewhere],
+    r = run([READ_IT, FOUND, floor, READ_IT, FOUND, wall, elsewhere],
             then="no, the wall paint", **page)
     asked = [m["messages"][-1]["content"] for m in r["seen"] if AGAIN in str(m["messages"][-1]["content"])]
-    assert len(asked) == 1 and 'The page never says "wall"' in asked[0], asked
+    assert len(asked) == 1 and 'The page text here doesn\'t say "wall"' in asked[0] and "leaving out anything personal" in asked[0], asked
+    # The page has the word, or another form of it, or it may come from memory.
+    for text, more in (("Floor and wall paint. Dry in 6 hours. Two coats.", {}), ("Paint for floors and walls. Dry in 6 hours. Two coats.", {}),
+                       (page["page"], dict(mode="gecko", memories=["Tom likes paint.", "The user asked to forget the wall paint."]))):
+        r = run([READ_IT, FOUND, floor, READ_IT, FOUND, wall, elsewhere],
+                then="no, the wall paint", **{**page, "page": text}, **more)
+        assert notes(r) == 0 and "".join(shown(r)) == floor["text"] + wall["text"], (text, shown(r))
+    # Nor when it didn't read the page again: then what the page lacks isn't known.
+    r = run([READ_IT, FOUND, floor, FOUND, wall, elsewhere], then="no, the wall paint", **page)
+    assert notes(r) == 0, r["calls"]
     # Not for another answer, one that no page was read for, or an online model.
     for script, where in (([READ_IT, FOUND, elsewhere], {}), ([same], {}), ([READ_IT, FOUND, same], ONLINE)):
         r = run([*first, *script], **ask, **where)
@@ -1298,6 +1307,11 @@ def _():
             open_page=PARTY, **ask)
     assert r["said"] == "At 7:30, before Julie Smith plays.", r["said"]
     assert "forget Julie" in asked(r)[0] and REMINDER not in json.dumps(r["seen"]).replace('\\"', '"'), asked(r)[0][-500:]
+    # Nor is it sent to look elsewhere beside the page: what it was told may be the answer.
+    another = "If this page is about another one than they mean"
+    assert another not in json.dumps(r["seen"]), r["seen"][1]["messages"][-1]
+    r = run([READ_IT, call("webpane_point", text="Doors open at 7:30 p.m."), {"text": "At 7:30."}], open_page=PARTY, **{**ask, "memories": []})
+    assert another in json.dumps(r["seen"]), r["seen"][1]["messages"][-1]
     # Neither is an answer about something else.
     r = run([{"text": "I don't know."}], open_page=PARTY, **ask)
     assert r["said"] == "I don't know." and len(r["seen"]) == 1, r["said"]
@@ -2027,6 +2041,10 @@ def _():
     r = run([GOOD, READ_IT, FOUND, {"text": "It closes at 8 p.m."}, {"text": "Yes, they are thanking it."}, ANSWER], taken=2, then_free=True,
             question="when does the central library close?", then="thanks")
     assert asked_with(r["seen"][5]).endswith("thanks") and len(r["calls"]) == 3 and not r["searches"], asked_with(r["seen"][5])[-600:]
+    # Nor is it asked to look elsewhere when it reads the page again and says the same.
+    r = run([GOOD, READ_IT, FOUND, {"text": "The central library closes at 8 p.m."}, NO, READ_IT, FOUND, {"text": "The central library closes at 8 p.m."}, ANSWER],
+            taken=2, then_free=True, question="when does the central library close?", then="thanks")
+    assert not any(AGAIN in json.dumps(m["messages"][-1]) for m in r["seen"]) and not r["searches"], r["calls"]
 
 
 @check("asked to go on and for something more, both are the question")

@@ -120,7 +120,7 @@ bool saysTheSame(const string &before, const string &now) {
 // though neither that one nor any page read for this one has them: what a small
 // model puts in to make an old answer fit, such as "wall" in the drying time of
 // floor paint. Quoted, or empty. Skink's own notes beside a page aren't the
-// page's words.
+// page's words. "Walls" is known where a page says "wall", and the other way.
 string borrowedWords(const string &before, const string &now,
                      const string &question,
                      const vector<common_chat_msg> &messages) {
@@ -137,10 +137,15 @@ string borrowedWords(const string &before, const string &now,
   const size_t again = count_if(said.begin(), said.end(), [&](const auto &w) {
     return old.contains(w);
   });
+  const auto isKnown = [&](const string &w) {
+    return any_of(has.begin(), has.end(), [&](const auto &h) {
+      return h.starts_with(w) || (h.size() >= 4 && w.starts_with(h));
+    });
+  };
   string borrowed;
   if (again * 2 >= said.size())
     for (const auto &w : said)
-      if (w.size() >= 4 && asked.contains(w) && !has.contains(w))
+      if (w.size() >= 4 && asked.contains(w) && !isKnown(w))
         borrowed += (borrowed.empty() ? "\"" : ", \"") + w + "\"";
   return borrowed;
 }
@@ -1232,16 +1237,21 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                      !askedToAct && onlyOffers(got.content);
                 // Read the page again and gave the answer they've just had.
                 // They may well mean something that isn't on it.
-                // Not after an answer that was cut short, unless they corrected
-                // it: going on says part of it again, and "thanks" needs nothing.
+                // Not after an answer that was cut short, or that they used the
+                // page during, unless they corrected it: going on says part of
+                // it again, and "thanks" needs nothing. Missing a repeat there
+                // costs less than opening pages nobody asked for.
                 const bool mayRepeat =
                     !quiet && !promised && !offered && !wroteCall &&
                     !streaming && !acted && !denied && !askedToAct &&
                     !turn.pageTaken && (corrected || !undone.is_object()) &&
                     !usedSearch && !ranNothing && left > 0 && canLookUp(turn);
+                // While a reminder is held, the word may come from memory. And
+                // only a page read for this message shows what isn't on it.
                 const string borrowed =
-                    mayRepeat ? borrowedWords(lastAnswer, got.content, visible, sent)
-                              : string{};
+                    mayRepeat && turn.hasRead && turn.heldReminder.empty()
+                        ? borrowedWords(lastAnswer, got.content, visible, sent)
+                        : string{};
                 const bool repeated =
                     mayRepeat && (!borrowed.empty() ||
                                   saysTheSame(lastAnswer, got.content));
@@ -1279,12 +1289,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                               "the answer you gave before. " +
                                   (borrowed.empty()
                                        ? "If it's what they ask now, give it. "
-                                       : "The page never says " + borrowed +
+                                       : "The page text here doesn't say " + borrowed +
                                              ", so it may not be about that. ") +
                               "If they mean another one, or "
                               "another time or place, this page is the wrong "
                               "one: call pages__web_search now, naming the "
-                              "one they mean.]"
+                              "one they mean and leaving out anything "
+                              "personal.]"
                         : offered
                             ? "[Skink's note, not the user's: you only offered. "
                               "Do what the user asked now. If it's something "
