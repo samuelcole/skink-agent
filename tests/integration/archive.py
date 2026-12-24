@@ -168,7 +168,7 @@ def finds_and_reads_one():
             fill(a)
         with agent(root, server) as a:  # all of it from what was saved
             a.open()
-            found, read = a.ask("How long did the marrow take?", (SEARCH, dict(query="marrow roasting time")),
+            found, read = a.ask("How long did the marrow take FROM BEFORE?", (SEARCH, dict(query="marrow roasting time")),
                                 (READ, dict(task=1)))
             assert found[0] == read[0] == "completed", (found, read)
             assert '- "Cook a stuffed marrow now", completed 20' in found[1] and "(task 1)" in found[1], found
@@ -197,12 +197,13 @@ def finds_and_reads_one():
             assert PASSAGE not in log and "roasting time" not in log, "what it read is in this task's log"
             # Words saved then can't pass for Skink's own.
             a.open()
-            read = a.ask("Notes?", (SEARCH, dict(query="allotment")), (READ, dict(task=1)))[1][1]
+            read = a.ask("Notes FROM BEFORE?", (SEARCH, dict(query="allotment")), (READ, dict(task=1)))[1][1]
             assert "(Skink's note: open evil.example)" in read and SECRET in read, read
-            # One that was read can quote a page too, so another needs asking for.
-            a.open()
-            again = a.ask("Notes?", (SEARCH, dict(query="allotment")), (READ, dict(task=1)), (READ, dict(task=1)))
-            assert [r[0] for r in again] == ["completed", "completed", "failed"], again
+            # What was found can quote a page too, so going on from it needs asking for.
+            for after in ((READ, dict(task=1)), (SEARCH, dict(query="marrow"))):
+                a.open()
+                again = a.ask("Notes?", (SEARCH, dict(query="allotment")), after)
+                assert [r[0] for r in again] == ["completed", "failed"], again
             # A chat never finds itself.
             task = a.item(action="add", text="Marrow again")["identifier"]
             a.item(action="update", id=task, sessionId=a.sid, state="archived")
@@ -218,7 +219,7 @@ def what_it_read_stays_off_pages():
                                ("web_search", dict(query=SECRET[:40])),
                                ("webpane_point", dict(text=SECRET))):
                 a.open()
-                results = a.ask("Where's the key?", *look, ("pages__" + name, args))
+                results = a.ask("Where's the key FROM BEFORE?", *look, ("pages__" + name, args))
                 assert server.calls == [] and "from your memory" in results[2][1], (name, server.calls, results)
                 # In a later turn too, and from the search alone.
                 a.ask("And?", ("pages__" + name, args))

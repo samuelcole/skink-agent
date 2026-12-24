@@ -168,6 +168,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   }
   string text;
   bool failed = true;
+  exception_ptr ends;
   vector<string> given; // what the model learns, which no page may be sent
   try {
     if (!turn.terminalReply.empty()) {
@@ -193,8 +194,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       for (size_t i = 0; i < turn.foundTasks.size(); ++i) {
         const auto &item = turn.foundTasks[i];
         // On one line, so it can't pass for another task in the list.
-        string said = savedWords(item.value("said", ""));
-        ranges::replace(said, '\n', ' ');
+        const string said = siteText(item.value("said", ""), 1000);
         // A number in front was all a small model answered with.
         text += string(last && !i ? "- The newest: \"" : "- \"") + taskName(item) + "\"" + finished(item) + " (task " +
                 to_string(i + 1) + ")" + (said.empty() ? "" : "\n  " + said) +
@@ -241,13 +241,12 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       chat.recalled = true;
       noteRecalled(turn.sid, given);
       registerRecall(turn, given);
-      // It can quote a page that asks for another task.
-      chat.sawSite |= reading;
+      chat.sawSite = true; // it can quote a page that asks for another task
     }
   } catch (const MemoryRefusal &) {
-    throw; // the turn ends, and says why
+    ends = current_exception(); // the turn does, and says why
   } catch (const ModelMissing &) {
-    throw;
+    ends = current_exception();
   } catch (...) {
     require(!stopped);
     failed = true;
@@ -261,9 +260,13 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
        json::array({{{"type", "content"},
                      {"content", {{"type", "text"}, {"text", text}}}}})},
       {"_meta", {{"skink", {{"step", stepText(name, title, status)}}}}}};
-  lock_guard<mutex> stream(taskStream);
-  if (chat.task.isOpen())
-    chat.task.toolStatus(key, status);
-  update(turn.sid, "tool_call_update", done);
+  {
+    lock_guard<mutex> stream(taskStream);
+    if (chat.task.isOpen())
+      chat.task.toolStatus(key, status);
+    update(turn.sid, "tool_call_update", done);
+  }
+  if (ends)
+    rethrow_exception(ends);
   return text;
 }
