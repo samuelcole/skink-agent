@@ -319,6 +319,15 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status) {
       {{"type", "tool_status"}, {"toolCallId", toolCallId}, {"status", status}});
 }
 
+void TaskLog::toolStep(const string &toolCallId, const string &text,
+                       const string &status) {
+  flushText();
+  append({{"type", "tool_step"},
+          {"toolCallId", toolCallId},
+          {"text", text},
+          {"status", status}});
+}
+
 void TaskLog::permissionOpen(const string &requestId,
                              const string &toolCallId) {
   flushText();

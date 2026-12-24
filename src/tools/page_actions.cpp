@@ -258,7 +258,7 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
           {"steps", std::move(shown)}};
 }
 
-string skipped(const string &reason) {
+static const char *whyNot(const string &reason) {
   static const array<pair<string_view, const char *>, 11> known = {{
       {"bad_value", "the box doesn't take that. A date is written 2027-01-14 "
                     "and a time 14:30"},
@@ -280,6 +280,59 @@ string skipped(const string &reason) {
   for (const auto &[key, words] : known)
     if (key == reason)
       return words;
+  return nullptr;
+}
+StepEnd endFor(const string &reason) {
+  return whyNot(reason) ? StepEnd::Not : StepEnd::Unknown;
+}
+string skipped(const string &reason) {
+  if (const char *known = whyNot(reason))
+    return known;
   return "it couldn't be confirmed, so it may or may not have happened; tell "
          "the user rather than trying another way";
+}
+
+// The page's words on one line, with nothing that could close the quotes
+// around them or turn the text after them around.
+static string quoted(const PageStep &step) {
+  if (step.name.empty())
+    return (string_view("aeiou").find(step.role[0]) == string::npos ? "a " : "an ") +
+           step.role + " with no name";
+  static const array<string_view, 17> out = {
+      "\"",     "\u201c", "\u201d", "\u201e", "\u201f", "\u200e",
+      "\u200f", "\u061c", "\u202a", "\u202b", "\u202c", "\u202d",
+      "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"};
+  string name = oneLine(step.name);
+  for (const string_view line : {"\u2028", "\u2029"})
+    for (size_t at; (at = name.find(line)) != string::npos;)
+      name.replace(at, line.size(), " ");
+  for (const auto mark : out)
+    for (size_t at; (at = name.find(mark)) != string::npos;)
+      name.erase(at, mark.size());
+  string clean;
+  for (const char c : name)
+    if (c != ' ' || (!clean.empty() && clean.back() != ' '))
+      clean += c;
+  while (!clean.empty() && clean.back() == ' ')
+    clean.pop_back();
+  return "\u201c" + shorten(clean, 120) + "\u201d";
+}
+
+string stepLine(const PageStep &step, StepEnd end) {
+  const string on = quoted(step);
+  if (end == StepEnd::Left)
+    return "Left " + on + " alone";
+  const bool typed = step.act == "type", pressed = step.act == "press";
+  const string key = step.key == "ArrowUp"      ? "the up arrow"
+                     : step.key == "ArrowDown"  ? "the down arrow"
+                     : step.key == "ArrowLeft"  ? "the left arrow"
+                     : step.key == "ArrowRight" ? "the right arrow"
+                                                : step.key;
+  const string what = typed ? " in " + on : pressed ? " " + key + " in " + on : " " + on;
+  if (end == StepEnd::Doing)
+    return (typed ? "Typing" : pressed ? "Pressing" : "Clicking") + what;
+  if (end == StepEnd::Done)
+    return (typed ? "Typed" : pressed ? "Pressed" : "Clicked") + what;
+  return (end == StepEnd::Not ? "Couldn't " : "Tried to ") +
+         string(typed ? "type" : pressed ? "press" : "click") + what;
 }

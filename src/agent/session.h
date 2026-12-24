@@ -89,6 +89,8 @@ private:
     // no page is open.
     std::string openPageHost, openPageTitle;
     std::string terminalReply;
+    // What became of each step of the call under way, for the chat.
+    json stepLines = json::array();
     std::string lastToolName;
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.

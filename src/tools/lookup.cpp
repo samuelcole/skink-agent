@@ -271,5 +271,7 @@ string stepText(const string &tool, const string &site, const string &status) {
   if (tool == "pages__webpane_point")
     return pick("Finding the passage", "Pointed out the passage",
                 "Looked for the passage");
+  if (tool == "pages__webpane_act")
+    return pick("Using the page", "Used the page", "Couldn't use the page");
   return {};
 }

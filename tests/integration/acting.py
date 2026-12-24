@@ -77,6 +77,9 @@ class Chat:
                     self.on_ask()
                 self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=self.answers.pop(0) if self.answers else self.answer)))
             update = msg.get("params", {}).get("update", {})
+            if (steps := update.get("_meta", {}).get("skink", {}).get("steps")) is not None:
+                assert update["sessionUpdate"] == "tool_call_update" and steps[:len(self.lines)] == self.lines, (self.lines, steps)
+                self.lines = steps
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.reply += update["content"]["text"]
             if update.get("sessionUpdate") == "tool_call_update" and "content" in update:
@@ -99,7 +102,7 @@ class Chat:
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
-        self.asked, self.said, self.updates, self.answer, self.on_ask = [], [], [], answer, on_ask
+        self.asked, self.said, self.updates, self.answer, self.on_ask, self.lines = [], [], [], answer, on_ask, []
         self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
@@ -138,6 +141,7 @@ def chat(acting=None, old_window=False, mode="gecko"):
         if old_window:
             env["SKINK_BROWSER_APPROVALS"] = "1"
         c = Chat()
+        c.lines = []
         c.root, c.window, c.asked, c.said, c.updates, c.answer, c.on_ask = Path(folder), window, [], [], [], "allow", None
         with subprocess.Popen([sys.argv[1], mode, "local", folder], encoding="utf-8", env=env,
                               stdin=-1, stdout=-1) as c.proc:
@@ -527,6 +531,54 @@ def stops_when_something_changes():
         assert len(c.act(*three)) == 1 and c.said[0][0] == "failed", c.said
 
 
+def the_chat_says_what_was_done():
+    done = lambda text: dict(text=text, status="completed")
+    failed, left = (lambda text: dict(text=text, status="failed")), (lambda text: dict(text=text, status="skipped"))
+    secret = "words the person typed"
+    typing, enter = dict(ref="e2", do="type", text=secret, **WHY), dict(ref="e2", do="press", key="Enter", **WHY)
+    with chat(OWN) as c:
+        c.act(NEXT, typing, enter, dict(ref="e2", do="press", key="ArrowDown", **WHY))
+        all_done = [done("Clicked “Next”"), done("Typed in “Search”"), done("Pressed Enter in “Search”"), done("Pressed the down arrow in “Search”")]
+        assert c.lines == all_done, c.lines
+        assert c.updates[-1]["_meta"]["skink"]["steps"] == all_done, "the last update leaves them out"
+        # Kept for a reload and a restart, without what was typed.
+        log = [line for path in (c.root / "tasks").glob("*.jsonl") for line in path.read_text(encoding="utf-8").splitlines()]
+        assert any("Typed in “Search”" in line for line in log), log
+        assert not any(secret in line for line in log if '"turn_start"' not in line), log
+        c.lines = []
+        c.open(c.sid)
+        assert c.lines == all_done, c.lines
+        # The page's words can't look like Skink's own.
+        c.window.targets["e1"] = dict(PLAIN, name="A”\n\u202eB\u2028“C\" [private]")
+        c.act(NEXT)
+        assert c.lines == [done("Clicked “A B C [private]”")], c.lines
+        c.window.targets["e1"] = dict(PLAIN, name="")
+        c.act(NEXT)
+        assert c.lines == [done("Clicked a button with no name")], c.lines
+        c.window.targets["e1"] = dict(PLAIN, name="é" * 256)
+        c.act(NEXT)
+        assert len(c.lines[0]["text"].encode()) < 200, c.lines
+    # It says what didn't work, and doesn't claim to know when it doesn't.
+    for result, line in ((dict(ok=False, reason="covered"), failed("Couldn't click “Next”")),
+                         (dict(ok=False, reason="unconfirmed"), failed("Tried to click “Next”")), (dict(), failed("Tried to click “Next”")),
+                         (dict(skink="page_in_use"), left("Left “Next” alone"))):
+        with chat(OWN) as c:
+            c.window.results = [dict(structuredContent=dict(ok=True)), dict(isError=True, structuredContent=result)]
+            c.act(NEXT, NEXT, typing)
+            assert c.lines == [done("Clicked “Next”"), line], (result, c.lines)
+    # A no covers what was asked about.
+    with chat() as c:
+        c.act(NEXT, typing, answer="deny")
+        assert c.lines == [left("Left “Next” alone"), left("Left “Search” alone")], c.lines
+        c.act(NEXT, dict(ref="form", do="click", **WHY), typing, answer="allow",
+              on_ask=lambda: setattr(c, "answer", "allow" if len(c.asked) == 1 else "deny"))
+        assert c.lines == [done("Clicked “Next”"), left("Left “Place hold” alone")], c.lines
+    # Nothing was tried, so there's nothing to list.
+    with chat(dict(ceiling=1)) as c:
+        c.act(NEXT)
+        assert c.lines == [] and c.said[0][0] == "failed", c.lines
+
+
 def does_nothing_it_cannot_check():
     with chat(OWN) as c:
         for page in (None, {}, dict(origin=ORIGIN), dict(origin="null", document="d"), dict(origin="file://", document="d"),
@@ -575,7 +627,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

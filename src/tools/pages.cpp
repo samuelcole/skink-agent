@@ -439,6 +439,27 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     permission = approve(turn, request);
     return permission == "allowed";
   };
+  // Says in the chat what became of a step, at once: a crash or a stop right
+  // after it can't lose what was done.
+  const string key = call.at("toolCallId");
+  const auto tell = [&](const PageStep &step, StepEnd end) {
+    const string line = stepLine(step, end);
+    json shown = {{"toolCallId", key}, {"status", "in_progress"}};
+    lock_guard<mutex> stream(taskStream);
+    if (end == StepEnd::Doing) {
+      shown["_meta"]["skink"]["step"] = line;
+    } else {
+      const char *status = end == StepEnd::Done   ? "completed"
+                           : end == StepEnd::Left ? "skipped"
+                                                  : "failed";
+      turn.stepLines.push_back({{"text", line}, {"status", status}});
+      if (auto &task = live.at(turn.sid).task; task.isOpen())
+        task.toolStep(key, line, status);
+    }
+    if (!turn.stepLines.empty())
+      shown["_meta"]["skink"]["steps"] = turn.stepLines;
+    update(turn.sid, "tool_call_update", shown);
+  };
   constexpr const char *partly =
       "Skink did part of that, then stopped. Look at the page before going "
       "on.";
@@ -460,6 +481,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       else if (!now || *now < ActingLevel::WithOk ||
                (!asked && *now < ActingLevel::OnOwn))
         ended = "the user lowered how far you may act on this site";
+      if (!ended.empty())
+        tell(step, StepEnd::Left);
       if (!ended.empty() && i > 0)
         out.reply = partly;
       return !ended.empty();
@@ -467,6 +490,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     const auto changed = [&] {
       report += n + "Skipped: " + step.words() + ". Why: " + skipped("stale") +
                 ".";
+      tell(step, StepEnd::Not);
       ended = stopped ? "the user stopped it" : "an earlier step didn't happen";
       if (i > 0)
         out.reply = partly;
@@ -489,6 +513,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
               report += n + "Skipped: " + step.words() +
                         ". Why: it's a password or card field now, and you "
                         "never type into those.";
+              tell(step, StepEnd::Left);
               ended = "an earlier step didn't happen";
               out.reply = partly;
               continue;
@@ -501,6 +526,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           listAsked = !level || *level < ActingLevel::OnOwn;
         }
         if ((alone || listAsked) && !ask(shown)) {
+          for (const auto &refused : shown)
+            tell(refused, StepEnd::Left);
           const bool expired = permission == "expired";
           out.text = "Denied. Do not retry.";
           out.reply = expired ? "There was no answer, so Skink didn't do that."
@@ -531,6 +558,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       continue;
     }
     noteTypedIntoPage(turn, {{"actions", json::array({step.request()})}});
+    tell(step, StepEnd::Doing);
     json r;
     try {
       r = mcp(
@@ -563,6 +591,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     const auto check = showsBotCheck("pages__webpane_act", said);
     if ((facts.is_object() && facts.contains("skink")) || (check && *check)) {
       out.text = out.seen = said;
+      tell(step, facts.is_object() && facts.value("skink", json()) == "page_in_use"
+                     ? StepEnd::Left
+                     : StepEnd::Unknown);
       if (!report.empty()) {
         out.text += "\n\nBefore that:" + report;
         out.reply = facts.is_object() && facts.value("skink", json()) == "page_in_use"
@@ -574,6 +605,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (r.value("isError", json(false)) == false && facts.is_object() &&
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
+      tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
         ended = "look at the page again first, then propose it anew";
@@ -584,6 +616,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         facts.is_object() ? facts.value("reason", json()) : json();
     report += n + "Skipped: " + step.words() + ". Why: " +
               skipped(reason.is_string() ? reason.get<string>() : "") + ".";
+    tell(step, endFor(reason.is_string() ? reason.get<string>() : ""));
     if (i > 0)
       out.reply = partly;
     // Later steps were planned for a page where this one worked.
@@ -721,6 +754,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   string text;
   bool failed = true, sentBack = false, unmade = false;
   json done = {{"toolCallId", key}};
+  turn.stepLines = json::array();
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
   // the same _meta.skink.permission a later replay computes from the log.
@@ -851,6 +885,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     json failedUpdate = {{"toolCallId", key}, {"status", "failed"}};
     if (!permissionOutcome.empty())
       failedUpdate["_meta"]["skink"]["permission"] = permissionOutcome;
+    if (!turn.stepLines.empty())
+      failedUpdate["_meta"]["skink"]["steps"] = turn.stepLines;
     describe(failedUpdate, "failed");
     {
       lock_guard<mutex> stream(taskStream);
@@ -865,6 +901,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
   if (!permissionOutcome.empty())
     done["_meta"]["skink"]["permission"] = permissionOutcome;
+  if (!turn.stepLines.empty())
+    done["_meta"]["skink"]["steps"] = turn.stepLines;
   describe(done, failed ? "failed" : "completed");
   {
     lock_guard<mutex> stream(taskStream);

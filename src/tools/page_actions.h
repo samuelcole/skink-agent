@@ -64,3 +64,15 @@ std::string shorten(std::string text, size_t most);
 
 // Why the window didn't take a step, in words for the model.
 std::string skipped(const std::string &reason);
+
+// What became of a step, as the chat shows it: never what was typed.
+enum class StepEnd {
+  Doing,
+  Done,
+  Not,     // the page didn't take it
+  Unknown, // no clear answer, so it may have happened
+  Left     // the person said no, or has the page
+};
+std::string stepLine(const PageStep &step, StepEnd end);
+// Not for a reason the window doesn't explain: then nobody knows.
+StepEnd endFor(const std::string &reason);

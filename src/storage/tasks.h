@@ -115,6 +115,10 @@ public:
   void toolCall(const std::string &toolCallId, const std::string &title,
                const std::string &kind, const std::string &site = "");
   void toolStatus(const std::string &toolCallId, const std::string &status);
+  // One of the things a call did, such as a click. text names what it was
+  // done to, never what was typed.
+  void toolStep(const std::string &toolCallId, const std::string &text,
+                const std::string &status);
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
