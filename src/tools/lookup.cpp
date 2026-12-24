@@ -470,7 +470,7 @@ void noteSites(const string &text, set<string> &sites, size_t most) {
   }
 }
 string asTyped(const string &url, const TypedAddresses &typed,
-               const set<string> &seen) {
+               const set<string> &seen, bool guided) {
   if (url.size() > kAddress || placeOf(url).empty())
     return url;
   const string wanted = sameAddress(url), place = placeOf(url);
@@ -504,13 +504,15 @@ string asTyped(const string &url, const TypedAddresses &typed,
   if (const string *address = nearest(typed.now, true))
     return *address;
   // The site they named: first what they typed, then wherever the model goes.
-  bool named = false, tried = false;
+  bool named = false, tried = false, page = false;
   const string *next = nullptr;
   int least = INT_MAX;
   for (const auto &address : typed.now) {
     if (!sameSite(placeOf(address), place))
       continue;
     named = true;
+    const auto rest = address.find_first_of("/?#", address.find("://") + 3);
+    page = page || (rest != string::npos && rest + 1 < address.size());
     if (opened(address)) {
       tried = true;
       continue;
@@ -522,7 +524,7 @@ string asTyped(const string &url, const TypedAddresses &typed,
   }
   if (named) {
     // A search or a page gave this very address, or this part of the site.
-    const bool given = seen.contains(wanted) ||
+    const bool given = (guided && !page) || seen.contains(wanted) ||
                        (seen.contains(siteOf(url)) &&
                         none_of(typed.now.begin(), typed.now.end(), [&](const auto &address) {
                           return placeOf(address) == place;

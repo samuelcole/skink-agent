@@ -40,6 +40,12 @@ int main(int argc, char **argv) {
            << " GB free" << endl;
     }
     return 3;
+  } catch (const StoreInUse &) {
+    if (gecko)
+      cout << "skink-agent in use" << endl;
+    else
+      cerr << "Another skink-agent is using this store" << endl;
+    return 4;
   } catch (const std::exception &) {
     cerr << "Skink agent startup failed" << endl;
     return 1;

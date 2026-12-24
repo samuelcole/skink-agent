@@ -92,7 +92,7 @@ Implement `Provider` from `src/providers/provider.h` and select it in `selectPro
 
 ## Transport
 
-One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready, or `skink-agent memory <required> <available>` (decimal bytes) in place of it, with exit code 3, when the local model's estimated footprint does not fit in free memory. Standalone `acp` reports the same refusal as a stderr sentence with the GB figures, also exit code 3. Other startup failures are unchanged. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel, session/delete and session/close. session/update carries replay, streamed text and tool progress. A failed turn replies with an error whose `data.reason` is `turn_failed`, or `memory` for a memory refusal; a cut-off or cancelled turn replies `max_tokens` or `cancelled`. A prompt part that is not well-formed text or a resource gets a short visible note and `end_turn`, without starting or saving a turn. Only the browser's per-chat loopback pages MCP is accepted. The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
+One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready, or `skink-agent memory <required> <available>` (decimal bytes) in place of it, with exit code 3, when the local model's estimated footprint does not fit in free memory. Standalone `acp` reports the same refusal as a stderr sentence with the GB figures, also exit code 3. When another process has the store, the line is `skink-agent in use` and the exit code is 4; `acp` says so on stderr. On Windows that answer takes about two seconds, in case a virus scanner only has the lock file open for a moment. Other startup failures exit with code 1. ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel, session/delete and session/close. session/update carries replay, streamed text and tool progress. A failed turn replies with an error whose `data.reason` is `turn_failed`, or `memory` for a memory refusal; a cut-off or cancelled turn replies `max_tokens` or `cancelled`. A prompt part that is not well-formed text or a resource gets a short visible note and `end_turn`, without starting or saving a turn. Only the browser's per-chat loopback pages MCP is accepted. The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
 
 With `SKINK_BACKGROUND_LOAD=1`, in `gecko` mode with the local provider only, startup no longer waits for the model: the ready line comes at once, and the whole startup load (file check, memory estimate, load, probe) runs on its own thread, so neither a missing model file nor too little free memory stops the process from starting. Without the opt-in, nothing below applies; startup and every reply are exactly as they were.
 
@@ -180,6 +180,19 @@ Two failures carry a `reason`. `items_unreadable` means the file exists but is d
 A chat stays in the store of the provider that started it, which its `sessionId` names. After a change of provider it can still be loaded and removed. A `session/prompt` in one is refused with the reason `other_provider` unless it carries `_meta.skinkShare: true`, which a client sends only once the person has agreed to share that conversation with the new provider. Its new turns are kept in the same store.
 
 Only an ACP client can call `skink/items`. No page tool or model output reaches it, and the list is never sent to a model.
+
+## Site guides (on trial)
+
+Skink can remember where a site's own search is, so it can open the results directly. This is off unless the launcher sets `SKINK_SITE_GUIDES=1`. Off, nothing is learned, shown or changed, but a site can still be forgotten.
+
+Only an ACP client can call `skink/site-guides`, never a page or a model:
+
+- `{"action": "search", "site": "https://shop.example", "path": "/search", "key": "q"}` says that a search on that site worked. The reply is `{"kept": true}` or `{"kept": false}`. The client must send no words the person typed. The agent keeps only a public `https` site with a plain path and a plain key, and never says why it refused.
+- `{"action": "forget", "site": "https://shop.example"}` removes what's known about the site.
+
+Guides are in `STORE/site-guides`, one file for each site, shared by every task. A model sees a site's guide when the person's message names the site by its address, or when the site opens. That includes online models. The guide is marked as untrusted hints, and it approves nothing.
+
+If the person only named the site, a search from its guide opens as it is. A page they typed on that site still comes first (see `asTyped`). If the site has no such page (404 or 410), the model is told to open the typed address. If the search fails in any other way and that's the only site they named, the turn ends, so nothing opens another site instead. A search that fails three times in a row is dropped.
 
 ### Suggestions
 
