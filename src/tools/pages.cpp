@@ -166,6 +166,9 @@ json Session::tools(Turn &turn) {
                    kOpenPagePathLimit);
     turn.openPageTitle =
         siteText(asString(openPage, "title"), kOpenPageTitleLimit);
+    // The model is told this address, so it's no miscopy of a typed one.
+    noteSites("https://" + turn.openPageHost + turn.openPagePath,
+              live.at(turn.sid).seenSites, 2);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
@@ -342,6 +345,12 @@ void Session::noteUserWords(const string &key, const string &visible,
   if (words.messages.size() > most)
     words.messages.erase(words.messages.begin());
 }
+void Session::LiveChat::noteTyped(const vector<string> &addresses) {
+  constexpr size_t most = 50;
+  typedAddresses.insert(typedAddresses.end(), addresses.begin(), addresses.end());
+  if (typedAddresses.size() > most)
+    typedAddresses.erase(typedAddresses.begin(), typedAddresses.end() - most);
+}
 void Session::noteTypedIntoPage(Turn &turn, const json &args) {
   const auto actions = args.find("actions");
   if (actions == args.end() || !actions->is_array())
@@ -370,8 +379,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!stopped && given.is_object());
   json args = given;
   if (name == "pages__webpane_open" && args.contains("url") &&
-      args.at("url").is_string())
-    args["url"] = fullAddress(args.at("url"));
+      args.at("url").is_string()) {
+    // Before anything is shown, logged, asked or opened, so all of it is about
+    // the address that opens.
+    const auto &task = live.at(turn.sid);
+    const string address = asTyped(fullAddress(args.at("url")),
+                                   {turn.typedNow, task.typedAddresses,
+                                    turn.typedOpened},
+                                   task.seenSites);
+    args["url"] = address;
+    turn.typedOpened.push_back(address);
+  }
   string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
                {"title", name},
@@ -576,6 +594,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
   }
+  if (!failed && !sentBack) {
+    // A page that names thousands of sites mustn't crowd out what a search
+    // finds later.
+    constexpr size_t each = 1000, most = 20'000;
+    if (name == kSearchTool || chat.seenSites.size() < most)
+      noteSites(text, chat.seenSites, each);
+  }
+  // They named this page. Looking for another could end on a site that only
+  // resembles it. Asked to look for it, the next turn may.
+  if (failed && !sentBack && !chat.denied && turn.terminalReply.empty() &&
+      name == "pages__webpane_open" && turn.typedNow.size() == 1 &&
+      args.value("url", json()) == turn.typedNow.front())
+    turn.terminalReply = "That page didn't open.";
   if (turn.localTurn)
     turn.reader.observe(name, failed, text);
   if (!failed && (name == "pages__webpane_read" ||
@@ -599,7 +630,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
                             ? "I couldn't open any of the pages I tried."
-                            : "I couldn't open that page.";
+                            : "That page didn't open.";
       else if (!sentBack)
         text += "\nThis page didn't open, and the user can't see it. If you "
                 "are answering a question, open another search result or "
@@ -651,11 +682,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     if (live.at(turn.sid).denied)
       turn.terminalReply = "Okay, I didn't open it.";
     else if (failed)
-      turn.terminalReply = "I couldn't open that page.";
+      turn.terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)
       turn.terminalReply = opened;
     else if (!body.is_object() || !body.contains("title"))
-      turn.terminalReply = "I couldn't open that page.";
+      turn.terminalReply = "That page didn't open.";
     else if (const auto status = body.find("status");
              status != body.end() && status->is_number() &&
              status->get<double>() >= 400)

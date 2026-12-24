@@ -135,8 +135,9 @@ json Session::siteRecord(const string &tool, json arguments, json &meta,
 }
 
 // Codex runs its own threads, so it can't answer the memory service.
-bool Session::remembers(const Provider &provider) {
-  return provider.id != "codex";
+bool Session::remembers(const Provider &provider) const {
+  return provider.id == "native" ||
+         (onlineMemory && provider.id != "codex");
 }
 
 void Session::openMemory(const Provider &provider) {
@@ -204,6 +205,7 @@ bool shareSubject(const string &a, const string &b) {
 }
 
 string Session::recallTurn(Turn &turn, Provider &provider, const string &text) {
+  require(remembers(provider));
   if (characters(text) > 1000)
     return {};
   auto &svc = service();
@@ -327,6 +329,7 @@ void Session::registerRecall(Turn &turn, const vector<string> &contents,
 }
 
 void Session::retainTurn(Turn &turn, Provider &provider, const string &text) {
+  require(remembers(provider));
   if (characters(text) > 4000)
     return;
   json provenance = {{"source", "user_turn"},

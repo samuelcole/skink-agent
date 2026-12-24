@@ -583,6 +583,9 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     int left = 12;
     turn.terminalReply.clear();
     turn.failedOpens = 0;
+    turn.typedNow = addressesIn(visible);
+    turn.typedOpened.clear();
+    live.at(turn.sid).noteTyped(turn.typedNow);
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = false;
