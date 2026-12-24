@@ -58,14 +58,15 @@ vector<string> command(const filesystem::path &runtime,
 MemoryService::MemoryService(const atomic_bool &stop,
                              const filesystem::path &runtime,
                              const filesystem::path &storage)
-    : stopped(stop),
+    : stopped(&stop),
       child(command(runtime, storage), utf8Path(storage),
             environment(runtime, storage)) {
   request("initialize",
           {{"protocolVersion", "2025-06-18"},
            {"capabilities", {{"sampling", json::object()}}},
            {"clientInfo", {{"name", "skink-agent"}, {"version", "0.2.0"}}}},
-          90s);
+          // A slow Mac's first start took 64 seconds. Nothing waits for this.
+          180s);
   send({{"method", "notifications/initialized"}});
   tools = request("tools/list", json::object(), 10s);
   set<string> required{"retain", "recall", "delete", "consolidate"};
@@ -76,7 +77,7 @@ MemoryService::MemoryService(const atomic_bool &stop,
 
 void MemoryService::send(json message) {
   message["jsonrpc"] = "2.0";
-  child.send(message.dump() + "\n", stopped);
+  child.send(message.dump() + "\n", *stopped);
 }
 
 json MemoryService::sample(Provider &judge, const json &params) {
@@ -96,11 +97,7 @@ json MemoryService::sample(Provider &judge, const json &params) {
     append(role, item.at("content").at("text"));
   }
   require(!messages.empty());
-  // A sample triggered from inside an already-running chat turn never waits
-  // out memory pressure (the model is already resident); only sampling for
-  // work that arrived on its own does, via Local::generate's "memory" check.
-  auto reply =
-      judge.generate({inTurn ? "memory-turn" : "memory", messages, {}, {}});
+  auto reply = judge.generate({session, messages, {}, {}, false, stopped});
   return {{"role", "assistant"},
           {"model", judge.id},
           {"stopReason", "endTurn"},
@@ -115,7 +112,7 @@ json MemoryService::request(string method, json params,
   int id = ++serial;
   send({{"id", id}, {"method", method}, {"params", params}});
   for (;;) {
-    require(!stopped && chrono::steady_clock::now() < deadline);
+    require(!*stopped && chrono::steady_clock::now() < deadline);
     auto end = buffer.find('\n');
     if (end == string::npos) {
       child.poll(buffer);
@@ -131,6 +128,7 @@ json MemoryService::request(string method, json params,
       return message.at("result");
     }
     json response = {{"id", message.at("id")}};
+    const auto asked = chrono::steady_clock::now();
     try {
       require(sampling && judge && message.at("method") == "sampling/createMessage");
       response["result"] = sample(*judge, message.at("params"));
@@ -138,12 +136,15 @@ json MemoryService::request(string method, json params,
       response["error"] = {{"code", -32603},
                            {"message", "Sampling unavailable"}};
     }
+    // The model has limits of its own, and may have let a long chat go first.
+    deadline += chrono::steady_clock::now() - asked;
     send(std::move(response));
   }
 }
 
-json MemoryService::call(Provider &judge, const string &tool, json args,
-                         json meta) {
+json MemoryService::call(Provider &judge, const atomic_bool &stop,
+                         const string &tool, json args, json meta) {
+  stopped = &stop;
   auto result =
       request("tools/call",
               {{"name", tool},

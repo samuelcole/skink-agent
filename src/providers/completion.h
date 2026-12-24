@@ -9,7 +9,8 @@ struct EmptyReply : std::runtime_error {
 common_chat_msg chatCompletion(const Generation &step,
                                const std::atomic_bool &stopped,
                                const std::string &url, const std::string &model,
-                               const std::string &key, Inference *local);
+                               const std::string &key, Inference *local,
+                               bool background = false);
 
 inline constexpr const char *kNothingToAdd = "I don't have anything to add.";
 // Stands in for an empty local reply after a tool result. Names the site when
