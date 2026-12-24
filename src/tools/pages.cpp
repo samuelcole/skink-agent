@@ -442,8 +442,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   // Says in the chat what became of a step, at once: a crash or a stop right
   // after it can't lose what was done.
   const string key = call.at("toolCallId");
-  const auto tell = [&](const PageStep &step, StepEnd end) {
-    const string line = stepLine(step, end);
+  const auto tellLine = [&](const string &line, StepEnd end) {
     json shown = {{"toolCallId", key}, {"status", "in_progress"}};
     lock_guard<mutex> stream(taskStream);
     if (end == StepEnd::Doing) {
@@ -460,13 +459,23 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       shown["_meta"]["skink"]["steps"] = turn.stepLines;
     update(turn.sid, "tool_call_update", shown);
   };
+  const auto tell = [&](const PageStep &step, StepEnd end) {
+    tellLine(stepLine(step, end), end);
+  };
   constexpr const char *partly =
       "Skink did part of that, then stopped. Look at the page before going "
       "on.";
   // A step that always asks never shares a yes: a list ends before it, it gets
   // a question of its own, and nothing after it was planned for the page it
   // leaves behind.
-  size_t listEnd = 0;
+  size_t listStart = 0, listEnd = 0;
+  const auto tellLeft = [&](size_t from) {
+    size_t end = from + 1;
+    if (!alwaysAsks(steps[from]))
+      while (end < steps.size() && !alwaysAsks(steps[end]))
+        ++end;
+    tellLine(leftLine(steps[from], end - from, from > listStart), StepEnd::Left);
+  };
   bool listAsked = false, lookFirst = false;
   string report, ended;
   for (size_t i = 0; i < steps.size(); ++i) {
@@ -482,7 +491,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                (!asked && *now < ActingLevel::OnOwn))
         ended = "the user lowered how far you may act on this site";
       if (!ended.empty())
-        tell(step, StepEnd::Left);
+        tellLeft(i);
       if (!ended.empty() && i > 0)
         out.reply = partly;
       return !ended.empty();
@@ -497,6 +506,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     };
     if (ended.empty()) {
       const bool starts = alone || i >= listEnd;
+      if (starts)
+        listStart = i;
       const auto level = levelNow();
       if (starts && !lowered(true)) {
         vector<PageStep> shown;
@@ -526,8 +537,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           listAsked = !level || *level < ActingLevel::OnOwn;
         }
         if ((alone || listAsked) && !ask(shown)) {
-          for (const auto &refused : shown)
-            tell(refused, StepEnd::Left);
+          tellLeft(i);
           const bool expired = permission == "expired";
           out.text = "Denied. Do not retry.";
           out.reply = expired ? "There was no answer, so Skink didn't do that."
@@ -591,9 +601,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     const auto check = showsBotCheck("pages__webpane_act", said);
     if ((facts.is_object() && facts.contains("skink")) || (check && *check)) {
       out.text = out.seen = said;
-      tell(step, facts.is_object() && facts.value("skink", json()) == "page_in_use"
-                     ? StepEnd::Left
-                     : StepEnd::Unknown);
+      if (facts.is_object() && facts.value("skink", json()) == "page_in_use")
+        tellLeft(i);
+      else
+        tell(step, StepEnd::Unknown);
       if (!report.empty()) {
         out.text += "\n\nBefore that:" + report;
         out.reply = facts.is_object() && facts.value("skink", json()) == "page_in_use"

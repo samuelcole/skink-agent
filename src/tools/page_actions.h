@@ -74,5 +74,8 @@ enum class StepEnd {
   Left     // the person said no, or has the page
 };
 std::string stepLine(const PageStep &step, StepEnd end);
+// One line for the rest of a list the person has just read: `left` steps from
+// this one on, after `ran` of them.
+std::string leftLine(const PageStep &step, size_t left, bool ran);
 // Not for a reason the window doesn't explain: then nobody knows.
 StepEnd endFor(const std::string &reason);

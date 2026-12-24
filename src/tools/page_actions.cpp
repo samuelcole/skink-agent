@@ -336,3 +336,10 @@ string stepLine(const PageStep &step, StepEnd end) {
   return (end == StepEnd::Not ? "Couldn't " : "Tried to ") +
          string(typed ? "type" : pressed ? "press" : "click") + what;
 }
+
+string leftLine(const PageStep &step, size_t left, bool ran) {
+  if (left < 2)
+    return stepLine(step, StepEnd::Left);
+  return ran ? "Left the other " + to_string(left) + " alone"
+             : "Left " + to_string(left) + " things alone";
+}

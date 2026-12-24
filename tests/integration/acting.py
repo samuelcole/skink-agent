@@ -557,22 +557,40 @@ def the_chat_says_what_was_done():
         assert c.lines == [done("Clicked a button with no name")], c.lines
         c.window.targets["e1"] = dict(PLAIN, name="é" * 256)
         c.act(NEXT)
-        assert len(c.lines[0]["text"].encode()) < 200, c.lines
+        assert c.lines == [done("Clicked “" + "é" * 60 + "…”")], c.lines
     # It says what didn't work, and doesn't claim to know when it doesn't.
     for result, line in ((dict(ok=False, reason="covered"), failed("Couldn't click “Next”")),
                          (dict(ok=False, reason="unconfirmed"), failed("Tried to click “Next”")), (dict(), failed("Tried to click “Next”")),
-                         (dict(skink="page_in_use"), left("Left “Next” alone"))):
+                         (dict(skink="page_in_use"), left("Left the other 2 alone"))):
         with chat(OWN) as c:
             c.window.results = [dict(structuredContent=dict(ok=True)), dict(isError=True, structuredContent=result)]
             c.act(NEXT, NEXT, typing)
             assert c.lines == [done("Clicked “Next”"), line], (result, c.lines)
-    # A no covers what was asked about.
+    # A no covers what was asked about, in one line: they've just read the list.
     with chat() as c:
-        c.act(NEXT, typing, answer="deny")
-        assert c.lines == [left("Left “Next” alone"), left("Left “Search” alone")], c.lines
+        for answer in ("deny", None):
+            c.act(NEXT, typing, answer=answer)
+            assert c.lines == [left("Left 2 things alone")], c.lines
+        c.act(NEXT, NEXT, typing, dict(ref="form", do="click", **WHY), answer="deny")
+        assert c.lines == [left("Left 3 things alone")], c.lines
+        c.act(NEXT, answer="deny")
+        assert c.lines == [left("Left “Next” alone")], c.lines
         c.act(NEXT, dict(ref="form", do="click", **WHY), typing, answer="allow",
               on_ask=lambda: setattr(c, "answer", "allow" if len(c.asked) == 1 else "deny"))
         assert c.lines == [done("Clicked “Next”"), left("Left “Place hold” alone")], c.lines
+    # The last of a list is named.
+    with chat(OWN) as c:
+        c.window.results = [dict(structuredContent=dict(ok=True)), dict(isError=True, structuredContent=dict(skink="page_in_use"))]
+        c.act(NEXT, typing)
+        assert c.lines == [done("Clicked “Next”"), left("Left “Search” alone")], c.lines
+    # The person lowers the limit partway, or before any of it ran.
+    with chat(OWN) as c:
+        c.window.during = lambda: c.limit(dict(ceiling=1))
+        c.act(NEXT, NEXT, typing)
+        assert c.lines == [done("Clicked “Next”"), left("Left the other 2 alone")], c.lines
+    with chat() as c:
+        c.act(NEXT, typing, on_ask=lambda: c.limit(dict(ceiling=1)))
+        assert c.lines == [left("Left 2 things alone")], c.lines
     # Nothing was tried, so there's nothing to list.
     with chat(dict(ceiling=1)) as c:
         c.act(NEXT)
