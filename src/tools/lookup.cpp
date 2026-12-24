@@ -428,12 +428,19 @@ void noteSites(const string &text, set<string> &sites, size_t most) {
     if (url.size() > kAddress || placeOf(url).empty())
       continue;
     sites.insert(sameAddress(url));
-    // What follows it in a sentence may not be part of it.
-    if (const auto end = url.find_last_not_of("'.,;:!?)]"); end + 1 < url.size()) {
-      url.erase(end + 1);
-      if (!placeOf(url).empty())
-        sites.insert(sameAddress(url));
+    // What follows it in a sentence may not be part of it, but a bracket that
+    // opened inside the address is.
+    const size_t whole = url.size();
+    auto round = count(url.begin(), url.end(), ')') - count(url.begin(), url.end(), '(');
+    auto square = count(url.begin(), url.end(), ']') - count(url.begin(), url.end(), '[');
+    while (!url.empty()) {
+      const char last = url.back();
+      if (last == ')' ? round-- <= 0 : last == ']' ? square-- <= 0 : string_view("'.,;:!?").find(last) == string_view::npos)
+        break;
+      url.pop_back();
     }
+    if (url.size() < whole && !placeOf(url).empty())
+      sites.insert(sameAddress(url));
   }
   const auto part = [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||

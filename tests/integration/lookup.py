@@ -1319,6 +1319,11 @@ def _():
     for written in (f"'{link}'", f"({link}).", link, f'"{link}",'):
         r = run([call("webpane_open", url=hub), READ_IT, call("webpane_open", url=link), READ_IT, ANSWER], question=f"compare {hub} and {typed}", page=f"Read {written} first.")
         assert opened(r) == [hub, link], (written, r["calls"])
+    # A bracket that opened inside the address belongs to it.
+    typed, link = "https://lantern.example/Orchard_(bat)", "https://lantern.example/Orchard_(bar)"
+    for written in (f"{link}.", f"({link}).", f"({link})", link):
+        r = run([call("webpane_open", url=hub), READ_IT, call("webpane_open", url=link), READ_IT, ANSWER], question=f"compare {hub} and {typed}", page=f"Read {written} first.")
+        assert opened(r) == [hub, link], (written, r["calls"])
 
 
 @check("a search result on a part of the named site opens as it was found")
