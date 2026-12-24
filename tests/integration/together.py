@@ -535,12 +535,15 @@ def log(what):
         file.write(json.dumps([os.getpid(), *what]) + "\\n")
 def call(req):
     p = req["params"]
-    if p["name"] == "retain":
+    if p["name"] == "memory_edit":
+        log(["asking about an edit"])
+    if p["name"] in ("retain", "memory_edit"):
         asked = f"judge {req['id']}"
         answers[asked] = queue.Queue()
         send(id=asked, method="sampling/createMessage", params=dict(messages=[
             dict(role="user", content=dict(type="text", text=p["arguments"]["content"]))]))
         answers[asked].get()
+    if p["name"] == "retain":
         facts.append(dict(content=p["arguments"]["content"], provenance=p["_meta"]["skink/provenance"]))
         log(["saved", p["arguments"]["content"]])
     else:
@@ -555,7 +558,8 @@ for line in sys.stdin:
     elif req["method"] == "tools/call":
         threading.Thread(target=call, args=(req,), daemon=True).start()
     else:
-        send(id=req["id"], result={"tools": [dict(name=n) for n in ["retain", "recall", "delete", "consolidate"]]})
+        send(id=req["id"], result={"tools": [dict(name=n) for n in [
+            "retain", "recall", "delete", "consolidate", "memory_list", "memory_edit", "memory_forget"]]})
 """
 
 
@@ -656,6 +660,40 @@ def saves_wait_in_line():
         client.ended(c, "cancelled")
 
 
+def changes_keep_their_order():
+    """What the person changes in Skink's memories comes after what was said
+    before it, or that would undo it. An edit is judged by the only AI too."""
+    with remembering(slow=3, native=True) as (client, server):
+        def ask(name, **arguments):
+            return client.begin("_skink/memory", action="call", name=name, arguments=arguments)
+
+        done = lambda: [entry[1] for entry in client.log()]
+        client.ended(client.prompt("say", "dan", skinkTyped=True))
+        a = client.prompt("wait-please", "ann")
+        until(lambda: client.began() == 1, "ann thinks")
+        client.ask("_skink/memory", action="connect")
+        asked = [ask("memory_forget", id="m1"), ask("memory_edit", id="m2", content="x"), ask("memory_list")]
+        client.reply(ask("recall", query="x"))
+        time.sleep(0.5)
+        assert set(done()) == {"recall"}, done()
+        client.stop("ann")
+        client.ended(a, "cancelled")
+        for id_ in asked:
+            assert "result" in client.reply(id_)
+        wanted = ["saved", "memory_forget", "asking about an edit", "memory_edit", "memory_list"]
+        assert [what for what in done() if what != "recall"] == wanted, done()
+        # With no save before it, an edit still waits for its place.
+        b = client.prompt("wait-please", "bob")
+        until(lambda: client.began() == 2, "bob thinks")
+        edit = ask("memory_edit", id="m2", content="y")
+        client.reply(ask("recall", query="x"))
+        time.sleep(0.5)
+        assert done().count("asking about an edit") == 1, done()
+        client.stop("bob")
+        client.ended(b, "cancelled")
+        assert "result" in client.reply(edit)
+
+
 def todays_window():
     """One that doesn't ask for several tasks gets one at a time, as ever."""
     for native in (False, True):
@@ -698,6 +736,7 @@ for name, check in [
     ("looking things up", looking_things_up),
     ("memory turned off", memory_turned_off),
     ("saves wait in line", saves_wait_in_line),
+    ("changes keep their order", changes_keep_their_order),
     ("today's window", todays_window),
 ]:
     if chosen and chosen != name:

@@ -206,10 +206,13 @@ bool Session::doMemoryWork() {
     ~Place() { leave(); }
   } place{localLine};
   const auto judged = [](const MemoryWork &work) {
-    if (work.id.is_null())
-      return true;
-    const string tool = work.call.value("name", "");
-    return tool == "retain" || tool == "delete";
+    return work.id.is_null() ||
+           MemoryService::asksModel(work.call.value("name", ""));
+  };
+  // The person's own changes keep their order: see memoryRequest().
+  const auto canPass = [&](const MemoryWork &work) {
+    return !judged(work) &&
+           !work.call.value("name", "").starts_with("memory_");
   };
   for (;;) {
     MemoryWork next;
@@ -236,7 +239,7 @@ bool Session::doMemoryWork() {
         // while it has the place.
         unique_lock guard(memoryGuard);
         const auto quick = [&] {
-          return find_if_not(memoryWork.begin(), memoryWork.end(), judged);
+          return ranges::find_if(memoryWork, canPass);
         };
         if (quick() == memoryWork.end())
           memoryChanged.wait_for(guard, 20ms, [&] {
