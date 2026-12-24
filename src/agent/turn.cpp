@@ -556,9 +556,17 @@ void Session::run(Provider &provider, json id, string question, string visible,
     if (!recall.empty())
       live.at(sid).recalled = true;
     catalogSession = sid;
+    guidedSite.clear();
     // The hints are for a small model. An online one has the rule once, in its
     // instructions.
     user.content = (localTurn ? hint(visible) : "") + recall + question;
+    // Known before the first step, a guide can save the way there. Here only
+    // for a site the person names. Any other is told of once it's open.
+    if (const string site = siteGuidesOn() ? siteGuides.named(visible) : ""; !site.empty())
+      if (const string known = siteGuides.shown(site); !known.empty()) {
+        user.content += known;
+        guidedSite = site;
+      }
     next.push_back(user);
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.

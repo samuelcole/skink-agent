@@ -1,4 +1,5 @@
 #pragma once
+#include "learning/site_guides.h"
 #include "memory/service.h"
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
@@ -19,6 +20,10 @@
 #include <set>
 #include <thread>
 #include <utility>
+
+// Site guides are on trial. Off, nothing is learned, shown or changed, though a
+// site can still be forgotten.
+bool siteGuidesOn();
 
 class Session {
   using json = nlohmann::json;
@@ -86,6 +91,10 @@ private:
   void retainTurn(Provider &provider, const std::string &text);
   Permissions permissions;
   Preferences preferences;
+  SiteGuides siteGuides;  // shared by every task; it locks itself
+  std::string guidedSite; // the last site this turn's model saw a guide for
+  // What's known about the site that just opened, once for each visit.
+  std::string siteNotes(const std::string &tool, const std::string &text);
   Items items;
   void itemRequest(const json &id, const json &p);
   Suggestions suggestions;

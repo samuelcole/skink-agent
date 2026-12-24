@@ -103,6 +103,8 @@ class Server(BaseHTTPRequestHandler):
         if name == "webpane_open":
             failed = "dead" in args["url"]
             shown = {"url": args["url"], "title": "Hours"}
+            if "gone" in args["url"]:
+                shown["status"] = 404
             if "broken" in args["url"]:
                 shown["status"] = 500
             if "unseen" in args["url"]:
@@ -123,7 +125,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None):
+        other=None, memories=None, learns=False, tell=()):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -137,7 +139,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     back on every tools/list as the page server would when a page is open.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
     testing a malformed reply the real browser would never send.
-    memories are what the memory service recalls, newest last."""
+    memories are what the memory service recalls, newest last.
+    learns has it keep and use site guides. tell is what the window tells it about
+    sites before the first question."""
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
@@ -156,7 +160,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         requests.touch()  # some turns never ask the model
         env = dict(os.environ, SKINK_TEST_SCRIPT=str(script_file), SKINK_TEST_REQUESTS=str(requests),
                    SKINK_TEST_SEARCH_URL=base + "/search")
-        for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui)):
+        for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
+                         ("SKINK_SITE_GUIDES", learns)):
             env.pop(name, None)
             if on:
                 env[name] = "1"
@@ -206,6 +211,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
+        told = [rpc("skink/site-guides", **what)[0] for what in tell]
         prompt = [dict(type="text", text=question)]
         if recall:
             prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]), resource=dict(
@@ -234,11 +240,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         assert proc.wait(20) == 0
         seen = [json.loads(line) for line in requests.read_text(encoding="utf-8").splitlines()]
         log = "".join(p.read_text(encoding="utf-8") for p in Path(root, "store").rglob("*.jsonl"))
+        guides = {p.name: json.loads(p.read_text(encoding="utf-8"))["searches"]
+                  for p in Path(root, "store/site-guides").glob("*.json")}
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, searches=server.searches, seen=seen, said=said, log=log,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
-                online=server.online_seen)
+                online=server.online_seen, guides=guides, told=told)
 
 
 def steps(updates):
@@ -1151,6 +1159,35 @@ def _():
     assert opening == ["Searching the web", "Opening dead.example", "Opening library.example", "Reading the page",
                        "Finding the passage"], opening
     assert "my secret question" not in r["log"] and "/hours" not in r["log"], "the log kept a query or an address"
+
+
+@check("the window can say where a site's search is, and that a site is forgotten")
+def _():
+    site = "https://library.example"
+    search = dict(action="search", site=site, path="/search", key="q")
+    ask = dict(mode="gecko", learns=True, question="does library.example have Emma?")
+    note = 'A search can be opened at "/search?q={words}"'
+    for online in (False, True):
+        r = run([call("webpane_open", url=site + "/search?q=Emma"), READ_IT, FOUND, {"text": "Yes, it has Emma."}],
+                tell=[search, dict(search, path="/ana/search"), dict(search, site="https://nas.local")], online=online, **ask)
+        assert r["told"] == [{"kept": True}, {"kept": False}, {"kept": False}], r["told"]
+        assert note in r["seen"][0]["messages"][-1]["content"], r["seen"][0]["messages"][-1]
+        assert list(r["guides"]) == ["https-library.example.json"] and [(s["path"], s["key"]) for s in r["guides"]["https-library.example.json"]] == [("/search", "q")], r["guides"]
+        assert "Emma" not in str(r["guides"])
+        # Once: the site it opened is the one it was told about.
+        assert str(r["seen"][-1]["messages"]).count("saved notes on how") == 1
+        # A site nobody named is told of only once it's open.
+        r = run([GOOD, READ_IT, FOUND, ANSWER], tell=[search], online=online, **{**ask, "question": "when does the library close today?"})
+        assert "saved notes" not in str(r["seen"][0]) and note in str(r["seen"][1]["messages"]), r["seen"][1]
+    # Not found, or down, once: it's kept, and the turn goes on.
+    for page in ("gone", "dead"):
+        r = run([call("webpane_open", url=site + "/search?q=" + page), ANSWER], tell=[search], **ask)
+        assert r["guides"]["https-library.example.json"][0]["misses"] == 1 and r["said"], r["guides"]
+    r = run([ANSWER], tell=[search, dict(action="forget", site=site)], **ask)
+    assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
+    # Off, nothing is kept.
+    r = run([ANSWER], tell=[search], **{**ask, "learns": False})
+    assert r["told"] == [{"kept": False}] and not r["guides"]
 
 
 # Each check has its own agents, servers and folders.

@@ -18,6 +18,7 @@ add_library(skink-core STATIC
   storage/preferences.cpp
   storage/items.cpp
   storage/suggestions.cpp
+  learning/site_guides.cpp
   platform/platform.cpp
   platform/text.cpp
   net/http.cpp
