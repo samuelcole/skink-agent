@@ -175,6 +175,7 @@ void Session::closeMemory() {
   refuseMemory(guard);
   guard.lock();
   memoryWork.clear();
+  unjudged.clear();
   memoryStopped = false;
 }
 
@@ -234,7 +235,7 @@ bool Session::doMemoryWork() {
         putBack(std::move(next));
         next = std::move(first);
       } catch (...) {
-        // No model: the service keeps the message by its own rules.
+        // No model: the service says so, and it's asked again later.
       }
     }
     const auto service = currentMemory();
@@ -708,8 +709,37 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     beginMemory(guard);
 }
 
-void Session::retain(MemoryService &service, const MemoryWork &save,
+// A message its AI didn't judge is asked about again once that AI has judged a
+// later one: it works then, and no other AI is sent the words.
+void Session::retain(MemoryService &service, MemoryWork &save,
                      const atomic_bool &stop, bool inTurn) {
-  service.call(*save.judge, stop, "retain", {{"content", save.text}},
-               {{"skink/provenance", save.provenance}}, inTurn);
+  const auto later = [&] {
+    lock_guard guard(memoryGuard);
+    if (memoryEnabled && ++save.asked < 3 && unjudged.size() < 100)
+      unjudged.push_back(std::move(save));
+  };
+  json result;
+  try {
+    result = service.call(*save.judge, stop, "retain", {{"content", save.text}},
+                          {{"skink/provenance", save.provenance}}, inTurn);
+  } catch (const CallUnsent &) {
+    throw;
+  } catch (...) {
+    // Stopped by the person. Any other failure could be this message's doing.
+    if (stop && !memoryStopped)
+      later();
+    throw;
+  }
+  if (!result.value("stored", true) &&
+      result.value("reason", "").starts_with("Not judged yet"))
+    return later();
+  lock_guard guard(memoryGuard);
+  for (auto it = unjudged.begin(); it != unjudged.end();) {
+    if (it->judge->id != save.judge->id) {
+      ++it;
+      continue;
+    }
+    memoryWork.push_back(std::move(*it));
+    it = unjudged.erase(it);
+  }
 }
