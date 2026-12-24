@@ -444,6 +444,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
           turn.quickControl = p.at("_meta").value("skinkQuick", "");
+        takePlace(turn);
         busy = true;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
