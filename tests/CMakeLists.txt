@@ -139,3 +139,8 @@ add_executable(addresses-test unit/addresses.cpp)
 target_link_libraries(addresses-test PRIVATE skink-core)
 add_dependencies(agent-tests addresses-test)
 add_test(NAME addresses COMMAND addresses-test)
+
+add_executable(local-listener-test unit/local_listener.cpp)
+target_link_libraries(local-listener-test PRIVATE skink-core)
+add_dependencies(agent-tests local-listener-test)
+add_test(NAME local-listener COMMAND local-listener-test)

@@ -2,6 +2,7 @@ add_library(skink-core STATIC
   acp/server.cpp
   acp/items.cpp
   acp/suggestions.cpp
+  acp/local_listener.cpp
   agent/session.cpp
   agent/turn.cpp
   memory/service.cpp
