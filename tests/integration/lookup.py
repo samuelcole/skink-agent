@@ -1153,6 +1153,101 @@ def _():
     assert "my secret question" not in r["log"] and "/hours" not in r["log"], "the log kept a query or an address"
 
 
+# A model left "the" off an address like this one.
+TYPED = "thecopperkettlebookshop.example"
+MISCOPIED = "copperkettlebookshop.example"
+PRICE = {"text": "It's $12.00."}
+
+
+def opened(r):
+    return [args["url"] for name, args in r["calls"] if name == "webpane_open"]
+
+
+@check("an address the person typed is opened as they typed it, not as the model copied it")
+def _():
+    ask = f"How much is The Long Orchard at {TYPED}? Please don't add anything to a cart."
+    for wrote in (MISCOPIED, "https://" + MISCOPIED, f"https://www.{MISCOPIED}/", "https://thecoperketlebookshop.example",
+                  "https://thecopperkettlebookshop.test", "http://" + TYPED):
+        for online in (False, True):
+            r = run([call("webpane_open", url=wrote), READ_IT, PRICE], question=ask, online=online)
+            assert opened(r) == ["https://" + TYPED], (wrote, online, r["calls"])
+            # What the person watches, live and after a reload, names the site that opened.
+            assert r["steps"][0] == r["replayed"][0] == "Opened " + TYPED, (wrote, r["steps"], r["replayed"])
+            assert r["said"] == PRICE["text"], r["said"]
+
+
+@check("a full address keeps every letter the person typed")
+def _():
+    typed = "https://shop.greenlantern.example/Item/88213-b?ref=aQ9&size=10#Reviews"
+    for wrote in ("https://shop.greenlantern.example/item/88213-b?ref=aQ9&size=10", "https://shop.greenlantern.example/Item/88231-b?ref=aQ9&size=10#Reviews",
+                  "https://shop.greenlantern.example/", "https://greenlantern.example/Item/88213-b?ref=aQ9&size=10#Reviews"):
+        r = run([call("webpane_open", url=wrote), READ_IT, PRICE], question=f"what does this cost? {typed}")
+        assert opened(r) == [typed], (wrote, r["calls"])
+    # Punctuation around an address isn't part of it.
+    for around in ("({}).", "<{}>,", '"{}"?', "{}!", "{}: how much is The Long Orchard?"):
+        r = run([call("webpane_open", url=MISCOPIED), READ_IT, PRICE], question="how much is The Long Orchard at " + around.format(TYPED))
+        assert opened(r) == ["https://" + TYPED], (around, r["calls"])
+
+
+@check("a typo in the address stays the person's, and nothing else is opened instead")
+def _():
+    # The model puts the typo right. That's another site, whoever owns it.
+    r = run([call("webpane_open", url="https://dead-library.example"), call("web_search", query="library"), GOOD, READ_IT, ANSWER],
+            question="when does dead-libary.example say it closes?")
+    assert opened(r) == ["https://dead-libary.example"], r["calls"]
+    assert r["searches"] == [], r["searches"]
+    assert r["said"] == "I couldn't open that page.", r["said"]
+
+
+@check("after the typed address, other pages open as the model asks")
+def _():
+    start = call("webpane_open", url="https://" + TYPED)
+    inside = f"https://{TYPED}/book/the-long-orchard"
+    r = run([start, READ_IT, call("webpane_open", url=inside), READ_IT, PRICE], question=f"how much is The Long Orchard at {TYPED}?")
+    assert opened(r) == ["https://" + TYPED, inside], r["calls"]
+    # A search result is opened as it was found, even one with a similar name.
+    similar = "https://copperkettlebookshop.example/hours"
+    r = run([start, READ_IT, call("web_search", query="bookshop hours"), call("webpane_open", url=similar), READ_IT, PRICE],
+            question=f"does {TYPED} have a branch with other hours?", results=[{"title": "Hours", "url": similar, "snippet": "Hours"}])
+    assert opened(r) == ["https://" + TYPED, similar], r["calls"]
+
+
+@check("an address that isn't a miscopy is left alone")
+def _():
+    other = "https://library.example/hours"
+    for ask in (f"which closes later, the central library or the shop at {TYPED}?",
+                f"write to me@{MISCOPIED} about the library hours",  # an email address is no site to open
+                "when does the library close today?"):
+        r = run([call("webpane_open", url=other), READ_IT, ANSWER], question=ask)
+        assert opened(r) == [other], (ask, r["calls"])
+    # Two short names a letter apart are two sites.
+    r = run([call("webpane_open", url="https://nbc.example"), READ_IT, ANSWER], question="how does nbc's front page differ from bbc.example?")
+    assert opened(r) == ["https://nbc.example"], r["calls"]
+    # Both were typed, so each opens as itself.
+    ask = f"which is cheaper for The Long Orchard, {TYPED} or {MISCOPIED}?"
+    r = run([call("webpane_open", url=MISCOPIED), READ_IT, call("webpane_open", url=TYPED), READ_IT, PRICE], question=ask)
+    assert opened(r) == ["https://" + MISCOPIED, "https://" + TYPED], r["calls"]
+
+
+@check("an address in a page's text isn't one the person typed")
+def _():
+    # The page names a look-alike. It must never pull an address towards itself.
+    look = "https://thelibrary-hours.example"
+    r = run([GOOD, READ_IT, call("webpane_open", url="https://library-hours.example"), READ_IT, ANSWER], page=f"Closes at 8 p.m. See {look}")
+    assert opened(r) == ["https://library.example/hours", "https://library-hours.example"], r["calls"]
+    # Nor does a page's address replace the one that was typed.
+    r = run([call("webpane_open", url="https://" + TYPED), READ_IT, call("webpane_open", url=TYPED), READ_IT, PRICE],
+            question=f"how much is The Long Orchard at {TYPED}?", page=f"We moved to {MISCOPIED}")
+    assert opened(r) == ["https://" + TYPED] * 2, r["calls"]
+
+
+@check("a follow-up still opens the address typed earlier in the task")
+def _():
+    r = run([call("webpane_open", url=TYPED), READ_IT, FOUND, PRICE, call("webpane_open", url=MISCOPIED), READ_IT, FOUND, PRICE],
+            question=f"how much is The Long Orchard at {TYPED}?", then="open their site again and look for Low Tide")
+    assert opened(r) == ["https://" + TYPED] * 2, r["calls"]
+
+
 # Each check has its own agents, servers and folders.
 with ThreadPoolExecutor(4) as pool:
     results = list(pool.map(result, checks))
