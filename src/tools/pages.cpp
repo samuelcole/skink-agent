@@ -165,6 +165,8 @@ json Session::tools() {
           siteText(regex_replace(path.substr(0, 4 * kOpenPagePathLimit), marks, " "),
                    kOpenPagePathLimit);
     openPageTitle = siteText(asString(openPage, "title"), kOpenPageTitleLimit);
+    // The model is told this address, so it's no miscopy of a typed one.
+    noteSites("https://" + openPageHost + openPagePath, live.at(sid).seenSites, 2);
   }
   auto available = reply.at("tools");
   for (auto &t : available) {
@@ -334,6 +336,12 @@ void Session::noteUserWords(const string &visible, bool typed) {
   if (words.messages.size() > most)
     words.messages.erase(words.messages.begin());
 }
+void Session::LiveChat::noteTyped(const vector<string> &addresses) {
+  constexpr size_t most = 50;
+  typedAddresses.insert(typedAddresses.end(), addresses.begin(), addresses.end());
+  if (typedAddresses.size() > most)
+    typedAddresses.erase(typedAddresses.begin(), typedAddresses.end() - most);
+}
 void Session::noteTypedIntoPage(const json &args) {
   const auto actions = args.find("actions");
   if (actions == args.end() || !actions->is_array())
@@ -362,8 +370,16 @@ string Session::execute(const string &name, const json &given) {
   require(!stopped && given.is_object());
   json args = given;
   if (name == "pages__webpane_open" && args.contains("url") &&
-      args.at("url").is_string())
-    args["url"] = fullAddress(args.at("url"));
+      args.at("url").is_string()) {
+    // Before anything is shown, logged, asked or opened, so all of it is about
+    // the address that opens.
+    const auto &task = live.at(sid);
+    const string address = asTyped(fullAddress(args.at("url")),
+                                   {typedNow, task.typedAddresses, typedOpened},
+                                   task.seenSites);
+    args["url"] = address;
+    typedOpened.push_back(address);
+  }
   string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
                {"title", name},
@@ -567,6 +583,19 @@ string Session::execute(const string &name, const json &given) {
                                       : "I couldn't verify that action. "
                                         "Check the page before trying again.";
   }
+  if (!failed && !sentBack) {
+    // A page that names thousands of sites mustn't crowd out what a search
+    // finds later.
+    constexpr size_t each = 1000, most = 20'000;
+    if (name == kSearchTool || chat.seenSites.size() < most)
+      noteSites(text, chat.seenSites, each);
+  }
+  // They named this page. Looking for another could end on a site that only
+  // resembles it. Asked to look for it, the next turn may.
+  if (failed && !sentBack && !chat.denied && terminalReply.empty() &&
+      name == "pages__webpane_open" && typedNow.size() == 1 &&
+      args.value("url", json()) == typedNow.front())
+    terminalReply = "That page didn't open.";
   if (localTurn)
     reader.observe(name, failed, text);
   if (!failed && (name == "pages__webpane_read" ||
@@ -590,7 +619,7 @@ string Session::execute(const string &name, const json &given) {
       if (++failedOpens >= 3 || !canLookUp())
         terminalReply = failedOpens > 1
                             ? "I couldn't open any of the pages I tried."
-                            : "I couldn't open that page.";
+                            : "That page didn't open.";
       else if (!sentBack)
         text += "\nThis page didn't open, and the user can't see it. If you "
                 "are answering a question, open another search result or "
@@ -640,11 +669,11 @@ string Session::execute(const string &name, const json &given) {
     if (live.at(sid).denied)
       terminalReply = "Okay, I didn't open it.";
     else if (failed)
-      terminalReply = "I couldn't open that page.";
+      terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)
       terminalReply = opened;
     else if (!body.is_object() || !body.contains("title"))
-      terminalReply = "I couldn't open that page.";
+      terminalReply = "That page didn't open.";
     else if (const auto status = body.find("status");
              status != body.end() && status->is_number() &&
              status->get<double>() >= 400)
