@@ -21,6 +21,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from memory_runtime import make_runtime
+
 binary = Path(sys.argv[1]).resolve()
 model = Path(sys.argv[2]).resolve()
 if hasattr(signal, "alarm"):
@@ -42,8 +44,6 @@ class Agent:
     arrive interleaved with it. Replies are kept in arrival order, so a
     request that answers before another one that was sent first can still
     be told apart from one that didn't."""
-
-from memory_runtime import make_runtime
 
     def __init__(self, store, source, env):
         self.proc = subprocess.Popen(
