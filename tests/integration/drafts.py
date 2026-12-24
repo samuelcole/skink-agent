@@ -168,6 +168,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.refuse("skink/items", action="remove", id=other)
         assert agent.call("skink/items")["items"][0]["sessionId"] == sid
         assert (store / "tasks" / f"{sid}.jsonl").is_file()
+        assert agent.drafts()["items"] == {other: "other words"}
         (blocked / "x").rmdir()
         blocked.rmdir()
         agent.call("skink/items", action="remove", id=other)
