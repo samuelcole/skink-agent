@@ -571,6 +571,15 @@ void Session::run(Turn &turn, Provider &provider, json id, string question,
     // in its instructions.
     user.content = (turn.localTurn ? hint(turn, visible) : onlineHint(turn)) +
                    recall + question;
+    // Known before the first step, a guide can save the way there. Here only
+    // for a site the person names. Any other is told of once it's open.
+    turn.guidedSite.clear();
+    if (const string site = siteGuidesOn() ? siteGuides.named(visible) : "";
+        !site.empty())
+      if (const string known = siteGuides.shown(site); !known.empty()) {
+        user.content += known;
+        turn.guidedSite = site;
+      }
     next.push_back(user);
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.

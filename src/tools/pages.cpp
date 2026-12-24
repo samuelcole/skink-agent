@@ -375,18 +375,33 @@ string Session::refusal(Turn &turn, const string &name, const json &args) {
              ? disclosureRefusal
              : "";
 }
+bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
+string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
+  if (!siteGuidesOn() || tool != "pages__webpane_open")
+    return {};
+  const string site = siteOrigin(openedPage(text));
+  if (site.empty() || site == turn.guidedSite)
+    return {};
+  turn.guidedSite = site;
+  return siteGuides.shown(site);
+}
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!stopped && given.is_object());
   json args = given;
+  bool guidedSearch = false; // opens a search the site's guide gave
   if (name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
     // the address that opens.
     const auto &task = live.at(turn.sid);
-    const string address = asTyped(fullAddress(args.at("url")),
-                                   {turn.typedNow, task.typedAddresses,
-                                    turn.typedOpened},
-                                   task.seenSites);
+    const string wanted = fullAddress(args.at("url"));
+    const bool guided = siteGuidesOn() && !turn.guidedSite.empty() &&
+                        siteOrigin(wanted) == turn.guidedSite &&
+                        siteGuides.searching(wanted);
+    const string address =
+        asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
+                task.seenSites, guided);
+    guidedSearch = guided && address == wanted;
     args["url"] = address;
     turn.typedOpened.push_back(address);
   }
@@ -421,7 +436,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     update(turn.sid, "tool_call", call);
   }
   string text;
-  bool failed = true, sentBack = false;
+  bool failed = true, sentBack = false, called = false;
   json done = {{"toolCallId", key}};
   json capturedPassage; // see tools/passage.h
   // Set only when a permission was actually asked for this call, so the
@@ -479,6 +494,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
       json r;
+      called = true;
       // The person may have set up a search in the UI since the last list.
       // It wins, so the query mustn't go anywhere else.
       if (turn.ownSearch && name == kSearchTool)
@@ -601,11 +617,23 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     if (name == kSearchTool || chat.seenSites.size() < most)
       noteSites(text, chat.seenSites, each);
   }
-  // They named this page. Looking for another could end on a site that only
-  // resembles it. Asked to look for it, the next turn may.
+  // The site answered that it has no such page, so the guide may be out of
+  // date: what they typed comes next. The window calls that a failure too. Any
+  // other error may be a check for a person, and that page stays open for them.
+  string typedInstead;
+  if (guidedSearch && !sentBack && !chat.denied && turn.terminalReply.empty() &&
+      noSuchPage(text))
+    for (const auto &typed : turn.typedNow)
+      if (typedInstead.empty() && siteOf(typed) == siteOf(args.at("url")))
+        typedInstead = typed;
+  // They named this page, or the site a guide's search is on. Looking for
+  // another could end on a site that only resembles it. Asked to look for it,
+  // the next turn may.
   if (failed && !sentBack && !chat.denied && turn.terminalReply.empty() &&
+      typedInstead.empty() &&
       name == "pages__webpane_open" && turn.typedNow.size() == 1 &&
-      args.value("url", json()) == turn.typedNow.front())
+      (args.value("url", json()) == turn.typedNow.front() ||
+       (guidedSearch && siteOf(args.at("url")) == siteOf(turn.typedNow.front()))))
     turn.terminalReply = "That page didn't open.";
   if (turn.localTurn)
     turn.reader.observe(name, failed, text);
@@ -631,7 +659,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         turn.terminalReply = turn.failedOpens > 1
                             ? "I couldn't open any of the pages I tried."
                             : "That page didn't open.";
-      else if (!sentBack)
+      else if (!sentBack && typedInstead.empty())
         text += "\nThis page didn't open, and the user can't see it. If you "
                 "are answering a question, open another search result or "
                 "search again. If the user asked for this page itself, say "
@@ -696,8 +724,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.terminalReply = "Opened that page.";
   }
   turn.catalog = tools(turn);
+  if (siteGuidesOn() && called && !stopped && name == "pages__webpane_open" &&
+      args.contains("url") && args.at("url").is_string() &&
+      !botChecks.contains(turn.sid))
+    siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
+  string known = failed || !turn.terminalReply.empty()
+                     ? ""
+                     : siteNotes(turn, name, text);
+  if (!typedInstead.empty() && turn.terminalReply.empty())
+    known = "\n\n[Skink's note, not the page's. That search didn't work, so the "
+            "saved notes may be out of date. Open " + typedInstead + " instead.]";
   if (!turn.localTurn)
-    return text;
+    return text + known;
   auto context = toolContext(name, text, turn.excerptQuestion);
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its
@@ -716,7 +754,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (turn.searched && !failed && turn.terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     context += checkPage(turn.quotedQuestion);
-  return context;
+  return context + known;
 }
 pair<string, string> Session::endpoint(const json &server) {
   require(server.at("name") == "pages");
