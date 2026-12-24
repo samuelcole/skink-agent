@@ -74,6 +74,12 @@ private:
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
+    // They typed a message instead of answering. Never a yes, nor a lasting no:
+    // the turn ends without a word, and their message is the next one.
+    // Cleared by run(). Under approval while a request waits.
+    bool replied = false;
+    // What the AI's own history says of such a turn. Never shown.
+    std::string askedFirst;
     // Under pendingPermissionGuard.
     std::optional<PendingPermission> pendingPermission;
     // With a page open, recallTurn() keeps its reminder of the newest memory
@@ -236,6 +242,9 @@ private:
     // Sites where the person said no to Skink going further in this chat, with
     // their settings then. It doesn't ask again unless they change those.
     std::map<std::string, Permissions::Acting> raisesDenied;
+    // What Skink asked about when the person wrote back instead of answering,
+    // for their next message only: a small model forgets its own calls.
+    std::string proposed;
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
@@ -337,6 +346,10 @@ private:
   // the same outcome to the live tool_call_update that replay's own
   // _meta.skink.permission already carries for the same call.
   std::string approve(Turn &turn, json tool);
+  // The tool's result when the person wrote back instead of answering.
+  // proposed: what was asked about. done: what had run before it.
+  std::string repliedInstead(Turn &turn, const std::string &proposed,
+                             const std::string &done = "");
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
   std::string execute(Turn &turn, const std::string &name, const json &args);

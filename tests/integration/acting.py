@@ -75,7 +75,10 @@ class Chat:
                 self.asked.append(msg["params"]["toolCall"])
                 if self.on_ask:
                     self.on_ask()
-                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=self.answers.pop(0) if self.answers else self.answer)))
+                said = self.answers.pop(0) if self.answers else self.answer
+                # What the window sends when they typed a message instead of answering.
+                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="deny"), _meta=dict(skink=dict(replied=True)))
+                          if said == "reply" else dict(outcome=dict(outcome="selected", optionId=said)))
             update = msg.get("params", {}).get("update", {})
             if (steps := update.get("_meta", {}).get("skink", {}).get("steps")) is not None:
                 assert update["sessionUpdate"] == "tool_call_update" and steps[:len(self.lines)] == self.lines, (self.lines, steps)
@@ -597,6 +600,58 @@ def the_chat_says_what_was_done():
         assert c.lines == [] and c.said[0][0] == "failed", c.lines
 
 
+def a_reply_closes_the_question():
+    typing = dict(ref="e2", do="type", text="ferns", **WHY)
+    def next_prompt(c, text):
+        c.reply = ""
+        assert c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text)])["result"]["stopReason"] == "end_turn"
+        return c.reply
+    with chat() as c:
+        # "Wait, the blue one": nothing is clicked, and Skink adds nothing.
+        assert c.do(("webpane_act", dict(actions=[NEXT, typing])), ("webpane_act", dict(actions=[NEXT])), answer="reply") == [], c.window.calls
+        assert len(c.asked) == 1 and c.reply == "", (c.asked, c.reply)
+        assert c.updates[0]["_meta"]["skink"]["permission"] == "replied", c.updates
+        assert c.lines == [dict(text="Left 2 things alone", status="skipped")], c.lines
+        # The AI is told what it had asked for, once, and that this is no yes.
+        shown = next_prompt(c, "wait, the blue one SHOW")
+        assert shown.endswith("wait, the blue one SHOW") and 'click button "Next"' in shown and "isn't a yes" in shown, shown
+        assert "ferns" not in shown, shown
+        assert "isn't a yes" not in next_prompt(c, "SHOW")
+        assert c.window.calls == [], c.window.calls
+        # Even "yes, go ahead" needs an Allow, and it was never a lasting no.
+        assert c.act(NEXT, answer="reply") == []
+        c.on_ask = None
+        assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1, c.said
+        assert c.act(NEXT, answer="reply") == [] and c.act(NEXT, answer="deny") == [] and len(c.asked) == 1, c.said
+        # The empty ending isn't shown after a reload either.
+        c.act(NEXT, answer="reply")
+        c.reply, c.lines = "", []
+        c.open(c.sid)
+        assert "asked first" not in c.reply, c.reply
+    # A mark on a yes is still no yes.
+    with chat() as c:
+        send = c.send
+        def both(**msg):
+            if "outcome" in msg.get("result", {}):
+                msg["result"] = dict(outcome=dict(outcome="selected", optionId="allow"), _meta=dict(skink=dict(replied=True)))
+            send(**msg)
+        c.send = both
+        assert c.act(NEXT) == [] and c.updates[0]["_meta"]["skink"]["permission"] == "replied", c.updates
+    # Partway through: what was done stays done, and is said.
+    with chat() as c:
+        c.answers = ["allow", "reply"]
+        assert c.act(NEXT, dict(ref="form", do="click", **WHY)) == [SENT_NEXT], c.said
+        assert "1. Done" in c.said[0][1] and c.reply == "", (c.said, c.reply)
+        shown = next_prompt(c, "not that one SHOW")
+        assert "Place hold" in shown and '"Next"' not in shown, shown
+    # A question about going further on a site is asked again later.
+    with chat(dict(ceiling=4)) as c:
+        c.level("act_on_own", answer="reply")
+        assert len(c.asked) == 1 and c.reply == "", (c.asked, c.reply)
+        c.level("act_on_own")
+        assert len(c.asked) == 1 and c.said[-1][0] == "completed", c.said
+
+
 def does_nothing_it_cannot_check():
     with chat(OWN) as c:
         for page in (None, {}, dict(origin=ORIGIN), dict(origin="null", document="d"), dict(origin="file://", document="d"),
@@ -645,7 +700,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, a_reply_closes_the_question, does_nothing_it_cannot_check, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

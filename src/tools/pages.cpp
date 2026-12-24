@@ -262,9 +262,11 @@ string Session::approve(Turn &turn, json tool) {
   testGate("SKINK_TEST_GATE_APPROVE");
   string requestId = turn.pending;
   bool allowed = !stopped && turn.decision.value_or(false);
-  string outcome = stopped                ? "cancelled"
-                   : turn.decision.has_value() ? (allowed ? "allowed" : "denied")
-                                           : "expired";
+  string outcome = stopped                       ? "cancelled"
+                   : !turn.decision.has_value() ? "expired"
+                   : allowed                    ? "allowed"
+                   : turn.replied               ? "replied"
+                                                : "denied";
   turn.pending.clear();
   {
     // Covers a genuine timeout (nothing else has set resolved yet): the
@@ -283,6 +285,18 @@ string Session::approve(Turn &turn, json tool) {
     sendTask(turn.sid, "running");
   }
   return outcome;
+}
+string Session::repliedInstead(Turn &turn, const string &proposed,
+                               const string &done) {
+  live.at(turn.sid).proposed = proposed;
+  turn.askedFirst = done.empty()
+                        ? "I asked first, and haven't done it."
+                        : "I did the first part, asked about the rest, and "
+                          "haven't done that.";
+  return "Not done. The user wrote back instead of answering, and their "
+         "message comes next. It isn't a yes: if you still want to do this, "
+         "make the call again and they'll be asked." +
+         (done.empty() ? "" : "\n\nBefore that:" + done);
 }
 struct Session::Page : Tool {
   json def;
@@ -538,6 +552,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         }
         if ((alone || listAsked) && !ask(shown)) {
           tellLeft(i);
+          if (permission == "replied") {
+            string rest;
+            for (size_t j = i; j < min(steps.size(), i + 10); ++j)
+              rest += (rest.empty() ? "" : ", then ") + steps[j].words();
+            out.text = repliedInstead(turn, rest + " on " + page->origin, report);
+            return out;
+          }
           const bool expired = permission == "expired";
           out.text = "Denied. Do not retry.";
           out.reply = expired ? "There was no answer, so Skink didn't do that."
@@ -704,6 +725,11 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
           {"to", levelName(*to)}}},
         {"agent", {{"why", shorten(reason, 300)}}}};
     permission = approve(turn, request);
+    if (permission == "replied") {
+      out.text = repliedInstead(turn, "act on " + page->origin + " as " +
+                                          levelWords(*to));
+      return out;
+    }
     if (permission != "allowed") {
       if (permission == "denied")
         live.at(turn.sid).raisesDenied[page->origin] = allowed;
@@ -809,7 +835,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         }
       }
     };
-    if (!turn.terminalReply.empty()) {
+    if (turn.replied) {
+      text = "Not done. The user wrote back instead.";
+    } else if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
@@ -848,7 +876,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       noteCheck(result.seen);
     } else if (live.at(turn.sid).denied || denied()) {
       live.at(turn.sid).denied = true;
-      text = "Denied. Do not retry.";
+      text = turn.replied ? repliedInstead(turn, "use " + name.substr(7))
+                          : "Denied. Do not retry.";
     } else {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
