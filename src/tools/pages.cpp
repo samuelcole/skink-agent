@@ -72,6 +72,14 @@ const char *const kToolsLost =
     "[Skink's note, not the page's. No more tools can be used until the "
     "user's next message. Say what was done and answer only from what you "
     "have. If that isn't enough, say you couldn't finish.]";
+// What the AI is told. Told "denied" when nobody answered, it could tell the
+// person that they had said no.
+const char *notAllowed(bool unanswered) {
+  return unanswered ? "Not done: the user didn't answer in time. They didn't "
+                      "say no. Don't try it again now. Tell them it wasn't "
+                      "done because there was no answer."
+                    : "Denied. Do not retry.";
+}
 // Shared, Skink goes on while nobody is at the computer, so a question can wait
 // for them. Whatever they said yes to is looked at again before it's done.
 chrono::seconds permissionTimeout(bool shared) {
@@ -386,6 +394,7 @@ string Session::approve(Turn &turn, json tool) {
       turn.pendingPermission->resolved = true;
     turn.pendingPermission.reset();
   }
+  turn.unanswered = outcome == "expired";
   if (opened && chat.task.isOpen()) {
     lock_guard<mutex> stream(taskStream);
     chat.task.permissionClose(requestId, outcome);
@@ -815,7 +824,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
             return out;
           }
           const bool expired = permission == "expired";
-          out.text = "Denied. Do not retry.";
+          out.text = notAllowed(turn.unanswered);
           out.reply = expired ? "There was no answer, so Skink didn't do that."
                               : "Okay, Skink didn't do that.";
           if (!report.empty()) {
@@ -1020,7 +1029,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
     if (permission != "allowed") {
       if (permission == "denied")
         turn.chat->raisesDenied[page->origin] = allowed;
-      out.text = "Denied. Do not retry.";
+      out.text = notAllowed(turn.unanswered);
       out.reply = permission == "expired"
                       ? "There was no answer, so Skink didn't do that."
                       : "Okay, Skink didn't do that.";
@@ -1247,7 +1256,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     } else if (turn.chat->denied || denied()) {
       turn.chat->denied = true;
       text = turn.replied ? repliedInstead(turn, "use " + name.substr(7))
-                          : "Denied. Do not retry.";
+                          : notAllowed(turn.unanswered);
     } else if (const string why = permissionOutcome.empty() ? "" : changedSince();
                !why.empty()) {
       // Or while the question was up: their yes was for what it was then.
@@ -1541,7 +1550,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     const auto body = json::parse(text, nullptr, false);
     const auto opened = noToolSummaryReply(result);
     if (turn.chat->denied)
-      turn.terminalReply = "Okay, I didn't open it.";
+      turn.terminalReply = turn.unanswered
+                               ? "There was no answer, so Skink didn't open it."
+                               : "Okay, I didn't open it.";
     else if (failed)
       turn.terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)
