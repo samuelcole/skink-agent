@@ -21,6 +21,11 @@ struct StoreInUse : std::runtime_error {
 };
 // Deletes a file if it exists.
 void removeFile(const std::filesystem::path &path);
+// Thrown by saveStore (and whatever it calls) when the device is full,
+// told apart from any other save failure.
+struct NoSpace : std::runtime_error {
+  NoSpace() : std::runtime_error("No space left on device") {}
+};
 void saveStore(const std::filesystem::path &path, const std::string &data);
 
 // Appends one line to a file, creating it with owner-only permissions (like

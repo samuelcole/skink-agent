@@ -77,7 +77,7 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
                  : "The AI ran out of room before it could answer. Try asking "
                    "for something shorter.";
   if (stopReason == "memory")
-    return "There wasn't enough memory to run the model for this turn.";
+    return "This Mac ran short of memory. Close some apps and try again.";
   if (stopReason == "model_missing")
     return "The local model file is missing, so this turn didn't finish.";
   if (stopReason == "model_refused")
@@ -86,9 +86,11 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return "The AI service didn't accept your key.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
-  // treated as if nothing went wrong.
-  return tool.empty() ? "Something went wrong, so this turn didn't finish."
-                      : "The " + tool + " tool failed, so this turn didn't finish.";
+  // treated as if nothing went wrong. Which tool, if any, failed is in the
+  // log for whoever reads it, but no longer in what the person sees: naming
+  // it read like blame, not help.
+  (void)tool;
+  return "Something went wrong, so this didn't finish. Try again.";
 }
 
 json Session::noteUpdate(const string &stopReason, const string &note,
