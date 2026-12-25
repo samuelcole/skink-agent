@@ -55,7 +55,7 @@ struct Line {
     return json::parse(line, nullptr, false);
   }
 };
-static json initialize(json skink = json::object()) {
+[[maybe_unused]] static json initialize(json skink = json::object()) {
   return {{"jsonrpc", "2.0"},
           {"id", 1},
           {"method", "initialize"},
@@ -77,6 +77,18 @@ static void letsIn() {
     }
     expect("a signed one needs a door", threw);
   }
+#ifndef __APPLE__
+  {
+    // Nothing here could say who the window is, so there's no such agent.
+    bool threw = false;
+    try {
+      Clients none(path, signedOne);
+    } catch (const runtime_error &) {
+      threw = true;
+    }
+    expect("only macOS has the door", threw);
+  }
+#else
   {
     Clients clients(path, signedOne);
     expect("it leaves no secret", !filesystem::exists(path + ".window"));
@@ -124,7 +136,6 @@ static void letsIn() {
                                request.client == Clients::launcher &&
                                clients.hasWindow());
   }
-#ifdef __APPLE__
   {
     // Nobody gave this process the name, so macOS says no.
     Clients clients(path, Clients::Alone{"io.github.samuelcole.skink-gecko."
