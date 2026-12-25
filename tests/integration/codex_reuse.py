@@ -125,7 +125,7 @@ with tempfile.TemporaryDirectory() as directory:
 
 # Words and an action in one reply: the words are shown, and the action runs, once.
 # If it keeps doing that until the last step, the turn still ends in a sentence.
-for ask, ends in (("Both", "marigold"), ("Both every time", "I couldn't finish that. Try asking again.")):
+for ask, ends in (("Both", "marigold"), ("Both every time", "That didn't work. Try asking again.")):
     Pages.names, Pages.calls = ["webpane_read"], []
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

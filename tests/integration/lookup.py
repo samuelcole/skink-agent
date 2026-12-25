@@ -2019,12 +2019,19 @@ def _():
     assert asked_with(r["seen"][8]).endswith(asked + "\n" + more), asked_with(r["seen"][8])[-600:]
 
 
-@check("Skink's own sentence is a paragraph of its own after words that came with an action")
+@check("what's said after words that came with an action is a paragraph of its own, Skink's own sentence too")
 def _():
-    for last, says in (("", "Let me look.\n\nSkink "), ("It's open until 8.", "Let me look.\n\nIt's open until 8.\n\nSkink ")):
-        r = run([{**OAK, "text": "Let me look."}, {"text": last}], taken=0, online=True, question="open " + OAK["args"]["url"])
-        assert r["said"].startswith(says) and r["said"].count("Let me look.") == 1, (last, r["said"])
-        assert "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk") == r["said"], (last, r["replay"])
+    # The local model's words with an action are only shown when they're long.
+    short, long = "Let me look.", "The library is a good place to start, and here is why. " * 5
+    for online, script, last, then in (
+            (True, [{**OAK, "text": short}], "", "Nothing to add.\n\n"),
+            (True, [{**OAK, "text": short}], "It's open until 8.", "It's open until 8.\n\n"),
+            (False, [{**OAK, "text": long}], "It's open until 8.", "It's open until 8.\n\n"),
+            (False, [{**GOOD, "text": long}, READ_IT, OAK], "", "")):
+        r = run(script + [{"text": last}] * 3, taken=len(script) - 1, online=online, question="when does oak hill close?")
+        case, words = (online, last), short if online else long
+        assert r["said"] == words + "\n\n" + then + LEFT, (case, r["said"])
+        assert "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk") == r["said"], (case, r["replay"])
 
 
 @check("not known what they meant, and stopped while it's answered, the step is still there to hand back")
