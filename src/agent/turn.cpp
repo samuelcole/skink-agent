@@ -1223,6 +1223,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.emptyTold.clear();
     turn.misfitTold.clear();
     turn.wantsDone = turn.unseenStep = turn.didStep = false;
+    // Pressed for an earlier message and never looked at: this answer isn't
+    // about that.
+    if (!chat.pressedSince.empty()) {
+      chat.pressedSince.clear();
+      chat.look = {};
+    }
     turn.changedNothing.clear();
     turn.yours.clear();
     turn.failedOpens = 0;
