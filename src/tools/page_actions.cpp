@@ -262,8 +262,10 @@ bool alwaysAsks(const PageStep &step) {
 }
 
 bool neverTypes(const PageStep &step) {
+  // An arrow moves a list, such as the month a card runs out.
   const bool edits = step.act == "type" || step.key == "Space" ||
-                     step.key == "Backspace" || step.key == "Delete";
+                     step.key == "Backspace" || step.key == "Delete" ||
+                     step.key.starts_with("Arrow");
   // A field the window doesn't vouch for counts as one.
   const auto it = step.target.find("secret");
   return edits && (it == step.target.end() || *it != false);
@@ -316,8 +318,8 @@ static const char *whyNot(const string &reason) {
       {"now_asks", "the page changed the form around it, so it now needs the "
                    "user's OK"},
       {"unsent", "it was never sent to the page"},
-      {"hidden", "the user is looking at another task, and Skink only acts on "
-                 "a page they can see. Tell them to open this task for it"},
+      {"hidden", "the user isn't looking at this task's page, and Skink only "
+                 "acts on a page they can see. Tell them to open this task for it"},
   }};
   for (const auto &[key, words] : known)
     if (key == reason)
