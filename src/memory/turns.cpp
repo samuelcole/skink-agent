@@ -892,9 +892,9 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     failed = !memoryFailed.empty();
   }
   require(!turn.stopped);
-  if (failed) {
-    // Said in every message, it would get in the way of what they came for.
-    note = string("Skink's memories of earlier chats couldn't be opened, so "
+  // Said in every message, it would get in the way of what they came for.
+  const auto cannotOpen = [&] {
+    return string("Skink's memories of earlier chats couldn't be opened, so "
                   "none of them are here. Skink hasn't deleted them. ") +
            (exchange(turn.chat->toldNoMemory, true)
                 ? "You have already said so in this chat, so don't bring it up "
@@ -904,6 +904,9 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
                   "open your memories. Then answer as usual. ") +
            "Never say that you don't remember, that you weren't told or that "
            "you have no memory.\n\n";
+  };
+  if (failed) {
+    note = cannotOpen();
     return {};
   }
   if (late) {
@@ -929,6 +932,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     dropMemory(service);
     // A stopped turn mustn't go on to ask its AI.
     require(!turn.stopped);
+    note = cannotOpen();
   }
   return {};
 }
