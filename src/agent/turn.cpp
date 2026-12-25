@@ -542,6 +542,19 @@ bool Session::toldToDo(Turn &turn) {
                      "instead of asking for information?",
                  true) == "yes";
 }
+// Each with the space after it. A name such as "St. Ives" may be cut in two,
+// and both halves are then judged.
+static vector<string> sentences(const string &text) {
+  vector<string> out(1);
+  for (size_t i = 0; i < text.size(); ++i) {
+    out.back() += text[i];
+    const bool space = text[i] == ' ' || text[i] == '\n';
+    if (space && i && string(".!?\n").find(text[i - 1]) != string::npos &&
+        i + 1 < text.size() && text[i + 1] != ' ' && text[i + 1] != '\n')
+      out.emplace_back();
+  }
+  return out;
+}
 // A site's tool can answer "ok" when nothing happened, and a small model then
 // says that it did. So the page and its sound are looked at again. Any change on
 // the page is let pass: this finds claims with nothing to show for them, and
@@ -553,13 +566,16 @@ string Session::checkedClaim(Turn &turn, const string &answer) {
     return answer;
   const auto was = *turn.beforeSite;
   auto now = pageState(turn);
-  const bool sameLook = was.look && now.look && *was.look == *now.look;
-  if (now.sound &&
-      yesOrNo(turn, *turn.judge,
-              "The assistant answered: " + json(siteText(answer, 600)).dump() +
-                  "\nDoes the answer say that something is playing or being "
-                  "read aloud now?",
-              true) == "yes") {
+  const bool compared = was.look && now.look;
+  const auto plays = [&](const string &words) {
+    turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+    return yesOrNo(turn, *turn.judge,
+                   "The assistant answered: " + json(siteText(words, 600)).dump() +
+                       "\nDoes the answer say that something is playing or being "
+                       "read aloud now?",
+                   true) == "yes";
+  };
+  if (now.sound && plays(answer)) {
     // It can take a few seconds to load.
     for (int looks = 0; looks < 7 && now.sound && !*now.sound; ++looks) {
       this_thread::sleep_for(700ms);
@@ -568,11 +584,22 @@ string Session::checkedClaim(Turn &turn, const string &answer) {
     }
     if (now.sound.value_or(false))
       return answer;
-    // Nothing plays and nothing changed, so it isn't true. Anything else the
-    // answer says may be, and stays.
-    if (sameLook && now.sound)
-      return unsure;
-  } else if (was.look && now.look && !sameLook) {
+    // Nothing plays and nothing changed, so that part isn't true. The rest of
+    // the answer may be, and stays.
+    if (now.sound && was.look && now.look && *was.look == *now.look) {
+      string kept;
+      const auto parts = sentences(answer);
+      if (parts.size() > 1 && parts.size() <= 6)
+        for (const auto &part : parts)
+          if (!plays(part))
+            kept += part;
+      kept.erase(kept.find_last_not_of(" \t\r\n") + 1);
+      return kept.empty() ? unsure : kept + "\n\n" + unsure;
+    }
+  } else if (!turn.siteFailed &&
+             ((compared && *was.look != *now.look) ||
+              // It was playing, and stopped.
+              (was.sound.value_or(false) && !now.sound.value_or(true)))) {
     return answer;
   }
   return answer + "\n\n" + unsure;

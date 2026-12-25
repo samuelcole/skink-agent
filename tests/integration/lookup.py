@@ -1162,11 +1162,16 @@ def _():
     # Neither the tool's name nor the site's label for it changes anything.
     for name, says in ("site_page__play", {}), ("site_page__begin", {"annotations": {"readOnlyHint": True}}):
         own = {**tool(name, id=STR), **says}
-        claim = lambda looks, *judged: run([call(name, id="3"), done, *judged], tools=(OPEN, READ, POINT, look, own),
+        claim = lambda looks, *judged, said=done, id="3": run([call(name, id=id), said, *judged], tools=(OPEN, READ, POINT, look, own),
                                            question="play this", recall="allow", mode="gecko", looks=looks)["said"]
         quiet, playing, other = ("Listen", False), ("Listen", True), ("Pause", False)
         long = ("The outline is too long to show at once.", None)
         assert claim([quiet], yes, yes, yes) == doubt
+        # The part that isn't about sound stays.
+        both = {"text": "Chapter 7 is called The Harbor. It's playing now."}
+        assert claim([quiet], yes, yes, yes, no, yes, said=both) == "Chapter 7 is called The Harbor.\n\n" + doubt
+        assert claim([playing, quiet], yes, yes, no) == done["text"], "it was playing, and stopped"
+        assert claim([quiet, other], yes, yes, no, id="broken") == done["text"] + "\n\n" + doubt, "the tool failed"
         assert claim([quiet, quiet, playing], yes, yes, yes) == done["text"], "it takes a moment to start"
         assert claim([playing], yes, yes, yes) == done["text"], "it was playing already"
         assert claim([quiet, playing], yes, yes, yes) == done["text"], "heard, though the page looks the same"
