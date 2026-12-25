@@ -440,8 +440,8 @@ private:
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
-    // The turn that offered it was stopped or failed, so its last words are no
-    // answer.
+    // The turn that offered it was stopped, failed or reached the limit, so its
+    // last words are no answer.
     bool leftCut = false;
     bool leftTyped = false; // leftAsked is the person's own words
     // Addresses the person typed in this task, oldest first, and sites that

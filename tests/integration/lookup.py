@@ -111,7 +111,8 @@ class Server(BaseHTTPRequestHandler):
                     result["_meta"] = {"skink": {"openPage": page}}
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         if m["method"] == "skink/page_used":
-            used = s.taken is not None and len(s.calls) >= s.taken
+            s.used_asked += 1
+            used = s.used_asked > 1 if s.late else s.taken is not None and len(s.calls) >= s.taken
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"used": used}})
         name, args = m["params"]["name"], m["params"]["arguments"]
         if name == "webpane_targets":  # the browser's word on what's there, for the agent only
@@ -165,7 +166,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
-        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False):
+        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False, late=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -194,7 +195,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     process, started and given the chat before then. answers is recall's answers
     alone, with nothing remembered. "stop second" says yes, but presses Stop at the
     second. stop_then presses Stop during then, once the
-    model has been asked that many things about it. fails says a turn may fail."""
+    model has been asked that many things about it. fails says a turn may fail.
+    late is for the page being used while the AI writes its last words."""
     recall = answers or recall
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
@@ -203,6 +205,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.new_window = learns  # guides are only in the new window
     server.later, server.after_call = later, after_call
     server.taken, server.freed_by = taken, freed_by
+    server.late, server.used_asked = late, 0
     server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
@@ -2128,6 +2131,46 @@ def _():
                     assert DONE not in json.dumps(r["updates"] + r["replay"]), case
                     if "text" in cut:
                         assert "I put the lamp in your cart." in told and "This answer was cut short." in told, (case, told)
+
+
+@check("at the limit, it says there may be more to do, offers to go on, and the next turn is told what was done")
+def _():
+    press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
+    stops, left, whole = "Skink stopped here. There may be more to do.", "The socks are still to do.", {"text": "All of it is in the cart."}
+    how = dict(tools=(OPEN, READ, POINT, tool("webpane_act", id=STR)), recall="allow", mode="gecko", question="put the shirts and socks in the cart")
+    # A small model is asked before each press if that's what they wanted.
+    asks = lambda online: [press] if online else [press, YES]
+    # Its own words, none worth showing, and one more call, which never runs.
+    for online, last, says in ((True, [{"text": left}], left + "\n\n" + stops), (True, [{"text": ""}], stops), (True, [press, {"text": left}], left + "\n\n" + stops), (False, [], stops)):
+        for again in (False, True):
+            script, after = asks(online) * 59 + last, asks(online) + [whole]
+            r = run(script if again else script + after, restart=after if again else None, online=online, then="Go on", **how)
+            case = (online, last, again)
+            assert [c[0] for c in r["calls"]] == ["webpane_act"] * 60, (case, len(r["calls"]))  # 59, and one after going on
+            for updates in (r["updates"], r["replay"]):
+                chunks = [u for u in updates if u.get("sessionUpdate") == "agent_message_chunk"]
+                offered = [u for u in chunks if u.get("_meta", {}).get("skink", {}).get("goOn")]
+                assert len(offered) == 1 and offered[0]["content"]["text"].strip() == stops, (case, offered)
+                assert says in "".join(u["content"]["text"] for u in chunks) and DONE not in json.dumps(updates), (case, chunks[-3:])
+            if online:
+                assert "Skink has to stop here" in json.dumps(r["seen"][59]) and r["seen"][59]["speakOnly"], case
+            told = told_done(r["seen"][-len(after)])
+            assert stops in told and told.count("Clicked \u201cNext\u201d") == 59 and TWICE in told, (case, told)
+    # Using the page while it writes that, they can hand it back as well. It
+    # goes on without asking the model whether that was all.
+    for online in (True, False):
+        for again in (False, True):
+            script, after = asks(online) * 59 + [{"text": left}] * online, asks(online) + [whole]
+            r = run(script if again else script + after, restart=after if again else None, online=online, then=HANDED, late=True, **how)
+            case = (online, again)
+            for updates in (r["updates"], r["replay"]):
+                assert [offer for offer, _ in offers(updates)][:1] == [BACK], (case, offers(updates))
+                assert json.dumps(updates).count(stops) == 1, (case, updates[-4:])
+            assert len(r["calls"]) == 60, (case, len(r["calls"]))
+            assert stops in told_done(r["seen"][-len(after)]), (case, r["seen"][-len(after)])
+    # One that only looks around has nothing to go on with.
+    r = run([press] + [READ_IT] * 20, online=True, **how)
+    assert stops not in json.dumps(r["updates"]) and "goOn" not in json.dumps(r["updates"]), r["updates"][-3:]
 
 
 @check("only what was done, or may have been, is kept from a turn that didn't finish")
