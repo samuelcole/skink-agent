@@ -75,13 +75,15 @@ public:
                 const std::filesystem::path &runtime,
                 const std::filesystem::path &storage);
   ~MemoryService();
+  // most: how long a lookup may take, if not as long as usual.
   // judge decides what to keep, on the caller's thread. inTurn: the call is
   // part of a running chat turn. Otherwise the local model lets chats go first.
   // Throws CallStopped once stop is set, CallLate for a slow lookup and
   // CallUnsent. After anything else, look at hasEnded().
   json call(Provider &judge, const std::atomic_bool &stop,
             const std::string &tool, json args, json meta = json::object(),
-            bool inTurn = false);
+            bool inTurn = false,
+            std::chrono::milliseconds most = {});
   // Whether a save made now would have to wait for another's judge.
   bool isJudging();
   bool hasEnded();

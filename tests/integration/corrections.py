@@ -51,10 +51,12 @@ for line in sys.stdin:
             if (slow := store.with_name("slow")).exists():
                 slow.unlink()
                 time.sleep(7)
-            newest = sorted(facts, key=lambda f: (f["provenance"]["at"], facts.index(f)), reverse=True)
-            start = next((i + 1 for i, f in enumerate(newest) if f["id"] == args.get("after")), 0)
+            if (each := store.with_name("each")).exists():
+                time.sleep(float(each.read_text()))
+            newest = sorted(facts, key=lambda f: ((f["provenance"] or {"at": ""})["at"], facts.index(f)), reverse=True)
+            start = next(i + 1 for i, f in enumerate(newest) if f["id"] == args["after"]) if "after" in args else 0
             rest = [view(f) for f in newest[start:] if shown(f)]
-            answer = {"memories": rest[:2], "total": len(rest), "more": len(rest) > 2}
+            answer = {"memories": rest[:args["limit"]], "total": len(rest), "more": len(rest) > args["limit"]}
         elif name == "memory_edit":
             answer = {"memory": None}
             if fact and shown(fact):
@@ -163,6 +165,15 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
             assert not note(ask(rpc, sid, diet)[0]), "a task that never spoke of it is told"
         assert not note(ask(rpc, new(rpc), diet)[0])
 
+        # An answer with one of the two names that an edit takes out can be
+        # about something else.
+        rider, namesake = new(rpc), new(rpc)
+        ask(rpc, rider, "Ann rides a tandem.", show=False)
+        assert "My bike is red." in ask(rpc, namesake, "Which bike did Ann see?")[0]
+        call(rpc, "memory_edit", id=find("tandem"), content="Bob rides a scooter.")
+        assert note(ask(rpc, rider, diet)[0]) == ["Bob rides a scooter."]
+        assert not note(ask(rpc, namesake, diet)[0])
+
     # After a restart, in the task it was said in and the one that was given it.
     # What's saved for this has no words in it.
     kept = (root / "memory-corrections.json").read_text()
@@ -197,6 +208,28 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         time.sleep(6)
         assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
         assert log("start") == starts, "the memory service was ended"
+
+        # Under 450 newer memories, in a service that takes a second a page. A
+        # message that runs out of time leaves the rest to the next one.
+        crowd = [dict(id=f"n{i}", content=f"Boat {i}", checked=True, provenance=dict(
+            source="user_turn", chat_id="native-9", site=None, fragment=None,
+            at=f"2031-01-01T{i // 60:02}:{i % 60:02}:00Z")) for i in range(450)]
+        crowd[7]["provenance"] = None  # as an import can have
+        crowded = facts() + crowd
+    (root / "memory/facts").write_text(json.dumps(crowded))
+    (root / "memory/each").write_text("1")
+    with start(root, runtime) as rpc:
+        rpc("session/load", sessionId=told, cwd="/", mcpServers=[])
+        notes = []
+        for _ in range(4):
+            began = time.monotonic()
+            notes.append(note(ask(rpc, told, diet)[0]))
+            assert answered[-1] - began < 5, "the answer waited"
+        assert notes[0] == [] and notes[-1] == ["The user is a vegan."], notes
+        (root / "memory/each").unlink()
+        lists = log("list")
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+        assert log("list") == lists + 1, "it looks from the top again"
 
         # What nobody looked for passwords in is for the AI on this computer.
         call(rpc, "memory_edit", id=vegan, content="The user is unchecked.")

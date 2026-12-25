@@ -19,7 +19,7 @@ json Corrections::load() const {
     require(doc.at("version") == 1);
     for (const auto &item : doc.at("items")) {
       require(item.at("memory").is_string() && item.at("at").is_string() &&
-              item.at("gone").is_boolean() && item.at("tasks").is_array());
+              item.at("below").is_string() && item.at("gone").is_boolean() && item.at("tasks").is_array());
       for (const auto &task : item.at("tasks"))
         require(task.is_string());
     }
@@ -47,22 +47,35 @@ void Corrections::move(const string &before, const string &after,
     }
     if (!all.empty())
       items.push_back(
-          {{"memory", after}, {"at", at}, {"gone", false}, {"tasks", all}});
+          {{"memory", after}, {"at", at}, {"below", ""}, {"gone", false}, {"tasks", all}});
     if (items.size() > most)
       items.erase(items.begin());
     saveStore(file, doc.dump());
   });
 }
 
-map<string, string> Corrections::of(const string &task) const {
-  map<string, string> found;
+vector<Corrections::Corrected> Corrections::of(const string &task) const {
+  vector<Corrected> found;
   const auto doc = load();
   for (const auto &item : doc.at("items"))
     if (const auto &tasks = item.at("tasks");
         !item.at("gone").get<bool>() &&
         find(tasks.begin(), tasks.end(), task) != tasks.end())
-      found[item.at("memory")] = item.at("at");
+      found.insert(found.begin(),
+                   {item.at("memory"), item.at("at"), item.at("below")});
   return found;
+}
+
+void Corrections::place(const string &memory, const string &below) const {
+  withFileLock(file.parent_path(), [&] {
+    auto doc = load();
+    for (auto &item : doc.at("items"))
+      if (item.at("memory") == memory && item.at("below") != below) {
+        item["below"] = below;
+        saveStore(file, doc.dump());
+        return;
+      }
+  });
 }
 
 void Corrections::gone(const string &memory, bool is) const {

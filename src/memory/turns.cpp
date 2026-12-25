@@ -430,11 +430,9 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
       before = shown->second;
     } else {
       try {
-        bool complete = false;
-        const auto found =
-            listed(service, provider, memoryStopped, {{id, ""}}, complete);
-        if (found.contains(id))
-          before = found.at(id);
+        before = inList(service, provider, memoryStopped, {id, "", ""},
+                        chrono::steady_clock::now() + 2500ms)
+                     .memory;
       } catch (const CallUnsent &) {
         throw;
       } catch (...) { // it's saved all the same
@@ -450,12 +448,14 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
       noteCorrection(arguments.at("id"), before, answer.value("memory", json()));
     if (tool == "memory_restore" && answer.value("memory", json()).is_object()) {
       try {
+        lock_guard guard(memoryGuard);
+        ++restores;
         corrections.gone(arguments.at("id"), false);
       } catch (...) { // it's back all the same
       }
     }
     if (tool == "memory_list" && answer.contains("memories")) {
-      if (shownMemories.size() > 2000)
+      if (shownMemories.size() > 20000)
         shownMemories.clear();
       for (const auto &memory : answer.at("memories"))
         shownMemories[memory.at("id")] = memory;
@@ -556,6 +556,7 @@ static double moment(const string &at) {
   double seconds = chrono::duration<double>(day.time_since_epoch()).count() +
                    number(11, 2) * 3600 + number(14, 2) * 60;
   const size_t zone = at.find_first_of("Z+-", 19);
+  require(zone != string::npos);
   // Whole and fractional seconds apart: stod reads the user's locale.
   seconds += number(17, 2);
   double place = 0.1;
@@ -600,42 +601,52 @@ bool shareSubject(const string &a, const string &b) {
                 [&](const auto &word) { return right.contains(word); });
 }
 
-map<string, json> Session::listed(MemoryService &service, Provider &provider,
-                                  const atomic_bool &stop,
-                                  const map<string, string> &ids,
-                                  bool &complete) {
-  map<string, json> found;
-  complete = false;
-  // Newest first, so nothing older than the oldest of these needs reading. One
-  // without a date can be anywhere.
-  const auto dated = [](const json &memory, double unknown) {
+Session::Look Session::inList(MemoryService &service, Provider &provider,
+                              const atomic_bool &stop,
+                              const Corrections::Corrected &wanted,
+                              chrono::steady_clock::time_point deadline) {
+  // Without a date, it can be anywhere.
+  const auto dated = [](const json &at, double unknown) {
     try {
-      return moment(memory.at("provenance").at("at"));
+      return moment(at);
     } catch (const exception &) {
       return unknown;
     }
   };
-  double oldest = numeric_limits<double>::max();
-  for (const auto &[id, at] : ids)
-    oldest = min(oldest, dated({{"provenance", {{"at", at}}}}, 0));
-  const auto deadline = chrono::steady_clock::now() + 2500ms;
-  json page = {{"limit", 100}};
-  while (chrono::steady_clock::now() < deadline) {
-    const auto answer =
-        service.call(provider, stop, "memory_list", page, json::object(), true);
-    const auto &memories = answer.at("memories");
-    for (const auto &memory : memories)
-      if (const string id = memory.at("id"); ids.contains(id))
-        found[id] = memory;
-    if (found.size() == ids.size() || memories.empty() ||
-        !answer.value("more", false) ||
-        dated(memories.back(), oldest) < oldest) {
-      complete = true;
-      break;
+  const double date = dated(wanted.at, 0);
+  Look look{nullptr, false, wanted.below};
+  for (;;) {
+    const auto left = chrono::duration_cast<chrono::milliseconds>(
+        deadline - chrono::steady_clock::now());
+    if (left <= 0ms)
+      return look;
+    json page = {{"limit", 100}};
+    if (!look.below.empty())
+      page["after"] = look.below;
+    json answer;
+    try {
+      answer = service.call(provider, stop, "memory_list", page, json::object(),
+                            true, left);
+    } catch (const CallLate &) {
+      return look;
     }
-    page["after"] = memories.back().at("id");
+    const auto &memories = answer.at("memories");
+    for (const auto &memory : memories) {
+      if (memory.at("id") == wanted.memory) {
+        look.memory = memory;
+        look.complete = true;
+        return look;
+      }
+      look.below = memory.at("id");
+    }
+    // Newest first, so it isn't further down than its own date.
+    if (memories.empty() || !answer.value("more", false) ||
+        dated(memories.back().value("/provenance/at"_json_pointer, json()),
+              date) < date) {
+      look.complete = true;
+      return look;
+    }
   }
-  return found;
 }
 
 vector<string> Session::answeredWith(const set<string> &words) {
@@ -685,9 +696,11 @@ void Session::noteCorrection(const string &old, const json &before,
       for (const auto &word : subjects(after.at("content")))
         words.erase(word); // still right
       tasks = answeredWith(words);
-      // Written in the list itself, it has no task of its own.
-      if (const auto &p = before.at("provenance");
-          p.at("source") == "user_turn" && p.at("chat_id") != "settings")
+      // Written in the list itself, it has no task of its own. An imported one
+      // may have no provenance.
+      if (const auto p = before.value("provenance", json());
+          p.is_object() && p.value("source", "") == "user_turn" &&
+          p.value("chat_id", "settings") != "settings")
         tasks.push_back(p.at("chat_id"));
     }
     corrections.move(old, after.at("id"), after.at("provenance").at("at"), tasks);
@@ -697,21 +710,38 @@ void Session::noteCorrection(const string &old, const json &before,
 
 string Session::correctedSince(Turn &turn, Provider &provider) {
   require(remembers(provider));
-  const auto ids = corrections.of(turn.sid);
-  if (ids.empty())
+  auto corrected = corrections.of(turn.sid);
+  if (corrected.empty())
     return {};
+  if (corrected.size() > 5)
+    corrected.resize(5);
   const auto service = currentMemory();
   if (!service)
     return {};
-  bool complete = false;
-  const auto found = listed(*service, provider, turn.stopped, ids, complete);
-  // Forgotten or replaced since, it isn't looked for again.
-  if (complete)
-    for (const auto &[id, at] : ids)
-      if (!found.contains(id))
-        corrections.gone(id, true);
+  // For all of them together. What it doesn't get to, the next message does.
+  const auto deadline = chrono::steady_clock::now() + 2500ms;
   vector<json> memories;
-  for (const auto &[id, memory] : found) {
+  for (const auto &wanted : corrected) {
+    unsigned long before;
+    {
+      lock_guard guard(memoryGuard);
+      before = restores;
+    }
+    const auto look =
+        inList(*service, provider, turn.stopped, wanted, deadline);
+    if (look.memory.is_null() && look.complete) {
+      // Forgotten or replaced since, it isn't looked for again.
+      lock_guard guard(memoryGuard);
+      if (restores == before)
+        corrections.gone(wanted.memory, true);
+      continue;
+    }
+    // Once there's something above it, that stays above it.
+    if (look.below != wanted.below)
+      corrections.place(wanted.memory, look.below);
+    if (look.memory.is_null())
+      continue;
+    const auto &memory = look.memory;
     const auto &p = memory.at("provenance");
     const string content = memory.at("content");
     if (p.at("source") != "user_turn" || p.at("chat_id") != "settings" ||
@@ -725,8 +755,6 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
   stable_sort(memories.begin(), memories.end(), [](const auto &a, const auto &b) {
     return a.at("provenance").at("at") > b.at("provenance").at("at");
   });
-  if (memories.size() > 5)
-    memories.resize(5);
   vector<string> contents;
   // Said as it is now, not as a change: a small model takes a note about a
   // memory for something that happened.

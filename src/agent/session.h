@@ -319,13 +319,16 @@ private:
                                       const json &id, const json &params);
   json memoryCall(MemoryService &service, const MemoryWork &work);
   void answerMemoryCall(MemoryService &service, const MemoryWork &work);
-  // The memories with these ids that are in the person's list. Given with their
-  // dates, which say how far back to look. Sets complete unless it ran out of
-  // time first.
-  std::map<std::string, json> listed(MemoryService &service, Provider &provider,
-                                     const std::atomic_bool &stop,
-                                     const std::map<std::string, std::string> &ids,
-                                     bool &complete);
+  // Looks for one memory in the person's list, until the deadline.
+  struct Look {
+    json memory;            // null: not found
+    bool complete = false;  // it was found, or isn't in the list
+    std::string below;      // where to go on, or to start next time
+  };
+  Look inList(MemoryService &service, Provider &provider,
+              const std::atomic_bool &stop,
+              const Corrections::Corrected &wanted,
+              std::chrono::steady_clock::time_point deadline);
   // The tasks where Skink, using its memory, answered with these words.
   std::vector<std::string> answeredWith(const std::set<std::string> &words);
   void noteCorrection(const std::string &old, const json &before,
@@ -355,6 +358,9 @@ private:
   // Memories the person's list has shown, by id, so that an edit knows what it
   // replaces. Only on the memory thread.
   std::map<std::string, json> shownMemories;
+  // Counts restores, so that a look begun before one can't call the memory
+  // gone after it. Under memoryGuard, with the marks themselves.
+  unsigned long restores = 0;
   void draftRequest(const json &id, const json &p);
   Suggestions suggestions;
   void suggestionRequest(const json &id, const json &p);

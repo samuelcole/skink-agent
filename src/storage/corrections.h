@@ -1,6 +1,5 @@
 #pragma once
 #include <filesystem>
-#include <map>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -20,8 +19,14 @@ public:
   // these.
   void move(const std::string &before, const std::string &after,
             const std::string &at, const std::vector<std::string> &tasks) const;
-  // The memories corrected since this task had them, with their dates.
-  std::map<std::string, std::string> of(const std::string &task) const;
+  // The memories corrected since this task had them, newest first.
+  struct Corrected {
+    std::string memory, at;
+    // An id somewhere above it in the list, to start looking from, or empty.
+    std::string below;
+  };
+  std::vector<Corrected> of(const std::string &task) const;
+  void place(const std::string &memory, const std::string &below) const;
   // Whether the memory is out of the list: nobody is told of it until it's back.
   void gone(const std::string &memory, bool is) const;
   // For a deleted task. Never throws.
