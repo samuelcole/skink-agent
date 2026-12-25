@@ -1514,8 +1514,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     return m.role == "tool" || !m.tool_calls.empty();
                   });
                 reply = generate(turn, provider, sent, tools, chunk);
-                if (!reply.tool_calls.empty() && !reply.content.empty())
-                  spoke = true;
                 if (turn.looks && !reply.tool_calls.empty()) {
                   reply.tool_calls.clear();
                   if (silent(reply.content)) {
@@ -1523,6 +1521,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     chunk(reply.content);
                   }
                 }
+                if (!reply.tool_calls.empty() && !silent(reply.content))
+                  spoke = true;
               }
             }
             if (verifyControl) {
