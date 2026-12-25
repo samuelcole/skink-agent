@@ -711,7 +711,7 @@ def _():
         r = run([{"text": "I have opened the page."}], question=f"open {site}")
         assert r["said"] == said and not r["seen"], (site, r["said"])
     r = run([ANSWER], question="open library.example/hours", recall="deny")
-    assert not r["calls"] and r["said"] == "Okay, Skink didn't open it.", (r["calls"], r["said"])
+    assert not r["calls"] and r["said"] == "Skink didn't open it.", (r["calls"], r["said"])
 
 
 @check("asked for more than opening, the model goes on from the open page")

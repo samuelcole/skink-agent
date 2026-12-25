@@ -1538,7 +1538,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     if (turn.chat->denied)
       turn.terminalReply = turn.unanswered
                                ? "There was no answer, so Skink didn't open it."
-                               : "Okay, Skink didn't open it.";
+                               : "Skink didn't open it.";
     else if (failed)
       turn.terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)
