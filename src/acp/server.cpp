@@ -564,7 +564,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           turn.stopped = true;
           turn.plan.reset();
           lock_guard lock(approval);
-          recordUnstarted(turn, visible, "failed");
+          recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
           errorReply(id, -32603, {{"reason", "turn_failed"}});
         }
       } else if (m.starts_with("_goose/unstable/")) {

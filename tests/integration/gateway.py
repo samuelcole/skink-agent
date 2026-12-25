@@ -369,7 +369,7 @@ def exercise(server, store):
         turns = entry["turns"]
         for failure in ["unauthorized", "unavailable", "redirect", "echo", "oversize"]:
             (turn,) = [t for t in turns if t["user"] == failure]
-            assert turn["assistant"] == note
+            assert turn["assistant"] == ("The AI service didn't accept your key." if failure == "unauthorized" else note)
     rename = "_goose/unstable/session/rename"
     first, foreign = sessions
     with agent(base + "/api/v1", store) as p:

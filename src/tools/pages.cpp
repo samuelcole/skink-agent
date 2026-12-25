@@ -646,6 +646,18 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
+  for (const auto &step : steps)
+    if (const string which = step.role + "\n" + step.name + "\n" + step.under;
+        !turn.misfitTold.contains(which) && notAskedFor(turn, *page, step)) {
+      turn.misfitTold.insert(which);
+      return unmade("They didn't ask for " + step.words() + ". " +
+                    (turn.chat->inParts
+                         ? "What they asked for may be in another part of the page. "
+                         : "If nothing on the page does what they asked, tell "
+                           "them it isn't on this page. ") +
+                    "Never use something else instead, and never say it's done.");
+    }
+  require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
   const auto lookAgain = [&](const PageStep &step) -> optional<PageStep> {
@@ -687,6 +699,11 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                            : end == StepEnd::Left ? "skipped"
                                                   : "failed";
       turn.stepLines.push_back({{"text", line}, {"status", status}});
+      // One that may have happened counts. One known not to have doesn't.
+      if (end == StepEnd::Done || end == StepEnd::Unknown) {
+        turn.done.push_back(line);
+        turn.didStep = true;
+      }
       try {
         if (auto &task = turn.chat->task; task.isOpen())
           task.toolStep(key, line, status);
@@ -937,6 +954,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
       turn.movedOn = true;
+      // What's typed may not be in the next look, so it isn't compared.
+      if (step.act == "type")
+        turn.chat->look = {};
+      else
+        turn.chat->pressedSince = quotedName(step);
+      turn.unseenStep = turn.localTurn;
+      turn.changedNothing.clear();
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
@@ -1136,7 +1160,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   turn.chat->sawSite = true;
   string text;
   bool failed = true, sentBack = false, unmade = false, left = false,
-       redefined = false, called = false, ran = false;
+       redefined = false, called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
   turn.stepLines = json::array();
   json capturedPassage; // see tools/passage.h
@@ -1287,6 +1311,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
       json r;
+      string shown; // the tool, in the note of what was done
       called = true;
       // The person may have set up a search in the UI since the last list.
       // It wins, so the query mustn't go anywhere else.
@@ -1298,6 +1323,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
       } else {
         ran = true;
+        // Said before it's sent: a stop can come before the answer does.
+        static const set<string> looking = {
+            kSearchTool, "pages__webpane_open", "pages__webpane_read",
+            "pages__webpane_snapshot", "pages__webpane_point"};
+        does = !looking.contains(name);
+        // The model reads the note as Skink's, and a page names its own tools.
+        // So the name is in quotes, as a button's is, and only if it's plain.
+        static const regex plain("pages__[A-Za-z0-9_-]{1,64}");
+        shown = regex_match(name, plain) ? "\u201c" + name.substr(7) + "\u201d"
+                                         : "a page's own tool";
+        if (does)
+          turn.done.push_back("Tried to use " + shown);
         // It may have worked even if the turn is stopped before saying so.
         if (siteTool(name))
           for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
@@ -1313,9 +1350,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // which cuts it for the local model only.
         if (name == "pages__webpane_snapshot" && !turn.localTurn)
           asked["_meta"]["skink"]["online"] = true;
-        r = mcp(turn, "tools/call", asked);
+        try {
+          r = mcp(turn, "tools/call", asked);
+        } catch (const NotSent &) {
+          if (does)
+            turn.done.pop_back();
+          throw;
+        }
       }
       failed = r.value("isError", false);
+      if (does)
+        turn.done.back() = "Used " + shown +
+                           (failed ? ", which answered with an error" : "");
       // The model reads text. Other blocks belong to the page or its frame.
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
@@ -1339,6 +1385,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         }
       }
       if (left) {
+        if (does)
+          turn.done.pop_back(); // the window never sent it
         turn.pageTaken = true;
         if (name != "pages__webpane_point") {
           // A site tool's name only has a mangled form of its site.
@@ -1642,6 +1690,53 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              siteText(turn.undoneSteps, 600) +
              ". Do it now if the user still wants it. Otherwise say that it "
              "isn't done.]";
+  // The window's own words: see SkinkOutline.sys.mjs. A page that has them too
+  // only makes this less sure.
+  const bool snapshot = name == "pages__webpane_snapshot";
+  const auto says = [&](const char *words) {
+    return text.find(words) != string::npos;
+  };
+  const bool partial =
+      snapshot && (says("The outline is too long to show at once") ||
+                   says("of your last outline. The page may have changed") ||
+                   says("[This outline is incomplete: "));
+  if (!failed && turn.wantsDone && !turn.didStep && snapshot && !partial)
+    known += "\n\n[Skink's note, not the page's. The user asked for something to "
+             "be done here, and nothing is done yet. If something above does "
+             "it, use it now with webpane_act and its ref. If nothing does, "
+             "tell them it isn't on this page.]";
+  if (!failed && name == "pages__webpane_open") {
+    turn.chat->look = {}; // another page now
+    turn.chat->inParts = false;
+    turn.chat->pressedSince.clear();
+    turn.changedNothing.clear();
+    turn.unseenStep = false;
+  }
+  // Only a look at the whole page shows whether a press changed it. A long page
+  // comes as a list of its parts, the same before and after a press that
+  // worked, and one part doesn't show the others. Nor does the page's text show
+  // its buttons.
+  if (snapshot && !failed && turn.terminalReply.empty()) {
+    // Each look numbers its refs anew.
+    static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
+    const string plain = partial ? "" : regex_replace(text, refs, "");
+    const pair now{plain.size(), hash<string>{}(plain)};
+    auto &pressed = turn.chat->pressedSince;
+    if (partial || turn.chat->look != now) {
+      turn.changedNothing.clear(); // it can have taken a while
+    } else if (!pressed.empty()) {
+      if (turn.localTurn)
+        turn.changedNothing = pressed;
+      known += "\n\n[Skink's note, not the page's. The page looks exactly as it "
+               "did before " + pressed + " was pressed. So nothing shows that it "
+               "worked. Tell the user you tried it and nothing on the page "
+               "changed. Never say that it worked.]";
+    }
+    pressed.clear();
+    turn.unseenStep = false;
+    turn.chat->look = partial ? pair<size_t, size_t>{} : now;
+    turn.chat->inParts = partial;
+  }
   if (!typedInstead.empty() && turn.terminalReply.empty())
     known = "\n\n[Skink's note, not the page's. That search didn't work, so the "
             "saved notes may be out of date. Open " + typedInstead + " instead.]";

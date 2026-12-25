@@ -22,12 +22,14 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 
 class Agent:
-    def __init__(self, store, source="local", binary=binary):
+    def __init__(self, store, source="local", binary=binary, client="acp"):
         self.proc = subprocess.Popen(
-            [binary, "acp", source, str(store)],
+            [binary, client, source, str(store)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
         )
         self.serial = 0
+        if client == "gecko":
+            self.proc.stdout.readline()  # says that it's ready
         self.call("initialize", protocolVersion=1)
 
     def __enter__(self):
@@ -504,3 +506,53 @@ with tempfile.TemporaryDirectory() as root:
             agent.item(action="update", id=ident, state="archived")
         assert len(find("note")) == 20 and find("note")[0][0] == "note 24"
 print("PASS (i) a task off the list is found by what was said in it")
+
+# (j) Who typed it. After a restart the browser no longer knows which words the
+# person typed, and what they typed is remembered. So the item and each message
+# keep that, and only ever from the browser: nothing else gets the mark.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "typed"
+    say = lambda words: dict(prompt=[{"type": "text", "text": words}], cwd=str(store), mcpServers=[])
+    with Agent(store, client="gecko") as agent:
+        typed = agent.item(action="add", text="my bike is green", typed=True)
+        assert typed["typed"] is True, typed
+        for other in (agent.item(action="add", text="found on a page"),
+                      agent.item(action="add", text="not typed", typed=False),
+                      agent.item(action="add", url="https://example.com/walden")):
+            assert "typed" not in other, other
+        for wrong in ("yes", 1, None):
+            agent.refuse("skink/items", action="add", text="x", typed=wrong)
+        agent.refuse("skink/items", action="add", url="https://example.com/", typed=True)
+        # An edit is the person's own, but some of the old words can still be there.
+        ident = agent.items()[1]["identifier"]
+        agent.refuse("skink/items", action="update", id=ident, text="y", typed=True)
+        assert "typed" not in agent.item(action="update", id=ident, text="found on a page, and more")
+        assert agent.item(action="update", id=typed["identifier"], text="my bike is red")["typed"] is True
+        sid = agent.call("session/new", cwd=str(store), mcpServers=[])["sessionId"]
+        for words, meta in (("my cat is Tom", {"skinkTyped": True}), ("from a page", {"skinkTyped": False}),
+                            ("no word about it", {}), ("odd", {"skinkTyped": True, "skinkHandBack": True})):
+            agent.call("session/prompt", sessionId=sid, prompt=say(words)["prompt"], _meta=meta)
+    log = store / "tasks" / f"{sid}.jsonl"
+    # A log from before the mark, or a damaged one, says nothing about it.
+    lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    starts = [line for line in lines if line.get("type") == "turn_start"]
+    assert [start.get("typed") for start in starts] == [True, None, None, None], starts
+    with Agent(store, client="gecko") as agent:
+        assert [item.get("typed") for item in agent.items()] == [True, None, None, None]
+        agent.call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        said = [n["params"]["update"] for n in agent.notices if n.get("params", {}).get("update", {}).get("sessionUpdate") == "user_message_chunk"]
+        assert [(u["content"]["text"], u.get("_meta")) for u in said] == [
+            ("my cat is Tom", {"skink": {"typed": True}}), ("from a page", None), ("no word about it", None), ("", None)], said
+    starts[0]["typed"] = "yes"
+    log.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    with Agent(store, client="gecko") as agent:
+        agent.call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        assert '"typed"' not in json.dumps(agent.notices), agent.notices
+    # Another program's words aren't known to be a person's.
+    with Agent(store) as agent:
+        assert agent.item(action="update", id=typed["identifier"], state="done")["typed"] is True
+        assert "typed" not in agent.item(action="update", id=typed["identifier"], text="from a script")
+        agent.refuse("skink/items", action="add", text="x", typed=True)
+        sid = agent.run(store, "from a script")
+    assert '"typed"' not in (store / "tasks" / f"{sid}.jsonl").read_text(encoding="utf-8")
+print("PASS (j) the item and its messages keep who typed them")

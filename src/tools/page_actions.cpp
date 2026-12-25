@@ -339,10 +339,8 @@ string skipped(const string &reason) {
 // The page's words on one line, with nothing that could close the quotes
 // around them or turn the text after them around.
 static string quoted(const PageStep &step) {
-  if (step.name.empty())
-    return (string_view("aeiou").find(step.role[0]) == string::npos ? "a " : "an ") +
-           step.role + " with no name";
-  static const array<string_view, 17> out = {
+  static const array<string_view, 22> out = {
+      "\u0085", "\u00ad", "\u200b", "\u2060", "\ufeff",
       "\"",     "\u201c", "\u201d", "\u201e", "\u201f", "\u200e",
       "\u200f", "\u061c", "\u202a", "\u202b", "\u202c", "\u202d",
       "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"};
@@ -357,8 +355,19 @@ static string quoted(const PageStep &step) {
   for (const char c : name)
     if (c != ' ' || (!clean.empty() && clean.back() != ' '))
       clean += c;
+  // Letters nobody can see, which a model reads all the same: each is four
+  // bytes, and these are the first two.
+  for (size_t at; (at = clean.find("\xf3\xa0")) != string::npos;)
+    clean.erase(at, 4);
   while (!clean.empty() && clean.back() == ' ')
     clean.pop_back();
+  if (clean.empty()) {
+    // The page can say this too, so only one plain word of it is repeated.
+    static const regex plain("[a-z]{1,20}");
+    const string role = regex_match(step.role, plain) ? step.role : "control";
+    return (string_view("aeiou").find(role[0]) == string::npos ? "a " : "an ") +
+           role + " with no name";
+  }
   return "\u201c" + shorten(clean, 120) + "\u201d";
 }
 
