@@ -1170,14 +1170,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         require(!turn.stopped);
         return "The page's tools couldn't be checked, so this wasn't used.";
       }
-      // Only what the model was given: a page may say the rest anew each time.
+      // Only what the model was given, and whether it says it only looks: a page
+      // may say the rest anew each time.
       const auto in = [&](const json &list) {
         const auto it = find_if(list.begin(), list.end(),
                                 [&](auto &t) { return t.at("name") == name; });
-        return it == list.end()
-                   ? json()
-                   : json{it->value("description", json()),
-                          it->value("inputSchema", json())};
+        if (it == list.end())
+          return json();
+        const json notes = it->value("annotations", json());
+        return json{it->value("description", json()),
+                    it->value("inputSchema", json()),
+                    notes.is_object() &&
+                        notes.value("readOnlyHint", json()) == true};
       };
       const json now = in(turn.catalog);
       return now.is_null() || now != in(turn.shown)
@@ -1242,6 +1246,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.chat->denied = true;
       text = turn.replied ? repliedInstead(turn, "use " + name.substr(7))
                           : "Denied. Do not retry.";
+    } else if (const string why = permissionOutcome.empty() ? "" : changedSince();
+               !why.empty()) {
+      // Or while the question was up: their yes was for what it was then.
+      redefined = true;
+      text = why;
     } else {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
