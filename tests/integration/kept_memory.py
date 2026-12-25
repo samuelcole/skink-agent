@@ -160,10 +160,12 @@ class Skink:
                     proc.stdin.close()
                 proc.wait(timeout=15)
 
-    def say(self, rpc, *texts, to=None):
-        """to: another online AI, for these messages alone."""
+    def say(self, rpc, *texts, to=None, account=None):
+        """to: another online AI, for these messages alone. account: who is
+        signed in to it."""
         route = dict(route=dict(api=f"http://127.0.0.1:{self.server.server_port}/{to}/v1",
-                                model="stand-in", key="key-" + to)) if to else {}
+                                model="stand-in", key="key-" + (account or to),
+                                **(dict(account=account) if account else {}))) if to else {}
         for text in texts:
             sid = rpc.sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
             reply, _ = rpc("_skink/prompt" if to else "session/prompt", sessionId=sid,
@@ -306,6 +308,57 @@ def only_its_own_ai_judges_it(skink):
         assert ("Forget the stew.", True) in skink.saved("Forget the stew.")
         assert "I like oat bread." not in dict(skink.facts())
         skink.none_wait()
+
+
+def another_account_never_judges_it(skink):
+    """Two accounts at one server are two AIs."""
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.server.judge_fails = True
+        skink.say(rpc, "Forget the stew.", to="second", account="ann")
+        until(lambda: "the stew" in skink.asked("second", True))
+        time.sleep(1)
+        skink.server.judge_fails = False
+        skink.server.requests.clear()
+        skink.say(rpc, "I like brick walls.", to="second", account="bob")
+        skink.saved("I like brick walls.")
+        assert "the stew" not in skink.asked("second", True), "the other account was asked"
+        assert len(skink.waiting()) == 1
+        skink.say(rpc, "I like oat bread.", to="second", account="ann")
+        assert ("Forget the stew.", True) in skink.saved("Forget the stew.", "I like oat bread.")
+        skink.none_wait()
+
+
+def stopped_while_it_waits(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "Forget the harp.")
+    skink.server.judge_waits = 14
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        until(lambda: "the harp" in skink.asked("first", True))
+        began = time.monotonic()
+        threading.Timer(1, lambda: rpc.stop()).start()
+        quietly(skink.say, rpc, "Which harp do I like?")
+        assert .5 < time.monotonic() - began < 4, "Stop didn't end the wait"
+        assert "Which harp" not in skink.asked("first", False)
+    # Closing Skink ends it too, and it's still there the next time.
+    assert [entry["task"] for entry in skink.waiting()]
+    skink.server.judge_waits = 0
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.saved("Forget the harp.")
+        skink.none_wait()
+
+
+def memory_does_not_start(skink):
+    """Nothing is being saved then, so nothing waits for it for long."""
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like tin cups.")
+    with skink.run(slow=True) as rpc:
+        began = time.monotonic()
+        skink.say(rpc, "Which cups do I like?")
+        assert time.monotonic() - began < 4, "it waited for nothing"
+    assert len(skink.waiting()) == 2
 
 
 def the_local_ais_words_stay_here(skink):
@@ -622,7 +675,8 @@ def check(case):
 
 
 CASES = [closed_before_memory_started, forgotten_before_the_next_lookup, only_a_pointer_waits,
-         only_its_own_ai_judges_it, the_local_ais_words_stay_here,
+         only_its_own_ai_judges_it, another_account_never_judges_it,
+         stopped_while_it_waits, memory_does_not_start, the_local_ais_words_stay_here,
          the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget, a_late_forget_never_wins, a_clock_that_was_ahead,
          its_task_is_deleted_while_open, its_task_was_deleted,
          nobody_judged_it_for_a_week, killed_while_saving,
