@@ -823,7 +823,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.leftNote.clear();
     turn.searchText.clear();
     turn.takingUp = nullptr;
-    turn.stoppedAsking = false;
+    turn.stoppedAsking = turn.unanswered = false;
     turn.toolsLost = false;
     // A look has no tools, so nothing a page says can set one off.
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
@@ -1403,6 +1403,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                        onlyOffers(rest.content))) {
                     turn.unpointedRead = false; // nothing to point at
                     rest.content = !draft.empty() ? draft
+                                   : turn.unanswered ? kNoAnswerReply
                                    : denied ? "Okay, I stopped there."
                                    : acted ? kNothingToAdd
                                    // Still only an offer: better than an error.
@@ -1499,7 +1500,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 reply.content = lastWords(reply.content);
                 if (reply.content.empty())
                   reply.content =
-                      turn.chat->denied ? "Okay, I stopped there."
+                      turn.unanswered ? kNoAnswerReply
+                      : turn.chat->denied ? "Okay, I stopped there."
                       : actedSince(messages)
                           ? "I couldn't finish that. Check the page before "
                             "trying again."
