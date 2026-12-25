@@ -509,6 +509,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         began = time.monotonic()
         say(rpc, "Which opal rings do I like?")
         assert time.monotonic() - began < 4, "it waited for nothing"
+        # Then the download is there, and what was typed meanwhile is saved.
+        slow.write_text("0")
+        assert rpc(CONTROL, action="connect")[0]["result"]["tools"]
+        deadline = time.monotonic() + 10
+        while not received("first", judging=True):
+            assert time.monotonic() < deadline, "it was never judged"
+            time.sleep(.05)
+        server.requests.clear()
+        say(rpc, "Which rings are opal?")
+        sent, = received("first")
+        assert "I like opal rings." in json.dumps(sent), sent
     slow.write_text("4")
     # Not for long, not after Stop, and not again for the same ones.
     with start("first") as rpc:
