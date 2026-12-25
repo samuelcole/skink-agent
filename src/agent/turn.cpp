@@ -555,27 +555,33 @@ static vector<string> sentences(const string &text) {
   }
   return out;
 }
+bool Session::saysItPlays(Turn &turn, const string &answer) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "The assistant answered: " +
+                     json(siteText(answer, 600)).dump() +
+                     "\nDoes the answer say that something is playing or being "
+                     "read aloud now?",
+                 true) == "yes";
+}
 // A site's tool can answer "ok" when nothing happened, and a small model then
 // says that it did. So the page and its sound are looked at again. Any change on
 // the page is let pass: this finds claims with nothing to show for them, and
 // proves none.
 string Session::checkedClaim(Turn &turn, const string &answer) {
   constexpr const char *unsure = "Skink can't tell from the page if that worked.";
-  if (!turn.judge || !turn.beforeSite || !saysItIsDone(turn, answer) ||
-      !toldToDo(turn))
+  if (!turn.judge || (!turn.beforeSite && !turn.pressed))
     return answer;
-  const auto was = *turn.beforeSite;
+  // A press that changed nothing has been told already: see changedNothing. So
+  // after one, only what it says is playing is left to hold against the page.
+  const bool pressOnly = !turn.beforeSite;
+  if (pressOnly ? turn.sound.value_or(true) || !saysItPlays(turn, answer)
+                : !saysItIsDone(turn, answer) || !toldToDo(turn))
+    return answer;
+  const auto was = turn.beforeSite.value_or(Turn::PageState{});
   auto now = pageState(turn);
   const bool compared = was.look && now.look;
-  const auto plays = [&](const string &words) {
-    turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
-    return yesOrNo(turn, *turn.judge,
-                   "The assistant answered: " + json(siteText(words, 600)).dump() +
-                       "\nDoes the answer say that something is playing or being "
-                       "read aloud now?",
-                   true) == "yes";
-  };
-  if (now.sound && plays(answer)) {
+  if (now.sound && (pressOnly || saysItPlays(turn, answer))) {
     // It can take a few seconds to load.
     for (int looks = 0; looks < 7 && now.sound && !*now.sound; ++looks) {
       this_thread::sleep_for(700ms);
@@ -591,15 +597,16 @@ string Session::checkedClaim(Turn &turn, const string &answer) {
       const auto parts = sentences(answer);
       if (parts.size() > 1 && parts.size() <= 6)
         for (const auto &part : parts)
-          if (!plays(part))
+          if (!saysItPlays(turn, part))
             kept += part;
       kept.erase(kept.find_last_not_of(" \t\r\n") + 1);
       return kept.empty() ? unsure : kept + "\n\n" + unsure;
     }
-  } else if (!turn.siteFailed &&
-             ((compared && *was.look != *now.look) ||
-              // It was playing, and stopped.
-              (was.sound.value_or(false) && !now.sound.value_or(true)))) {
+  } else if (pressOnly ||
+             (!turn.siteFailed &&
+              ((compared && *was.look != *now.look) ||
+               // It was playing, and stopped.
+               (was.sound.value_or(false) && !now.sound.value_or(true))))) {
     return answer;
   }
   return answer + "\n\n" + unsure;
@@ -1269,7 +1276,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.failedOpens = 0;
     turn.siteFailed = false;
     turn.beforeSite.reset();
-    turn.siteDid = turn.madeUpId = false;
+    turn.siteDid = turn.madeUpId = turn.pressed = false;
+    turn.sound.reset();
     turn.siteSaid.clear();
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;
@@ -1485,7 +1493,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       if (reminderWaits || mustLook || turn.wantsDone ||
                           (ranNothing && opening.size() <= 3 * kOpening &&
                            pressable(turn)) ||
-                          turn.unseenStep || turn.siteDid ||
+                          turn.unseenStep || turn.siteDid || turn.pressed ||
                           !turn.changedNothing.empty() ||
                           opening.size() <= limit || untrue(opening))
                         return;
@@ -1579,9 +1587,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // What it says about a step comes from the page as it is now.
                 turn.unseenStep = false; // once: a look can fail
                 lookFirst("look-after");
-              } else if (turn.siteDid && !streaming && ends &&
+              } else if ((turn.siteDid || turn.pressed) && !streaming && ends &&
                          !silent(got.content)) {
-                turn.siteDid = false;
+                turn.siteDid = turn.pressed = false;
                 got.content = checkedClaim(turn, got.content);
                 require(!turn.stopped);
               } else if (onPage && !turn.didStep && !actsNow(sent) &&
@@ -1704,9 +1712,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       rest.tool_calls.clear();
                   }
                   rest.role = "assistant";
-                  if (turn.siteDid && rest.tool_calls.empty() &&
+                  if ((turn.siteDid || turn.pressed) && rest.tool_calls.empty() &&
                       !silent(rest.content)) {
-                    turn.siteDid = false;
+                    turn.siteDid = turn.pressed = false;
                     rest.content = checkedClaim(turn, rest.content);
                     require(!turn.stopped);
                   }

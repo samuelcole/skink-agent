@@ -63,6 +63,10 @@ public:
         reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
         return reply;
       }
+      if (words.find("being read aloud now?") != string::npos) {
+        reply.content = words.find("now playing") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
       if (words.find("a step in doing what the user wants?") != string::npos) {
         reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
         return reply;

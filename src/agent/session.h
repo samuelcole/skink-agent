@@ -168,6 +168,10 @@ private:
     };
     std::optional<PageState> beforeSite;
     bool siteDid = false;
+    // Skink pressed or typed something on the page, and whether the page was
+    // playing at the last look since. Empty if that isn't known.
+    bool pressed = false;
+    std::optional<bool> sound;
     std::string siteSaid;   // what the page's own tools answered this turn
     bool madeUpId = false;  // told once that an ID isn't one the site gave
     // The person used the page while this turn ran, so the browser refused to
@@ -610,6 +614,7 @@ private:
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
   bool toldToDo(Turn &turn);
+  bool saysItPlays(Turn &turn, const std::string &answer);
   Turn::PageState pageState(Turn &turn);
   std::string checkedClaim(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,

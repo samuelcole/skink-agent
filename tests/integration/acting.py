@@ -44,6 +44,9 @@ class Window(BaseHTTPRequestHandler):
                 else:
                     reply = dict(result=dict(content=[], structuredContent=dict(s.page, targets=[
                         s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), holds=[s.holds] * len(p["arguments"]["refs"]), **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
+            elif (p.get("_meta", {}).get("skink") or {}).get("peek"):  # for Skink itself, and no step of the script's
+                s.peeks += 1
+                reply = dict(result=dict(content=[dict(type="text", text="A page")], isError=False, structuredContent=dict(sound=s.sound)))
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
@@ -155,7 +158,7 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
-        window.empty, window.shows = {}, None
+        window.empty, window.shows, window.sound, window.peeks = {}, None, None, 0
         window.around, window.holds = "Your list. Blue tent Remove", ""
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
@@ -919,6 +922,58 @@ def a_long_page_is_never_said_to_be_unchanged():
         c.window.results = []
 
 
+def a_long_page_is_compared_by_what_the_window_says():
+    """On a long page a press did nothing three times, and three times the
+    answer was "now playing". The window reads the whole page each time, so it
+    can say that it's the same, though the text is only a list of parts."""
+    listed = lambda whole, text="Part 1: Lamps": dict(content=[dict(type="text", text="The outline is too long to show at once, so it's in 2 parts.\n" + text)], structuredContent=dict(look=whole))
+    part = dict(content=[dict(type="text", text="Part 2 of 2 of your last outline. The page may have changed since: leave part out to read it again.")], structuredContent=dict(sound=False))
+    unread = dict(content=[dict(type="text", text="Lamps\n\n[This outline is incomplete: the page is too large")])
+    done = dict(structuredContent=dict(ok=True))
+    look, second, act = ("webpane_snapshot", {}), ("webpane_snapshot", dict(part=2)), ("webpane_act", dict(actions=[NEXT]))
+    dead = "Skink pressed “Next”, but can't see that anything on the page changed."
+    with chat() as c:
+        for steps, shown, told in (
+                ((look, act), [listed("a"), done, listed("a")], True),
+                ((look, act), [listed("a"), done, listed("b")], False),
+                # A part it loads belongs to the look before it, and changes nothing.
+                ((look, second, act), [listed("a"), part, done, listed("a")], True),
+                ((look, act, look, second), [listed("a"), done, listed("a"), part], True),
+                ((look, act, look, look), [listed("a"), done, listed("a"), listed("b")], False),
+                # Not all of the page was read, before or after.
+                ((look, act), [unread, done, listed("a")], False),
+                # Another page was still on its way, so this look isn't of what the press did.
+                ((look, act), [listed("a"), done, dict(content=[dict(type="text", text="Lamps")], structuredContent=dict(look=""))], False),
+                ((look, act), [dict(content=[dict(type="text", text="Lamps")], structuredContent=dict(look="")), done, dict(content=[dict(type="text", text="Lamps")], structuredContent=dict(look=""))], False),
+                ((look, act), [listed("a"), done, unread], False)):
+            c.window.results = list(shown)
+            c.do(*steps)
+            assert (c.reply == dead) == told and ("can't see" in c.reply) == told and not c.window.results, (steps, shown, c.reply)
+        # It still knows that it hasn't seen all of the page.
+        c.window.targets = {"e1": dict(PLAIN, name="Something else")}
+        c.window.results = [listed("a")]
+        c.do(look, act)
+        assert "another part of the page" in c.said[-1][1], c.said
+
+
+def nothing_plays_only_because_the_answer_says_so():
+    page = lambda text, sound: dict(content=[dict(type="text", text=text)], structuredContent=dict(look=text, **({} if sound is None else dict(sound=sound))))
+    doubt = "\n\nSkink can't tell from the page if that worked."
+    script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in (("webpane_snapshot", {}), ("webpane_act", dict(actions=[NEXT])), ("webpane_snapshot", {}))])
+    with chat() as c:
+        def says(text, sound, then=False):
+            c.window.results = [page("Listen", False), dict(structuredContent=dict(ok=True)), page(text, sound)]
+            c.window.sound, c.window.peeks, c.reply = then, 0, ""
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. TELL CALL " + script)])
+            assert c.reply.startswith(text), c.reply
+            return c.reply.endswith(doubt), c.window.peeks
+        assert says("Chapter 3 is now playing", False) == (True, 8), "the browser says that nothing plays"
+        assert says("Chapter 3 is now playing", False, then=True) == (False, 1), "it only took a moment to start"
+        assert says("Chapter 3 is now playing", True) == (False, 0)
+        assert says("Chapter 3 is now playing", None) == (False, 0), "the browser can't tell"
+        assert says("The menu is open", False) == (False, 0), "it isn't about sound, so nothing is looked at again"
+
+
 def a_press_nobody_is_asked_about_gets_a_second_look():
     """At "Do it for me" only the model's word stands between a button and a
     press. One called "Remove" harmless, and a listing was gone."""
@@ -1373,7 +1428,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_long_page_is_never_said_to_be_unchanged, a_long_page_is_compared_by_what_the_window_says, nothing_plays_only_because_the_answer_says_so, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

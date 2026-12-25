@@ -167,9 +167,16 @@ bool Session::siteTool(const string &name) {
   static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
   return regex_match(name, page);
 }
-// The browser's outline of a page, if it shows all of it, to compare with a
-// later one. Each look numbers its refs anew.
-static optional<pair<size_t, size_t>> wholeLook(const string &text) {
+// The page as one look had it, to compare with a later one. A long page comes in
+// parts, so the window says beside the text what the whole of it was. Without
+// that, the text has to be all of the page. Each look numbers its refs anew.
+static optional<pair<size_t, size_t>> wholeLook(const string &text,
+                                                const json &beside) {
+  if (beside.is_object() && beside.value("look", json()).is_string()) {
+    // Empty: it wasn't all read, or another page was still on its way.
+    const auto look = beside.at("look").get<string>();
+    return look.empty() ? nullopt : optional{pair{size_t{0}, hash<string>{}(look)}};
+  }
   for (const char *part : {"The outline is too long to show at once",
                            "of your last outline. The page may have changed",
                            "[This outline is incomplete: "})
@@ -193,9 +200,9 @@ Session::Turn::PageState Session::pageState(Turn &turn) {
     for (const auto &part : r.at("content"))
       if (part.is_object() && part.value("type", json()) == "text")
         text += part.at("text").get<string>();
-    state.look = wholeLook(text);
     // The browser's word beside the text, where a page can't put it.
     const json beside = r.value("structuredContent", json());
+    state.look = wholeLook(text, beside);
     if (beside.is_object() && beside.value("sound", json()).is_boolean())
       state.sound = beside.at("sound").get<bool>();
   } catch (...) {
@@ -1027,6 +1034,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         turn.chat->pressedSince = quotedName(step);
       turn.unseenStep = turn.localTurn;
       turn.changedNothing.clear();
+      turn.pressed = turn.localTurn;
+      turn.sound.reset();
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
@@ -1221,6 +1230,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   turn.chat->sawSite = true;
   string text;
+  json besideLook; // what the window said beside a snapshot
   bool failed = true, sentBack = false, unmade = false, left = false,
        redefined = false, called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1458,6 +1468,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      if (name == "pages__webpane_snapshot") {
+        besideLook = r.value("structuredContent", json());
+        turn.sound.reset();
+        if (besideLook.is_object() && besideLook.value("sound", json()).is_boolean())
+          turn.sound = besideLook.at("sound").get<bool>();
+      }
       // Said by the browser beside the text, where a page can't put it.
       left = failed && !browserApprovals &&
              (name == "pages__webpane_open" ||
@@ -1800,8 +1816,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // The window's own words: see SkinkOutline.sys.mjs. A page that has them too
   // only makes this less sure.
   const bool snapshot = name == "pages__webpane_snapshot";
-  const auto whole = snapshot ? wholeLook(text) : nullopt;
-  const bool partial = snapshot && !whole;
+  const auto whole = snapshot ? wholeLook(text, besideLook) : nullopt;
+  // The model has all of it, so what isn't there isn't on the page.
+  const bool partial = snapshot && !wholeLook(text, json());
+  // More of an outline it already had, which says nothing new about the page.
+  const bool sameRead =
+      partial && !whole && turn.chat->pressedSince.empty() &&
+      text.find("of your last outline. The page may have changed") != string::npos;
   if (!failed && turn.wantsDone && !turn.didStep && snapshot && !partial)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "
@@ -1810,21 +1831,21 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (!failed && name == "pages__webpane_open") {
     turn.chat->look = {}; // another page now
     turn.beforeSite.reset();
-    turn.siteDid = false;
+    turn.siteDid = turn.pressed = false;
     turn.siteSaid.clear();
     turn.chat->inParts = false;
     turn.chat->pressedSince.clear();
     turn.changedNothing.clear();
     turn.unseenStep = false;
   }
-  // Only a look at the whole page shows whether a press changed it. A long page
-  // comes as a list of its parts, the same before and after a press that
-  // worked, and one part doesn't show the others. Nor does the page's text show
-  // its buttons.
-  if (snapshot && !failed && turn.terminalReply.empty()) {
+  // Only a look at the whole page shows whether a press changed it. The list of
+  // a long page's parts can be the same before and after a press that worked,
+  // and one part doesn't show the others. Nor does the page's text show its
+  // buttons.
+  if (snapshot && !failed && !sameRead && turn.terminalReply.empty()) {
     const auto now = whole.value_or(pair<size_t, size_t>{});
     auto &pressed = turn.chat->pressedSince;
-    if (partial || turn.chat->look != now) {
+    if (!whole || turn.chat->look != now) {
       turn.changedNothing.clear(); // it can have taken a while
     } else if (!pressed.empty()) {
       if (turn.localTurn)
@@ -1836,7 +1857,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     pressed.clear();
     turn.unseenStep = false;
-    turn.chat->look = partial ? pair<size_t, size_t>{} : now;
+    turn.chat->look = now;
     turn.chat->inParts = partial;
   }
   if (!typedInstead.empty() && turn.terminalReply.empty())
