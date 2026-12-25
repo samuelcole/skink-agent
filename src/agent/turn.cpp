@@ -1577,7 +1577,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       pointAtAnswer(turn, provider, next);
       next.erase(next.begin());
       // Below, Skink adds a paragraph of its own to what they've read.
-      spoke = spoke || !next.back().content.empty();
+      // A reply to a question is kept for the AI alone, and never shown.
+      spoke = spoke || (!turn.replied && next.back().content.find_first_not_of(
+                                             " \t\r\n") != string::npos);
       // After a no, or at a bot check, the answer says so itself, and there's
       // nothing to go on with.
       if (chat.denied) {
