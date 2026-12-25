@@ -299,7 +299,7 @@ void TaskLog::flushText() {
 }
 
 json TaskLog::turnStart(const string &question, bool handedBack, bool looked,
-                        const string &provider) {
+                        const string &provider, bool typed) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
   if (handedBack)
@@ -308,6 +308,8 @@ json TaskLog::turnStart(const string &question, bool handedBack, bool looked,
     event["provider"] = provider;
   if (looked)
     event["looked"] = true;
+  if (typed)
+    event["typed"] = true;
   return append(std::move(event));
 }
 

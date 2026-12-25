@@ -237,7 +237,7 @@ def forgotten_before_the_next_lookup(skink):
     with skink.run(slow=True) as rpc:
         skink.say(rpc, "Forget Julie.")
     # Judging it takes longer than a message waits.
-    skink.server.judge_waits = 9
+    skink.server.judge_waits = 14
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         skink.server.requests.clear()
@@ -247,14 +247,17 @@ def forgotten_before_the_next_lookup(skink):
         given = skink.asked("first", False)
         # Its own AI knows of both, and which is newer.
         assert 0 < given.find("The user said: Forget Julie.") < given.find("I like Julie."), given
-        assert took < 5, "it waited for the AI to judge"
+        assert 7 < took < 12, f"it waited {took:.1f} s"
         # A page can't be told either, and only what's saved has a receipt.
         told = rpc.guarded[-1]
         assert "Forget Julie." in told["contents"], told
         receipts = [r["content"] for r in told["receipts"]]
         assert "I like Julie." in receipts and not any("Forget" in r for r in receipts), told
         # Another AI hears nothing of it, so it isn't given what's older either.
+        # And nothing waits for the same one twice.
+        began = time.monotonic()
         skink.say(rpc, "Who does the user like?", to="second")
+        assert time.monotonic() - began < 3, "it waited again"
         assert skink.waiting(), "it was judged too soon to tell"
         assert skink.asked("second", False) and "Julie" not in skink.asked("second", False) + skink.asked("second", True)
         skink.server.judge_waits = 0

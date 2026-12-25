@@ -485,6 +485,67 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert "I like copper pans." in json.dumps(sent) and starting not in json.dumps(sent)
         assert list(facts())[-1] == "What pans do I like?"
 
+    # Once it has started, a question waits a little for what was typed before
+    # then, or it would be answered from older memories alone.
+    slow.write_text("5")
+    with start("first") as rpc:
+        server.judge_waits = 2
+        say(rpc, "I like amber beads.")
+        say(rpc, "I like silver rings.")
+        deadline = time.monotonic() + 10
+        while not received("first", judging=True):
+            assert time.monotonic() < deadline, "it was never judged"
+            time.sleep(.05)
+        server.requests.clear()
+        began = time.monotonic()
+        say(rpc, "What rings do I like?")
+        assert time.monotonic() - began < 8
+        sent, = received("first")
+        assert "I like silver rings." in json.dumps(sent), sent
+    # But not when it doesn't start, as while its download is still running.
+    slow.write_text("0 fail")
+    with start("first") as rpc:
+        say(rpc, "I like opal rings.")
+        began = time.monotonic()
+        say(rpc, "Which opal rings do I like?")
+        assert time.monotonic() - began < 4, "it waited for nothing"
+        # Then the download is there, and what was typed meanwhile is saved.
+        slow.write_text("0")
+        assert rpc(CONTROL, action="connect")[0]["result"]["tools"]
+        deadline = time.monotonic() + 10
+        while not received("first", judging=True):
+            assert time.monotonic() < deadline, "it was never judged"
+            time.sleep(.05)
+        server.requests.clear()
+        say(rpc, "Which rings are opal?")
+        sent, = received("first")
+        assert "I like opal rings." in json.dumps(sent), sent
+    slow.write_text("4")
+    # Not for long, not after Stop, and not again for the same ones.
+    with start("first") as rpc:
+        server.requests.clear()
+        server.judge_waits = 25
+        say(rpc, "I like jade pins.")
+        deadline = time.monotonic() + 10
+        while not received("first", judging=True):
+            assert time.monotonic() < deadline, "it was never judged"
+            time.sleep(.05)
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        server.requests.clear()
+        rpc.write(id=3, method="session/prompt", params=dict(
+            sessionId=sid, prompt=[dict(type="text", text="What pins do I like?")], _meta=dict(skinkTyped=True)))
+        time.sleep(1)
+        assert not received("first"), "it didn't wait"
+        began = time.monotonic()
+        rpc.write(method="session/cancel", params=dict(sessionId=sid))
+        assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+        assert time.monotonic() - began < 1 and not received("first")
+        for least, most in ((7, 10), (0, 2)):
+            began = time.monotonic()
+            say(rpc, "Which pins do I like?")
+            assert least <= time.monotonic() - began < most, time.monotonic() - began
+    server.judge_waits = 0
+
     # Nor do messages wait for the window's own requests to memory, which are
     # done in turn, or for a slow judge.
     slow.write_text("5")

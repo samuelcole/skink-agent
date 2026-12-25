@@ -31,6 +31,8 @@ class Window(BaseHTTPRequestHandler):
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
                 "webpane_targets", "webpane_tool_run")]))
+            if s.shows:
+                reply["result"]["_meta"] = dict(skink=dict(openPage=s.shows))
         elif request["method"] == "tools/call":
             p = request["params"]
             if p["name"] == "webpane_targets":
@@ -118,6 +120,17 @@ class Chat:
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
         assert reply.get("result", {}).get("stopReason") == ended, reply
+        # After a step, the agent looks at the page by itself before it answers.
+        # That's kept apart, so what's left is what the script did.
+        names = [name for name, *_ in self.window.calls]
+        scripted = [name for name, _ in calls]
+        extra = names.count("webpane_snapshot") - scripted.count("webpane_snapshot")
+        self.looked = extra > 0
+        if self.looked:
+            assert extra == 1 and names[-1] == "webpane_snapshot" and len(self.said) == len(scripted) + 1, (names, self.said)
+            self.window.calls.pop()
+            self.said.pop()
+            self.updates.pop()
         return [args["actions"][0] for name, args, _ in self.window.calls if name == "webpane_act"]
 
     def act(self, *actions, **how):
@@ -142,7 +155,7 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
-        window.empty = {}
+        window.empty, window.shows = {}, None
         window.around, window.holds = "Your list. Blue tent Remove", ""
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
@@ -751,6 +764,94 @@ def an_empty_box_is_told_before_the_press():
                 assert tell(c, [NEXT]) == ["e1"] and c.asked == [], c.said
 
 
+def something_they_did_not_ask_for_is_not_pressed():
+    """Asked for a button that wasn't there, a small model pressed another one and
+    said it had worked. It hears that once; after that, the person decides."""
+    with chat() as c:
+        c.window.targets = {"e1": dict(PLAIN, name="Something else")}
+        assert c.act(NEXT) == [] and c.asked == [], c.asked
+        assert "They didn't ask for" in c.said[-1][1] and "it isn't on this page" in c.said[-1][1], c.said
+        act = ("webpane_act", dict(actions=[NEXT]))
+        assert c.do(act, act, answer="deny") == [] and len(c.asked) == 1, c.asked
+        c.window.targets = {"e1": dict(PLAIN, name="Broken")}  # no answer decides nothing
+        assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1
+
+
+def asked_to_do_something_it_looks_at_the_buttons_first():
+    """Every time a small model missed a button that was there, it had answered
+    without looking for one. And it said "Successfully pressed" of nothing."""
+    def say(c, text):
+        c.window.calls.clear()
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text)])
+        return [name for name, *_ in c.window.calls]
+    with chat() as c:
+        assert say(c, "PLEASE DO the next one. CALL []") == [], "no page is open"
+        c.window.shows = dict(host="library.example", path="/", title="Library")
+        assert say(c, "What is this? CALL []") == [] and c.reply == "OK", c.reply
+        assert say(c, "PLEASE DO the next one. CALL []") == ["webpane_snapshot"], c.window.calls
+        assert c.reply == "That isn't done. Skink didn't press or type anything on this page.", c.reply
+        # An answer that doesn't claim it stays.
+        one = lambda name, **args: json.dumps([dict(name="pages__" + name, arguments=args)])
+        c.window.results = [dict(content=[dict(type="text", text=text)]) for text in ("Page 1", "Page 2")]
+        assert say(c, "PLEASE DO the next one. TELL CALL " + one("webpane_read")) == ["webpane_read", "webpane_snapshot"] and c.reply.startswith("Page 2"), c.reply
+        # Nor does looking make it done.
+        assert say(c, "PLEASE DO the next one. CALL " + one("webpane_snapshot")) == ["webpane_snapshot"] and "That isn't done" in c.reply, c.reply
+        # One of the page's own tools did something, so that isn't said.
+        say(c, "PLEASE DO the next one. CALL " + one("webpane_tool_run"))
+        assert "That isn't done" not in c.reply, c.reply
+        # It looked by itself, or did it: nothing is added.
+        calls = json.dumps([dict(name="pages__webpane_snapshot", arguments={}), dict(name="pages__webpane_act", arguments=dict(actions=[NEXT]))])
+        shown = lambda text: dict(content=[dict(type="text", text=text)])
+        c.window.results = [shown("Page 1"), dict(structuredContent=dict(ok=True)), shown("Page 2")]
+        assert say(c, "PLEASE DO the next one. CALL " + calls) == ["webpane_snapshot", "webpane_act", "webpane_snapshot"] and c.reply == "OK", c.reply
+
+
+def a_press_that_changed_nothing_is_told():
+    page = lambda text: dict(content=[dict(type="text", text=text)])
+    look, act = ("webpane_snapshot", {}), ("webpane_act", dict(actions=[NEXT]))
+    same = "looks exactly as it did before"
+    done = dict(structuredContent=dict(ok=True))
+    with chat() as c:
+        def looks(before, after, press=act):
+            c.window.results = [page(before), done, page(after)]
+            c.window.calls.clear()
+            c.reply = ""
+            script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in (look, press, look)])
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. TELL CALL " + script)])
+            assert len(c.window.calls) == 3, c.window.calls
+            c.window.results = []
+            return c.reply
+        assert looks('button "Next" [ref=e1]', 'button "Next" [ref=e9]') == "Skink pressed “Next”, but can't see that anything on the page changed."
+        # Read in between, it's still compared with the look from before.
+        read = ("webpane_read", {})
+        c.window.results = [page('Page 1 [ref=e1]'), done, page('Page 1'), page('Page 1 [ref=e8]')]
+        c.do(look, act, read)
+        assert c.looked and "can't see that anything" in c.reply, c.reply
+        # Done and not looked at: it looks before it says anything.
+        c.window.results = [page('Page 1'), done, page('Page 2')]
+        c.do(look, act)
+        assert c.looked and "can't see" not in c.reply, c.reply
+        c.window.results = [page('Page 1'), done, page('Page 2')]
+        c.do(look, act, look)
+        assert not c.looked, "it had looked already"
+        c.window.results = []
+        assert same not in looks('Page 1 [ref=e1]', 'Page 2 [ref=e1]') and "Page 2" in c.reply, c.reply
+        # It changed after all, only later.
+        c.window.results = [page('Page 1'), done, page('Page 1'), page('Page 2')]
+        c.do(look, act, look, look)
+        assert "can't see" not in c.reply, c.reply
+        # Another page was opened since, so that press isn't what the answer is about.
+        c.window.results = [page('Page 1'), done, page('Page 1'), page('Opened')]
+        c.do(look, act, look, ("webpane_open", dict(url=ORIGIN + "/other")))
+        assert "can't see" not in c.reply, c.reply
+        c.window.results = []
+        # Words typed in a box may not be in what the page shows.
+        typing = ("webpane_act", dict(actions=[dict(ref="e1", do="type", text="salt", **WHY)]))
+        c.window.targets = {"e1": dict(PLAIN, role="textbox", name="Search")}
+        assert same not in looks('Page 1', 'Page 1', typing)
+
+
 def a_press_nobody_is_asked_about_gets_a_second_look():
     """At "Do it for me" only the model's word stands between a button and a
     press. One called "Remove" harmless, and a listing was gone."""
@@ -1205,7 +1306,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
