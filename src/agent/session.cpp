@@ -241,12 +241,8 @@ void Session::replayTaskLocked(const string &key) {
       if (!pointing)
         answer.clear();
       if (asked)
-        update(key, "user_message_chunk",
-              {{"content",
-                {{"type", "text"},
-                 {"text", eventField<bool>(e, "handedBack", false)
-                              ? ""
-                              : *question}}}});
+        sayQuestion(key, eventField<bool>(e, "handedBack", false) ? "" : *question,
+                    eventField<bool>(e, "typed", false));
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
       if (text && pointing) {
