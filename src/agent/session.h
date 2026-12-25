@@ -181,6 +181,7 @@ private:
     // the page's text, and Skink says something about it: no tool is offered,
     // and none runs.
     bool looks = false;
+    bool onSelection = false; // and part of the page was selected
     bool onlyOpening = false; // the turn asked to open an address, and no more
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
