@@ -1549,6 +1549,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                 "it didn't open.";
     }
   }
+  // An online model said two books weren't in a library's collection, and that
+  // it had searched the catalog, when no page of that catalog had opened.
+  if (!turn.localTurn && failed && ran && !left && !sentBack &&
+      !turn.chat->denied && !asksForPerson(turn.sid) &&
+      turn.terminalReply.empty() && typedInstead.empty() &&
+      name == "pages__webpane_open")
+    text += "\n\n[Skink's note, not the page's. This page didn't open, so it "
+            "shows nothing either way. If it leaves something they asked "
+            "unanswered, say the page didn't open and that this isn't known. "
+            "Never say that something isn't there, or that a site was "
+            "searched or checked, when its pages didn't open.]";
   // Said last, where a small model heeds it. Otherwise it sometimes recounts
   // its steps to the person instead of answering.
   if (turn.localTurn && canLookUp(turn) && name == "pages__webpane_point" &&
