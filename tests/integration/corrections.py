@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 from memory_runtime import make_runtime
 
@@ -15,9 +16,11 @@ NOTE = "True now, in the user's own words"
 # A memory service with the person's list. It recalls only what shares a word
 # with the question.
 SERVICE = '''
-import json, sys
+import json, sys, time
 from pathlib import Path
 store = Path(sys.argv[sys.argv.index("--storage") + 1]) / "facts"
+log = lambda what: store.with_name("log").open("a").write(what + "\\n")
+log("start")
 facts = json.loads(store.read_text()) if store.exists() else []
 words = lambda text: {w for w in "".join(c if c.isalnum() else " " for c in text.lower()).split() if len(w) > 3} - {"show", "call", "what", "user"}
 shown = lambda f: not f.get("gone") and not f.get("forgotten")
@@ -44,7 +47,11 @@ for line in sys.stdin:
             answer = {"memories": [view(f) for f in facts if shown(f) and words(f["content"]) & words(args["query"])
                                    and (f.get("checked") or not args.get("checked_only"))][-5:]}
         elif name == "memory_list":
-            newest = facts[::-1]
+            log("list")
+            if (slow := store.with_name("slow")).exists():
+                slow.unlink()
+                time.sleep(7)
+            newest = sorted(facts, key=lambda f: (f["provenance"]["at"], facts.index(f)), reverse=True)
             start = next((i + 1 for i, f in enumerate(newest) if f["id"] == args.get("after")), 0)
             rest = [view(f) for f in newest[start:] if shown(f)]
             answer = {"memories": rest[:2], "total": len(rest), "more": len(rest) > 2}
@@ -86,6 +93,7 @@ def start(root, runtime, provider="local"):
                             outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
                     update = msg.get("params", {}).get("update", {})
                     if update.get("sessionUpdate") == "agent_message_chunk":
+                        answered.append(time.monotonic())
                         said += update["content"]["text"]
                 raise AssertionError("agent disconnected")
 
@@ -124,19 +132,22 @@ def note(said):
 
 
 clock = iter(range(60))
+answered = []  # when each piece of an answer came
 with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
     make_runtime(runtime, SERVICE)
+    log = lambda what: (root / "memory/log").read_text().split().count(what)
     facts = lambda: json.loads((root / "memory/facts").read_text())
     find = lambda words: next(f["id"] for f in reversed(facts()) if words in f["content"] and not f.get("gone"))
     diet = "What may I eat?"  # shares no word with the diet
 
     with start(root, runtime) as rpc:
-        told, other, asked, given = new(rpc), new(rpc), new(rpc), new(rpc)
+        told, other, asked, given, later = new(rpc), new(rpc), new(rpc), new(rpc), new(rpc)
         ask(rpc, told, "I am a vegetarian.", show=False)
         ask(rpc, other, "My bike is red.")
         said, _ = ask(rpc, asked, "Which vegetarian am I?")  # given it from memory
         assert "I am a vegetarian." in said, said
+        assert "I am a vegetarian." in ask(rpc, later, "Which vegetarian am I?")[0]
         # Given it too, and says nothing of it.
         assert "I am a vegetarian. CALL []" in ask(rpc, given, "Name a vegetarian.", show=False)[1]
         for sid in (told, other, asked, given):
@@ -159,7 +170,8 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
     turns = json.loads((root / "chats.json").read_text())[told]["turns"]
     assert turns[0]["user"] == "I am a vegetarian. CALL []" and not any(NOTE in t["user"] for t in turns)
     with start(root, runtime) as rpc:
-        for sid in (told, asked):
+        # The last of these had no message between the edit and the restart.
+        for sid in (told, asked, later):
             rpc("session/load", sessionId=sid, cwd="/", mcpServers=[])
             assert note(ask(rpc, sid, diet)[0]) == ["The user is a pescatarian."]
 
@@ -169,8 +181,22 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         vegan = find("vegan")
         call(rpc, "memory_forget", id=vegan)
         assert not note(ask(rpc, told, diet)[0])
+        lists = log("list")
+        assert not note(ask(rpc, told, diet)[0])
+        assert log("list") == lists, "it still looks for a forgotten one"
         call(rpc, "memory_restore", id=vegan)
         assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+
+        # A slow memory service costs one message its note, and isn't ended.
+        starts = log("start")
+        (root / "memory/slow").touch()
+        began = time.monotonic()
+        assert not note(ask(rpc, told, diet)[0])
+        # Saving the message, after that, waits its turn at the same service.
+        assert answered[-1] - began < 5, "the answer waited"
+        time.sleep(6)
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+        assert log("start") == starts, "the memory service was ended"
 
         # What nobody looked for passwords in is for the AI on this computer.
         call(rpc, "memory_edit", id=vegan, content="The user is unchecked.")

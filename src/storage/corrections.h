@@ -1,13 +1,14 @@
 #pragma once
 #include <filesystem>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
 
-// Which tasks said or answered with a fact that the person has since corrected in
-// their list of what Skink remembers, in STORE/memory-corrections.json. Only
-// ids: the words are the memory service's, which knows whether the memory still
-// stands. What can't be read counts as empty, since nothing else is lost.
+// Which tasks hold a fact that the person has since corrected in their list of
+// what Skink remembers, in STORE/memory-corrections.json. Only ids and dates:
+// the words are the memory service's, which knows whether the memory still
+// stands. What can't be read counts as empty.
 class Corrections {
   using json = nlohmann::json;
   std::filesystem::path file;
@@ -15,12 +16,14 @@ class Corrections {
 
 public:
   void open(const std::string &root);
-  // The memory `before` is now `after`. Its tasks go along, and `task` is one
-  // more, unless it's empty.
+  // The memory `before` is now `after`, dated `at`. Its tasks go along with
+  // these.
   void move(const std::string &before, const std::string &after,
-            const std::string &task) const;
-  void add(const std::string &memory, const std::string &task) const;
-  // The memories corrected since this task had them.
-  std::vector<std::string> of(const std::string &task) const;
+            const std::string &at, const std::vector<std::string> &tasks) const;
+  // The memories corrected since this task had them, with their dates.
+  std::map<std::string, std::string> of(const std::string &task) const;
+  // Whether the memory is out of the list: nobody is told of it until it's back.
+  void gone(const std::string &memory, bool is) const;
+  // For a deleted task. Never throws.
   void forget(const std::string &task) const;
 };

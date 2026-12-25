@@ -319,11 +319,17 @@ private:
                                       const json &id, const json &params);
   json memoryCall(MemoryService &service, const MemoryWork &work);
   void answerMemoryCall(MemoryService &service, const MemoryWork &work);
-  // The memories with these ids that still stand, as the person's list has them.
+  // The memories with these ids that are in the person's list. Given with their
+  // dates, which say how far back to look. Sets complete unless it ran out of
+  // time first.
   std::map<std::string, json> listed(MemoryService &service, Provider &provider,
                                      const std::atomic_bool &stop,
-                                     const std::vector<std::string> &ids);
-  void noteCorrection(const json &before, const json &after);
+                                     const std::map<std::string, std::string> &ids,
+                                     bool &complete);
+  // The tasks where Skink, using its memory, answered with these words.
+  std::vector<std::string> answeredWith(const std::set<std::string> &words);
+  void noteCorrection(const std::string &old, const json &before,
+                      const json &after);
   // What the person has corrected in their list since this task had it.
   std::string correctedSince(Turn &turn, Provider &provider);
   std::string recallTurn(Turn &turn, Provider &provider,
@@ -346,10 +352,9 @@ private:
   void itemRequest(const json &id, const json &p);
   Drafts drafts;
   Corrections corrections;
-  // The words that corrections in this process took out, by the memory's newest
-  // id. A task whose answers repeated them finds itself by them. Never saved.
-  // Under memoryGuard.
-  std::map<std::string, std::set<std::string>> correctedFrom;
+  // Memories the person's list has shown, by id, so that an edit knows what it
+  // replaces. Only on the memory thread.
+  std::map<std::string, json> shownMemories;
   void draftRequest(const json &id, const json &p);
   Suggestions suggestions;
   void suggestionRequest(const json &id, const json &p);

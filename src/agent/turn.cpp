@@ -1079,7 +1079,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // Last, so that it's nearest the question. Without it the message is
       // still answered.
       try {
-        recall += correctedSince(turn, provider);
+        if (memoryNote.empty()) // or the memory was too slow just now
+          recall += correctedSince(turn, provider);
       } catch (...) {
         require(!turn.stopped);
       }
