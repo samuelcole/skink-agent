@@ -5,6 +5,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <regex>
+#include <stdexcept>
 
 using namespace std;
 using json = nlohmann::json;
@@ -175,29 +176,36 @@ void WaitingList::clear(const fs::path &root) {
 }
 
 optional<string> WaitingList::words(const string &root, const Waiting &entry) {
+  fs::path log;
   try {
-    for (const auto &event : TaskLog::readEventsFor(root, entry.task))
-      if (eventField(event, "seq", 0) == entry.seq)
-        if (eventField<string>(event, "type", "") == "turn_start" &&
-            eventField<string>(event, "at", "") == entry.logged)
-          if (auto said = eventField<string>(event, "question", "");
-              !said.empty())
-            return said;
+    log = TaskLog::logPath(root, entry.task);
   } catch (const exception &) {
+    return nullopt; // no task is called that
   }
+  if (!fs::exists(log))
+    return nullopt;
+  if (!ifstream(log))
+    throw runtime_error("Cannot read a task log");
+  for (const auto &event : TaskLog::readEventsFor(root, entry.task))
+    if (eventField(event, "seq", 0) == entry.seq &&
+        eventField<string>(event, "type", "") == "turn_start" &&
+        eventField<string>(event, "at", "") == entry.logged)
+      if (auto said = eventField<string>(event, "question", ""); !said.empty())
+        return said;
   return nullopt;
 }
 
-string WaitingList::newest(const fs::path &root) {
+string WaitingList::newest(const fs::path &root, const string &now) {
   ifstream in(root / "memory-newest");
   string at;
   getline(in, at);
-  return isTime(at) ? at : "";
+  return isTime(at) && at <= now ? at : "";
 }
 
-void WaitingList::setNewest(const fs::path &root, const string &at) {
+void WaitingList::setNewest(const fs::path &root, const string &at,
+                            const string &now) {
   try {
-    if (at > newest(root))
+    if (at > newest(root, now))
       saveStore(root / "memory-newest", at + "\n");
   } catch (const exception &) {
   }

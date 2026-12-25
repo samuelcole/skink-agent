@@ -301,6 +301,9 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   if (action == "enable") {
     require(!busy);
+    // It was off. An agent that was running then can have kept its own list.
+    if (!memoryEnabled)
+      waiting.clear(nativePath(storeRoot));
     saveStore(flag, "1\n");
     memoryEnabled = true;
     result(id, json::object());
@@ -435,7 +438,8 @@ void Session::changedMemories(const MemoryWork &work) {
   if (work.order <= newestMemory)
     return;
   newestMemory = work.order;
-  WaitingList::setNewest(nativePath(storeRoot), work.at);
+  WaitingList::setNewest(nativePath(storeRoot), work.at,
+                         timestamp(sinceEpoch()));
 }
 
 // When something was typed or changed. No two are the same, and none is before
@@ -481,9 +485,14 @@ void Session::takeUpWaiting(Provider &provider) {
   sort(entries.begin(), entries.end(),
        [](const auto &a, const auto &b) { return a.at < b.at; });
   lock_guard guard(memoryGuard);
-  newestBefore = WaitingList::newest(root);
+  newestBefore = WaitingList::newest(root, timestamp(sinceEpoch()));
   for (const auto &entry : entries) {
-    const auto text = WaitingList::words(storeRoot, entry);
+    optional<string> text;
+    try {
+      text = WaitingList::words(storeRoot, entry);
+    } catch (const exception &) {
+      continue; // it stays listed, for the next start
+    }
     if (!text) { // its task was deleted
       waiting.remove(entry.task, entry.seq);
       continue;

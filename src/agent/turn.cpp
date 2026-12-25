@@ -943,6 +943,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
+    if (goesOn && !more)
+      letGo(turn); // only "go on", which isn't remembered: see below
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then
     // it's part of the question. Only in a note, a small model passed over it.
     const string asked =

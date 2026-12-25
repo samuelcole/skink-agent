@@ -366,6 +366,14 @@ def a_clock_that_was_ahead(skink):
         rpc(CONTROL, action="connect")
         skink.say(rpc, "I like sundials.")
         assert skink.saved("I like sundials.") == [("I like sundials.", False)]
+    # Nor what waits over a restart, once the clock is right again.
+    (skink.root / "memory-newest").write_text("2199-01-01T00:00:00.000Z\n")
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like hourglasses.")
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert skink.saved("I like hourglasses.")[1:] == [("I like hourglasses.", False)]
+    assert (skink.root / "memory-newest").read_text() < "2199"
 
 
 def its_task_is_deleted_while_open(skink):
@@ -503,6 +511,42 @@ def a_damaged_list(skink):
             skink.none_wait()
 
 
+def its_log_cannot_be_read(skink):
+    """That may pass. Only a deleted task takes its words along."""
+    if os.name != "posix" or os.geteuid() == 0:
+        return  # nothing here keeps this user from reading it
+    with skink.run(slow=True) as rpc:
+        sid = skink.say(rpc, "I like bagpipes.")
+    log = skink.root / "tasks" / f"{sid}.jsonl"
+    log.chmod(0)
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert not skink.facts() and len(skink.waiting()) == 1
+    log.chmod(0o600)
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert skink.saved("I like bagpipes.") == [("I like bagpipes.", False)]
+        skink.none_wait()
+
+
+def turned_off_with_another_ai(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like harps.")
+    path, = skink.lists()
+    kept = path.read_text()
+    with skink.run("second") as rpc:
+        assert "result" in rpc(CONTROL, action="disable")[0]
+        assert not skink.waiting()
+        # As an agent that was running all along would leave it.
+        path.write_text(kept)
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        assert not skink.waiting()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "I like cymbals.")
+        assert skink.saved("I like cymbals.") == [("I like cymbals.", False)]
+
+
 def turned_off(skink):
     with skink.run(slow=True) as rpc:
         skink.say(rpc, "I like harps.")
@@ -547,7 +591,8 @@ CASES = [closed_before_memory_started, forgotten_before_the_next_lookup, only_a_
          the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget, a_late_forget_never_wins, a_clock_that_was_ahead,
          its_task_is_deleted_while_open, its_task_was_deleted,
          nobody_judged_it_for_a_week, killed_while_saving,
-         killed_while_answering, closed_while_answering, its_line_was_lost, a_damaged_list, turned_off]
+         killed_while_answering, closed_while_answering, its_line_was_lost, a_damaged_list,
+         its_log_cannot_be_read, turned_off, turned_off_with_another_ai]
 wanted = sys.argv[3:]
 with ThreadPoolExecutor(5) as pool:
     passed = list(pool.map(check, [c for c in CASES if not wanted or c.__name__ in wanted]))

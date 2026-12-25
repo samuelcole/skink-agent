@@ -20,8 +20,8 @@ struct Waiting {
 };
 
 // What's still to be saved when Skink closes, for the next time it runs. Each
-// AI's store has one, under that store's lock. Nothing here throws: without
-// the file, what waits is only lost with the process, as it always was.
+// AI's store has one, under that store's lock. Only words() throws: without the
+// file, what waits is only lost with the process, as it always was.
 class WaitingList {
   std::filesystem::path file; // empty: nothing is kept
   std::vector<Waiting> entries;
@@ -41,12 +41,15 @@ public:
   void remove(const std::string &task, int seq);
   void clear(const std::filesystem::path &root); // the others' too
 
-  // Its words, or nothing if its task was deleted.
+  // Its words, or nothing if its task was deleted. Throws if the log is there
+  // and can't be read, which may pass.
   static std::optional<std::string> words(const std::string &root,
                                           const Waiting &entry);
   // When the newest message or change that memory has taken in was typed, for
-  // every AI. What was typed before is late.
-  static std::string newest(const std::filesystem::path &root);
+  // every AI. What was typed before is late. A time after now is from a clock
+  // that was wrong, and counts for nothing.
+  static std::string newest(const std::filesystem::path &root,
+                            const std::string &now);
   static void setNewest(const std::filesystem::path &root,
-                        const std::string &at);
+                        const std::string &at, const std::string &now);
 };

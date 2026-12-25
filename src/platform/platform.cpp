@@ -131,8 +131,13 @@ void lockStore(const std::filesystem::path &directory) {
   int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0)
     throw std::runtime_error("Cannot open chat store lock");
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+  // Another agent can have it for a moment, in withStoreLock.
+  for (int tries = 0; flock(fd, LOCK_EX | LOCK_NB) != 0; ++tries) {
     const bool taken = errno == EWOULDBLOCK;
+    if (taken && tries < 10) {
+      usleep(50'000);
+      continue;
+    }
     close(fd);
     if (taken)
       throw StoreInUse();
