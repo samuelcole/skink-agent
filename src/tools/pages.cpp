@@ -4,6 +4,7 @@
 #include "disclosure.h"
 #include "net/http.h"
 #include "tool_context.h"
+#include "tools/archive.h"
 #include "providers/completion.h"
 #include "tools/lookup.h"
 #include "tools/page_actions.h"
@@ -267,6 +268,16 @@ json Session::tools(Turn &turn) {
     list.push_back(searchTool());
     turn.ownSearch = true;
   }
+  // Its title, or what it says about its tools, is in front of the model now.
+  if (!turn.openPageHost.empty() ||
+      any_of(list.begin(), list.end(), [](const auto &t) {
+        const string name = t.at("name");
+        return siteTool(name) || name.starts_with("pages__linked__");
+      }))
+    turn.chat->sawSite = true;
+  if (offersArchive(turn))
+    for (auto &t : archiveTools(!turn.localTurn))
+      list.push_back(std::move(t));
   // The page is the person's for the rest of this turn. Offered these, a model
   // tries again, or says that pages wouldn't open.
   if (!turn.pageTaken)
@@ -470,6 +481,8 @@ struct Session::Page : Tool {
   }
 
   string execute(const json &args) override {
+    if (archiveTool(get_name()))
+      return session.readArchive(turn, get_name(), args);
     return session.execute(turn, get_name(), args);
   }
 };
@@ -1111,6 +1124,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     update(turn.sid, "tool_call", call);
   }
+  turn.chat->sawSite = true;
   string text;
   bool failed = true, sentBack = false, unmade = false, left = false,
        redefined = false, called = false, ran = false, does = false;
