@@ -107,6 +107,11 @@ bool MemoryService::hasEnded() {
   return ended;
 }
 
+bool MemoryService::isUnreadable() {
+  lock_guard lock(guard);
+  return unreadable;
+}
+
 bool MemoryService::isJudging() {
   lock_guard lock(guard);
   return judging != nullptr;

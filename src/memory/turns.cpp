@@ -932,10 +932,19 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
            "something the user told you before, say that your memory was too "
            "slow this time and that they can ask again.\n\n";
   } catch (...) {
+    // Only an unreadable store gets the specific note: any other death (a
+    // crash, a malformed reply) isn't the ticket this note describes.
+    const bool unreadable = service->isUnreadable();
     dropMemory(service);
     // A stopped turn mustn't go on to ask its AI.
     require(!turn.stopped);
-    note = cannotOpen();
+    note = unreadable ? cannotOpen()
+                       : "Skink's memory of earlier chats didn't answer, so "
+                         "nothing from it is here. Never say that you don't "
+                         "remember, that you weren't told or that you have no "
+                         "memory. If the answer depends on something the user "
+                         "told you before, say that your memory had a problem "
+                         "this time and that they can ask again.\n\n";
   }
   return {};
 }

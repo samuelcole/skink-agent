@@ -96,6 +96,9 @@ public:
   // Whether a save made now would have to wait for another's judge.
   bool isJudging();
   bool hasEnded();
+  // Only meaningful once hasEnded(): whether it ended because the store
+  // couldn't be read, as opposed to any other failure.
+  bool isUnreadable();
   // Fails every waiting call and stops the process.
   void close();
 };
