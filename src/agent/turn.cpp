@@ -182,12 +182,14 @@ namespace {
 // looking things up when its instructions say how to talk. A nudge: nothing
 // checks or rewrites the answer.
 const char *const kOnlineTalk =
-    " If the page beside the chat shows the answer, give it in one short line, "
-    "and add only what that page doesn't show: a sum, a comparison, something "
-    "from another page, a catch they'd miss, or which part has no answer. If "
-    "no page shows it, or they ask for detail or a list, answer in full. No "
-    "emoji, and no link to the page that's open. Don't call yourself \"I\" or "
-    "\"me\", except in words you write for them to send.";
+    " If the page beside the chat shows the answer, give it in one short "
+    "line, and add only what that page doesn't show: a sum, a comparison, "
+    "something from another page you read, a catch they'd miss, or which "
+    "part has no answer. If no page shows it, or they ask for detail or a "
+    "list, answer in full. After doing something on a page, say what was "
+    "done and what wasn't. No emoji, and no link to the page that's open. "
+    "Don't call yourself \"I\" or \"me\", except in words you write for them "
+    "to send.";
 // What an online model is told about looking things up. The local model's
 // rules, without the steps and repeats it needs to keep to them.
 const char *const kOnlineLookUp =
@@ -646,7 +648,8 @@ void Session::anticipate(Provider &provider, const json &p) {
     return;
   // A chat closed and opened again has no turn until its next message.
   const auto found = turns.find(key);
-  if (found == turns.end() || live.at(key).lastProvider != provider.id)
+  if (found == turns.end() || live.at(key).lastProvider != provider.id ||
+      !found->second.localTurn)
     return;
   Turn &turn = found->second;
   auto messages = live.at(key).history;
