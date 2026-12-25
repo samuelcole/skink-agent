@@ -2,7 +2,7 @@
 // and search code with a model that says exactly what the test wrote.
 // SKINK_TEST_SCRIPT is a JSON list of replies, {"text": …} or {"tool": …,
 // "args": …}, used in order. "also" is a second such call in the same reply. "pieces" sends the text a few letters at a time,
-// as a real model does, and "fails" breaks off without a reply. Each request
+// as a real model does, "cut" ends it at the length limit, and "fails" breaks off without a reply. Each request
 // the model got is appended to SKINK_TEST_REQUESTS, one JSON object per line.
 // SKINK_TEST_ONLINE makes it stand in for an online model.
 #include "providers/completion.h"
@@ -58,6 +58,8 @@ public:
     if (turn.contains("text")) {
       reply.content = turn.at("text");
     }
+    if (turn.contains("cut") && reply.content.empty())
+      throw Truncated{};
     // As chatCompletion() treats a local model's empty reply.
     if (reply.content.empty() && reply.tool_calls.empty()) {
       if (step.messages.back().role != "tool")
@@ -69,6 +71,8 @@ public:
       for (size_t at = 0; at < reply.content.size(); at += piece)
         step.chunk(reply.content.substr(at, piece));
     }
+    if (turn.contains("cut"))
+      throw Truncated{};
     return reply;
   }
 };
