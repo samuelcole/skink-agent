@@ -177,6 +177,17 @@ bool actedSince(const vector<common_chat_msg> &messages) {
 }
 } // namespace
 namespace {
+// How an online model answers: the person is reading the page, and the chat is
+// there for what the page can't say. Not said to the local model, which stops
+// looking things up when its instructions say how to talk. A nudge: nothing
+// checks or rewrites the answer.
+const char *const kOnlineTalk =
+    " If the page beside the chat shows the answer, give it in one short line, "
+    "and add only what that page doesn't show: a sum, a comparison, something "
+    "from another page, a catch they'd miss, or which part has no answer. If "
+    "no page shows it, or they ask for detail or a list, answer in full. No "
+    "emoji, and no link to the page that's open. Don't call yourself \"I\" or "
+    "\"me\", except in words you write for them to send.";
 // What an online model is told about looking things up. The local model's
 // rules, without the steps and repeats it needs to keep to them.
 const char *const kOnlineLookUp =
@@ -395,6 +406,7 @@ std::string Session::instructions(const Turn &turn) const {
           : turn.localTurn  ? "Look up facts on the web. Answer other requests "
                          "directly."
                        : kOnlineLookUp) +
+         (turn.localTurn ? "" : kOnlineTalk) +
          (siteToolsOnline(turn) &&
                   any_of(turn.catalog.begin(), turn.catalog.end(),
                          [](const auto &t) { return siteTool(t.at("name")); })
@@ -1519,7 +1531,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.looks && !reply.tool_calls.empty()) {
                   reply.tool_calls.clear();
                   if (silent(reply.content)) {
-                    reply.content = "I couldn't finish that. Try asking again.";
+                    reply.content = "That didn't work. Try asking again.";
                     chunk(reply.content);
                   }
                 }

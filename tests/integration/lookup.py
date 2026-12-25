@@ -420,6 +420,8 @@ def _():
     assert "pages__web_search" in prompt, "no lookup guidance"
     assert "Never say a tool's name" in seen["messages"][0]["content"], "no word on tool names"
     assert "matter of opinion" in prompt, "no word on opinions"
+    # Told there how to talk, the small model stops looking things up.
+    assert "Don't call yourself" not in prompt and "one short line" not in prompt, "the online model's note"
     assert "buy, find, book or cook" in prompt and "To plan an event or a trip" in prompt and "ask which city" in prompt, "no word on chores and plans"
     # A page's own tools appear only once it's open, so it's told to open the page.
     ask = lambda q: run([ANSWER], question=q)["seen"][0]["messages"][-1]["content"]
@@ -851,6 +853,7 @@ def _():
     r = run([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], **ONLINE)
     rules, asked = r["seen"][0]["messages"][0]["content"], r["seen"][0]["messages"][-1]["content"]
     assert "don't answer them from memory" in rules and "buy, find, book or plan" in rules, rules[-900:]
+    assert "give it in one short line" in rules and "Don't call yourself" in rules, rules[-900:]
     assert asked == "when does the library close today?", "the question was changed"
     heard = [m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
     assert heard[1:] == [json.dumps({"url": GOOD["args"]["url"], "title": "Hours"}),
