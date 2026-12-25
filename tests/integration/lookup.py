@@ -2105,11 +2105,13 @@ def _():
     press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
     stops, left, whole = "Skink stopped here. There may be more to do.", "The socks are still to do.", {"text": "All of it is in the cart."}
     how = dict(tools=(OPEN, READ, POINT, tool("webpane_act", id=STR)), recall="allow", mode="gecko", question="put the shirts and socks in the cart")
+    # A small model is asked before each press if that's what they wanted.
+    asks = lambda online: [press] if online else [press, YES]
     # Its own words, none worth showing, and one more call, which never runs.
     for online, last, says in ((True, [{"text": left}], left + "\n\n" + stops), (True, [{"text": ""}], stops), (True, [press, {"text": left}], left + "\n\n" + stops), (False, [], stops)):
         for again in (False, True):
-            script = [press] * 59 + last
-            r = run(script if again else script + [press, whole], restart=[press, whole] if again else None, online=online, then="Go on", **how)
+            script, after = asks(online) * 59 + last, asks(online) + [whole]
+            r = run(script if again else script + after, restart=after if again else None, online=online, then="Go on", **how)
             case = (online, last, again)
             assert [c[0] for c in r["calls"]] == ["webpane_act"] * 60, (case, len(r["calls"]))  # 59, and one after going on
             for updates in (r["updates"], r["replay"]):
@@ -2119,20 +2121,20 @@ def _():
                 assert says in "".join(u["content"]["text"] for u in chunks) and DONE not in json.dumps(updates), (case, chunks[-3:])
             if online:
                 assert "Skink has to stop here" in json.dumps(r["seen"][59]) and r["seen"][59]["speakOnly"], case
-            told = told_done(r["seen"][-2])
+            told = told_done(r["seen"][-len(after)])
             assert stops in told and told.count("Clicked \u201cNext\u201d") == 59 and TWICE in told, (case, told)
     # Using the page while it writes that, they can hand it back as well. It
     # goes on without asking the model whether that was all.
     for online in (True, False):
         for again in (False, True):
-            script, after = [press] * 59 + [{"text": left}] * online, [press, whole]
+            script, after = asks(online) * 59 + [{"text": left}] * online, asks(online) + [whole]
             r = run(script if again else script + after, restart=after if again else None, online=online, then=HANDED, late=True, **how)
             case = (online, again)
             for updates in (r["updates"], r["replay"]):
                 assert [offer for offer, _ in offers(updates)][:1] == [BACK], (case, offers(updates))
                 assert json.dumps(updates).count(stops) == 1, (case, updates[-4:])
             assert len(r["calls"]) == 60, (case, len(r["calls"]))
-            assert stops in told_done(r["seen"][-2]), (case, r["seen"][-2])
+            assert stops in told_done(r["seen"][-len(after)]), (case, r["seen"][-len(after)])
     # One that only looks around has nothing to go on with.
     r = run([press] + [READ_IT] * 20, online=True, **how)
     assert stops not in json.dumps(r["updates"]) and "goOn" not in json.dumps(r["updates"]), r["updates"][-3:]
