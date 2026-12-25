@@ -156,8 +156,11 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, &attrs, CREATE_NEW,
                             FILE_ATTRIBUTE_NORMAL, nullptr);
   LocalFree(descriptor);
-  if (file == INVALID_HANDLE_VALUE)
+  if (file == INVALID_HANDLE_VALUE) {
+    if (GetLastError() == ERROR_DISK_FULL)
+      throw NoSpace();
     throw std::runtime_error("Cannot create chat file");
+  }
   DWORD written = 0;
   // Flushed to disk before the rename below: without it, a power loss
   // right after rename() can still leave the file it pointed at holding
@@ -167,12 +170,22 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
             WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
                       &written, nullptr) &&
             written == data.size() && FlushFileBuffers(file);
-  if (!CloseHandle(file) || !ok)
+  // Read before CloseHandle, which can overwrite it.
+  DWORD saveError = ok ? 0 : GetLastError();
+  bool closed = CloseHandle(file);
+  DWORD closeError = closed ? 0 : GetLastError();
+  if (!closed || !ok) {
+    if (saveError == ERROR_DISK_FULL || closeError == ERROR_DISK_FULL)
+      throw NoSpace();
     throw std::runtime_error("Cannot save chat");
+  }
 #else
   int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-  if (fd < 0)
+  if (fd < 0) {
+    if (errno == ENOSPC)
+      throw NoSpace();
     throw std::runtime_error("Cannot create chat file");
+  }
   size_t pos = 0;
   while (pos < data.size()) {
     auto n = write(fd, data.data() + pos, data.size() - pos);
@@ -182,14 +195,23 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
       break;
     pos += n;
   }
+  bool wrote = pos == data.size();
+  // Read right after the call that can fail, before close() overwrites it.
+  int writeError = wrote ? 0 : errno;
   // See the Windows branch above: flushed before the rename below, not
   // after, so a power loss can never leave the renamed-to path holding
   // less than what this call reported as saved. fullSync, not a plain
   // fsync: on macOS, fsync alone can return before the drive's own
   // cache has actually written the data out.
-  bool ok = pos == data.size() && fullSync(fd);
-  if (close(fd) != 0 || !ok)
+  bool synced = wrote && fullSync(fd);
+  int syncError = (wrote && !synced) ? errno : 0;
+  bool closed = close(fd) == 0;
+  int closeError = closed ? 0 : errno;
+  if (!closed || !synced) {
+    if (writeError == ENOSPC || syncError == ENOSPC || closeError == ENOSPC)
+      throw NoSpace();
     throw std::runtime_error("Cannot save chat");
+  }
 #endif
   whenClosed([&](std::error_code &error) {
     std::filesystem::rename(tmp, path, error);
