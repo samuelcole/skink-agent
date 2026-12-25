@@ -181,12 +181,18 @@ private:
     struct {
       std::string url, text;
     } loaded;
-    // The page that was open before that, with what was read there. Skink goes
-    // back to it if no other one loaded (lost), or if the passage the
-    // answer came from wasn't on it (missed).
+    // While another search result is tried: the page that was open before it,
+    // what was read there, and the answer that came from it. Until the turn
+    // ends, only the other page can be read and pointed at.
     struct {
-      std::string url, text, missed;
-      bool lost = false;
+      std::string url, text, answer;
+      std::string missed; // the passage that wasn't on the other page
+      size_t said = 0;    // how much of the turn was already on screen
+      bool tried = false; // the other page was asked for
+      bool read = false;  // and read
+      bool over = false;  // it didn't open, or wants a person: answer stands
+      bool lost = false;  // nothing else loaded, and this one may be gone
+      bool shows = false; // the answer given is from this page, not the other
     } before;
     // The window stopped saying what it offers, so nothing more is done.
     bool toolsLost = false;
@@ -381,7 +387,14 @@ private:
   }
   bool canLookUp(const Turn &turn) const;
   static bool shownBefore(const Turn &turn);
-  static bool firstStands(const Turn &turn);
+  static bool namesOpenSite(const Turn &turn);
+  static bool onlyReads(const std::string &tool) {
+    return tool == "pages__webpane_read" || tool == "pages__webpane_snapshot" ||
+           tool == "pages__webpane_point";
+  }
+  common_chat_msg chooseAnswer(Turn &turn, Provider &provider,
+                               const std::string &asked, common_chat_msg got,
+                               bool usable);
   void goBack(Turn &turn);
   void pointAtAnswer(Turn &turn, Provider &provider,
                      const std::vector<common_chat_msg> &messages);

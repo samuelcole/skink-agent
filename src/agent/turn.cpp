@@ -751,6 +751,13 @@ bool Session::pageUsed(Turn &turn) {
     return false; // a browser that can't say
   }
 }
+// Whether what they asked names the site that's open.
+bool Session::namesOpenSite(const Turn &turn) {
+  const auto named = addressesIn(turn.asked);
+  return any_of(named.begin(), named.end(), [&](const string &url) {
+    return siteOf(url) == siteOf(turn.loaded.url);
+  });
+}
 // The passage the model meant to point out isn't on the other search result,
 // but it's on the page before it.
 bool Session::shownBefore(const Turn &turn) {
@@ -769,21 +776,32 @@ bool Session::shownBefore(const Turn &turn) {
   return !passage.empty() &&
          plain(turn.before.text).find(passage) != string::npos;
 }
-// Another search result was tried and gave nothing new: none loaded, it was
-// never read, or the answer is on the page before it.
-bool Session::firstStands(const Turn &turn) {
-  return !turn.before.url.empty() &&
-         (turn.loaded.url == turn.before.url || turn.loaded.text.empty() ||
-          shownBefore(turn));
+// Which page the answer comes from, decided once, before it's shown: the same
+// choice picks the words, what's pointed at and the page that stays open. It's
+// the first page if the other was never read, or if the passage the model
+// meant is only there. Its new words may still be the right ones then: the
+// first answer was put aside because it didn't give what was asked.
+common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
+                                      const string &asked, common_chat_msg got,
+                                      bool usable) {
+  const bool there = shownBefore(turn);
+  turn.before.shows = !turn.before.read || there;
+  if (!turn.before.shows)
+    return got;
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
+  if (!turn.before.read || !usable ||
+      !givesIt(turn, provider, asked, got.content))
+    got.content = turn.before.answer;
+  return got;
 }
-// The page is there to be read, so the one that shows the answer comes back.
+// The page is there to be read, so the one the answer came from comes back.
 void Session::goBack(Turn &turn) {
-  const bool stands = firstStands(turn), there = shownBefore(turn);
+  const bool there = shownBefore(turn);
   const auto before = exchange(turn.before, {});
   // Refused, the other one never took its place.
   const bool open = turn.loaded.url == before.url && !before.lost;
-  if (!stands || open || turn.chat->denied || asksForPerson(turn.sid) ||
-      turn.stopped || pageUsed(turn))
+  if (!before.shows || open || turn.chat->denied || turn.stopped ||
+      pageUsed(turn))
     return;
   try {
     turn.loaded = {};
@@ -804,6 +822,7 @@ void Session::pointAtAnswer(Turn &turn, Provider &provider,
   const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
                           [&](const auto &t) { return t.at("name") == point; });
   if (!turn.localTurn || !turn.unpointedRead || !turn.terminalReply.empty() ||
+      turn.before.shows || // goBack() points there
       it == turn.catalog.end() || turn.chat->denied || turn.stopped)
     return;
   turn.unpointedRead = false;
@@ -1339,7 +1358,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
-    string firstAnswer; // the first page's answer, while another is tried
     while (true) {
       vector<unique_ptr<Tool>> pages;
       turn.shown = turn.catalog;
@@ -1356,9 +1374,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // then. An online one is told, and asked, not to use them.
             // A look has none to begin with, whatever the model tries.
             const bool lastRequest = left == 0 || turn.looks;
-            const auto tools = lastRequest && turn.localTurn
-                                   ? decay_t<decltype(offered)>{}
-                                   : offered;
+            auto tools = lastRequest && turn.localTurn
+                             ? decay_t<decltype(offered)>{}
+                             : offered;
+            // On another search result: see execute(), which allows no more.
+            if (!turn.before.url.empty())
+              erase_if(tools, [](const auto &t) { return !onlyReads(t.name); });
+            // The first page's answer, while another is tried.
+            const string &firstAnswer = turn.before.answer;
             // Everything said after an earlier text starts a new paragraph.
             const ResponseCallback chunk = [&](const string &text) {
               if (!out || text.empty())
@@ -1377,6 +1400,22 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             if (turn.leftOnly) {
               common_chat_msg reply;
               reply.role = "assistant";
+              return reply;
+            }
+            // Nor is it read once they use the page: the first answer is ready.
+            if (turn.before.over || (!turn.before.url.empty() &&
+                                     turn.pageTaken && !turn.before.read)) {
+              // They never asked for the other page, so what kept it from
+              // opening isn't theirs to deal with.
+              if (asksForPerson(turn.sid))
+                turn.chat->denied = false;
+              turn.terminalReply.clear();
+              turn.before.shows = true;
+              common_chat_msg reply;
+              reply.role = "assistant";
+              reply.content = firstAnswer;
+              if (chunk)
+                chunk(reply.content);
               return reply;
             }
             if (!turn.terminalReply.empty()) {
@@ -1435,10 +1474,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               reply.tool_calls.clear();
               // Nothing worth saying: leftNote says what matters.
               reply.content = lastWords(reply.content);
-              if (reply.content.empty() && turn.leftNote.empty() && !spoke)
+              if (reply.content.empty() && firstAnswer.empty() &&
+                  turn.leftNote.empty() && !spoke)
                 turn.leftNote = "Skink left " +
                            (openSite(turn).empty() ? "this page" : openSite(turn)) +
                            " to you.";
+              if (reply.content.empty())
+                reply.content = firstAnswer;
               turn.unpointedRead = false;
               if (chunk)
                 chunk(reply.content);
@@ -1608,7 +1650,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               const bool may = !turn.pageTaken && !turn.chat->denied;
               const bool canLook =
                   may && !lastRequest && offers("pages__webpane_snapshot");
-              const bool onPage = may && pressable(turn);
+              const bool onPage =
+                  may && turn.before.url.empty() && pressable(turn);
               const bool canPress = onPage && canLook;
               const bool ends = got.tool_calls.empty();
               // Told that nothing changed, it once said the page would load.
@@ -1645,21 +1688,26 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 }
                 require(!turn.stopped);
               }
-              // The other page gave nothing new, so the first answer is the
-              // answer.
-              if (!firstAnswer.empty() && got.tool_calls.empty() &&
-                  !streaming && !turn.chat->denied && !turn.wantsDone &&
-                  !actedSince(sent) && firstStands(turn))
-                got.content = firstAnswer;
+              if (!turn.before.url.empty() && got.tool_calls.empty() &&
+                  !streaming && !turn.chat->denied) {
+                const bool usable =
+                    !silent(got.content) && !untrue(got.content) &&
+                    !endsOnPromise(got.content) && !writesCommand(got.content) &&
+                    got.content != noToolSummaryReply(sent.back());
+                got = chooseAnswer(turn, provider, asked, std::move(got), usable);
+                require(!turn.stopped);
+              }
               // A small model stops at the first page it opens, even when that
               // page doesn't say, or offers the opposite of what was asked
               // for. Once a turn, it gets to open another of the results its
               // search already found, and nothing else. Never when they want
-              // something done on the page that's open.
+              // something done on the page that's open, or named its site:
+              // another could be one that only resembles it.
               if (got.tool_calls.empty() && !streaming && !lastRequest &&
                   left > 3 && turn.searched && turn.hasRead &&
                   !turn.loaded.url.empty() && !turn.triedAnother && !turn.pageTaken &&
                   !turn.chat->denied && !turn.wantsDone &&
+                  !asksForPerson(turn.sid) && !namesOpenSite(turn) &&
                   turn.terminalReply.empty() && !actedSince(sent) &&
                   !silent(got.content) &&
                   !untrue(got.content) && !endsOnPromise(got.content) &&
@@ -1709,10 +1757,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         }) &&
                         // Asked last: they may have used the page meanwhile.
                         !pageUsed(turn)) {
-                      firstAnswer = got.content;
-                      turn.before = {turn.loaded.url, turn.loaded.text, "", false};
+                      turn.before = {};
+                      turn.before.url = turn.loaded.url;
+                      turn.before.text = turn.loaded.text;
+                      turn.before.answer = got.content;
+                      turn.before.said = turn.said.size();
                       got = std::move(next);
                       got.content.clear();
+                      // Whatever else the call holds never leaves.
+                      got.tool_calls.front().arguments =
+                          json{{"url", args.at("url")}}.dump();
                       // The next answer won't come from this page.
                       turn.unpointedRead = false;
                     }
@@ -1830,10 +1884,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                            : "That didn't work. Try asking "
                                              "again.";
                     // The first page's answer isn't lost to silence.
-                    if (!firstAnswer.empty() && draft.empty())
+                    if (!firstAnswer.empty() && draft.empty()) {
                       rest.content = acted || denied
                                          ? firstAnswer + "\n\n" + rest.content
                                          : firstAnswer;
+                      turn.before.shows = true;
+                    }
                   }
                   if (!rest.tool_calls.empty())
                     rest.content.clear();
@@ -1976,33 +2032,47 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             return reply;
           },
           std::move(pages), std::move(callbacks), instructions(turn));
+      const auto say = [this, &turn, &chat](const string &text) {
+        // Logged before it's sent, both under the same lock: a reader's
+        // flush-snapshot-replay can never land between the two, so it
+        // either already includes this chunk or hasn't yet and still
+        // receives it live, never both or neither.
+        lock_guard<mutex> stream(taskStream);
+        chat.task.text(text);
+        turn.said += text;
+        // Test-only: widens this exact window on demand so a test
+        // can land a peek deterministically between the log write above
+        // and the live send below, while still holding taskStream - a
+        // peek must block for the whole section, never interleave.
+        testGate("SKINK_TEST_GATE_TEXT");
+        update(turn.sid, "agent_message_chunk",
+               {{"content", {{"type", "text"}, {"text", text}}}});
+      };
       try {
-        agent.run_loop(next, [this, &turn, &chat](const string &text) {
-          // Logged before it's sent, both under the same lock: a reader's
-          // flush-snapshot-replay can never land between the two, so it
-          // either already includes this chunk or hasn't yet and still
-          // receives it live, never both or neither.
-          lock_guard<mutex> stream(taskStream);
-          chat.task.text(text);
-          turn.said += text;
-          // Test-only: widens this exact window on demand so a test
-          // can land a peek deterministically between the log write above
-          // and the live send below, while still holding taskStream - a
-          // peek must block for the whole section, never interleave.
-          testGate("SKINK_TEST_GATE_TEXT");
-          update(turn.sid, "agent_message_chunk",
-                 {{"content", {{"type", "text"}, {"text", text}}}});
-        });
+        agent.run_loop(next, say);
       } catch (Refresh &) {
         // The engine prepends its system message. Rebuild it for the new
         // catalog instead of retaining stale instructions across navigation.
         next.erase(next.begin());
         continue;
+      } catch (...) {
+        // Trying another page can break. The first one's answer was ready by
+        // then, so they still get it, unless other words are on screen.
+        if (turn.before.url.empty() || turn.stopped ||
+            turn.said.size() != turn.before.said)
+          throw;
+        turn.before.shows = true;
+        turn.before.lost = turn.loaded.url == turn.before.url;
+        turn.lastToolName.clear();
+        common_chat_msg answer;
+        answer.role = "assistant";
+        answer.content = turn.before.answer;
+        next.push_back(answer);
+        say((spoke ? "\n\n" : "") + answer.content);
+        spoke = false;
       }
       pointAtAnswer(turn, provider, next);
-      // Never away from a page it has done something on, or was asked to.
-      if (!turn.wantsDone && !actedSince(next))
-        goBack(turn);
+      goBack(turn);
       next.erase(next.begin());
       // After a no, or at a bot check, the answer says so itself, and there's
       // nothing to go on with.

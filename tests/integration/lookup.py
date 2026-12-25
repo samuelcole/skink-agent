@@ -114,6 +114,11 @@ class Server(BaseHTTPRequestHandler):
             used = s.taken is not None and len(s.calls) >= s.taken
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"used": used}})
         name, args = m["params"]["name"], m["params"]["arguments"]
+        if name == "webpane_open" and "hangup" in args["url"]:
+            s.calls.append((name, args))
+            return self.reply(500, {})
+        if name == "webpane_open" and "busy" in args["url"]:
+            s.taken = 0  # they start using the page just as it's opened
         if name == "webpane_targets":  # the browser's word on what's there, for the agent only
             plain = {"role": "button", "name": "Next", "clickAlwaysAsks": False, "enterAlwaysAsks": False, "secret": False}
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
@@ -134,6 +139,8 @@ class Server(BaseHTTPRequestHandler):
                 shown["status"] = 500
             if "unseen" in args["url"]:
                 del shown["title"]
+            if "robot" in args["url"]:
+                shown["title"] = "Just a moment..."
             text = "The page did not load." if failed else json.dumps(shown)
             # The new window calls a site's error a failure, and still says which. The old one doesn't call it that.
             failed = failed or (s.new_window and "status" in shown)
@@ -648,8 +655,11 @@ def _():
     script = [*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, point, ANSWER]
     r = run(script, results=TWO, page=pages)
     assert opened(r) == [first, second, first] and r["calls"][-1] == ("webpane_point", point["args"]), r["calls"]
-    # The first answer stands.
-    assert r["said"] == NOT_THERE["text"], r["said"]
+    # What it says now gives what they asked for, so the first answer doesn't come back with the page.
+    assert r["said"] == ANSWER["text"], r["said"]
+    unsure = {"text": "It isn't clear when it closes."}
+    r = run([*script[:-1], unsure, NOT_GIVEN], results=TWO, page=pages)
+    assert opened(r) == [first, second, first] and r["said"] == NOT_THERE["text"], (r["said"], r["calls"])
     # The other page shows it, or neither does: the last one stays.
     for last in (dict(pages, **{second: pages[first]}), dict(pages, **{first: "Library news"})):
         r = run(script, results=TWO, page=last)
@@ -667,19 +677,65 @@ def _():
     # Nor does what it says after trying something else there.
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=dead), READ_IT, {"text": "The page is empty."}], results=[TWO[0], dict(TWO[1], url=dead)])
     assert opened(r) == [first, dead, first] and r["said"] == NOT_THERE["text"], (r["said"], r["calls"])
-    # A third page that fails doesn't undo the second, which shows the answer.
-    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, FOUND, call("webpane_open", url=dead), ANSWER], results=TWO)
-    assert opened(r) == [first, second, dead] and r["said"] == ANSWER["text"], (r["said"], r["calls"])
     # A page that failed before the first answer isn't the one to go back to.
     r = run([FIRST[0], NEWS, READ_IT, call("webpane_open", url=dead), NOT_THERE, NOT_GIVEN, GOOD, READ_IT, point, ANSWER], results=TWO, page=dict(pages, **{dead: ""}))
     assert opened(r) == [first, dead, second, first], r["calls"]
-    # It did something on the other page, so it stays there.
-    site = tool("page__book", day=STR)
-    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, point, call("page__book", day="today"), {"text": "It's booked."}], results=TWO, page=pages, tools=(OPEN, READ, POINT, site), answers="allow")
-    assert opened(r) == [first, second] and "It's booked." in r["said"], (r["said"], r["calls"])
     # They're using the page by then, so it's left alone.
     r = run(script, results=TWO, page=pages, taken=5)
     assert opened(r) == [first, second], r["calls"]
+
+
+@check("the page beside the chat is the one the answer came from, wherever Skink tries to point")
+def _():
+    first, second = NEWS["args"]["url"], GOOD["args"]["url"]
+    pages = {first: "Books by the river", second: "The library closes at 8 p.m."}
+    before = [*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT]
+    # The answer is from the other page. Asked afterwards for its passage, the model names one from the first.
+    r = run([*before, ANSWER, call("webpane_point", text="Books by the river")], results=TWO, page=pages)
+    assert opened(r) == [first, second] and r["said"] == ANSWER["text"], (r["said"], r["calls"])
+    # The passage was on the first page. Naming one from the other page afterwards doesn't keep that one open.
+    pages = {first: pages[second], second: pages[first]}
+    r = run([*before, FOUND, ANSWER, call("webpane_point", text="Books by the river")], results=TWO, page=pages)
+    assert opened(r) == [first, second, first] and r["said"] == ANSWER["text"], (r["said"], r["calls"])
+    assert r["calls"][-1] == ("webpane_point", FOUND["args"]), r["calls"]
+
+
+@check("on the other result, Skink only reads, points and answers")
+def _():
+    first, second = NEWS["args"]["url"], GOOD["args"]["url"]
+    site = tool("page__book", day=STR)
+    for more in (call("webpane_open", url="https://third.example/"), call("web_search", query="library"), GOOD, call("page__book", day="today")):
+        r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, more, ANSWER], results=TWO, tools=(OPEN, READ, POINT, site), answers="allow")
+        assert opened(r) == [first, second] and r["said"] == ANSWER["text"], (more, r["said"], r["calls"])
+        assert len(r["searches"]) == 1 and not r["asked"] and r["calls"][-1][0] != "page__book", (more, r["asked"], r["calls"])
+    # Only the address goes to the window, whatever else the model put in the call.
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=second, search="my address"), READ_IT, FOUND, ANSWER], results=TWO)
+    assert ("webpane_open", dict(url=second)) in r["calls"] and r["said"] == ANSWER["text"], (r["said"], r["calls"])
+
+
+@check("the first answer is given when the other result breaks, wants a person, or the page is taken")
+def _():
+    first = NEWS["args"]["url"]
+    for url, then in (("https://hangup.example/hours", []), ("https://robot.example/hours", []),
+                      (GOOD["args"]["url"], [{"fails": True}]), (GOOD["args"]["url"], [READ_IT, {"fails": True}]),
+                      (GOOD["args"]["url"], [READ_IT, {"text": "The library", "cut": True}])):
+        r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=url), *then], results=[TWO[0], dict(TWO[1], url=url)], fails=True)
+        assert r["said"] == NOT_THERE["text"] and r["stop"] == "end_turn" and opened(r) == [first, url, first], (url, then, r["stop"], r["said"], r["calls"])
+        # Kept as the answer, too.
+        assert NOT_THERE["text"] in json.dumps(r["replay"]), (url, r["replay"])
+    busy = "https://busy.example/hours"
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=busy), ANSWER], results=[TWO[0], dict(TWO[1], url=busy)])
+    assert r["said"].strip() == NOT_THERE["text"] and opened(r) == [first, busy], (r["said"], r["calls"])
+    # They never asked for that page, so handing back doesn't offer it.
+    assert "busy.example" not in json.dumps(offers(r["updates"])), offers(r["updates"])
+
+
+@check("Skink doesn't leave a site the person named for another result")
+def _():
+    for question, leaves in (("does news.example say when the library closes?", False), ("does https://news.example/library say when it closes?", False),
+                             ("unlike other.example, when does the library close?", True)):
+        r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, FOUND, ANSWER], results=TWO, question=question)
+        assert sent_on(r) == leaves, (question, r["said"], r["calls"])
 
 
 @check("no other result is tried without a search, after an action, once the page is theirs, or online")
