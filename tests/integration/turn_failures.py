@@ -302,7 +302,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             # starts a turn: no completion request ever reaches the
             # fixture, and the session stays out of the list (no turn was
             # ever committed).
-            note = "I can't use part of that message, so I skipped this turn."
+            note = "Skink can't read part of that message, so nothing was done with it."
             unsupported = rpc(
                 p, "session/new", {"cwd": store, "mcpServers": [pages]}
             )[0]["result"]["sessionId"]
