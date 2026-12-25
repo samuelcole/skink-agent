@@ -103,7 +103,7 @@ if os.name == "posix":
         until(thinking.exists, example)
         second = run(store, "", "scripted")
         assert second.returncode and "is using this store" in second.stderr, second
-        assert "Quit Skink Gecko" in second.stderr, second
+        assert "Quit Skink," in second.stderr, second
         os.killpg(example.pid, signal.SIGINT)
         out, errors = example.communicate("hello again\n", timeout=30)
         assert example.returncode == 0 and not errors, (out, errors)

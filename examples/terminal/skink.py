@@ -59,7 +59,7 @@ class Agent:
         self.log.seek(self.log_start)
         why = self.log.read().strip().splitlines()
         sys.exit(f"skink-agent stopped: {why[-1] if why else 'no reason given'} (see {LOG})"
-                 + ("\nQuit Skink Gecko, or the other terminal, then try again." if "using this store" in str(why) else ""))
+                 + ("\nQuit Skink, or the other terminal, then try again." if "using this store" in str(why) else ""))
 
     def show(self, update):
         names = {"user_message_chunk": "You", "agent_message_chunk": "Skink"}
