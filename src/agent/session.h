@@ -167,7 +167,7 @@ private:
     // The last page that loaded this turn, with what was read there.
     struct {
       std::string url, text;
-    } shown;
+    } loaded;
     // The page that was open before that, with what was read there. Skink goes
     // back to it if no other one loaded (lost), or if the passage the
     // answer came from wasn't on it (missed).

@@ -1148,7 +1148,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = turn.triedAnother = false;
-    turn.shown = {};
+    turn.loaded = {};
     turn.before = {};
     turn.quotedQuestion =
         asked.empty() || asked.size() > 600
@@ -1414,7 +1414,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // search already found, and nothing else.
               if (got.tool_calls.empty() && !streaming && !lastRequest &&
                   left > 3 && turn.searched && turn.hasRead &&
-                  !turn.shown.url.empty() && !turn.triedAnother && !turn.pageTaken &&
+                  !turn.loaded.url.empty() && !turn.triedAnother && !turn.pageTaken &&
                   !turn.chat->denied && turn.terminalReply.empty() &&
                   !actedSince(sent) && !silent(got.content) &&
                   !untrue(got.content) && !endsOnPromise(got.content)) {
@@ -1464,7 +1464,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         // Asked last: they may have used the page meanwhile.
                         !pageUsed(turn)) {
                       firstAnswer = got.content;
-                      turn.before = {turn.shown.url, turn.shown.text, "", false};
+                      turn.before = {turn.loaded.url, turn.loaded.text, "", false};
                       got = std::move(next);
                       got.content.clear();
                       // The next answer won't come from this page.
