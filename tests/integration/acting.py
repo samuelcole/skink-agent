@@ -642,6 +642,30 @@ def chooses_an_entry_by_name():
         assert len(c.act(choose())) == 1 and len(c.asked) == 1, (c.asked, c.said)
 
 
+def what_was_chosen_stays_out_of_later_chats():
+    """The chat keeps the entry's name for the person. No AI finds it there later."""
+    with chat() as c:
+        c.window.choices["PT"] = dict(option="Portugal", list="l1")
+        assert len(c.act(dict(ref="country", do="choose", option="PT", **WHY))) == 1, c.said
+        assert c.lines == [dict(text="Chose “Portugal” in “Country”", status="completed")], c.lines
+        assert "Portugal" in (c.root / "tasks" / f"{c.sid}.jsonl").read_text(encoding="utf-8"), "the line wasn't saved"
+        item = lambda **params: c.rpc("skink/items", **params)["result"]["item"]
+        task = item(action="add", text="Fill in a form")["identifier"]
+        item(action="update", id=task, sessionId=c.sid)
+        item(action="update", id=task, state="archived")
+        c.open()
+        c.said = []
+        script = json.dumps([dict(name=name, arguments=args) for name, args in (
+            ("tasks__search", dict(query="Portugal")), ("tasks__search", dict(query="form")), ("tasks__read", dict(task=1)))])
+        reply = c.rpc("session/prompt", sessionId=c.sid, _meta=dict(skinkTyped=True), prompt=[
+            dict(type="text", text="What did I choose FROM BEFORE?"),
+            dict(type="text", text=" CALL " + script, annotations=dict(audience=["assistant"]))])
+        assert "result" in reply and [status for status, _ in c.said] == ["completed"] * 3, (reply, c.said)
+        missed, found, read = (text for _, text in c.said)
+        assert "No completed task has those words" in missed and "Fill in a form" in found and "User: Go." in read, c.said
+        assert "Portugal" not in missed + found + read, c.said
+
+
 def the_chat_says_what_was_done():
     done = lambda text: dict(text=text, status="completed")
     failed, left = (lambda text: dict(text=text, status="failed")), (lambda text: dict(text=text, status="skipped"))
