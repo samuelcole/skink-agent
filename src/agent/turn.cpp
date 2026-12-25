@@ -176,9 +176,10 @@ constexpr auto kLookRules =
 // go on. The page's text doesn't: like any page read, it's read again.
 constexpr auto kLooked =
     "[The user pressed Skink's button on the open page, without typing.]";
+// It doesn't say who selected it: a page can do that, too.
 constexpr auto kLookedAtSelection =
-    "[The user selected part of the open page and pressed Skink's button, "
-    "without typing.]";
+    "[The user pressed Skink's button on the open page, with part of it "
+    "selected, without typing.]";
 // Whether this turn used a tool that does more than look something up.
 bool actedSince(const vector<common_chat_msg> &messages) {
   for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
