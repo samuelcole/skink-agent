@@ -1659,8 +1659,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (chat.denied) {
         turn.leftNote.clear();
         chat.leftUndone = nullptr;
-      } else if (!turn.looks && !stopsHere && !chat.leftUndone.is_object() &&
-                 pageUsed(turn)) {
+      } else if (!turn.looks && !chat.leftUndone.is_object() && pageUsed(turn)) {
         // Reading isn't refused, and nothing says a refused highlight or words
         // still being written were the last thing to do. So whenever they used
         // the page meanwhile, they can hand it back.
