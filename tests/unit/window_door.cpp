@@ -2,7 +2,10 @@
 // about whether it's asked the right thing: a program that isn't Skink's window
 // gets nothing. That the real one gets in takes a signed app.
 #include "platform/window_door.h"
+#include "platform/window_key.h"
 #include <atomic>
+#include <ctime>
+#include <fcntl.h>
 #include <iostream>
 #include <string>
 #include <sys/socket.h>
@@ -91,6 +94,40 @@ int main() {
   it = ask(me, given, "anchor apple generic and identifier \"skink-agent\"");
   expect("nothing from a program that took the agent's name", !it.in);
 
+  // The app's end, on the same terms.
+  const auto key = [&](const string &theirs, const string &mine) {
+    WindowDoor door(nullptr, theirs, [&] {
+      ++given;
+      int ends[2];
+      if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0)
+        return -1;
+      close(ends[0]);
+      return ends[1];
+    });
+    const auto to = xpc_connection_create_from_endpoint(
+        static_cast<xpc_endpoint_t>(door.endpoint()));
+    const int result = askForWindow(to, mine);
+    xpc_release(to);
+    return result;
+  };
+  given = 0;
+  const int fd = key(me, me);
+  expect("the app gets a connection", fd >= 0 && given == 1);
+  expect("that nothing it starts can have",
+         fd >= 0 && (fcntl(fd, F_GETFD) & FD_CLOEXEC));
+  if (fd >= 0)
+    close(fd);
+  expect("it takes nothing from a program that isn't the agent",
+         key(me, agentOf("ABCDE12345")) == windowImpostor);
+  expect("nor if it can't check", key(me, "identifier") == windowImpostor);
+  given = 0;
+  const auto began = time(nullptr);
+  expect("the agent gives it nothing",
+         key(WindowDoor::windowOf("ABCDE12345"), me) < 0 && given == 0);
+  expect("and it doesn't wait for ever", time(nullptr) - began < 15);
+  expect("a program nobody signed doesn't ask",
+         skink_window_connect("io.github.samuelcole.skink-gecko.nobody") ==
+             windowUnsigned);
   expect("this one is signed by nobody", signingTeam().empty());
   for (const char *bad : {"", "ABCDE1234", "ABCDE123456", "abcde12345",
                           "A\" or true", "ABCDE1234\""}) {

@@ -8,16 +8,18 @@
 using namespace std;
 
 string WindowDoor::windowOf(const string &team) {
+  return signedBy(team, "io.github.samuelcole.skink-gecko");
+}
+
+string WindowDoor::signedBy(const string &team, const string &identifier) {
   // It goes into a requirement, so nothing but what a team looks like.
   if (team.size() != 10 ||
       team.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") !=
           string::npos)
     throw invalid_argument("Not a team");
   // The two fields are Apple's marks for a Developer ID certificate.
-  return "anchor apple generic and identifier "
-         "\"io.github.samuelcole.skink-gecko\" and certificate "
-         "leaf[subject.OU] = \"" +
-         team +
+  return "anchor apple generic and identifier \"" + identifier +
+         "\" and certificate leaf[subject.OU] = \"" + team +
          "\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and "
          "certificate leaf[field.1.2.840.113635.100.6.1.13] exists";
 }

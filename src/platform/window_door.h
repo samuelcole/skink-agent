@@ -34,4 +34,7 @@ public:
   // What Skink's window has to be: the app's main program, which no page runs
   // in, signed for release by this team.
   static std::string windowOf(const std::string &team);
+  // One program, by its identifier, that this team signed for release.
+  static std::string signedBy(const std::string &team,
+                              const std::string &identifier);
 };

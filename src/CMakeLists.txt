@@ -65,6 +65,16 @@ if(WIN32)
   target_compile_definitions(skink-core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+if(APPLE)
+  # What Skink's app loads to reach an agent that runs as a service.
+  add_library(skink-window SHARED platform/window_key.cpp platform/window_door.cpp)
+  target_compile_features(skink-window PRIVATE cxx_std_20)
+  target_include_directories(skink-window PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(skink-window PRIVATE "-framework Security" "-framework CoreFoundation")
+  set_target_properties(skink-window PROPERTIES CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+endif()
+
 add_executable(skink-agent main.cpp)
 target_link_libraries(skink-agent PRIVATE skink-core CURL::libcurl)
 set_target_properties(skink-agent PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
