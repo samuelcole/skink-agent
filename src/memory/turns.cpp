@@ -856,6 +856,12 @@ Session::typedBefore(Turn &turn, unique_lock<mutex> &guard) {
   const auto older = [&](const auto &other) {
     return other.save.order < turn.order;
   };
+  // In short steps, because nothing announces a stop.
+  const auto wait = [&](chrono::seconds limit, const auto &done) {
+    const auto until = chrono::steady_clock::now() + limit;
+    while (!turn.stopped && !done() && chrono::steady_clock::now() < until)
+      memoryChanged.wait_for(guard, 50ms);
+  };
   if (any_of(saying.begin(), saying.end(), [&](const auto &other) {
         return older(other) && !other.sent;
       })) {
@@ -864,20 +870,27 @@ Session::typedBefore(Turn &turn, unique_lock<mutex> &guard) {
       leaveLine(turn); // they may be waiting for this very place
       guard.lock();
     }
-    memoryChanged.wait_for(guard, 2s, [&] {
-      return turn.stopped || none_of(saying.begin(), saying.end(),
-                                     [&](const auto &other) {
-                                       return older(other) && !other.sent;
-                                     });
+    wait(2s, [&] {
+      return none_of(saying.begin(), saying.end(), [&](const auto &other) {
+        return older(other) && !other.sent;
+      });
     });
   }
   if (none_of(saying.begin(), saying.end(), [&](const auto &other) {
         return other.save.order == turn.order;
       })) {
-    // Not before it's saved: the next question may depend on it.
-    memoryChanged.wait_for(guard, 5s, [&] {
-      return turn.stopped || (!memoryBusy && memoryWork.empty());
+    // A newer turn has taken them. If its AI took too long to say what to keep,
+    // they're asked about again now: nobody may ever say anything more to it.
+    erase_if(unjudged, [&](auto &work) {
+      if (work.order != turn.order)
+        return false;
+      memoryWork.push_back(std::move(work));
+      return true;
     });
+    if (!memoryWork.empty() && !memoryBusy)
+      beginMemory(guard);
+    // Not before it's saved: the next question may depend on it.
+    wait(5s, [&] { return !memoryBusy && memoryWork.empty(); });
     return nullopt;
   }
   vector<MemoryWork> first;
@@ -916,7 +929,7 @@ void Session::savesOlderFirst(const Turn &turn, unique_lock<mutex> &guard) {
     for (const auto &work : memoryWork) {
       if (!work.id.is_null() || work.guide)
         continue;
-      if (turn.place && work.judge->id == "native")
+      if (turn.localTurn && turn.place && work.judge->id == "native")
         return false; // it's in the way of the others, too
       older = older || work.order < turn.order;
     }
@@ -1167,11 +1180,12 @@ void Session::retain(MemoryService &service, MemoryWork &save,
   if (!saveMessage(service, save, stop, inTurn))
     return;
   lock_guard guard(memoryGuard);
-  // What took too long before something newer has its turn now. Twice more.
+  // What took too long before something newer has its turn now. That it had to
+  // wait is no failure of its own. After a few times it gets as long as any.
   erase_if(unjudged, [&](auto &work) {
     if (!work.ahead || work.judge->id != judge->id)
       return false;
-    ++work.failed;
+    work.ahead = ++work.putOff < 3;
     memoryWork.push_back(std::move(work));
     return true;
   });

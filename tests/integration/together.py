@@ -700,6 +700,72 @@ def forget_passes_an_ai_that_hangs():
                          "say task-cat": False}, client.log()
 
 
+def words_put_off_are_not_lost():
+    """An AI that says nothing about a long task's words for a while. However
+    often they're put off for newer ones, they're saved in the end, at the
+    latest when their own task ends: nobody has to say anything more."""
+    with remembering() as (client, server):
+        client.new("ann"), client.new("bob")
+        server.mute["ann"] = threading.Event()
+        a = client.prompt("hold", "ann", skinkTyped=True)
+        until(lambda: "ann" in server.asked, "ann at work")
+        for n in range(1, 4):  # each asks about ann's words again, for as long as it may
+            client.ended(client.prompt("say", "bob", skinkTyped=True))
+            until(lambda: client.saved() == ["say task-bob"] * n, "bob's words")
+            until(lambda: server.asked.count("ann") == 1 + n, "ann's words again", 30)
+        time.sleep(11)
+        server.mute["ann"].set()
+        server.gate("ann").set()
+        client.ended(a)
+        until(lambda: client.saved() == ["say task-bob"] * 3 + ["hold task-ann"], "ann's words")
+        assert client.log()[-1][3], "ann's words weren't late"
+
+
+def a_stopped_task_does_not_wait():
+    """A task whose words are being saved for a newer one is stopped."""
+    with remembering() as (client, server):
+        client.new("ann"), client.new("bob")
+        server.mute["ann"] = threading.Event()
+        a = client.prompt("hold", "ann", skinkTyped=True)
+        until(lambda: "ann" in server.asked, "ann at work")
+        b = client.prompt("say", "bob", skinkTyped=True)
+        until(lambda: server.asked.count("ann") == 2, "ann's words being judged")
+        server.gate("ann").set()
+        until(lambda: "ann-2" in client.said("ann"), "ann's whole answer")
+        time.sleep(0.3)
+        start = time.monotonic()
+        client.stop("ann")
+        client.reply(a)
+        took = time.monotonic() - start
+        server.mute["ann"].set()
+        client.ended(b)
+        assert took < 1.5, took
+
+
+def an_online_task_waits_for_the_macs_save():
+    """What was said to the Mac's own AI is still waiting to be saved, and can
+    be a "Forget ...". An online task gives it a moment before it looks up
+    what Skink remembers."""
+    with remembering(slow=9, native=True) as (client, server):
+        # Memory is still starting, so these are saved later, and then ann has the AI.
+        client.ended(client.prompt("Forget it and say", "dan", skinkTyped=True))
+        client.ended(client.prompt("say", "cat", skinkTyped=True))
+        a = client.prompt("wait-please", "ann")
+        until(lambda: client.began() == 1, "ann thinks")
+        client.ask("_skink/memory", action="connect")
+        client.new("bob")
+        b = client.begin("_skink/prompt", sessionId=client.sessions["bob"], _meta=dict(skinkTyped=True),
+                         prompt=[dict(type="text", text="say task-bob")],
+                         route=dict(api=server.base + "/v1", model="stand-in", key=KEY))
+        time.sleep(1.5)
+        assert "bob" not in server.asked, "it didn't wait"
+        client.stop("ann")
+        client.ended(a, "cancelled")
+        client.ended(b)
+        steps = [entry[1] for entry in client.log()]
+        assert steps[:3] == ["saved", "saved", "recall"], client.log()
+
+
 def nothing_answers_from_before_a_forget():
     """A task still at work, or waiting for the person, was told to forget
     something. A newer one looks up its memories only once that's saved."""
@@ -840,8 +906,8 @@ def changes_keep_their_order():
 
 def words_keep_their_time():
     """What was typed in a task that's still at work is saved before what was
-    typed later in another, so nothing is late: the service would keep only what
-    a late message asks to forget. The times are the agent's own, on one clock."""
+    typed later in another, so nothing is late, and a newer task knows of it. The
+    times are the agent's own, on one clock."""
     with remembering() as (client, server):
         client.new("ann"), client.new("bob"), client.new("cat"), client.new("dan")
         a = client.prompt("hold", "ann", skinkTyped=True)
@@ -915,6 +981,9 @@ for name, check in [
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
+    ("words put off are not lost", words_put_off_are_not_lost),
+    ("a stopped task does not wait", a_stopped_task_does_not_wait),
+    ("an online task waits for the Mac's save", an_online_task_waits_for_the_macs_save),
     ("nothing answers from before a forget", nothing_answers_from_before_a_forget),
     ("the service ends meanwhile", the_service_ends_meanwhile),
     ("memory turned off", memory_turned_off),
