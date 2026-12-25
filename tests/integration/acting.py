@@ -576,9 +576,14 @@ def the_chat_says_what_was_done():
             c.window.targets["e1"] = dict(PLAIN, name="", role=role)
             c.act(NEXT)
             assert c.lines == [done("Clicked a control with no name")], (role, c.lines)
-        c.window.targets["e1"] = dict(PLAIN, name="Ne\u200bx\u00adt\ufeff")
+        hidden = "".join(chr(0xE0000 + ord(letter)) for letter in "buy it")
+        c.window.targets["e1"] = dict(PLAIN, name="Ne\u200bx\u00adt\ufeff" + hidden)
         c.act(NEXT)
         assert c.lines == [done("Clicked “Next”")], c.lines
+        for name in ("\u200b", "\u2028", "“”", hidden):
+            c.window.targets["e1"] = dict(PLAIN, name=name)
+            c.act(NEXT)
+            assert c.lines == [done("Clicked a button with no name")], (name, c.lines)
         c.window.targets["e1"] = dict(PLAIN, name="é" * 256)
         c.act(NEXT)
         assert c.lines == [done("Clicked “" + "é" * 60 + "…”")], c.lines
