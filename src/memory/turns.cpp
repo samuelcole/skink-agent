@@ -509,7 +509,7 @@ void Session::takeUpWaiting(Provider &provider) {
     save.failed = entry.failed;
     save.at = entry.at;
     save.seq = entry.seq;
-    leftOver.insert(save.order);
+    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai};
     memoryWork.push_back(std::move(save));
   }
 }
@@ -649,6 +649,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     return {};
   const auto deadline = chrono::steady_clock::now() + 2s;
   bool late = false;
+  vector<LeftOver> unsaved;
   currentMemory(); // one that has ended is started again
   {
     unique_lock guard(memoryGuard);
@@ -657,7 +658,20 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
            !turn.stopped &&
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
-    late = memoryStarting || (!leftOver.empty() && !memoryTools.is_null());
+    late = memoryStarting;
+    if (!memoryTools.is_null()) {
+      size_t total = 0;
+      for (const auto &[order, entry] : leftOver) {
+        total += characters(entry.words);
+        // Only the AI it was typed to may see it. Too much to give: as if
+        // memory were still starting.
+        late = late || entry.ai != provider.who() || total > 2000 ||
+               unsaved.size() == 5;
+        if (late)
+          break;
+        unsaved.push_back(entry);
+      }
+    }
   }
   require(!turn.stopped);
   if (late) {
@@ -672,7 +686,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   if (!service)
     return {};
   try {
-    return recalled(turn, *service, provider, text);
+    return recalled(turn, *service, provider, text, unsaved);
   } catch (const CallLate &) {
     note = "Skink's memory of earlier chats didn't answer in time, so nothing "
            "from it is here. Never say that you don't remember, that you "
@@ -688,7 +702,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
 }
 
 string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
-                         const string &text) {
+                         const string &text,
+                         const vector<LeftOver> &unsaved) {
   auto result = service.call(provider, turn.stopped, "recall",
                              {{"query", text}, {"top_k", 10}});
   vector<pair<string, json>> records;
@@ -698,8 +713,23 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
                           "2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})");
   static const set<string> sources{"user_turn", "observed", "inferred",
                                    "import", "conversation"};
+  // No memories yet, so the window gets no receipt for them.
+  set<string> noReceipt;
+  for (const auto &entry : unsaved) {
+    const string content = "The user said: " + entry.words;
+    noReceipt.insert(content);
+    records.emplace_back(entry.at, json{{"content", content},
+                                        {"provenance",
+                                         {{"source", "user_turn"},
+                                          {"at", entry.at},
+                                          {"chat_id", entry.task},
+                                          {"site", nullptr},
+                                          {"fragment", nullptr}}}});
+    contents.push_back(entry.task);
+    contents.push_back(entry.words);
+  }
   for (auto &item : result.at("memories")) {
-    if (records.size() == 5)
+    if (records.size() == 5 + unsaved.size())
       break;
     const auto &p = item.at("provenance");
     string source = p.at("source"), chat = p.at("chat_id"), at = p.at("at"),
@@ -760,7 +790,8 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   json receipts = json::array();
   for (const auto &record : records) {
     context += record.second.dump() + "\n";
-    receipts.push_back(record.second);
+    if (!noReceipt.contains(record.second.at("content")))
+      receipts.push_back(record.second);
   }
   if (browserClient)
     registerRecall(turn, contents, receipts);

@@ -284,9 +284,14 @@ private:
   // The same messages on disk, but for those nobody typed or that are too long
   // to save: from before their AI is asked until they're judged or given up.
   WaitingList waiting;
-  // Which of them, by order, are from before Skink was last closed. Nothing is
-  // recalled before they're done: one can be a "Forget ...". Under memoryGuard.
-  std::set<unsigned long> leftOver;
+  // Those from before Skink was last closed, by order, until they're done. One
+  // can be a "Forget ...", so nothing is recalled without them: the AI they
+  // were typed to is given their words too, and another gets no memories.
+  // Under memoryGuard.
+  struct LeftOver {
+    std::string words, at, task, ai;
+  };
+  std::map<unsigned long, LeftOver> leftOver;
   // The newest that memory had taken in by then, with any AI: see saveMessage.
   std::string newestBefore;
   std::atomic_bool closing{false}; // a turn it stops is remembered later
@@ -325,7 +330,8 @@ private:
   std::string recallTurn(Turn &turn, Provider &provider,
                          const std::string &text, std::string &note);
   std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
-                       const std::string &text);
+                       const std::string &text,
+                       const std::vector<LeftOver> &unsaved);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
   bool saveMessage(MemoryService &service, MemoryWork &save,

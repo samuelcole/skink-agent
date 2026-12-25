@@ -128,11 +128,14 @@ class Skink:
         command = [agent, "gecko", "--gateway"] if online else [scripted, "gecko", "unused"]
         with subprocess.Popen([*command, str(self.root)], stdin=-1, stdout=-1,
                               encoding="utf-8", env=env) as proc:
+            guarded = []
+
             def rpc(method, **params):
                 print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), file=proc.stdin, flush=True)
                 for line in proc.stdout:
                     msg = json.loads(line)
                     if msg.get("method") == "_skink/recalled":
+                        guarded.append(msg["params"])
                         print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(
                             outcome=dict(outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
                     if "method" not in msg and msg.get("id") == 1:
@@ -143,7 +146,7 @@ class Skink:
                 print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=rpc.sid))),
                       file=proc.stdin, flush=True)
 
-            rpc.stop = stop
+            rpc.stop, rpc.guarded = stop, guarded
             try:
                 if online:
                     print(json.dumps(dict(api=f"http://127.0.0.1:{self.server.server_port}/{online}/v1",
@@ -157,11 +160,14 @@ class Skink:
                     proc.stdin.close()
                 proc.wait(timeout=15)
 
-    def say(self, rpc, *texts):
+    def say(self, rpc, *texts, to=None):
+        """to: another online AI, for these messages alone."""
+        route = dict(route=dict(api=f"http://127.0.0.1:{self.server.server_port}/{to}/v1",
+                                model="stand-in", key="key-" + to)) if to else {}
         for text in texts:
             sid = rpc.sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
-            reply, _ = rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=text)],
-                           _meta=dict(skinkTyped=True))
+            reply, _ = rpc("_skink/prompt" if to else "session/prompt", sessionId=sid,
+                           prompt=[dict(type="text", text=text)], _meta=dict(skinkTyped=True), **route)
             assert reply.get("result", {}).get("stopReason") == "end_turn", reply
         return sid
 
@@ -231,15 +237,25 @@ def forgotten_before_the_next_lookup(skink):
     with skink.run(slow=True) as rpc:
         skink.say(rpc, "Forget Julie.")
     # Judging it takes longer than a message waits.
-    skink.server.judge_waits = 5
+    skink.server.judge_waits = 9
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         skink.server.requests.clear()
         began = time.monotonic()
         skink.say(rpc, "Who do I like?")
         took = time.monotonic() - began
-        assert "I like Julie." not in skink.asked("first", False), "it brought up what was forgotten"
+        given = skink.asked("first", False)
+        # Its own AI knows of both, and which is newer.
+        assert 0 < given.find("The user said: Forget Julie.") < given.find("I like Julie."), given
         assert took < 5, "it waited for the AI to judge"
+        # A page can't be told either, and only what's saved has a receipt.
+        told = rpc.guarded[-1]
+        assert "Forget Julie." in told["contents"], told
+        assert [r["content"] for r in told["receipts"]] == ["I like Julie."], told
+        # Another AI hears nothing of it, so it isn't given what's older either.
+        skink.say(rpc, "Who does the user like?", to="second")
+        assert skink.waiting(), "it was judged too soon to tell"
+        assert skink.asked("second", False) and "Julie" not in skink.asked("second", False) + skink.asked("second", True)
         skink.server.judge_waits = 0
         skink.saved("Forget Julie.")
         skink.say(rpc, "And who do I like now?")
