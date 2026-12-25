@@ -1650,6 +1650,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     auto &pressed = turn.chat->pressedSince;
     const auto last = looks.find(kind);
     const bool compared = !pressed.empty() && last != looks.end();
+    if (last != looks.end() && last->second != now)
+      turn.changedNothing.clear(); // it only took a while
     if (compared && last->second == now) {
       if (turn.localTurn)
         turn.changedNothing = pressed;

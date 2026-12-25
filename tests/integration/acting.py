@@ -822,6 +822,10 @@ def a_press_that_changed_nothing_is_told():
         assert not c.looked, "it had looked already"
         c.window.results = []
         assert same not in looks('Page 1 [ref=e1]', 'Page 2 [ref=e1]') and "Page 2" in c.reply, c.reply
+        # It changed after all, only later.
+        c.window.results = [page('Page 1'), done, page('Page 1'), page('Page 2')]
+        c.do(look, act, look, look)
+        assert "can't see" not in c.reply, c.reply
         # Another page was opened since, so that press isn't what the answer is about.
         c.window.results = [page('Page 1'), done, page('Page 1'), page('Opened')]
         c.do(look, act, look, ("webpane_open", dict(url=ORIGIN + "/other")))
