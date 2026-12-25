@@ -732,7 +732,8 @@ string Session::beginCorrection(const json &before, const json &arguments,
 
 // What the person has said since about the same thing, null if nothing. The
 // memory service puts that right ahead of a memory it knows it to be news
-// about, with the same score. Anything else that's ahead only resembles it: then
+// about, with the same score. What's older than it, such as a message that was
+// saved late, isn't news. Anything else that's ahead only resembles it: then
 // there's no telling, and this throws.
 static json newerThan(MemoryService &service, const atomic_bool &stop,
                       const json &memory, chrono::milliseconds most) {
@@ -746,10 +747,11 @@ static json newerThan(MemoryService &service, const atomic_bool &stop,
     if (i == 0)
       return nullptr;
     const auto &ahead = found[i - 1];
-    require(ahead.value("score", json()) == found[i].value("score", json()));
     const auto &p = ahead.at("provenance");
-    require(p.at("source") == "user_turn" &&
-            moment(p.at("at")) > moment(memory.at("provenance").at("at")));
+    require(p.at("source") == "user_turn");
+    if (moment(p.at("at")) < moment(memory.at("provenance").at("at")))
+      return nullptr;
+    require(ahead.value("score", json()) == found[i].value("score", json()));
     return ahead;
   }
   throw runtime_error("the memory isn't in its own recall");

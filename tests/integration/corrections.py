@@ -51,7 +51,7 @@ for line in sys.stdin:
                 add(args["content"], meta["skink/provenance"])["news"] = old
             answer = {"stored": True, "kept": "?" not in args["content"]}
         elif name == "recall":
-            found = [f for f in facts if shown(f) and words(f["content"]) & words(args["query"])
+            found = [f for f in facts if shown(f) and (words(f["content"]) & words(args["query"]) or f["content"] == args["query"])
                      and (f.get("checked") or not args.get("checked_only"))][-5:]
             found.sort(key=lambda f: f["content"] != args["query"])
             placed = []
@@ -277,6 +277,10 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         for other in (stranger, dict(stranger, provenance=None)):
             (root / "memory/outranked").write_text(json.dumps(other))
             assert not note(ask(rpc, told, diet)[0])
+        # Something older isn't news, such as a message that was saved late.
+        late = dict(stranger, provenance=dict(stranger["provenance"], at="2020-01-01T00:00:00Z"))
+        (root / "memory/outranked").write_text(json.dumps(late))
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
         (root / "memory/outranked").unlink()
         assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
         # Forgotten, and typed again in the same words: it's back.
