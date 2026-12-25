@@ -657,11 +657,9 @@ bool Session::pageUsed(Turn &turn) {
     return false; // a browser that can't say
   }
 }
-// Skink opened another search result, but the answer is on the page before it:
-// the other one didn't load, or lacks the passage the model meant to point out.
-// The page is there to be read, so the one that shows the answer comes back.
-void Session::goBack(Turn &turn) {
-  const auto before = exchange(turn.before, {});
+// The passage the model meant to point out isn't on the other search result,
+// but it's on the page before it.
+bool Session::shownBefore(const Turn &turn) {
   const auto plain = [](string text) {
     replace(text.begin(), text.end(), '[', '(');
     replace(text.begin(), text.end(), ']', ')');
@@ -673,15 +671,30 @@ void Session::goBack(Turn &turn) {
         words += ' ';
     return words;
   };
-  const auto passage = plain(before.missed);
-  const bool there =
-      !passage.empty() && plain(before.text).find(passage) != string::npos;
-  if (before.url.empty() || (!before.lost && !there) || turn.chat->denied ||
-      asksForPerson(turn.sid) || turn.stopped || pageUsed(turn))
+  const auto passage = plain(turn.before.missed);
+  return !passage.empty() &&
+         plain(turn.before.text).find(passage) != string::npos;
+}
+// Another search result was tried and gave nothing new: none loaded, it was
+// never read, or the answer is on the page before it.
+bool Session::firstStands(const Turn &turn) {
+  return !turn.before.url.empty() &&
+         (turn.loaded.url == turn.before.url || turn.loaded.text.empty() ||
+          shownBefore(turn));
+}
+// The page is there to be read, so the one that shows the answer comes back.
+void Session::goBack(Turn &turn) {
+  const bool stands = firstStands(turn), there = shownBefore(turn);
+  const auto before = exchange(turn.before, {});
+  // Refused, the other one never took its place.
+  const bool open = turn.loaded.url == before.url && !before.lost;
+  if (!stands || open || turn.chat->denied || asksForPerson(turn.sid) ||
+      turn.stopped || pageUsed(turn))
     return;
   try {
+    turn.loaded = {};
     execute(turn, "pages__webpane_open", {{"url", before.url}});
-    if (there)
+    if (there && !turn.loaded.url.empty())
       execute(turn, "pages__webpane_point", {{"text", before.missed}});
   } catch (...) {
     // The answer stands. A stop is noticed right after this.
@@ -1433,10 +1446,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 got.role = "assistant";
                 got.tool_calls.push_back(look);
               }
-              // The other page never loaded, so there's nothing newer to say.
-              if (turn.before.lost && got.tool_calls.empty() && !streaming &&
-                  sent.back().role == "tool" &&
-                  sent.back().tool_name == "pages__webpane_open")
+              // The other page gave nothing new, so the first answer is the
+              // answer.
+              if (!firstAnswer.empty() && got.tool_calls.empty() &&
+                  !streaming && !turn.chat->denied && !actedSince(sent) &&
+                  firstStands(turn))
                 got.content = firstAnswer;
               // A small model stops at the first page it opens, even when that
               // page doesn't say, or offers the opposite of what was asked
@@ -1447,7 +1461,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   !turn.loaded.url.empty() && !turn.triedAnother && !turn.pageTaken &&
                   !turn.chat->denied && turn.terminalReply.empty() &&
                   !actedSince(sent) && !silent(got.content) &&
-                  !untrue(got.content) && !endsOnPromise(got.content)) {
+                  !untrue(got.content) && !endsOnPromise(got.content) &&
+                  got.content != noToolSummaryReply(sent.back())) {
                 const auto others = unopened(turn.searchText, messages);
                 turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
                 if (!others.empty() &&
@@ -1613,6 +1628,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                                           : got.content)
                                            : "That didn't work. Try asking "
                                              "again.";
+                    // The first page's answer isn't lost to silence.
+                    if (!firstAnswer.empty() && draft.empty())
+                      rest.content = acted || denied
+                                         ? firstAnswer + "\n\n" + rest.content
+                                         : firstAnswer;
                   }
                   if (!rest.tool_calls.empty())
                     rest.content.clear();
@@ -1638,7 +1658,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // Written while pointing at the page just read, it may be the
                 // answer. Before any other tool it's a plan, or out of date.
                 if (got.tool_calls.front().name != "pages__webpane_point")
-                  draft = firstAnswer;
+                  draft.clear();
                 else if (got.content.size() > kOpening) {
                   draft = got.content;
                   if (endsOnPromise(draft))
@@ -1666,7 +1686,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   }
                 } else {
                   // Between reading and pointing it may think aloud at length.
-                  reply = held(bounded, turn.unpointedRead && canLookUp(turn)
+                  // After another page, the first answer may still be the one.
+                  reply = held(bounded, !firstAnswer.empty() ||
+                                                (turn.unpointedRead &&
+                                                 canLookUp(turn))
                                             ? string::npos
                                             : kOpening);
                 }
@@ -1775,7 +1798,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         continue;
       }
       pointAtAnswer(turn, provider, next);
-      goBack(turn);
+      // Never away from a page it has done something on.
+      if (!actedSince(next))
+        goBack(turn);
       next.erase(next.begin());
       // After a no, or at a bot check, the answer says so itself, and there's
       // nothing to go on with.

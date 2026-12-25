@@ -361,6 +361,8 @@ private:
     return !turn.localTurn && searches(turn);
   }
   bool canLookUp(const Turn &turn) const;
+  static bool shownBefore(const Turn &turn);
+  static bool firstStands(const Turn &turn);
   void goBack(Turn &turn);
   void pointAtAnswer(Turn &turn, Provider &provider,
                      const std::vector<common_chat_msg> &messages);

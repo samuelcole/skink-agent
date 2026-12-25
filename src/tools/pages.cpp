@@ -1479,8 +1479,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                        name == "pages__webpane_close"))
     turn.unpointedRead = false;
   if (name == "pages__webpane_open" && ran && !left && !sentBack) {
-    if (!failed)
-      turn.loaded = {args.value("url", ""), ""};
+    if (!failed && args.contains("url") && args.at("url").is_string())
+      turn.loaded = {args.at("url").get<string>(), ""};
     turn.before.lost = failed && !turn.before.url.empty() &&
                        turn.loaded.url == turn.before.url;
   }

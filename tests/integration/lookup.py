@@ -640,11 +640,15 @@ def _():
     script = [*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, point, ANSWER]
     r = run(script, results=TWO, page=pages)
     assert opened(r) == [first, second, first] and r["calls"][-1] == ("webpane_point", point["args"]), r["calls"]
-    assert r["said"] == ANSWER["text"], r["said"]
+    # The first answer stands.
+    assert r["said"] == NOT_THERE["text"], r["said"]
     # The other page shows it, or neither does: the last one stays.
     for last in (dict(pages, **{second: pages[first]}), dict(pages, **{first: "Library news"})):
         r = run(script, results=TWO, page=last)
-        assert opened(r) == [first, second], (last, r["calls"])
+        assert opened(r) == [first, second] and r["said"] == ANSWER["text"], (last, r["said"], r["calls"])
+    # It opened the other page and never read it, so what it says isn't from there.
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, ANSWER], results=TWO, page=pages)
+    assert opened(r) == [first, second, first] and r["said"] == NOT_THERE["text"], (r["said"], r["calls"])
     # The other page never loaded.
     dead = "https://dead.example/hours"
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=dead), NOT_THERE], results=[TWO[0], dict(TWO[1], url=dead)])
@@ -652,12 +656,19 @@ def _():
     # So what it says about that page doesn't replace the first answer.
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=dead), {"text": "I could not open that page."}], results=[TWO[0], dict(TWO[1], url=dead)])
     assert opened(r) == [first, dead, first] and r["said"] == NOT_THERE["text"], (r["said"], r["calls"])
+    # Nor does what it says after trying something else there.
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=dead), READ_IT, {"text": "The page is empty."}], results=[TWO[0], dict(TWO[1], url=dead)])
+    assert opened(r) == [first, dead, first] and r["said"] == NOT_THERE["text"], (r["said"], r["calls"])
     # A third page that fails doesn't undo the second, which shows the answer.
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, FOUND, call("webpane_open", url=dead), ANSWER], results=TWO)
     assert opened(r) == [first, second, dead] and r["said"] == ANSWER["text"], (r["said"], r["calls"])
     # A page that failed before the first answer isn't the one to go back to.
     r = run([FIRST[0], NEWS, READ_IT, call("webpane_open", url=dead), NOT_THERE, NOT_GIVEN, GOOD, READ_IT, point, ANSWER], results=TWO, page=dict(pages, **{dead: ""}))
     assert opened(r) == [first, dead, second, first], r["calls"]
+    # It did something on the other page, so it stays there.
+    site = tool("page__book", day=STR)
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, point, call("page__book", day="today"), {"text": "It's booked."}], results=TWO, page=pages, tools=(OPEN, READ, POINT, site), answers="allow")
+    assert opened(r) == [first, second] and "It's booked." in r["said"], (r["said"], r["calls"])
     # They're using the page by then, so it's left alone.
     r = run(script, results=TWO, page=pages, taken=5)
     assert opened(r) == [first, second], r["calls"]
