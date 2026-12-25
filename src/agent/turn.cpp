@@ -1589,8 +1589,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 lookFirst("look-after");
               } else if ((turn.siteDid || turn.pressed) && !streaming && ends &&
                          !silent(got.content)) {
-                turn.siteDid = turn.pressed = false;
                 got.content = checkedClaim(turn, got.content);
+                turn.siteDid = turn.pressed = false;
                 require(!turn.stopped);
               } else if (onPage && !turn.didStep && !actsNow(sent) &&
                          (ends || got.tool_calls.front().name ==
@@ -1714,8 +1714,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   rest.role = "assistant";
                   if ((turn.siteDid || turn.pressed) && rest.tool_calls.empty() &&
                       !silent(rest.content)) {
-                    turn.siteDid = turn.pressed = false;
                     rest.content = checkedClaim(turn, rest.content);
+                    turn.siteDid = turn.pressed = false;
                     require(!turn.stopped);
                   }
                   if (rest.tool_calls.empty() &&
