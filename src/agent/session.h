@@ -194,6 +194,7 @@ private:
     // the page's text, and Skink says something about it: no tool is offered,
     // and none runs.
     bool looks = false;
+    bool onSelection = false; // and part of the page was selected
     bool onlyOpening = false; // the turn asked to open an address, and no more
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
