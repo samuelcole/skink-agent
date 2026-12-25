@@ -72,14 +72,16 @@ const char *const kToolsLost =
     "[Skink's note, not the page's. No more tools can be used until the "
     "user's next message. Say what was done and answer only from what you "
     "have. If that isn't enough, say you couldn't finish.]";
-chrono::seconds permissionTimeout() {
+// Shared, Skink goes on while nobody is at the computer, so a question can wait
+// for them. Whatever they said yes to is looked at again before it's done.
+chrono::seconds permissionTimeout(bool shared) {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {
       return chrono::seconds(stoll(env));
     } catch (...) {
     }
   }
-  return chrono::seconds(90);
+  return shared ? chrono::seconds(24h) : 90s;
 }
 } // namespace
 // A page's host, path or title, written by the site. Strip the note's own
@@ -334,14 +336,14 @@ string Session::approve(Turn &turn, json tool) {
       if (turn.pendingPermission) {
         turn.pendingPermission->sent = true;
         turn.pendingPermission->deadline =
-            chrono::steady_clock::now() + permissionTimeout();
+            chrono::steady_clock::now() + permissionTimeout(clients != nullptr);
       }
     }
   }
   // Another task can use the AI meanwhile. What's allowed is done at once, and
   // only the next question to the AI waits for a place again.
   leaveLine(turn);
-  changed.wait_for(lock, permissionTimeout(),
+  changed.wait_for(lock, permissionTimeout(clients != nullptr),
                    [&] { return turn.stopped || turn.decision.has_value(); });
   // Test-only: widens the real gap between wait_for giving up just above
   // and resolved actually being set just below - pendingPermissionGuard

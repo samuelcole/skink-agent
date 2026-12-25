@@ -38,7 +38,7 @@ public:
 
 private:
   // Guards each turn's pendingPermission: the one awaiting an answer, if any,
-  // published outside the approval mutex (which approve() releases for up to 90 seconds
+  // published outside the approval mutex (which approve() releases
   // while changed.wait_for actually waits, so a concurrent mid-turn
   // session/load never has to wait on a pending permission either).
   std::mutex pendingPermissionGuard;
@@ -248,8 +248,7 @@ private:
   // permission and the final _skink/task) so it can never straddle a
   // live write either way. approve() never holds it while actually
   // waiting for an answer: changed.wait_for releases approval (and this
-  // is only ever taken nested inside approval) for up to 90 seconds
-  // while it waits.
+  // is only ever taken nested inside approval) while it waits.
   std::mutex taskStream;
   std::condition_variable changed;
   // Numbers every request this process sends, so no two chats' can match.
