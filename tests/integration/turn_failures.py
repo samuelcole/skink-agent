@@ -318,9 +318,10 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 )
                 history = [m["content"] for m in requests[-1]["messages"]]
                 assert failure in history
-                assert (
-                    "Something went wrong, so this turn didn't finish." in history
-                )
+                # The call may have reached the page, so that's kept too.
+                (note,) = [m for m in history if m.startswith(
+                    "Something went wrong, so this turn didn't finish.")]
+                assert "pages: Tried to use a page's own tool. Don't" in note, note
                 # Never the raw tool name, whatever the sanitizer would
                 # have let through.
                 assert not any("linked__" in m for m in history)
