@@ -142,7 +142,10 @@ for ask, ends in (("Both", "marigold"), ("Both every time", "I couldn't finish t
                 proc.stdin.close()
                 assert proc.wait(10) == 0
         said = "".join(said)
-        assert result["stopReason"] == "end_turn" and said.startswith("Let me read it.") and said.endswith(ends), (ask, result, said)
+        assert result["stopReason"] == "end_turn", (ask, result)
+        # Each reply's words are a paragraph of their own.
+        words = said.split("\n\n")
+        assert words[-1] == ends and len(words) > 1 and set(words[:-1]) == {"Let me read it."}, (ask, said)
         inputs = [json.loads(line) for line in (store / "codex" / "workspace" / "inputs").read_text().splitlines()]
         if ask == "Both":
             assert Pages.calls == ["webpane_read"], Pages.calls
