@@ -143,6 +143,8 @@ private:
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
     std::string said; // everything this turn has shown so far
+    // What this turn has done on pages, or may have: see alreadyDone().
+    std::vector<std::string> done;
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
@@ -511,7 +513,7 @@ private:
                          bool spoke);
   // What the turn that's ending did on pages, for the AI: its history keeps
   // nothing else of a turn that didn't finish, and it could do it all again.
-  static std::string alreadyDone(const TaskLog &log);
+  static std::string alreadyDone(const Turn &turn);
   // A task log loaded fresh (never the live, busy session in this process)
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any

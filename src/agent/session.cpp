@@ -101,33 +101,11 @@ json Session::noteUpdate(const string &stopReason, const string &note,
   return data;
 }
 
-string Session::alreadyDone(const TaskLog &log) {
-  vector<string> done;
-  map<string, string> siteTools; // toolCallId -> name
-  for (const auto &e : log.readEvents()) {
-    const auto type = eventField<string>(e, "type", "");
-    const auto status = eventField<string>(e, "status", "");
-    const auto id = eventField<string>(e, "toolCallId", "");
-    // A step that failed may still have happened, and its line says so.
-    const bool tried = status == "completed" || status == "failed";
-    if (type == "turn_start") {
-      done.clear();
-      siteTools.clear();
-    } else if (type == "tool_step" && tried) {
-      done.push_back(eventField<string>(e, "text", ""));
-    } else if (type == "tool_call") {
-      if (const auto title = eventField<string>(e, "title", ""); siteTool(title))
-        siteTools[id] = title;
-    } else if (type == "tool_status" && tried && siteTools.contains(id) &&
-               !eventField<bool>(e, "left", false)) {
-      done.push_back("Used " + siteTools[id].substr(7) +
-                     (status == "failed" ? ", which failed" : ""));
-    }
-  }
-  if (done.empty())
+string Session::alreadyDone(const Turn &turn) {
+  if (turn.done.empty())
     return "";
   string lines;
-  for (const auto &line : done)
+  for (const auto &line : turn.done)
     lines += (lines.empty() ? "" : "; ") + line;
   return "\n\n[Skink's note: before it ended, this was done on pages: " +
          siteText(lines, 1200) +

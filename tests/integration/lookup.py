@@ -144,6 +144,8 @@ class Server(BaseHTTPRequestHandler):
             text, failed = "Something went wrong.", True
         elif "_page__" in name and args.get("id") == "long":
             text = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 200_000
+        elif name == "webpane_act" and '"e9"' in json.dumps(args):
+            text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "not_text"}}
         # The browser's own words once the person has used the page.
         if name == s.freed_by:
             s.taken = None
@@ -1986,34 +1988,63 @@ def _():
     assert not any("You left this step" in asked_with(m) for m in r["seen"][5:]), asked_with(r["seen"][5])[-700:]
 
 
-@check("cut short after something was done on a page, going on is told what was done")
+DONE, TWICE = "this was done on pages: ", "Don't do any of it again"
+
+
+def told_done(request):
+    """What a model is told about earlier turns that didn't finish."""
+    return "\n".join(m["content"] for m in request["messages"] if m["role"] == "assistant")
+
+
+@check("cut short or failed after something was done on a page, the next turn is told what was done")
 def _():
     add, act = tool("shop_example_page__add_to_cart"), tool("webpane_act", id=STR)
     to_cart = call("shop_example_page__add_to_cart", item="lamp")
+    broken = call("shop_example_page__add_to_cart", id="broken")
     press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
     whole = {"text": "It's in your cart."}
-    for online in (False, True):
-        for step, done in ((to_cart, "Used shop_example_page__add_to_cart"), (press, 'Next')):
+    used = "Used shop_example_page__add_to_cart"
+    # The old window asks before a press itself, so the agent only passes it on.
+    for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")), (broken, used + ", which answered with an error", dict(mode="gecko")),
+                            (press, "Clicked \u201cNext\u201d", dict(mode="gecko")), (press, "Used webpane_act", dict(mode="gecko", old_ui=True))):
+        for online in (False, True):
             for cut in ({"text": "I put the lamp in your cart. " * 9, "cut": True}, {"cut": True}, {"fails": True}):
                 for again in (False, True):
-                    begins = [step, cut]
-                    ask = dict(online=online, tools=(OPEN, READ, POINT, add, act), recall="allow", question="add the lamp to my cart", then="Go on")
-                    if "fails" in cut:
-                        # The turn fails instead: "Try again" sends the same words.
-                        ask.update(fails=True, then=ask["question"])
-                    r = run(begins if again else begins + [whole], restart=[whole] if again else None, **ask)
-                    case = (online, done, cut, again)
+                    begins, asks = [step, cut], "add the lamp to my cart"
+                    r = run(begins if again else begins + [whole], restart=[whole] if again else None, online=online, tools=(OPEN, READ, POINT, add, act),
+                            recall="allow", question=asks, then=asks if "fails" in cut else "Go on", fails="fails" in cut, **how)
+                    case = (done, how, online, cut, again)
                     assert len(r["calls"]) == 1, (case, r["calls"])
-                    told = "\n".join(m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "assistant")
-                    assert "this was done on pages: " in told and done in told and "Don't do any of it again" in told, (case, told)
+                    told = told_done(r["seen"][-1])
+                    assert DONE + done + ". " + TWICE in told, (case, told)
                     # For the AI only.
-                    assert not any("this was done on pages" in json.dumps(u) for u in r["updates"] + r["replay"]), case
+                    assert DONE not in json.dumps(r["updates"] + r["replay"]), case
                     if "text" in cut:
                         assert "I put the lamp in your cart." in told and "This answer was cut short." in told, (case, told)
+
+
+@check("only what was done, or may have been, is kept from a turn that didn't finish")
+def _():
+    add, act = tool("shop_example_page__add_to_cart"), tool("webpane_act", id=STR)
+    to_cart, whole, cut = call("shop_example_page__add_to_cart", item="lamp"), {"text": "It's in your cart."}, {"text": "The lamp", "cut": True}
+    how = dict(tools=(OPEN, READ, POINT, add, act), question="add the lamp to my cart", then="Go on", mode="gecko")
     # Looking isn't doing, and an earlier turn's action isn't this one's.
-    r = run([to_cart, whole, READ_IT, {"text": "The lamp", "cut": True}, whole], tools=(OPEN, READ, POINT, add), recall="allow",
-            question="add the lamp to my cart", then="what is it made of?", again="Go on")
-    assert not any("this was done on pages" in m["content"] for m in r["seen"][-1]["messages"]), r["seen"][-1]
+    r = run([to_cart, whole, READ_IT, cut, whole], **{**how, "then": "what is it made of?"}, recall="allow", again="Go on")
+    assert DONE not in told_done(r["seen"][-1]), r["seen"][-1]
+    # Refused by the person, known not to have happened, or left because they had the page.
+    missing = call("webpane_act", actions=[dict(ref="e9", do="click", why="To go on", effect="none")])
+    for step, more in ((to_cart, dict(recall="deny")), (missing, dict(recall="allow")), (to_cart, dict(recall="allow", taken=0, then_free=True))):
+        r = run([step, cut, whole, whole, whole], **how, **more)
+        assert "The lamp" in told_done(r["seen"][-1]) and DONE not in told_done(r["seen"][-1]), (step, more, r["seen"][-1]["messages"])
+
+
+@check("cut short after the page was handed back, what was done then is kept too")
+def _():
+    buy = call("shop_example_page__buy", item="lamp")
+    r = run([buy, {"text": "I haven't bought it yet."}, READ_IT, buy, {"text": "Bou", "cut": True}, {"text": "It's bought."}],
+            tools=(OPEN, READ, POINT, tool("shop_example_page__buy")), taken=0, then_free=True, recall="allow", question="buy the lamp", then=HANDED, again="Go on")
+    assert [c[0] for c in r["calls"]].count("shop_example_page__buy") == 2, r["calls"]  # refused, then done
+    assert DONE + "Used shop_example_page__buy. " in told_done(r["seen"][-1]), r["seen"][-1]["messages"]
 
 
 @check("stopped at a permission question, the action wasn't refused: it can still be handed back")

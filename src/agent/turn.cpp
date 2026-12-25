@@ -714,6 +714,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
   turn.said.clear();
+  turn.done.clear();
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared busy) must never fall into a catch below and close it again.
@@ -1685,7 +1686,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       const bool spoke = !cancelled && !turn.said.empty();
       record(turn, visible,
              (spoke ? turn.said + "\n\n" : "") +
-                 noteForStopReason(reason, "", spoke) + alreadyDone(chat.task));
+                 noteForStopReason(reason, "", spoke) + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn(reason);
@@ -1699,7 +1700,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("memory"));
+      record(turn, visible, noteForStopReason("memory") + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn("memory");
@@ -1710,7 +1711,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("model_missing"));
+      record(turn, visible, noteForStopReason("model_missing") + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn("model_missing");
@@ -1745,7 +1746,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (!turnEnded) {
         try {
           record(turn, visible,
-                 noteForStopReason("cancelled") + alreadyDone(chat.task));
+                 noteForStopReason("cancelled") + alreadyDone(turn));
         } catch (...) {
         }
       }
@@ -1766,7 +1767,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (!turnEnded) {
         try {
           record(turn, visible,
-                 noteForStopReason(failure, tool) + alreadyDone(chat.task));
+                 noteForStopReason(failure, tool) + alreadyDone(turn));
         } catch (...) {
         }
       }
