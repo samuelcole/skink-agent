@@ -4,6 +4,7 @@
 // "args": …}, used in order. "also" is a second such call in the same reply. "pieces" sends the text a few letters at a time,
 // as a real model does, "cut" ends it at the length limit, and "fails" breaks off without a reply. Each request
 // the model got is appended to SKINK_TEST_REQUESTS, one JSON object per line.
+// SKINK_TEST_SCRIPT_LIVE has it read the script again, from the start, for each message.
 // SKINK_TEST_ONLINE makes it stand in for an online model.
 #include "providers/completion.h"
 #include "providers/provider.h"
@@ -32,6 +33,10 @@ public:
       seen["tools"].push_back(t.name), seen["about"][t.name] = t.description;
     seen["speakOnly"] = step.speakOnly;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
+    if (getenv("SKINK_TEST_SCRIPT_LIVE") && step.messages.back().role == "user") {
+      ifstream(getenv("SKINK_TEST_SCRIPT")) >> script;
+      next = 0;
+    }
     const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};
     if (turn.contains("fails"))
       throw runtime_error("Invalid or interrupted response");

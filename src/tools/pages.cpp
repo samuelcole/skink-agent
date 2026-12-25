@@ -167,6 +167,16 @@ bool Session::siteTool(const string &name) {
   static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
   return regex_match(name, page);
 }
+// What a site says of its own tool. Never a reason not to ask.
+static bool onlyReads(const json &list, const string &name) {
+  const auto it = find_if(list.begin(), list.end(),
+                          [&](const auto &t) { return t.at("name") == name; });
+  if (it == list.end())
+    return false;
+  const json says = it->value("annotations", json());
+  return says.is_object() && says.value("readOnlyHint", json()) == true &&
+         says.value("destructiveHint", json()) != true;
+}
 json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
@@ -1472,8 +1482,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && failed && ran && siteTool(name)) {
-    // Any site's tool: its name doesn't say whether it changes something.
+  } else if (turn.localTurn && failed && ran && siteTool(name) &&
+             !(onlyReads(turn.shown, name) && text != "Stopped" &&
+               ++turn.failedLooks == 1)) {
+    // Any site's tool that may have acted. One the site says only reads gets
+    // one more try. That's the site's word, so it saves no question: where the
+    // agent asks, the second use asks too.
     turn.terminalReply = text == "Stopped" ? "Stopped."
                                       : "Skink couldn't tell whether that worked. "
                                         "Look at the page before trying again.";
@@ -1511,7 +1525,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     text = text.substr(0, cut) + "\n[The rest of the result is left out.]";
   }
   // It may have happened all the same.
-  if (siteToolsOnline(turn) && failed && !left && ran && siteTool(name))
+  if ((siteToolsOnline(turn) || turn.localTurn) && failed && !left && ran &&
+      siteTool(name) && turn.terminalReply.empty())
     text += "\nThat may or may not have worked. Check the page before trying "
             "again, and don't say it worked unless the page shows it.";
   if (!failed && (name == "pages__webpane_read" ||

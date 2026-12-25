@@ -1126,6 +1126,22 @@ def _():
                 r = run([use("3"), ANSWER], tools=tools, recall="allow", **where)
                 told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
                 assert told.startswith("ok\n\n[Skink's note, not the site's. ") and "only if the page shows it" in told, told
+    # One that the site says only reads gets one more try, asked about again.
+    look = {**tool("shop_example_page__find", id=STR), "annotations": {"readOnlyHint": True}}
+    fails, works = call(look["name"], id="broken"), call(look["name"], id="3")
+    lost = "Skink couldn't tell whether that worked. Look at the page before trying again."
+    asks = lambda own, *script, **how: run([*script, ANSWER], tools=(OPEN, READ, POINT, own), mode="gecko", **{"recall": "allow", **how})
+    r = asks(look, fails, works)
+    assert len(r["asked"]) == len(r["calls"]) == 2 and r["said"] == ANSWER["text"], (r["asked"], r["said"])
+    told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+    assert "may or may not have worked" in told, told
+    r = asks(look, fails, fails, works)
+    assert len(r["asked"]) == len(r["calls"]) == 2 and r["said"] == lost, (r["asked"], r["said"])
+    r = asks(look, fails, works, answers=["allow", "deny"])
+    assert len(r["asked"]) == 2 and len(r["calls"]) == 1, "the label ran it after a no"
+    for says in ({}, {"readOnlyHint": "true"}, {"readOnlyHint": True, "destructiveHint": True}, [], None):
+        r = asks({**look, "annotations": says}, fails, works)
+        assert len(r["calls"]) == 1 and r["said"] == lost, (says, r["said"])
     for name in ("open_reader", "fetch_book"):
         r = run([call("linked__" + name, id="3"), ANSWER], tools=(OPEN, READ, POINT, tool("linked__" + name, id=STR)), recall="allow", mode="gecko", old_ui=True)
         told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]

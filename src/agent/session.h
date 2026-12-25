@@ -158,6 +158,7 @@ private:
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
+    int failedLooks = 0; // a site's tools that say they only read
     // The person used the page while this turn ran, so the browser refused to
     // open, point at or act on one. leftNote is what they're told at the end.
     bool pageTaken = false;

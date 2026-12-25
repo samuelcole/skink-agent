@@ -1202,6 +1202,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.changedNothing.clear();
     turn.yours.clear();
     turn.failedOpens = 0;
+    turn.failedLooks = 0;
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;
     turn.typedOpened.clear();
