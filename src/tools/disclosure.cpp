@@ -133,7 +133,7 @@ json outboundArguments(const string &name, const json &args,
     const auto url = member(args, "url");
     return json::array(
         {url.is_string() ? json(openedAddress(url, recalled)) : url,
-         member(args, "show")});
+         member(args, "show"), member(args, "search")});
   }
   if (name == "pages__webpane_act") {
     json texts = json::array();

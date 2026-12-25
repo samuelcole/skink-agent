@@ -2499,6 +2499,47 @@ def _():
     assert r["told"] == [{"kept": False}] and not r["guides"]
 
 
+@check("words for a site's own search go with the page it's opened on, and nowhere else")
+def _():
+    site = "https://library.example"
+    ask = dict(mode="gecko", learns=True, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT))
+    opens = lambda r: [args for name, args in r["calls"] if name == "webpane_open"]
+    for online in (False, True):
+        r = run([call("webpane_open", url=site, search="Emma"), READ_IT, FOUND, {"text": "Yes, it has Emma."}], online=online,
+                question="does library.example have Emma?", **ask)
+        assert opens(r) == [{"url": site, "search": "Emma"}], r["calls"]
+        # They typed a page of their own, so that's opened as it is.
+        r = run([call("webpane_open", url=site, search="Emma"), READ_IT, FOUND, ANSWER], online=online, question=f"does {site}/new list Emma?", **ask)
+        assert opens(r)[0] == {"url": site + "/new"}, r["calls"]
+        # Nothing to look for is no search.
+        for odd in ("", "  ", 4, None, ["Emma"]):
+            r = run([call("webpane_open", url=site, search=odd), READ_IT, FOUND, ANSWER], online=online, question="does library.example have Emma?", **ask)
+            assert opens(r) == [{"url": site}], (odd, r["calls"])
+        # Words to look for, never a passage.
+        r = run([call("webpane_open", url=site, search="Emma " * 41), call("webpane_open", url=site, search="Emma"), READ_IT, FOUND, ANSWER], online=online,
+                question="does library.example have Emma?", **ask)
+        assert opens(r) == [{"url": site, "search": "Emma"}], r["calls"]
+
+
+@check("a chat that recalled memory asks before a site's own search, as before a search of the web")
+def _():
+    site, words = "https://library.example", {"url": "https://library.example", "search": "Emma"}
+    ask = dict(mode="gecko", tools=(tool("webpane_open", url=STR, search=STR), READ, POINT), question="does library.example have Emma?")
+    script = [call("webpane_open", **words), READ_IT, FOUND, ANSWER]
+    opens = lambda r: [args for name, args in r["calls"] if name == "webpane_open"]
+    for where in (dict(script=script), dict(script=[ANSWER], moved=script)):
+        r = run(recall="allow", **where, **ask)
+        assert r["asked"] == ["pages__webpane_open"] and words in opens(r), (r["asked"], r["calls"])
+        r = run(recall="deny", **where, **ask)
+        assert r["asked"] == ["pages__webpane_open"] and words not in opens(r), (r["asked"], r["calls"])
+    # Without a memory, or without words to look for, there's nothing to ask.
+    assert not run(script, **ask)["asked"]
+    assert not run([call("webpane_open", url=site), READ_IT, FOUND, ANSWER], recall="deny", **ask)["asked"]
+    # Nor does a yes send the memory itself.
+    r = run([call("webpane_open", url=site, search="who has a remembered detail"), ANSWER], recall="allow", **ask)
+    assert not opens(r) and not r["asked"], (r["asked"], r["calls"])
+
+
 @check("the window is told which addresses the person typed, in this task only")
 def _():
     typed = {"skink": {"typed": True}}
