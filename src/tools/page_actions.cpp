@@ -9,6 +9,8 @@ using json = nlohmann::json;
 
 namespace {
 constexpr size_t kMostSteps = 50, kMostTyped = 1000, kMostWhy = 300;
+// An entry's name, and all the names told to a model that asked for another.
+constexpr size_t kMostEntry = 500, kMostNames = 4000;
 
 string stringAt(const json &object, const char *key) {
   const auto it = object.find(key);
@@ -99,12 +101,16 @@ json PageStep::request() const {
     out["text"] = text;
   if (act == "press")
     out["key"] = key;
+  if (act == "choose")
+    out["option"] = option;
   return out;
 }
 string PageStep::words() const {
   const string on = name.empty() ? role : role + " " + json(name).dump();
   return act == "click"   ? "click " + on
          : act == "press" ? "press " + key + " on " + on
+         : act == "choose"
+             ? "choose " + json(entry.empty() ? option : entry).dump() + " in " + on
                           : "type into " + on;
 }
 
@@ -133,8 +139,9 @@ string parseSteps(const json &args, vector<PageStep> &steps) {
     step.why = stringAt(given, "why");
     if (step.ref.empty() || step.ref.size() > 64)
       return n + " needs a ref.";
-    if (step.act != "click" && step.act != "type" && step.act != "press")
-      return n + ": do is click, type or press.";
+    if (step.act != "click" && step.act != "type" && step.act != "press" &&
+        step.act != "choose")
+      return n + ": do is click, type, press or choose.";
     if (step.act == "type") {
       if (!given.contains("text") || !given.at("text").is_string())
         return n + " needs text to type.";
@@ -144,6 +151,13 @@ string parseSteps(const json &args, vector<PageStep> &steps) {
                " characters at a time, so the user can read it all.";
     } else if (sent(given, "text")) {
       return n + ": text is only for type.";
+    }
+    if (step.act == "choose") {
+      step.option = stringAt(given, "option");
+      if (blank(step.option) || characters(step.option) > kMostTyped)
+        return n + " needs option: the name of the entry to choose.";
+    } else if (sent(given, "option")) {
+      return n + ": option is only for choose.";
     }
     if (step.act == "press") {
       step.key = stringAt(given, "key");
@@ -188,16 +202,58 @@ optional<LivePage> livePage(const json &result) {
   return page;
 }
 
+// Why the window can't choose an entry, with the names there are if none has the
+// one that was asked for. They're the page's words.
+static string notChosen(const PageStep &step, const json &choice) {
+  const string reason = choice.is_object() ? stringAt(choice, "reason") : "";
+  const string in = " in " + step.role + " " + json(siteText(step.name, 120)).dump();
+  if (reason == "same_name")
+    return "There's more than one entry with that name" + in +
+           ", so Skink can't tell them apart. Ask the user to choose it.";
+  if (reason == "already")
+    return "That entry is already chosen" + in + ". Leave that action out.";
+  if (reason == "not_list")
+    return "That's no plain drop-down list:" + in.substr(3) +
+           ". Click it instead, and look at the page again to see its entries.";
+  if (reason == "takes_several")
+    return "More than one entry can be chosen" + in +
+           ". Ask the user to choose there themselves.";
+  if (reason != "no_entry")
+    return "The entry" + in + " couldn't be checked.";
+  const json names = choice.value("names", json());
+  string listed;
+  size_t told = 0;
+  if (names.is_array())
+    for (const auto &name : names) {
+      const string one = name.is_string() ? siteText(name.get<string>(), kMostEntry) : "";
+      if (one.empty())
+        continue;
+      if (listed.size() + one.size() > kMostNames)
+        break;
+      listed += (listed.empty() ? "" : "; ") + one;
+      ++told;
+    }
+  const auto count = choice.find("count");
+  const size_t all = count != choice.end() && count->is_number_unsigned() ? count->get<size_t>() : told;
+  if (listed.empty())
+    return "There's nothing to choose" + in + " now.";
+  return "No entry" + in + " has that name. The entries are, in the site's own "
+         "words: " + listed + (all > told ? "; and " + to_string(all - told) + " more" : "") +
+         ". Use one of these names exactly. If an earlier action fills this "
+         "list, do that one first.";
+}
+
 string describeSteps(const json &result, vector<PageStep> &steps) {
   const auto &found = result.at("structuredContent");
   const auto targets = found.find("targets");
   if (targets == found.end() || !targets->is_array() ||
       targets->size() != steps.size())
     return "The page couldn't be checked.";
-  string missing;
+  string missing, unchosen;
   const json empties = found.value("empty", json());
   const json arounds = found.value("around", json());
   const json holding = found.value("holds", json());
+  const json choices = found.value("choices", json());
   for (size_t i = 0; i < steps.size(); ++i) {
     const auto &target = (*targets)[i];
     auto &step = steps[i];
@@ -229,6 +285,14 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
     step.alike = count("alike");
     step.nth = count("nth");
     step.near = siteText(stringAt(target, "near"), 80);
+    // A private list says nothing about its entries: neverTypes() leaves it to
+    // the person.
+    if (step.act == "choose" && !neverTypes(step)) {
+      step.entry = shorten(stringAt(target, "option"), kMostEntry);
+      if (unchosen.empty() && (blank(step.entry) || stringAt(target, "list").empty()))
+        unchosen = "Action " + to_string(i + 1) + ": " +
+                   notChosen(step, choices.is_array() && i < choices.size() ? choices[i] : json());
+    }
     // The window reads these from the page's structure. What it doesn't say,
     // or says in a way this doesn't know, asks.
     const auto structural = [&](const char *key) {
@@ -252,7 +316,7 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
       step.alwaysAsks.push_back("lineBreak");
   }
   return missing.empty()
-             ? ""
+             ? unchosen
              : "Nothing on the page now matches: " + missing +
                    ". Take a fresh webpane_snapshot and use refs from it.";
 }
@@ -262,8 +326,12 @@ bool alwaysAsks(const PageStep &step) {
 }
 
 bool neverTypes(const PageStep &step) {
-  // An arrow moves a list, such as the month a card runs out.
-  const bool edits = step.act == "type" || step.key == "Space" ||
+  // An arrow moves a list, such as the month a card runs out. A click in one
+  // whose entries all show chooses the one under it.
+  const bool edits = step.act == "type" || step.act == "choose" ||
+                     (step.act == "click" &&
+                      (step.role == "listbox" || step.role == "option")) ||
+                     step.key == "Space" ||
                      step.key == "Backspace" || step.key == "Delete" ||
                      step.key.starts_with("Arrow");
   // A field the window doesn't vouch for counts as one.
@@ -276,6 +344,8 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
   for (const auto &step : steps) {
     json one = step.request();
     one.erase("ref");
+    if (step.act == "choose")
+      one["option"] = step.entry; // as the page has it
     one["browser"] = {{"alwaysAsks", step.alwaysAsks}};
     one["page"] = {
         {"role", step.role}, {"name", step.name}, {"under", step.under}};
@@ -336,15 +406,12 @@ string skipped(const string &reason) {
 
 // The page's words on one line, with nothing that could close the quotes
 // around them or turn the text after them around.
-static string quoted(const PageStep &step) {
-  if (step.name.empty())
-    return (string_view("aeiou").find(step.role[0]) == string::npos ? "a " : "an ") +
-           step.role + " with no name";
+static string quoted(const string &words) {
   static const array<string_view, 17> out = {
       "\"",     "\u201c", "\u201d", "\u201e", "\u201f", "\u200e",
       "\u200f", "\u061c", "\u202a", "\u202b", "\u202c", "\u202d",
       "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"};
-  string name = oneLine(step.name);
+  string name = oneLine(words);
   for (const string_view line : {"\u2028", "\u2029"})
     for (size_t at; (at = name.find(line)) != string::npos;)
       name.replace(at, line.size(), " ");
@@ -359,24 +426,31 @@ static string quoted(const PageStep &step) {
     clean.pop_back();
   return "\u201c" + shorten(clean, 120) + "\u201d";
 }
+static string quoted(const PageStep &step) {
+  if (step.name.empty())
+    return (string_view("aeiou").find(step.role[0]) == string::npos ? "a " : "an ") +
+           step.role + " with no name";
+  return quoted(step.name);
+}
 
 string stepLine(const PageStep &step, StepEnd end) {
   const string on = quoted(step);
   if (end == StepEnd::Left)
     return "Left " + on + " alone";
-  const bool typed = step.act == "type", pressed = step.act == "press";
+  const bool typed = step.act == "type", pressed = step.act == "press",
+             chose = step.act == "choose";
   const string key = step.key == "ArrowUp"      ? "the up arrow"
                      : step.key == "ArrowDown"  ? "the down arrow"
                      : step.key == "ArrowLeft"  ? "the left arrow"
                      : step.key == "ArrowRight" ? "the right arrow"
                                                 : step.key;
-  const string what = typed ? " in " + on : pressed ? " " + key + " in " + on : " " + on;
+  const string what = typed ? " in " + on : chose ? " " + quoted(step.entry) + " in " + on : pressed ? " " + key + " in " + on : " " + on;
   if (end == StepEnd::Doing)
-    return (typed ? "Typing" : pressed ? "Pressing" : "Clicking") + what;
+    return (typed ? "Typing" : chose ? "Choosing" : pressed ? "Pressing" : "Clicking") + what;
   if (end == StepEnd::Done)
-    return (typed ? "Typed" : pressed ? "Pressed" : "Clicked") + what;
+    return (typed ? "Typed" : chose ? "Chose" : pressed ? "Pressed" : "Clicked") + what;
   return (end == StepEnd::Not ? "Couldn't " : "Tried to ") +
-         string(typed ? "type" : pressed ? "press" : "click") + what;
+         string(typed ? "type" : chose ? "choose" : pressed ? "press" : "click") + what;
 }
 
 string leftLine(const PageStep &step, size_t left, bool ran) {
@@ -400,6 +474,10 @@ string didNot(const PageStep &step, bool pageChanged) {
   string what = stepLine(step, StepEnd::Not).substr(string("Couldn't ").size());
   if (step.act == "click")
     what = "press " + quoted(step);
+  // This is Skink's answer, kept for later messages. What was typed or chosen
+  // stays out of it.
+  if (step.act == "choose")
+    what = "choose anything in " + quoted(step);
   return pageChanged ? "The page changed, so Skink didn't " + what + "."
                      : "Skink couldn't " + what + ". Nothing was done.";
 }

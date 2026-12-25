@@ -4,8 +4,9 @@
 #include <string>
 #include <vector>
 
-// Clicking, typing and pressing keys on a page: what a model may ask for, and
-// when the person is asked first. The model's words never decide that alone.
+// Clicking, typing, pressing keys and choosing in lists on a page: what a model
+// may ask for, and when the person is asked first. The model's words never
+// decide that alone.
 // The window says what each element is, from the live page.
 
 // How far Skink may go on a site. The numbers are the ones saved in
@@ -17,6 +18,8 @@ std::optional<ActingLevel> levelFromName(const nlohmann::json &name);
 
 struct PageStep {
   std::string ref, act, text, key, why, effect;
+  // The entry to choose in a list, as the model named it, and as the page does.
+  std::string option, entry;
   // What the model thinks doing it will do. Shown only when it isn't sure.
   std::string guess;
   // From the window, never the model. Empty until describeSteps().

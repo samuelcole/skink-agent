@@ -570,19 +570,24 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   if (const string wrong = parseSteps(args, steps); !wrong.empty())
     return unmade(wrong);
   // Asked of the window, not of the model, which never sees this tool.
-  const auto look = [&](const json &refs) -> json {
+  const auto look = [&](const vector<PageStep> &at) -> json {
+    json refs = json::array(), options = json::array();
+    for (const auto &step : at) {
+      refs.push_back(step.ref);
+      options.push_back(step.act == "choose" ? json(step.option) : json());
+    }
+    json asked = {{"refs", refs}};
+    if (ranges::any_of(options, [](const json &one) { return one.is_string(); }))
+      asked["options"] = options;
     try {
       return mcp(turn, "tools/call",
                  {{"name", "webpane_targets"},
-                  {"arguments", {{"refs", refs}}}});
+                  {"arguments", asked}});
     } catch (...) {
       return nullptr;
     }
   };
-  json refs = json::array();
-  for (const auto &step : steps)
-    refs.push_back(step.ref);
-  const json found = look(refs);
+  const json found = look(steps);
   require(!turn.stopped);
   const auto page = livePage(found);
   if (!page)
@@ -628,7 +633,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
   const auto lookAgain = [&](const PageStep &step) -> optional<PageStep> {
-    const json now = look(json::array({step.ref}));
+    const json now = look({step});
     const auto still = livePage(now);
     if (!still || still->origin != page->origin ||
         still->document != page->document)
@@ -714,6 +719,11 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (step.act == "type" && step.effect == "unsure" &&
         step.alwaysAsks.empty() && levelNow() == ActingLevel::OnOwn)
       step.effect = "none";
+    // Some lists send their form as soon as something is chosen, and nothing
+    // on the page says so.
+    if (step.act == "choose" && !alwaysAsks(step) &&
+        levelNow() == ActingLevel::OnOwn)
+      step.effect = "unsure";
     if (!alwaysAsks(step) &&
         (step.act == "click" || step.key == "Enter" || step.key == "Space") &&
         (steps.size() > 1 || levelNow() == ActingLevel::OnOwn) &&

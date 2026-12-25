@@ -140,7 +140,8 @@ json outboundArguments(const string &name, const json &args,
     const auto actions = member(args, "actions");
     if (actions.is_array())
       for (const auto &action : actions)
-        texts.push_back(member(action, "text"));
+        for (const char *part : {"text", "option"})
+          texts.push_back(member(action, part));
     return texts;
   }
   if (name == "pages__webpane_read" || name == "pages__webpane_snapshot" ||

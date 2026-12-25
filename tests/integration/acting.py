@@ -377,6 +377,17 @@ def never_types_a_password_or_a_card():
                 assert c.reply.endswith("so “Expiry month” is yours to fill in."), c.reply
             c.window.targets["month"] = month
             assert len(c.act(down)) == 1 and len(c.asked) == 1, "any other list still moves"
+            # A click in a list whose entries all show chooses one.
+            for role in ("listbox", "option"):
+                click = dict(ref="open", do="click", **WHY)
+                c.window.targets["open"] = dict(PLAIN, role=role, name="Expiry month", secret=True)
+                assert c.act(click) == [] and c.asked == [], (role, c.said)
+                c.window.targets["open"] = dict(PLAIN, role=role, name="Delivery month")
+                assert len(c.act(click)) == 1, (role, c.said)
+            # What's gone from the page isn't called a password or card field.
+            for gone in (into("gone"), dict(ref="gone", do="click", **WHY)):
+                assert c.act(gone) == [] and c.asked == [] and "Nothing on the page now matches" in c.said[0][1], c.said
+                assert "yours to fill in" not in c.reply, c.reply
             # It becomes a card's while the question is up, or after the step before it.
             late = lambda: c.window.targets.update(month=dict(month, secret=True))
             assert c.act(down, on_ask=late) == [] and len(c.asked) == 1, c.said
@@ -605,7 +616,7 @@ def chooses_an_entry_by_name():
             assert c.act(step) == [] and c.asked == [] and "password or card" in c.said[0][1], (step, c.said)
         c.window.targets["country"] = dict(PLAIN, role="combobox", name="Country")
         # Nobody is asked about what can't be chosen, and nothing beside it runs.
-        for reason, says in (("same_name", "more than one"), ("already", "already"), ("not_list", "click"), ("takes_several", "more than one entry"), ("unheard of", "couldn't be checked")):
+        for reason, says in (("same_name", "more than one"), ("already", "already"), ("not_list", "Click it instead"), ("takes_several", "More than one entry"), ("unheard of", "couldn't be checked")):
             c.window.choices["Portugal"] = dict(reason=reason)
             for batch in ([choose()], [NEXT, choose()]):
                 assert c.act(*batch) == [] and c.asked == [], (reason, c.said)
