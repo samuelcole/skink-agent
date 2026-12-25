@@ -159,7 +159,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
-        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False):
+        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -188,7 +188,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     process, started and given the chat before then. answers is recall's answers
     alone, with nothing remembered. "stop second" says yes, but presses Stop at the
     second. stop_then presses Stop during then, once the
-    model has been asked that many things about it."""
+    model has been asked that many things about it. fails says a turn may fail."""
     recall = answers or recall
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
@@ -261,6 +261,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
                         outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
+                    if "error" in m and fails and method == "session/prompt" and m["error"].get("data") == dict(reason="turn_failed"):
+                        return dict(stopReason="failed"), updates
                     if "error" in m:
                         # Windows can't clear the folder away while the agent runs.
                         proc.kill()
@@ -1982,6 +1984,36 @@ def _():
     assert [c[0] for c in r["calls"]] == ["shop_example_page__buy", "webpane_read", "shop_example_page__buy", "webpane_read"], r["calls"]
     assert [offer for offer, _ in offers(r["replay"])] == [{"page": "shop_example", "doing": "Back to shop.example"}, {"doing": "Back to shop.example"}], offers(r["replay"])
     assert not any("You left this step" in asked_with(m) for m in r["seen"][5:]), asked_with(r["seen"][5])[-700:]
+
+
+@check("cut short after something was done on a page, going on is told what was done")
+def _():
+    add, act = tool("shop_example_page__add_to_cart"), tool("webpane_act", id=STR)
+    to_cart = call("shop_example_page__add_to_cart", item="lamp")
+    press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
+    whole = {"text": "It's in your cart."}
+    for online in (False, True):
+        for step, done in ((to_cart, "Used shop_example_page__add_to_cart"), (press, 'Next')):
+            for cut in ({"text": "I put the lamp in your cart. " * 9, "cut": True}, {"cut": True}, {"fails": True}):
+                for again in (False, True):
+                    begins = [step, cut]
+                    ask = dict(online=online, tools=(OPEN, READ, POINT, add, act), recall="allow", question="add the lamp to my cart", then="Go on")
+                    if "fails" in cut:
+                        # The turn fails instead: "Try again" sends the same words.
+                        ask.update(fails=True, then=ask["question"])
+                    r = run(begins if again else begins + [whole], restart=[whole] if again else None, **ask)
+                    case = (online, done, cut, again)
+                    assert len(r["calls"]) == 1, (case, r["calls"])
+                    told = "\n".join(m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "assistant")
+                    assert "this was done on pages: " in told and done in told and "Don't do any of it again" in told, (case, told)
+                    # For the AI only.
+                    assert not any("this was done on pages" in json.dumps(u) for u in r["updates"] + r["replay"]), case
+                    if "text" in cut:
+                        assert "I put the lamp in your cart." in told and "This answer was cut short." in told, (case, told)
+    # Looking isn't doing, and an earlier turn's action isn't this one's.
+    r = run([to_cart, whole, READ_IT, {"text": "The lamp", "cut": True}, whole], tools=(OPEN, READ, POINT, add), recall="allow",
+            question="add the lamp to my cart", then="what is it made of?", again="Go on")
+    assert not any("this was done on pages" in m["content"] for m in r["seen"][-1]["messages"]), r["seen"][-1]
 
 
 @check("stopped at a permission question, the action wasn't refused: it can still be handed back")

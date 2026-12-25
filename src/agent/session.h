@@ -142,6 +142,7 @@ private:
     std::set<std::string> emptyTold;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
+    std::string said; // everything this turn has shown so far
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
@@ -499,9 +500,18 @@ private:
   std::pair<std::string, std::string> taskState(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
   // The note saved in chats.json, and shown on replay, for a turn that
-  // didn't finish; empty for end_turn. tool must already be sanitized.
+  // didn't finish; empty for end_turn. tool must already be sanitized. spoke:
+  // part of an answer is above it.
   static std::string noteForStopReason(const std::string &stopReason,
-                                       const std::string &tool = "");
+                                       const std::string &tool = "",
+                                       bool spoke = false);
+  // The note as an update. For an answer that was cut short it also lets the
+  // window offer to go on.
+  static json noteUpdate(const std::string &stopReason, const std::string &note,
+                         bool spoke);
+  // What the turn that's ending did on pages, for the AI: its history keeps
+  // nothing else of a turn that didn't finish, and it could do it all again.
+  static std::string alreadyDone(const TaskLog &log);
   // A task log loaded fresh (never the live, busy session in this process)
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any

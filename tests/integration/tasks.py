@@ -3213,7 +3213,7 @@ REOPENED = [
     # After a cut-off answer too, which has its closing note first.
     ("cut off", saved_turn("When?", READ, "Open today.", stop="max_tokens")
      + saved_turn("", POINTED, "Open today."),
-     "Open today.\n\n[Cut off before finishing: reached the length limit.]"),
+     "Open today.\n\nThis answer was cut short."),
     # Other hidden turns stream their words like any answer.
     ("read failed", saved_turn("When?", ("pages__webpane_read", "failed"), "I can't tell.")
      + saved_turn("", "Learned."), "I can't tell.Learned."),

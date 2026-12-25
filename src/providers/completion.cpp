@@ -129,6 +129,12 @@ string plainHost(const string &url) {
 
 } // namespace
 
+// 408, 425 and 429 mean later, and 409 that something else was in the way.
+static bool refuses(long status) {
+  return status >= 400 && status < 500 && status != 408 && status != 409 &&
+         status != 425 && status != 429;
+}
+
 std::string noToolSummaryReply(const common_chat_msg &lastTool) {
   static const string generic = kNothingToAdd;
   if (lastTool.tool_name != "pages__webpane_open")
@@ -166,7 +172,13 @@ common_chat_msg chatCompletion(const Generation &step,
   if (local)
     local->complete(request.dump(), stopped, line, background);
   else
-    postJson(url, "Bearer " + key, request, &stopped, line);
+    try {
+      postJson(url, "Bearer " + key, request, &stopped, line);
+    } catch (const HttpStatus &error) {
+      if (refuses(error.status))
+        throw Refused(error.status == 401);
+      throw;
+    }
   require(stream.done);
   if (stream.reason == "length")
     throw Truncated{};
