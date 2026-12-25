@@ -1,0 +1,108 @@
+# A terminal client
+
+[`skink.py`](skink.py) is a to-do list and chat in less than 150 lines of Python. It uses only the standard library. Read it to see what a client has to do, or change it into your own.
+
+It keeps no tasks or messages itself. The agent does, so you can delete this program, write another, and go on with the same work.
+
+## What you need
+
+- Python 3.9 or later, on macOS or Linux.
+- The agent. From the top of the repository, with the tools under [Build](../../README.md#build):
+
+  ```sh
+  cmake --preset cpu -DBUILD_TESTING=OFF
+  cmake --build build/cpu --target skink-agent
+  cmake --install build/cpu --component Agent --prefix stage
+  ```
+
+- A model, one of:
+  - **On your computer:** a GGUF file that supports tools. Nothing is downloaded for you. It has to fit in free memory.
+  - **Online:** the [Codex CLI](https://github.com/openai/codex), signed in with ChatGPT. Your messages go to OpenAI and count toward your usage there.
+
+## Run it
+
+```sh
+python3 examples/terminal/skink.py /path/to/model.gguf
+python3 examples/terminal/skink.py --codex
+```
+
+Type a task's number to open it, or `+` for a new one. Ctrl-C stops an answer. Enter goes back to the list, and Ctrl-D there quits.
+
+This is a real run with a local model, Nemotron 3.5 Bolt E4B. The agent was stopped and started again in the middle. The path to the model is shortened.
+
+```
+$ python3 examples/terminal/skink.py Nemotron-3.5-Bolt-E4B.gguf
+Loading the model. Your messages stay on this computer.
+
+Your tasks
+  + New task
+> +
+What do you want to do? Plan a weekend in Montreal, in three short lines
+
+You: Plan a weekend in Montreal, in three short lines
+Skink: Explore Old Montreal's historic streets.
+Visit Mount Royal for scenic views.
+Enjoy local cuisine and nightlife.
+
+Message (Enter to go back): What about taking the train instead?
+
+You: What about taking the train instead?
+Skink: I do not have information about taking the train in Montreal.
+
+Message (Enter to go back): 
+
+Your tasks
+  1. Plan a weekend in Montreal, in three short lines
+  + New task
+> 
+
+$ python3 examples/terminal/skink.py Nemotron-3.5-Bolt-E4B.gguf
+Loading the model. Your messages stay on this computer.
+
+Your tasks
+  1. Plan a weekend in Montreal, in three short lines
+  + New task
+> 1
+
+You: Plan a weekend in Montreal, in three short lines
+Skink: Explore Old Montreal's historic streets.
+Visit Mount Royal for scenic views.
+Enjoy local cuisine and nightlife.
+You: What about taking the train instead?
+Skink: I do not have information about taking the train in Montreal.
+
+Message (Enter to go back): 
+
+Your tasks
+  1. Plan a weekend in Montreal, in three short lines
+  + New task
+> 
+```
+
+## How it works
+
+1. Start `skink-agent acp MODEL STORE` and send `initialize`. Each message is one line of JSON-RPC.
+2. `skink/items` lists the tasks and adds one. This is Skink's own addition to the protocol.
+3. For a new task, `session/new` starts a conversation, and `skink/items` links it to the task.
+4. `session/prompt` sends a message. The answer arrives in pieces as `session/update`, then the reply says why it ended.
+5. `session/load` sends a whole conversation again, in the same `session/update` messages. That's how a task reopens.
+6. `session/cancel` stops an answer. The task stays.
+
+Apart from step 2, this is the standard [Agent Client Protocol](https://agentclientprotocol.com).
+
+## Settings
+
+| Variable | Default | |
+| --- | --- | --- |
+| `SKINK_STORE` | `~/.skink-terminal` | Where the agent keeps tasks, conversations and `agent.log`. They aren't encrypted |
+| `SKINK_AGENT` | `stage/bin/skink-agent` in this repository | The agent to run |
+
+## If it doesn't work
+
+- **"There's no agent at …"** Build and install it as above, or set `SKINK_AGENT`.
+- **"Not enough free memory …"** Close something, or use a smaller model.
+- **"Another skink-agent is using this store"** The example is already open somewhere. Close it, or set `SKINK_STORE` to another folder.
+- **"Skink agent startup failed"** Check that the model's path is right, or that `codex login` worked. `agent.log` may say more.
+- **"No answer: {'reason': 'other_provider'}"** The task was started with another model provider. This example doesn't send a conversation from one to another. Run it the way you did when you started the task.
+
+It has no web access or tools, and doesn't turn on memory.

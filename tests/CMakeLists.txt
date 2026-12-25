@@ -78,6 +78,11 @@ add_test(NAME suggestions COMMAND Python3::Interpreter
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(suggestions PROPERTIES TIMEOUT 120)
 
+add_test(NAME terminal-example COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal_example.py" "$<TARGET_FILE:tasks-agent>"
+  "$<TARGET_FILE:skink-agent>")
+set_tests_properties(terminal-example PROPERTIES TIMEOUT 120)
+
 add_test(NAME install-agent COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/install.py"
   "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}")

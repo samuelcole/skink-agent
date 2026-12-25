@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""A to-do list and chat in the terminal. skink-agent does the work and keeps it.
+
+    python skink.py /path/to/model.gguf    a model on this computer
+    python skink.py --codex                OpenAI, through your signed-in Codex CLI
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+AGENT = os.environ.get("SKINK_AGENT", str(ROOT / "stage/bin/skink-agent"))
+STORE = os.environ.get("SKINK_STORE", str(Path.home() / ".skink-terminal"))
+LOG = Path(STORE, "agent.log")  # What the model's runtime says about itself.
+
+
+class Agent:
+    """A skink-agent process. Each message is one line of JSON-RPC."""
+
+    def __init__(self, model):
+        os.makedirs(STORE, mode=0o700, exist_ok=True)
+        # In a session of its own, so Ctrl-C reaches this program and not the agent.
+        self.process = subprocess.Popen(
+            [AGENT, "acp", model, STORE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=LOG.open("a"), text=True, encoding="utf-8", start_new_session=True)
+        self.last_id = 0
+        self.speaker = None
+        try:
+            self.call("initialize", protocolVersion=1)
+        except KeyboardInterrupt:
+            self.process.kill()  # It would go on loading the model.
+            raise
+
+    def send(self, method, params, **extra):
+        message = {"jsonrpc": "2.0", "method": method, "params": params, **extra}
+        try:
+            print(json.dumps(message), file=self.process.stdin, flush=True)
+        except BrokenPipeError:
+            pass  # The agent is gone. call() says so when nothing comes back.
+
+    def call(self, method, **params):
+        """Send a request, show what streams in meanwhile, and return the result."""
+        self.last_id += 1
+        self.send(method, params, id=self.last_id)
+        for line in self.process.stdout:
+            message = json.loads(line)
+            if message.get("method") == "session/update":
+                self.show(message["params"]["update"])
+            elif message.get("id") == self.last_id and "method" not in message:
+                if "error" in message:
+                    raise RuntimeError(message["error"].get("data", message["error"]))
+                return message["result"]
+        why = LOG.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        sys.exit(f"skink-agent stopped: {why[-1] if why else 'no reason given'} (see {LOG})")
+
+    def show(self, update):
+        names = {"user_message_chunk": "You", "agent_message_chunk": "Skink"}
+        name = names.get(update["sessionUpdate"])
+        if name and name != self.speaker:
+            print(f"\n{name}: ", end="")
+            self.speaker = name
+        if name:
+            print(update["content"]["text"], end="", flush=True)
+
+    def ask(self, session, text):
+        """Send a message. Ctrl-C stops the answer, not the program."""
+        def cancel(*_):
+            self.send("session/cancel", {"sessionId": session})
+
+        before = signal.signal(signal.SIGINT, cancel)
+        try:
+            self.speaker = None
+            reply = self.call("session/prompt", sessionId=session,
+                              prompt=[{"type": "text", "text": text}])
+            print("\n[Stopped.]" if reply["stopReason"] == "cancelled" else "")
+        except RuntimeError as error:
+            print(f"\n[No answer: {error}]")
+        finally:
+            signal.signal(signal.SIGINT, before)
+
+
+def open_task(agent, task):
+    session = task.get("sessionId")
+    if session:  # The agent sends the whole conversation again.
+        agent.speaker = None
+        agent.call("session/load", sessionId=session, cwd=STORE, mcpServers=[])
+        print()
+    else:
+        session = agent.call("session/new", cwd=STORE, mcpServers=[])["sessionId"]
+        agent.call("skink/items", action="update", id=task["identifier"], sessionId=session)
+        agent.ask(session, task.get("text") or task["url"])
+    while text := input("\nMessage (Enter to go back): ").strip():
+        agent.ask(session, text)
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    if not Path(AGENT).is_file():
+        sys.exit(f"There's no agent at {AGENT}. Build it first: see README.md.")
+    model = sys.argv[1]
+    if model == "--codex":
+        print("Online: what you type goes to OpenAI and counts toward your Codex usage.")
+    else:
+        print("Loading the model. Your messages stay on this computer.")
+    agent = None
+    try:
+        agent = Agent(model)
+        while True:
+            tasks = agent.call("skink/items")["items"]
+            print("\nYour tasks")
+            for number, task in enumerate(tasks, 1):
+                print(f"  {number}. {task.get('text') or task['url']}")
+            print("  + New task")
+            choice = input("> ").strip()
+            try:
+                if choice == "+":
+                    if text := input("What do you want to do? ").strip():
+                        open_task(agent, agent.call("skink/items", action="add", text=text)["item"])
+                elif choice.isdecimal() and 0 < int(choice) <= len(tasks):
+                    open_task(agent, tasks[int(choice) - 1])
+            except RuntimeError as error:
+                print(f"[That didn't work: {error}]")
+    except (EOFError, KeyboardInterrupt):
+        print()  # Ctrl-D or Ctrl-C at a prompt. The tasks are the agent's, and stay.
+    except (RuntimeError, OSError) as error:
+        sys.exit(f"Can't go on: {error}")
+    finally:
+        if agent:
+            agent.process.communicate()  # Closes its input, which ends it.
+
+
+if __name__ == "__main__":
+    main()
