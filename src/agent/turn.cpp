@@ -1409,7 +1409,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // late in it.
               bool reminderWaits = ranNothing && !turn.heldReminder.empty();
               const auto ask = [&] {
-                auto said = generate(
+                common_chat_msg said;
+                try {
+                  said = generate(
                     turn, provider, sent, tools, [&](const string &text) {
                       if (streaming)
                         return chunk(text);
@@ -1423,6 +1425,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       streaming = true;
                       chunk(opening);
                     });
+                } catch (const Truncated &) {
+                  // Held back to be checked, then cut off at the length limit:
+                  // what there is of it is shown, as it is without a check.
+                  if (!streaming && !reminderWaits && !mustLook &&
+                      opening.size() > limit && !untrue(opening)) {
+                    streaming = true;
+                    chunk(opening);
+                  }
+                  throw;
+                }
                 require(!turn.stopped);
                 return said;
               };

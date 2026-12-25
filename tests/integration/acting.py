@@ -792,10 +792,10 @@ def asked_to_do_something_it_looks_at_the_buttons_first():
         assert say(c, "PLEASE DO the next one. CALL []") == ["webpane_snapshot"], c.window.calls
         assert c.reply == "That isn't done. Skink didn't press or type anything on this page.", c.reply
         # An answer that doesn't claim it stays.
-        c.window.results = [dict(content=[dict(type="text", text="Page 1")])]
-        assert say(c, "PLEASE DO the next one. TELL CALL []") == ["webpane_snapshot"] and c.reply.startswith("Page 1"), c.reply
-        # Nor does looking make it done.
         one = lambda name, **args: json.dumps([dict(name="pages__" + name, arguments=args)])
+        c.window.results = [dict(content=[dict(type="text", text=text)]) for text in ("Page 1", "Page 2")]
+        assert say(c, "PLEASE DO the next one. TELL CALL " + one("webpane_read")) == ["webpane_read", "webpane_snapshot"] and c.reply.startswith("Page 2"), c.reply
+        # Nor does looking make it done.
         assert say(c, "PLEASE DO the next one. CALL " + one("webpane_snapshot")) == ["webpane_snapshot"] and "That isn't done" in c.reply, c.reply
         # One of the page's own tools did something, so that isn't said.
         say(c, "PLEASE DO the next one. CALL " + one("webpane_tool_run"))
