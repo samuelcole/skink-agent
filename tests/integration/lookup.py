@@ -1100,8 +1100,8 @@ def _():
                 # With each name put back, there's nothing left to tell the two sites apart.
                 for name in SAME:
                     seen = seen.replace(f"{host}_page__{renamed(name)}", "SITE_" + name)
-                got.append(seen)
-            assert got[0] == got[1], (window, online)
+                got.append(json.loads(seen))
+            assert got[0] == got[1], (window, online, got)
             # Without those tools, no site and no site's tool is mentioned at all.
             plain = json.dumps(run([ANSWER], question="play chapter 7", online=online, **where)["seen"]).lower()
             for name in ("tale", "reader", "outline", "chapter navigation", "audiobook", "playback", *SAME.values()):
@@ -1139,7 +1139,7 @@ def _():
     who = {"origin": "https://shop.example", "tool": "orders", "documentBound": True}
     known = {**ORDERS, "annotations": labels, "_meta": {"skink": who}}
     saved = dict(access=[who["origin"]], tools={who["origin"]: {"page:orders": json.dumps([ORDERS["description"], ORDERS["inputSchema"], labels])}})
-    asked = lambda own, trusted=saved, **more: run([LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, own), trusted={**trusted, **more}, recall="deny")
+    asked = lambda own, trusted=saved, **more: run([LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, own), trusted={**trusted, **more}, answers="deny")
     r = asked(known)
     assert r["asked"] == [] and len(r["calls"]) == 1, (r["asked"], r["calls"])
     for other in (ORDERS, {**known, "description": "different"}, {**known, "annotations": {"destructiveHint": True}},
@@ -2154,8 +2154,8 @@ def _():
     # The old window asks before a press itself, so the agent only passes it on.
     for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")), (broken, used + ", which answered with an error", dict(mode="gecko")),
                             (press, "Clicked \u201cNext\u201d", dict(mode="gecko")), (press, "Used \u201cwebpane_act\u201d", dict(mode="gecko", old_ui=True))):
-        # Only a small model is offered a site's own tools.
-        for online in (False, True) if step is press else (False,):
+        # A site's tool that fails ends a small model's turn, so there's nothing to cut short.
+        for online in (False, True) if step is press else (step is broken,):
             for cut in ({"text": "I put the lamp in your cart. " * 9, "cut": True}, {"cut": True}, {"fails": True}):
                 for again in (False, True):
                     # A small model is asked first if a press is what they wanted.
