@@ -762,6 +762,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turnEnded)
       return;
     turnEnded = true;
+    letGo(turn); // unless retainTurn has it
     bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);
@@ -813,7 +814,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // started.
     {
       lock_guard<mutex> stream(taskStream);
-      chat.task.turnStart(visible, handedBack, turn.looks, provider.who());
+      const json logged = chat.task.turnStart(visible, handedBack, turn.looks,
+                                              provider.who());
+      if (typed && memoryEnabled)
+        keepWaiting(turn, provider, visible, logged);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
         update(turn.sid, "user_message_chunk",

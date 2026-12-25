@@ -3,6 +3,7 @@
 #include "memory/service.h"
 #include <functional>
 #include "memory/site_privacy.h"
+#include "memory/waiting.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
 #include "storage/drafts.h"
@@ -104,6 +105,7 @@ private:
     bool localTurn = false;
     unsigned long order = 0;  // its message's place in line: see newestMemory
     std::string typedAt;      // when it came
+    int waitingSeq = 0;       // see MemoryWork::seq. Only for run()'s thread
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
@@ -256,6 +258,8 @@ private:
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
     int failed = 0;          // how often it came to nothing by itself
+    std::string at = {};     // when it was typed, or asked for
+    int seq = 0; // its line in its task's log, if it's in waiting: see there
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -271,7 +275,21 @@ private:
   // did something. The service is told that anything older is late: it only
   // does what that asks to forget. Both under memoryGuard.
   unsigned long memoryOrder = 0, newestMemory = 0;
-  void changedMemories(unsigned long order);
+  void changedMemories(const MemoryWork &work);
+  std::chrono::milliseconds lastTime{}; // the last nextTime(), same guard
+  std::string nextTime();
+  // The same messages on disk, but for those nobody typed or that are too long
+  // to save: from before their AI is asked until they're judged or given up.
+  WaitingList waiting;
+  // Which of them, by order, are from before Skink was last closed. Nothing is
+  // recalled before they're done: one can be a "Forget ...". Under memoryGuard.
+  std::set<unsigned long> leftOver;
+  std::atomic_bool closing{false}; // a turn it stops is remembered later
+  void keepWaiting(Turn &turn, const Provider &judge, const std::string &text,
+                   const json &logged);
+  void letGo(Turn &turn); // nothing of it is to be remembered
+  void settled(const MemoryWork &work); // with memoryGuard
+  void takeUpWaiting(Provider &provider);
   void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it
   // could hold a password, so it's only here, and gone once the agent closes.
@@ -294,7 +312,7 @@ private:
   // online. Set once in start().
   bool onlineMemory = false;
   bool remembers(const Provider &provider) const;
-  void openMemory(const Provider &provider);
+  void openMemory(Provider &provider);
   std::function<void()> memoryRequest(const std::shared_ptr<Provider> &provider,
                                       const json &id, const json &params);
   json memoryCall(MemoryService &service, const MemoryWork &work);

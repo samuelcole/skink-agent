@@ -581,6 +581,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         errorReply(id, -32602);
     }
   }
+  closing = true;
   stop();
   stopFrames();
   settle();

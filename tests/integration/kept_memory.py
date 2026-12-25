@@ -86,8 +86,7 @@ class Online(BaseHTTPRequestHandler):
         name = self.path.split("/")[1]
         judging = request["messages"][0]["content"] == JUDGE
         self.server.requests.append((name, judging, json.dumps(request)))
-        if judging:
-            time.sleep(self.server.judge_waits)
+        time.sleep(self.server.judge_waits if judging else self.server.chat_waits)
         try:
             if judging and self.server.judge_fails:
                 self.send_response(503)
@@ -111,7 +110,7 @@ class Skink:
         make_runtime(self.runtime, SERVICE)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Online)
         self.server.daemon_threads = True
-        self.server.requests, self.server.judge_waits, self.server.judge_fails = [], 0, False
+        self.server.requests, self.server.judge_waits, self.server.chat_waits, self.server.judge_fails = [], 0, 0, False
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         with self.run() as rpc:
             assert "result" in rpc(CONTROL, action="enable")[0]
@@ -139,6 +138,11 @@ class Skink:
                         return msg, ""
                 raise AssertionError("the agent ended")
 
+            def stop():
+                print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=rpc.sid))),
+                      file=proc.stdin, flush=True)
+
+            rpc.stop = stop
             try:
                 if online:
                     print(json.dumps(dict(api=f"http://127.0.0.1:{self.server.server_port}/{online}/v1",
@@ -154,7 +158,7 @@ class Skink:
 
     def say(self, rpc, *texts):
         for text in texts:
-            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            sid = rpc.sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
             reply, _ = rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=text)],
                            _meta=dict(skinkTyped=True))
             assert reply.get("result", {}).get("stopReason") == "end_turn", reply
@@ -355,9 +359,9 @@ def nobody_judged_it_for_a_week(skink):
     path, = skink.lists()
     kept = json.loads(path.read_text())
     old, _ = kept["waiting"]
-    old["at"] = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old["at"] = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     path.write_text(json.dumps(kept))
-    # Also with another AI: it isn't kept until its own comes back.
+    # Its own AI didn't come back in that time, and now another one is used.
     with skink.run("second"):
         pass
     assert len(skink.waiting()) == 1
@@ -379,7 +383,8 @@ def killed_while_saving(skink):
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         assert skink.saved("I like lutes.") == [("I like lutes.", False)]
-    # It was judged, and stored, but nobody heard: it only goes again as late.
+    # It was judged, and stored, but nobody heard. Sent again, it changes
+    # nothing: whatever is newer than it has made it late.
     with skink.run(kill=True) as rpc:
         rpc(CONTROL, action="connect")
         say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Forget the linger."))
@@ -388,8 +393,59 @@ def killed_while_saving(skink):
     say.join()
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
-        until(lambda: ("Forget the linger.", True) in skink.facts())
         skink.none_wait()
+        assert {text for text, _ in skink.facts()} == {"I like lutes.", "Forget the linger."}
+
+
+def killed_while_answering(skink):
+    skink.server.chat_waits = 6
+    for text, stopped in (("Forget the lyre.", False), ("I like stopped clocks.", True)):
+        with skink.run(kill=True) as rpc:
+            say = threading.Thread(target=lambda: quietly(skink.say, rpc, text))
+            say.start()
+            until(lambda: text in skink.asked("first", False))
+            assert len(skink.waiting()) == 1
+            if stopped:  # by the person, so there's nothing to remember
+                rpc.stop()
+                until(lambda: not skink.waiting())
+        say.join()
+        assert len(skink.waiting()) == (not stopped)
+        skink.server.chat_waits, was = 0, skink.server.chat_waits
+        with skink.run() as rpc:
+            rpc(CONTROL, action="connect")
+            skink.none_wait()
+        skink.server.chat_waits = was
+    assert skink.facts() == [("Forget the lyre.", False)]
+
+
+def closed_while_answering(skink):
+    skink.server.chat_waits = 4
+    with skink.run() as rpc:
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Forget the lyre."))
+        say.start()
+        until(lambda: "Forget the lyre." in skink.asked("first", False))
+    say.join()
+    skink.server.chat_waits = 0
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.saved("Forget the lyre.")
+
+
+def its_line_was_lost(skink):
+    """A power cut can lose the end of a log. Then its number is used again."""
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like oboes.")
+    entry, = skink.waiting()
+    log = skink.root / "tasks" / (entry["task"] + ".jsonl")
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    for line in lines:
+        if line.get("seq") == entry["seq"]:
+            line.update(at="2026-01-01T00:00:00.000Z", question="Nobody said this.")
+    log.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.none_wait()
+        assert not skink.facts() and "Nobody said" not in skink.asked("first", True)
 
 
 def a_damaged_list(skink):
@@ -448,7 +504,8 @@ CASES = [closed_before_memory_started, forgotten_before_the_next_lookup, only_a_
          only_its_own_ai_judges_it, the_local_ais_words_stay_here,
          the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget,
          its_task_is_deleted_while_open, its_task_was_deleted,
-         nobody_judged_it_for_a_week, killed_while_saving, a_damaged_list, turned_off]
+         nobody_judged_it_for_a_week, killed_while_saving,
+         killed_while_answering, closed_while_answering, its_line_was_lost, a_damaged_list, turned_off]
 wanted = sys.argv[3:]
 with ThreadPoolExecutor(5) as pool:
     passed = list(pool.map(check, [c for c in CASES if not wanted or c.__name__ in wanted]))

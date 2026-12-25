@@ -72,11 +72,11 @@ class TaskLog {
   // kept up to date by receiptTurn itself), so hasReceipt is a lookup,
   // never a fresh whole-log scan per shortcut or per imported item.
   std::set<std::string> receiptIds;
-  void append(json event);
+  json append(json event); // as it was written
   // One write for every event given, each still getting its own seq/at:
   // used where more than one event must never be split across two
   // separate appendStore calls (see receiptTurn).
-  void appendAll(std::vector<json> events);
+  std::vector<json> appendAll(std::vector<json> events);
 
 public:
   std::string identifier;
@@ -108,7 +108,8 @@ public:
   // and the log. The window is never sent it.
   // looked: they pressed it on a page, with no question at all.
   // provider: the AI it goes to, as Provider::who() says. Empty if none.
-  void turnStart(const std::string &question, bool handedBack = false,
+  // Returns the event as it was written.
+  json turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "");
   void text(const std::string &chunk);
   void flushText();
