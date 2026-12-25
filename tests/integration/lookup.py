@@ -698,6 +698,21 @@ def _():
     assert r["said"].startswith(NOT_THERE["text"]) and opened(r) == [NEWS["args"]["url"]], (r["said"], r["calls"])
 
 
+@check("asked to do something on a page, Skink never leaves it for another result")
+def _():
+    look, act = tool("webpane_snapshot"), tool("webpane_act", actions={"type": "array", "items": {"type": "object"}})
+    missing = {"text": "There is no button for that on this page."}
+    where = dict(results=TWO, tools=(OPEN, READ, POINT, look, act), open_page={"host": "news.example", "path": "/library"}, question="press the renew button on the library page")
+    yes, no = {"text": "yes"}, {"text": "no"}
+    # It wants that done, looks for the button, and nothing says it was.
+    r = run([*FIRST, NOT_THERE, yes, missing, no, NOT_GIVEN, GOOD, READ_IT, ANSWER], **where)
+    assert opened(r) == [NEWS["args"]["url"]] and not sent_on(r) and r["said"] == missing["text"], (r["said"], r["calls"])
+    assert r["calls"][-1][0] == "webpane_snapshot", r["calls"]
+    # The same page with a question goes on to the other result.
+    r = run([*FIRST, NOT_THERE, no, no, NOT_GIVEN, GOOD, READ_IT, FOUND, ANSWER], **where)
+    assert opened(r) == [NEWS["args"]["url"], GOOD["args"]["url"]] and r["said"] == ANSWER["text"], (r["said"], r["calls"])
+
+
 @check("stopped while that's checked, or as another page is picked, nothing more is opened")
 def _():
     for asks, slow in (5, [dict(NOT_GIVEN, slow=True)]), (6, [NOT_GIVEN, dict(GOOD, slow=True)]):
