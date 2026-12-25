@@ -13,6 +13,11 @@ using namespace std;
 using json = nlohmann::json;
 
 namespace {
+// Skink's own suggestions, written in advance.
+constexpr const char *FIRST_DAY = "first_day";
+// How many decisions are kept. Older ones say little about now.
+constexpr size_t DECISION_LIMIT = 200;
+
 string now() {
   time_t t = time(nullptr);
   tm utc{};
@@ -63,6 +68,22 @@ json without(const json &rows, const string &id) {
   return kept;
 }
 
+// Puts on record that a suggestion was picked or cleared. Its words are kept
+// only when they're known to hold no password or card number: Skink's own, or
+// marked checked by whoever proposed them, who must have asked a model.
+void record(json &doc, const json &row, const char *outcome) {
+  json entry = {
+      {"source", row.at("source")}, {"outcome", outcome}, {"at", now()}};
+  if (row.at("source") == FIRST_DAY || row.value("checked", false))
+    for (auto key : {"text", "url"})
+      if (row.contains(key))
+        entry[key] = row.at(key);
+  auto &decided = doc["decided"]; // a file from before this has none
+  decided.push_back(std::move(entry));
+  while (decided.size() > DECISION_LIMIT)
+    decided.erase(decided.begin());
+}
+
 // A new suggestion row, its text or url checked by the caller.
 json newRow(const string &source, const string &key, const json &fields) {
   json row = {{"identifier", TaskLog::mintIdentifier()},
@@ -104,12 +125,25 @@ json Suggestions::load() const {
       require(suggestion.contains("text") != suggestion.contains("url"));
       for (auto key : {"text", "url", "reason"})
         require(!suggestion.contains(key) || suggestion.at(key).is_string());
+      require(!suggestion.contains("checked") ||
+              suggestion.at("checked").is_boolean());
       require(seen.insert(suggestion.at("identifier").get<string>()).second);
     }
     for (const auto &entry : doc.at("dismissed")) {
       for (auto key : {"source", "key"})
         require(entry.at(key).is_string() &&
                 !entry.at(key).get<string>().empty());
+    }
+    if (doc.contains("decided")) {
+      require(doc.at("decided").is_array());
+      for (const auto &entry : doc.at("decided")) {
+        // A later version may know other outcomes. One it wrote is kept as it
+        // is, rather than making every suggestion unreadable here.
+        for (auto key : {"source", "at", "outcome"})
+          require(entry.at(key).is_string());
+        for (auto key : {"text", "url"})
+          require(!entry.contains(key) || entry.at(key).is_string());
+      }
     }
     return doc;
   } catch (const exception &) {
@@ -178,10 +212,10 @@ json Suggestions::fields(const string &id) const {
   return out;
 }
 
-void Suggestions::remove(const string &id) {
+void Suggestions::pick(const string &id) {
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
-    findRow(doc.at("suggestions"), id);
+    record(doc, findRow(doc.at("suggestions"), id), "picked");
     doc["suggestions"] = without(doc.at("suggestions"), id);
     saveStore(file, doc.dump());
   });
@@ -190,8 +224,8 @@ void Suggestions::remove(const string &id) {
 void Suggestions::dismiss(const string &id) {
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
-    const auto &suggestions = doc.at("suggestions");
-    const auto &row = findRow(suggestions, id);
+    const json row = findRow(doc.at("suggestions"), id);
+    record(doc, row, "cleared");
     json idea = {{"source", row.at("source")}, {"key", row.at("key")}};
     auto &dismissed = doc.at("dismissed");
     bool known = false;
@@ -199,7 +233,7 @@ void Suggestions::dismiss(const string &id) {
       known = known || sameIdea(entry, idea);
     if (!known)
       dismissed.push_back(idea);
-    doc["suggestions"] = without(suggestions, id);
+    doc["suggestions"] = without(doc.at("suggestions"), id);
     saveStore(file, doc.dump());
   });
 }
