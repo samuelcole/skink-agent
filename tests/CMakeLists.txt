@@ -137,6 +137,9 @@ if(NOT WIN32)
   add_test(NAME sharing-actions COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/sharing_actions.py" "$<TARGET_FILE:memory-agent>")
   set_tests_properties(sharing-actions PROPERTIES TIMEOUT 60)
+  add_test(NAME service-actions COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/service_actions.py" "$<TARGET_FILE:memory-agent>")
+  set_tests_properties(service-actions PROPERTIES TIMEOUT 120)
 endif()
 add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
