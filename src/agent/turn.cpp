@@ -507,6 +507,14 @@ bool Session::surelyHarmless(Turn &turn, const LivePage &page,
                      "say yes.",
                  true) == "no"; // plain: "No, unless it saves" has to ask
 }
+// Whether a page is open where the window lets things be pressed. From the
+// catalog, because the last request lists no tools.
+bool Session::pressable(const Turn &turn) const {
+  return !openSite(turn).empty() &&
+         any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+           return t.at("name") == "pages__webpane_act";
+         });
+}
 // Whether they asked for something to be done on the open page, not about it.
 // The first question misses some, so an answer that says it was done gets a
 // second one. By itself that one takes "summarize this" for something to press.
@@ -1311,7 +1319,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // With a page open, what it says it did there is checked, and
                 // these words are shown as they are.
                 const bool finished = !draft.tool_calls.empty() ||
-                                      !((turn.localTurn && !openSite(turn).empty()) ||
+                                      !((turn.localTurn && pressable(turn)) ||
                                         silent(draft.content) ||
                                         writesCommand(draft.content) ||
                                         claimsOpened(visible, draft.content) ||
@@ -1363,7 +1371,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         return chunk(text);
                       opening += text;
                       if (reminderWaits || mustLook || turn.wantsDone ||
-                          (ranNothing && !openSite(turn).empty()) ||
+                          (ranNothing && pressable(turn)) ||
                           turn.unseenStep || !turn.changedNothing.empty() ||
                           opening.size() <= limit || untrue(opening))
                         return;
@@ -1436,9 +1444,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               const bool may = !turn.pageTaken && !turn.chat->denied;
               const bool canLook =
                   may && !lastRequest && offers("pages__webpane_snapshot");
-              const bool onPage = may && !openSite(turn).empty();
-              const bool canPress =
-                  onPage && canLook && offers("pages__webpane_act");
+              const bool onPage = may && pressable(turn);
+              const bool canPress = onPage && canLook;
               const bool ends = got.tool_calls.empty();
               // Told that nothing changed, it once said the page would load.
               if (!turn.changedNothing.empty() && !streaming && ends) {

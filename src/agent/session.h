@@ -562,6 +562,7 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,
