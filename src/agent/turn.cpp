@@ -848,6 +848,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     noteRecalled(chat, {recall});
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
+  turn.said.clear();
+  turn.done.clear();
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared busy) must never fall into a catch below and close it again.
@@ -871,6 +873,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         // actually ended with.
         logged = false;
       }
+      // Under the same lock as the log's own line, which a replay makes the
+      // same note from: a client that joins now gets it once.
+      if (logged && stopReason == "max_tokens" &&
+          (!visible.empty() || turn.looks))
+        try {
+          const bool spoke = !turn.said.empty();
+          update(turn.sid, "agent_message_chunk",
+                 noteUpdate(stopReason, noteForStopReason(stopReason, "", spoke),
+                            spoke));
+        } catch (...) {
+        }
       // Cleared here, under taskStream, before this same lock is released
       // below: a peek racing in right after (see peekTask's own
       // turnRunning re-check, under the same lock) must never see
@@ -1766,6 +1779,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           // receives it live, never both or neither.
           lock_guard<mutex> stream(taskStream);
           chat.task.text(text);
+          turn.said += text;
           // Test-only: widens this exact window on demand so a test
           // can land a peek deterministically between the log write above
           // and the live send below, while still holding taskStream - a
@@ -1870,15 +1884,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     bool cancelled = turn.stopped;
-    // Quiet record only: the client already has its own handling for
-    // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
+    // The client has its own handling for "cancelled". For "max_tokens",
+    // closeTurn() says so in the chat. What was said is kept here, or there'd
+    // be nothing to go on from.
     // Best-effort: record() touches live[turn.sid] and the store, so it must run
     // (and finish) before busy clears and a later message can delete or
     // otherwise disturb that same chat; and a failure to save the note
     // (e.g. a disk error) must not escape and take the reply with it.
     string reason = cancelled ? "cancelled" : "max_tokens";
     try {
-      record(turn, visible, noteForStopReason(reason));
+      const bool spoke = !cancelled && !turn.said.empty();
+      record(turn, visible,
+             (spoke ? turn.said + "\n\n" : "") +
+                 noteForStopReason(reason, "", spoke) + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn(reason);
@@ -1892,7 +1910,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("memory"));
+      record(turn, visible, noteForStopReason("memory") + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn("memory");
@@ -1903,7 +1921,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("model_missing"));
+      record(turn, visible, noteForStopReason("model_missing") + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn("model_missing");
@@ -1914,6 +1932,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // preview future blocks until its generation finishes, and while it
     // does, stop() (which also takes this lock) could never set stopped,
     // deadlocking a cancel against this very turn.
+    string failure = "failed";
+    try {
+      throw;
+    } catch (const Refused &error) {
+      failure = error.key ? "key_refused" : "model_refused";
+    } catch (...) {
+    }
+    const bool refused = failure != "failed";
     plan.reset();
     lock_guard lock(approval);
     bool cancelled = turn.stopped;
@@ -1929,7 +1955,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // clearing busy, and never let a save failure escape; see above.
       if (!turnEnded) {
         try {
-          record(turn, visible, noteForStopReason("cancelled"));
+          record(turn, visible,
+                 noteForStopReason("cancelled") + alreadyDone(turn));
         } catch (...) {
         }
       }
@@ -1942,18 +1969,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // from the page server. Never put an unvalidated name in the note.
       static const regex safeName("[A-Za-z0-9_-]{1,64}");
       // Once the turn has ended its chat can be deleted, and turn with it.
-      string tool = turnEnded ? "" : turn.lastToolName;
+      string tool = turnEnded || refused ? "" : turn.lastToolName;
       if (tool.starts_with("pages__"))
         tool.erase(0, 7);
       if (!regex_match(tool, safeName))
         tool.clear();
       if (!turnEnded) {
         try {
-          record(turn, visible, noteForStopReason("failed", tool));
+          record(turn, visible,
+                 noteForStopReason(failure, tool) + alreadyDone(turn));
         } catch (...) {
         }
       }
-      closeTurn("failed", tool);
+      closeTurn(failure, tool);
       busy = false;
       // Still a protocol error (the client's chat UI finishes it as a
       // failed turn via data.reason == "turn_failed"), but now tagged and
@@ -1961,7 +1989,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // actually already succeeded (turnEnded, above), the client still
       // gets an error here only because its real reply never reached it -
       // chats.json itself already has the right, successful note.
-      errorReply(id, -32603, {{"reason", "turn_failed"}});
+      errorReply(id, -32603, {{"reason", refused ? failure : "turn_failed"}});
     }
   }
 }

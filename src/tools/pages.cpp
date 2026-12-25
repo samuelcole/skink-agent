@@ -688,6 +688,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                            : end == StepEnd::Left ? "skipped"
                                                   : "failed";
       turn.stepLines.push_back({{"text", line}, {"status", status}});
+      // One that may have happened counts. One known not to have doesn't.
+      if (end == StepEnd::Done || end == StepEnd::Unknown)
+        turn.done.push_back(line);
       try {
         if (auto &task = turn.chat->task; task.isOpen())
           task.toolStep(key, line, status);
@@ -1141,7 +1144,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   turn.chat->sawSite = true;
   string text;
   bool failed = true, sentBack = false, unmade = false, left = false,
-       redefined = false, called = false, ran = false;
+       redefined = false, called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
   turn.stepLines = json::array();
   json capturedPassage; // see tools/passage.h
@@ -1283,6 +1286,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
       json r;
+      string shown; // the tool, in the note of what was done
       called = true;
       // The person may have set up a search in the UI since the last list.
       // It wins, so the query mustn't go anywhere else.
@@ -1294,6 +1298,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
       } else {
         ran = true;
+        // Said before it's sent: a stop can come before the answer does.
+        static const set<string> looking = {
+            kSearchTool, "pages__webpane_open", "pages__webpane_read",
+            "pages__webpane_snapshot", "pages__webpane_point"};
+        does = !looking.contains(name);
+        // The model reads the note as Skink's, and a page names its own tools.
+        // So the name is in quotes, as a button's is, and only if it's plain.
+        static const regex plain("pages__[A-Za-z0-9_-]{1,64}");
+        shown = regex_match(name, plain) ? "\u201c" + name.substr(7) + "\u201d"
+                                         : "a page's own tool";
+        if (does)
+          turn.done.push_back("Tried to use " + shown);
         // It may have worked even if the turn is stopped before saying so.
         if (siteTool(name))
           for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
@@ -1309,9 +1325,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // which cuts it for the local model only.
         if (name == "pages__webpane_snapshot" && !turn.localTurn)
           asked["_meta"]["skink"]["online"] = true;
-        r = mcp(turn, "tools/call", asked);
+        try {
+          r = mcp(turn, "tools/call", asked);
+        } catch (const NotSent &) {
+          if (does)
+            turn.done.pop_back();
+          throw;
+        }
       }
       failed = r.value("isError", false);
+      if (does)
+        turn.done.back() = "Used " + shown +
+                           (failed ? ", which answered with an error" : "");
       // The model reads text. Other blocks belong to the page or its frame.
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
@@ -1335,6 +1360,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         }
       }
       if (left) {
+        if (does)
+          turn.done.pop_back(); // the window never sent it
         turn.pageTaken = true;
         if (name != "pages__webpane_point") {
           // A site tool's name only has a mangled form of its site.
