@@ -512,6 +512,20 @@ def _():
         assert "A page is already open" not in told, (bad, told)
 
 
+@check("an online model hears that a page that didn't open shows nothing either way")
+def _():
+    note = "shows nothing either way"
+    last = lambda r, n: r["seen"][n]["messages"][-1]["content"]
+    r = run([DEAD, GOOD, READ_IT, ANSWER], online=True)
+    assert last(r, 1).startswith("The page did not load.") and note in last(r, 1), last(r, 1)
+    assert note not in last(r, 2) and note not in last(r, 3) and r["said"] == ANSWER["text"], (last(r, 2), last(r, 3))
+    # The window shows the browser's own words, without the note.
+    assert note not in json.dumps(r["updates"]), r["updates"]
+    # The local model has its own note. A page left to the person didn't fail.
+    assert note not in last(run([DEAD, GOOD, READ_IT, FOUND, ANSWER]), 1)
+    assert note not in last(run([OAK, {"text": "It's not checked yet."}], online=True, taken=0), 1)
+
+
 @check("without pages there is no search, only the date")
 def _():
     seen = run([ANSWER], tools=())["seen"][0]
