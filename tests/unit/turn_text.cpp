@@ -9,6 +9,9 @@ int main() {
   // no tool_calls, must never reach a person as if it were the answer.
   require(writesCommand("pages__webpane_read"));
   require(writesCommand("pages__webpane_read\n"));
+  require(writesCommand("tasks__search(query='marrow')"));
+  require(writesCommand("tasks__read"));
+  require(!writesCommand("My notes__file(1) are gone."));
   require(writesCommand("  pages__webpane_read  "));
   // The original case this function was written for still holds.
   require(writesCommand("pages__webpane_open(url='https://example.org')"));

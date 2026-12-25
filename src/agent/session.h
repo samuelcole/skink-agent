@@ -194,6 +194,13 @@ private:
     // and none runs.
     bool looks = false;
     bool onlyOpening = false; // the turn asked to open an address, and no more
+    // The completed tasks this turn's last search found, as the model was given
+    // them, and whether the person's own words ask for one: see archive.cpp.
+    json foundTasks = json::array();
+    std::optional<bool> archiveWanted;
+    // What they said, this turn, to sharing tasks done with another AI.
+    std::optional<bool> othersShared;
+    bool othersUnanswered = false; // asked, and nobody said yes or no
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
   std::map<std::string, Turn> turns;
@@ -337,6 +344,10 @@ private:
   bool offersOnOwn = false;
   Permissions::Acting acting(const std::string &origin) const;
   std::string openPageNote(const Turn &turn) const;
+  json completedTasks(const Turn &turn) const;
+  bool offersArchive(const Turn &turn) const;
+  bool wantsArchive(Turn &turn, Provider &provider);
+  std::string readArchive(Turn &turn, const std::string &name, const json &args);
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
@@ -423,6 +434,8 @@ private:
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
+    // Whether a site's words may be in what the model is given.
+    bool sawSite = false;
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
