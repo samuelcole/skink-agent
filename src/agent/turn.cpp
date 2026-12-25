@@ -187,6 +187,20 @@ constexpr auto kLooked =
 constexpr auto kLookedAtSelection =
     "[The user pressed Skink's button on the open page, with part of it "
     "selected, without typing.]";
+// Whether this turn used a tool that does more than look something up, other
+// than pressing and typing, which says itself what it did.
+bool actsNow(const vector<common_chat_msg> &messages) {
+  for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
+       ++m)
+    if (m->role == "tool" && m->tool_name != "pages__webpane_act" &&
+        !archiveTool(m->tool_name) &&
+        m->tool_name != kSearchTool && m->tool_name != "pages__webpane_open" &&
+        m->tool_name != "pages__webpane_read" &&
+        m->tool_name != "pages__webpane_snapshot" &&
+        m->tool_name != "pages__webpane_point")
+      return true;
+  return false;
+}
 // Whether this turn used a tool that does more than look something up.
 bool actedSince(const vector<common_chat_msg> &messages) {
   for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
@@ -537,6 +551,86 @@ bool Session::surelyHarmless(Turn &turn, const LivePage &page,
                      "say yes.",
                  true) == "no"; // plain: "No, unless it saves" has to ask
 }
+// Whether a page is open where the window lets things be pressed. From the
+// catalog, because the last request lists no tools.
+bool Session::pressable(const Turn &turn) const {
+  return !openSite(turn).empty() &&
+         any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+           return t.at("name") == "pages__webpane_act";
+         });
+}
+// Whether they asked for something to be done on the open page, not about it.
+// The first question misses some, so an answer that says it was done gets a
+// second one. By itself that one takes "summarize this" for something to press.
+bool Session::wantsItDone(Turn &turn, const string &answer) {
+  if (!turn.localTurn || !turn.judge)
+    return false;
+  const string said = json(siteText(turn.asked, 600)).dump();
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "A web page is open. The user says: " + said +
+                     "\nIs that a request to use a button, box or setting on "
+                     "the page, rather than a question?",
+                 true) == "yes" ||
+         (!silent(answer) && saysItIsDone(turn, answer) &&
+          yesOrNo(turn, *turn.judge,
+                  "The user, looking at a web page, says: " + said +
+                      "\nAre they telling the assistant to do something, "
+                      "instead of asking for information?",
+                  true) == "yes");
+}
+// Whether an answer says it was done. Asked only when nothing was pressed or
+// typed, so then it isn't true: a small model wrote "Successfully pressed".
+bool Session::saysItIsDone(Turn &turn, const string &answer) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "The user said: " + json(siteText(turn.asked, 600)).dump() +
+                     "\nThe assistant answered: " +
+                     json(siteText(answer, 600)).dump() +
+                     "\nDoes the answer say that this was done?",
+                 true) == "yes";
+}
+// Whether a small model is about to use something that has nothing to do with
+// the request. Asked to press a button that isn't there, it took another one,
+// and then said it had worked. In doubt it goes on, and the person is asked.
+bool Session::notAskedFor(Turn &turn, const LivePage &page,
+                          const PageStep &step) {
+  if (!turn.localTurn || !turn.judge)
+    return false;
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  const auto quoted = [](const string &text, size_t most) {
+    return json(siteText(text, most)).dump();
+  };
+  // "Yes" and "the second one" mean nothing without what they answer. What it
+  // asked them comes last.
+  string before;
+  const auto &history = turn.chat->history;
+  const auto last = find_if(history.rbegin(), history.rend(), [](const auto &m) {
+    return m.role == "assistant" && !m.content.empty();
+  });
+  if (last != history.rend()) {
+    before = last->content;
+    if (before.size() > 400) {
+      size_t cut = before.size() - 400;
+      while (cut < before.size() && (before[cut] & 0xC0) == 0x80)
+        ++cut; // mid UTF-8 sequence
+      before = before.substr(cut);
+    }
+  }
+  const string control = siteText(step.role, 40);
+  return yesOrNo(turn, *turn.judge,
+                 (before.empty() ? ""
+                                 : "The assistant said: " + quoted(before, 400) + "\n") +
+                     "The user said: " + quoted(turn.asked, 600) +
+                     "\nThe page " +
+                     quoted(step.under.empty() ? siteOf(page.origin) : step.under, 160) +
+                     " has a " + control +
+                     (step.name.empty() ? " with no words on it"
+                                        : " called " + quoted(step.name, 256)) +
+                     ".\nIs using that " + control +
+                     " a step in doing what the user wants?",
+                 true) == "no";
+}
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
                           const string &asked) {
@@ -743,8 +837,20 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
   chat.history.push_back(std::move(user));
   chat.history.push_back(std::move(assistant));
 }
+
+// A message as the client shows it. `typed` lets a browser that has been
+// closed since know that these were the person's own words.
+void Session::sayQuestion(const string &key, const string &text, bool typed) {
+  json chunk = {{"content", {{"type", "text"}, {"text", text}}}};
+  if (typed)
+    chunk["_meta"] = {{"skink", {{"typed", true}}}};
+  update(key, "user_message_chunk", std::move(chunk));
+}
+
 void Session::recordUnstarted(Turn &turn, const string &visible,
-                              const string &stopReason) {
+                              const string &stopReason, bool userTyped) {
+  // As in run(): what another program sends isn't known to be a person's.
+  const bool marked = userTyped && browserClient;
   try {
     record(turn, visible, noteForStopReason(stopReason));
   } catch (...) {
@@ -753,10 +859,9 @@ void Session::recordUnstarted(Turn &turn, const string &visible,
   try {
     lock_guard<mutex> stream(taskStream);
     auto &chat = *turn.chat;
-    chat.task.turnStart(visible, false, turn.looks);
+    chat.task.turnStart(visible, false, turn.looks, "", marked);
     if (!visible.empty() || turn.looks)
-      update(turn.sid, "user_message_chunk",
-             {{"content", {{"type", "text"}, {"text", visible}}}});
+      sayQuestion(turn.sid, visible, marked);
     chat.task.turnEnd(stopReason);
     sendTask(turn.sid, turn.chat->task, taskStatusForStopReason(stopReason), stopReason);
   } catch (...) {
@@ -773,6 +878,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     noteRecalled(chat, {recall});
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
+  turn.said.clear();
+  turn.done.clear();
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared busy) must never fall into a catch below and close it again.
@@ -796,6 +903,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         // actually ended with.
         logged = false;
       }
+      // Under the same lock as the log's own line, which a replay makes the
+      // same note from: a client that joins now gets it once.
+      if (logged && stopReason == "max_tokens" &&
+          (!visible.empty() || turn.looks))
+        try {
+          const bool spoke = !turn.said.empty();
+          update(turn.sid, "agent_message_chunk",
+                 noteUpdate(stopReason, noteForStopReason(stopReason, "", spoke),
+                            spoke));
+        } catch (...) {
+        }
       // Cleared here, under taskStream, before this same lock is released
       // below: a peek racing in right after (see peekTask's own
       // turnRunning re-check, under the same lock) must never see
@@ -832,12 +950,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // started.
     {
       lock_guard<mutex> stream(taskStream);
-      chat.task.turnStart(visible, handedBack, turn.looks, provider.who());
+      // A button's words aren't the person's, and another program's aren't
+      // known to be.
+      const bool marked = userTyped && browserClient && !handedBack;
+      chat.task.turnStart(visible, handedBack, turn.looks, provider.who(),
+                          marked);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
-        update(turn.sid, "user_message_chunk",
-              {{"content",
-                {{"type", "text"}, {"text", handedBack ? "" : visible}}}});
+        sayQuestion(turn.sid, handedBack ? "" : visible, marked);
     }
     try {
       lock_guard<mutex> approvalLock(approval);
@@ -1112,6 +1232,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
     turn.emptyTold.clear();
+    turn.misfitTold.clear();
+    turn.wantsDone = turn.unseenStep = turn.didStep = false;
+    turn.changedNothing.clear();
     turn.yours.clear();
     turn.failedOpens = 0;
     turn.typedNow = addressesIn(visible);
@@ -1143,7 +1266,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.reader = {};
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
-    bool askedToSpeak = false, askedToAct = false;
+    bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
     while (true) {
       vector<unique_ptr<Tool>> pages;
@@ -1270,8 +1393,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             if (plan && plan->generation.valid()) {
               try {
                 auto draft = plan->generation.get();
+                // With a page open, what it says it did there is checked, and
+                // these words are shown as they are.
                 const bool finished = !draft.tool_calls.empty() ||
-                                      !(silent(draft.content) ||
+                                      !((turn.localTurn && pressable(turn)) ||
+                                        silent(draft.content) ||
                                         writesCommand(draft.content) ||
                                         claimsOpened(visible, draft.content) ||
                                         endsOnPromise(draft.content) ||
@@ -1316,17 +1442,32 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // late in it.
               bool reminderWaits = ranNothing && !turn.heldReminder.empty();
               const auto ask = [&] {
-                auto said = generate(
+                common_chat_msg said;
+                try {
+                  said = generate(
                     turn, provider, sent, tools, [&](const string &text) {
                       if (streaming)
                         return chunk(text);
                       opening += text;
-                      if (reminderWaits || mustLook ||
+                      if (reminderWaits || mustLook || turn.wantsDone ||
+                          (ranNothing && opening.size() <= 3 * kOpening &&
+                           pressable(turn)) ||
+                          turn.unseenStep || !turn.changedNothing.empty() ||
                           opening.size() <= limit || untrue(opening))
                         return;
                       streaming = true;
                       chunk(opening);
                     });
+                } catch (const Truncated &) {
+                  // Held back to be checked, then cut off at the length limit:
+                  // what there is of it is shown, as it is without a check.
+                  if (!streaming && !reminderWaits && !mustLook &&
+                      opening.size() > limit && !untrue(opening)) {
+                    streaming = true;
+                    chunk(opening);
+                  }
+                  throw;
+                }
                 require(!turn.stopped);
                 return said;
               };
@@ -1371,6 +1512,64 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 got = {};
                 got.role = "assistant";
                 got.tool_calls.push_back(look);
+              }
+              const auto used = [&](const char *tool) {
+                return any_of(sent.begin(), sent.end(), [&](const auto &m) {
+                  return m.role == "tool" && m.tool_name == tool;
+                });
+              };
+              const auto offers = [&](const char *tool) {
+                return any_of(tools.begin(), tools.end(),
+                              [&](const auto &t) { return t.name == tool; });
+              };
+              const auto lookFirst = [&](const char *id) {
+                common_chat_tool_call look;
+                look.name = "pages__webpane_snapshot";
+                look.arguments = "{}";
+                look.id = id;
+                got = {};
+                got.role = "assistant";
+                got.tool_calls.push_back(look);
+              };
+              const bool may = !turn.pageTaken && !turn.chat->denied;
+              const bool canLook =
+                  may && !lastRequest && offers("pages__webpane_snapshot");
+              const bool onPage = may && pressable(turn);
+              const bool canPress = onPage && canLook;
+              const bool ends = got.tool_calls.empty();
+              // Told that nothing changed, it once said the page would load.
+              if (!turn.changedNothing.empty() && !streaming && ends) {
+                got.content = "Skink pressed " + turn.changedNothing +
+                              ", but can't see that anything on the page changed.";
+              } else if (turn.unseenStep && canLook && !streaming && ends) {
+                // What it says about a step comes from the page as it is now.
+                turn.unseenStep = false; // once: a look can fail
+                lookFirst("look-after");
+              } else if (onPage && !turn.didStep && !actsNow(sent) &&
+                         (ends || got.tool_calls.front().name ==
+                                      "pages__webpane_point")) {
+                // It answers, or is about to, and nothing was done. Every time
+                // it missed a button that was there, it hadn't looked for one.
+                const bool looked = used("pages__webpane_snapshot") ||
+                                    used("pages__webpane_act");
+                const bool says = ends && !silent(got.content);
+                if (!askedIfWanted && (!looked || says) &&
+                    (canPress || looked)) {
+                  askedIfWanted = true;
+                  turn.wantsDone = wantsItDone(turn, says ? got.content : string{});
+                  require(!turn.stopped);
+                }
+                if (turn.wantsDone && !looked && canPress && !streaming) {
+                  lookFirst("look-first");
+                } else if (turn.wantsDone && says &&
+                           saysItIsDone(turn, got.content)) {
+                  const string truth = "That isn't done. Skink didn't press or "
+                                       "type anything on this page.";
+                  if (streaming)
+                    chunk("\n\n" + truth); // already on screen
+                  got.content = streaming ? got.content + "\n\n" + truth : truth;
+                }
+                require(!turn.stopped);
               }
               if (lastRequest && !got.tool_calls.empty()) {
                 // Words before a call that won't run are a plan.
@@ -1626,6 +1825,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           // receives it live, never both or neither.
           lock_guard<mutex> stream(taskStream);
           chat.task.text(text);
+          turn.said += text;
           // Test-only: widens this exact window on demand so a test
           // can land a peek deterministically between the log write above
           // and the live send below, while still holding taskStream - a
@@ -1732,15 +1932,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     bool cancelled = turn.stopped;
-    // Quiet record only: the client already has its own handling for
-    // "cancelled" and "max_tokens", so neither gets a new live chat bubble.
+    // The client has its own handling for "cancelled". For "max_tokens",
+    // closeTurn() says so in the chat. What was said is kept here, or there'd
+    // be nothing to go on from.
     // Best-effort: record() touches live[turn.sid] and the store, so it must run
     // (and finish) before busy clears and a later message can delete or
     // otherwise disturb that same chat; and a failure to save the note
     // (e.g. a disk error) must not escape and take the reply with it.
     string reason = cancelled ? "cancelled" : "max_tokens";
     try {
-      record(turn, visible, noteForStopReason(reason));
+      const bool spoke = !cancelled && !turn.said.empty();
+      record(turn, visible,
+             (spoke ? turn.said + "\n\n" : "") +
+                 noteForStopReason(reason, "", spoke) + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn(reason);
@@ -1754,7 +1958,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("memory"));
+      record(turn, visible, noteForStopReason("memory") + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn("memory");
@@ -1765,7 +1969,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("model_missing"));
+      record(turn, visible, noteForStopReason("model_missing") + alreadyDone(turn));
     } catch (...) {
     }
     closeTurn("model_missing");
@@ -1776,6 +1980,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // preview future blocks until its generation finishes, and while it
     // does, stop() (which also takes this lock) could never set stopped,
     // deadlocking a cancel against this very turn.
+    string failure = "failed";
+    try {
+      throw;
+    } catch (const Refused &error) {
+      failure = error.key ? "key_refused" : "model_refused";
+    } catch (...) {
+    }
+    const bool refused = failure != "failed";
     plan.reset();
     lock_guard lock(approval);
     bool cancelled = turn.stopped;
@@ -1791,7 +2003,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // clearing busy, and never let a save failure escape; see above.
       if (!turnEnded) {
         try {
-          record(turn, visible, noteForStopReason("cancelled"));
+          record(turn, visible,
+                 noteForStopReason("cancelled") + alreadyDone(turn));
         } catch (...) {
         }
       }
@@ -1804,18 +2017,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // from the page server. Never put an unvalidated name in the note.
       static const regex safeName("[A-Za-z0-9_-]{1,64}");
       // Once the turn has ended its chat can be deleted, and turn with it.
-      string tool = turnEnded ? "" : turn.lastToolName;
+      string tool = turnEnded || refused ? "" : turn.lastToolName;
       if (tool.starts_with("pages__"))
         tool.erase(0, 7);
       if (!regex_match(tool, safeName))
         tool.clear();
       if (!turnEnded) {
         try {
-          record(turn, visible, noteForStopReason("failed", tool));
+          record(turn, visible,
+                 noteForStopReason(failure, tool) + alreadyDone(turn));
         } catch (...) {
         }
       }
-      closeTurn("failed", tool);
+      closeTurn(failure, tool);
       busy = false;
       // Still a protocol error (the client's chat UI finishes it as a
       // failed turn via data.reason == "turn_failed"), but now tagged and
@@ -1823,7 +2037,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // actually already succeeded (turnEnded, above), the client still
       // gets an error here only because its real reply never reached it -
       // chats.json itself already has the right, successful note.
-      errorReply(id, -32603, {{"reason", "turn_failed"}});
+      errorReply(id, -32603, {{"reason", refused ? failure : "turn_failed"}});
     }
   }
 }

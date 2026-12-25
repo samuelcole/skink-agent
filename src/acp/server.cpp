@@ -426,12 +426,12 @@ void Session::serve(Provider *provider, const string &modelName) {
                 alternateLocal = std::move(candidate);
               } catch (const MemoryRefusal &refusal) {
                 lock_guard lock(approval);
-                recordUnstarted(turn, visible, "memory");
+                recordUnstarted(turn, visible, "memory", userTyped && !handedBack);
                 errorReply(id, -32603, memoryErrorData(refusal));
                 continue;
               } catch (...) {
                 lock_guard lock(approval);
-                recordUnstarted(turn, visible, "failed");
+                recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
                 errorReply(id, -32603, {{"reason", "turn_failed"}});
                 continue;
               }
@@ -467,7 +467,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           turn.stopped = true;
           turn.plan.reset();
           lock_guard lock(approval);
-          recordUnstarted(turn, visible, "failed");
+          recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
           errorReply(id, -32603, {{"reason", "turn_failed"}});
         }
       } else if (m.starts_with("_goose/unstable/")) {
