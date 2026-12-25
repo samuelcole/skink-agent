@@ -80,12 +80,14 @@ vector<fs::path> others(const fs::path &root, const fs::path &own) {
 }
 } // namespace
 
-void WaitingList::write() {
+bool WaitingList::write() {
   if (file.empty())
-    return;
+    return true; // nothing is kept here by design, not a failure to save
   try {
     save(file, entries);
+    return true;
   } catch (const exception &) {
+    return false;
   }
 }
 
@@ -113,8 +115,13 @@ void WaitingList::gather(const fs::path &root,
         vector<Waiting> taken;
         copy_if(left.begin(), left.end(), back_inserter(taken), fits);
         // Here first. Ended in between, it's in both, and saved twice at worst.
-        add(std::move(taken));
-        erase_if(left, leaves);
+        // If this store couldn't save them, leave them where they still are
+        // on disk rather than drop them from both: taken is only in memory.
+        const bool saved = taken.empty() || add(std::move(taken));
+        erase_if(left,
+                 [&](const auto &entry) {
+                   return (saved && fits(entry)) || entry.at < since;
+                 });
         save(path, left);
       });
     } catch (const exception &) {
@@ -133,7 +140,7 @@ vector<Waiting> WaitingList::all() {
   return entries;
 }
 
-void WaitingList::add(vector<Waiting> more) {
+bool WaitingList::add(vector<Waiting> more) {
   lock_guard lock(guard);
   erase_if(more, [&](const auto &entry) {
     return any_of(entries.begin(), entries.end(), [&](const auto &other) {
@@ -141,9 +148,9 @@ void WaitingList::add(vector<Waiting> more) {
     });
   });
   if (more.empty())
-    return;
+    return true;
   move(more.begin(), more.end(), back_inserter(entries));
-  write();
+  return write();
 }
 
 void WaitingList::update(const string &task, int seq, bool late, int failed) {

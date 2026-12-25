@@ -742,6 +742,10 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   // No memories yet, so the window gets no receipt for them.
   set<string> noReceipt;
   for (const auto &entry : unsaved) {
+    // Same as the saved-memory check below: this task's own question, asked
+    // again (Try again after a crash), isn't news to it.
+    if (entry.task == turn.sid && entry.words == text)
+      continue;
     const string content = "The user said: " + entry.words;
     noReceipt.insert(content);
     records.emplace_back(entry.at, json{{"content", content},

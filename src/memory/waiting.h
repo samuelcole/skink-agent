@@ -26,7 +26,7 @@ class WaitingList {
   std::filesystem::path file; // empty: nothing is kept
   std::vector<Waiting> entries;
   std::mutex guard;
-  void write();
+  bool write(); // false: still only in entries, not on disk
 
 public:
   void open(const std::filesystem::path &store);
@@ -36,7 +36,7 @@ public:
               const std::function<bool(const Waiting &)> &fits,
               const std::string &since);
   std::vector<Waiting> all();
-  void add(std::vector<Waiting> more);
+  bool add(std::vector<Waiting> more); // false: couldn't be saved here
   void update(const std::string &task, int seq, bool late, int failed);
   void remove(const std::string &task, int seq);
   void clear(const std::filesystem::path &root); // the others' too
