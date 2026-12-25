@@ -358,9 +358,27 @@ def never_types_a_password_or_a_card():
                 assert "password or card" in c.said[0][1], c.said
             c.window.during = None
             # Keys that change what's in it count as typing. Others don't.
-            for key in ("Space", "Backspace", "Delete"):
+            for key in ("Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"):
                 assert c.act(dict(ref="card", do="press", key=key, **WHY)) == [] and c.asked == [], (key, c.said)
             assert len(c.act(dict(ref="card", do="press", key="Tab", **WHY))) == 1, c.said
+            # An arrow moves a list, such as the month a card runs out.
+            month = dict(PLAIN, role="combobox", name="Expiry month")
+            down = dict(ref="month", do="press", key="ArrowDown", why="To set it", effect="unsure")
+            c.window.targets["month"] = dict(month, secret=True)
+            for batch in ([down], [NEXT, down]):
+                assert c.act(*batch) == [] and c.asked == [], c.said
+                assert c.reply.endswith("so “Expiry month” is yours to fill in."), c.reply
+            c.window.targets["month"] = month
+            assert len(c.act(down)) == 1 and len(c.asked) == 1, "any other list still moves"
+            # It becomes a card's while the question is up, or after the step before it.
+            late = lambda: c.window.targets.update(month=dict(month, secret=True))
+            assert c.act(down, on_ask=late) == [] and len(c.asked) == 1, c.said
+            c.window.targets["month"] = month
+            c.window.during = late
+            assert c.act(NEXT, down) == [SENT_NEXT], c.said
+            assert all(step["do"] != "press" for a in c.asked for step in a["_meta"]["skink"]["ask"]["steps"]), c.asked
+            assert "password or card" in c.said[0][1], c.said
+            c.window.during = None
             # The person filled it in. Pressing the button beside it still asks alone.
             assert len(c.act(dict(ref="card", do="click", **WHY))) == 1 and len(c.asked) == 1, c.said
 
