@@ -78,6 +78,8 @@ class Chat:
                 self.see(msg)
             if msg.get("id") == self.serial:
                 return msg
+            if msg.get("method") == "_skink/recalled":
+                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             if msg.get("method") == "session/request_permission":
                 self.asked.append(msg["params"]["toolCall"])
                 if self.on_ask:
