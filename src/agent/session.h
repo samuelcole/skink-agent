@@ -259,6 +259,7 @@ private:
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
     int failed = 0;          // how often it came to nothing by itself
+    bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -274,6 +275,11 @@ private:
   // did something. The service is told that anything older is late: it only
   // does what that asks to forget. Both under memoryGuard.
   unsigned long memoryOrder = 0, newestMemory = 0;
+  // Whether some of what was typed while the service started isn't saved yet,
+  // unless the Mac is too short of memory for that. Call with memoryGuard.
+  bool catchingUp() const;
+  bool savingEarly = false, savesHeldBack = false;
+  bool waitedInVain = false; // for these: no question waits for them again
   void changedMemories(unsigned long order);
   void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it

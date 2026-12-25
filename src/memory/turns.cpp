@@ -194,8 +194,15 @@ void Session::closeMemory() {
   refuseMemory(guard);
   guard.lock();
   memoryWork.clear();
+  savingEarly = savesHeldBack = waitedInVain = false;
   unjudged.clear();
   memoryStopped = false;
+}
+
+bool Session::catchingUp() const {
+  return !savesHeldBack &&
+         (savingEarly || any_of(memoryWork.begin(), memoryWork.end(),
+                                [](const auto &work) { return work.early; }));
 }
 
 // To be done next. Guides stay ahead of everything else, so that new ones keep
@@ -216,6 +223,11 @@ bool Session::doMemoryWork() {
     MemoryWork next;
     {
       lock_guard guard(memoryGuard);
+      savingEarly = false;
+      if (none_of(memoryWork.begin(), memoryWork.end(),
+                  [](const auto &work) { return work.early; }))
+        waitedInVain = false;
+      memoryChanged.notify_all();
       const bool left = !memoryWork.empty() || !memoryWaiting.empty();
       if (memoryStopped || !left || memoryTools.is_null()) {
         memoryBusy = false;
@@ -228,14 +240,18 @@ bool Session::doMemoryWork() {
       }
       next = std::move(memoryWork.front());
       memoryWork.pop_front();
+      savingEarly = next.early;
     }
     if (next.id.is_null()) {
       try {
         next.judge->prepare(memoryStopped);
+        lock_guard guard(memoryGuard);
+        savesHeldBack = false;
       } catch (const MemoryRefusal &) {
         // The Mac is short of memory. Requests go first meanwhile, and none
         // of this keeps chats from their memories.
         unique_lock guard(memoryGuard);
+        savesHeldBack = true;
         const auto request = [this] {
           return find_if(memoryWork.begin(), memoryWork.end(),
                          [](const auto &work) { return !work.id.is_null(); });
@@ -565,6 +581,12 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
     late = memoryStarting;
+    // What they typed before it was ready may be what they ask about now.
+    const auto enough = chrono::steady_clock::now() + 8s;
+    while (!late && !waitedInVain && catchingUp() && !turn.stopped) {
+      waitedInVain = chrono::steady_clock::now() >= enough;
+      memoryChanged.wait_for(guard, 50ms);
+    }
   }
   require(!turn.stopped);
   if (late) {
@@ -740,6 +762,8 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     // Nor does it wait for earlier messages to be asked about again.
     if (!service || memoryStarting || memoryBusy || memoryTools.is_null() ||
         service->isJudging() || nextUnjudged(*save.judge) != unjudged.end()) {
+      save.early = !service || memoryStarting || memoryTools.is_null() ||
+                   catchingUp();
       memoryWork.push_back(std::move(save));
       beginMemory(guard);
       return;
