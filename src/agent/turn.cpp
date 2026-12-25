@@ -1396,7 +1396,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         next.tool_calls.front().name == "pages__webpane_open" &&
                         any_of(list.begin(), list.end(), [&](const auto &other) {
                           return other.at("url") == args.at("url");
-                        })) {
+                        }) &&
+                        // Asked last: they may have used the page meanwhile.
+                        !pageUsed(turn)) {
                       unanswered = got.content;
                       got = std::move(next);
                       got.content.clear();

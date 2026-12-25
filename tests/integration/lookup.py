@@ -570,6 +570,10 @@ def opened(r):
     return [args["url"] for name, args in r["calls"] if name == "webpane_open"]
 
 
+def sent_on(r):
+    return any("haven't been opened" in s["messages"][-1]["content"] for s in r["seen"])
+
+
 @check("when the first page doesn't say, Skink opens another result before it answers")
 def _():
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, FOUND, ANSWER], results=TWO)
@@ -596,7 +600,7 @@ def _():
     # The only other result is the page it has open, written another way.
     same = [TWO[0], dict(TWO[0], url=TWO[0]["url"] + "/#top")]
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, NEWS, ANSWER], results=same)
-    assert r["said"] == NOT_THERE["text"] and len(opened(r)) == 1 and len(r["seen"]) == 4, (r["said"], r["calls"])
+    assert r["said"] == NOT_THERE["text"] and len(opened(r)) == 1 and not sent_on(r), (r["said"], r["calls"])
 
 
 @check("it can open only what the search found, and otherwise the first answer stays")
@@ -619,10 +623,13 @@ def _():
     site = tool("page__book", day=STR)
     for what in (dict(script=[NEWS, READ_IT, NOT_THERE]), dict(script=[{"text": "Hello."}]),
                  dict(script=[*FIRST, call("page__book", day="today"), NOT_THERE], tools=(OPEN, READ, POINT, site), answers="allow"),
-                 dict(script=[*FIRST, NOT_THERE], taken=2), dict(script=[*FIRST, NOT_THERE], online=True)):
+                 dict(script=[*FIRST, NOT_THERE], online=True)):
         script = what.pop("script")
         r = run(script + [NOT_GIVEN, GOOD, READ_IT, ANSWER], results=TWO, **what)
-        assert not any("haven't been opened" in s["messages"][-1]["content"] for s in r["seen"]), (what, r["said"])
+        assert not sent_on(r), (what, r["said"])
+    # Used after it was read, so Skink learns of it only by asking the window.
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, ANSWER], results=TWO, taken=2)
+    assert r["said"].startswith(NOT_THERE["text"]) and opened(r) == [NEWS["args"]["url"]], (r["said"], r["calls"])
 
 
 @check("stopped while that's checked, or as another page is picked, nothing more is opened")
@@ -2230,10 +2237,6 @@ def _():
 TYPED = "thecopperkettlebookshop.example"
 MISCOPIED = "copperkettlebookshop.example"
 PRICE = {"text": "It's $12.00."}
-
-
-def opened(r):
-    return [args["url"] for name, args in r["calls"] if name == "webpane_open"]
 
 
 @check("an address the person typed is opened as they typed it, not as the model copied it")
