@@ -435,7 +435,6 @@ private:
     bool recalled = false;
     std::vector<std::string> restoreGuard;
     std::string cwd, lastProvider;
-    bool toldNoMemory = false; // that its memories couldn't be opened
     // The agent's own durable record of this task, replayed to any client
     // that loads this session, mid-turn or after a restart. Never consulted
     // for model history.
@@ -485,6 +484,7 @@ private:
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
+    bool toldNoMemory = false; // that its memories couldn't be opened
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
