@@ -1235,7 +1235,7 @@ def _():
         ask({"refuse": 402}, found)
         raise SystemExit("a refused request was hidden")
     except AssertionError as error:
-        assert "turn_failed" in str(error), error
+        assert "model_refused" in str(error), error
     # The person can stop it while it's asked again.
     r = ask(plan, {"text": "Too late.", "hang": True}, cancel="online")
     assert r["stop"] == "cancelled" and "Too late" not in r["said"] and GAVE_UP not in r["said"], (r["stop"], r["said"])
@@ -2007,7 +2007,8 @@ def _():
     # The old window asks before a press itself, so the agent only passes it on.
     for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")), (broken, used + ", which answered with an error", dict(mode="gecko")),
                             (press, "Clicked \u201cNext\u201d", dict(mode="gecko")), (press, "Used webpane_act", dict(mode="gecko", old_ui=True))):
-        for online in (False, True):
+        # Only a small model is offered a site's own tools.
+        for online in (False, True) if step is press else (False,):
             for cut in ({"text": "I put the lamp in your cart. " * 9, "cut": True}, {"cut": True}, {"fails": True}):
                 for again in (False, True):
                     begins, asks = [step, cut], "add the lamp to my cart"
@@ -2026,16 +2027,16 @@ def _():
 @check("only what was done, or may have been, is kept from a turn that didn't finish")
 def _():
     add, act = tool("shop_example_page__add_to_cart"), tool("webpane_act", id=STR)
-    to_cart, whole, cut = call("shop_example_page__add_to_cart", item="lamp"), {"text": "It's in your cart."}, {"text": "The lamp", "cut": True}
+    to_cart, whole, cut = call("shop_example_page__add_to_cart", item="lamp"), {"text": "It's in your cart."}, {"text": "The lamp is brass. " * 12, "cut": True}
     how = dict(tools=(OPEN, READ, POINT, add, act), question="add the lamp to my cart", then="Go on", mode="gecko")
     # Looking isn't doing, and an earlier turn's action isn't this one's.
     r = run([to_cart, whole, READ_IT, cut, whole], **{**how, "then": "what is it made of?"}, recall="allow", again="Go on")
     assert DONE not in told_done(r["seen"][-1]), r["seen"][-1]
     # Refused by the person, known not to have happened, or left because they had the page.
     missing = call("webpane_act", actions=[dict(ref="e9", do="click", why="To go on", effect="none")])
-    for step, more in ((to_cart, dict(recall="deny")), (missing, dict(recall="allow")), (to_cart, dict(recall="allow", taken=0, then_free=True))):
+    for step, more in ((to_cart, dict(recall="deny")), (missing, dict(recall="allow", online=True)), (to_cart, dict(recall="allow", taken=0, then_free=True))):
         r = run([step, cut, whole, whole, whole], **how, **more)
-        assert "The lamp" in told_done(r["seen"][-1]) and DONE not in told_done(r["seen"][-1]), (step, more, r["seen"][-1]["messages"])
+        assert "The lamp is brass." in told_done(r["seen"][-1]) and DONE not in told_done(r["seen"][-1]), (step, more, r["seen"][-1]["messages"])
 
 
 @check("cut short after the page was handed back, what was done then is kept too")

@@ -180,8 +180,11 @@ common_chat_msg chatCompletion(const Generation &step,
       throw;
     }
   require(stream.done);
-  if (stream.reason == "length")
+  if (stream.reason == "length") {
+    if (step.chunk && !stream.pending.empty())
+      step.chunk(stream.pending);
     throw Truncated{};
+  }
   require(stream.reason ==
           (stream.msg.tool_calls.empty() ? "stop" : "tool_calls"));
   // A local model can stop immediately after a tool response. Never

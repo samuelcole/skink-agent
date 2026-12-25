@@ -102,13 +102,25 @@ json Session::noteUpdate(const string &stopReason, const string &note,
 }
 
 string Session::alreadyDone(const Turn &turn) {
-  if (turn.done.empty())
-    return "";
+  // Steps come with the page's words in quotes they can't close, and tools by
+  // names already checked. Only the note's own brackets could be ended early.
   string lines;
-  for (const auto &line : turn.done)
-    lines += (lines.empty() ? "" : "; ") + line;
+  bool all = true;
+  for (auto it = turn.done.rbegin(); it != turn.done.rend(); ++it) {
+    string line = *it;
+    for (const string_view mark : {"[", "]", "\uFF3B", "\uFF3D"})
+      for (size_t at; (at = line.find(mark)) != string::npos;)
+        line.erase(at, mark.size());
+    if (lines.size() + line.size() > 8000) {
+      all = false;
+      break;
+    }
+    lines = line + (lines.empty() ? "" : "; ") + lines;
+  }
+  if (lines.empty())
+    return "";
   return "\n\n[Skink's note: before it ended, this was done on pages: " +
-         siteText(lines, 1200) +
+         (all ? "" : string("more than fits here, and last ")) + lines +
          ". Don't do any of it again unless they ask for that.]";
 }
 
