@@ -1351,7 +1351,9 @@ def a_long_errand_goes_on_while_it_gets_somewhere():
         c.do(act, *[look] * 30)
         assert len(c.window.calls) <= 12, len(c.window.calls)
         # And nothing goes on for ever.
-        assert len(c.do(*[act] * 90)) == 59, len(c.window.calls)
+        assert len(c.do(*[act] * 90, ended="max_turn_requests")) == 59, len(c.window.calls)
+        # A small AI says things were done that weren't, so Skink alone speaks.
+        assert c.reply == "Skink stopped here. There may be more to do.", c.reply
 
 
 def the_rest_of_a_list_is_named():

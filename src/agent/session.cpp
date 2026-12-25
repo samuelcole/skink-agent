@@ -55,7 +55,8 @@ string Session::taskStatusForStopReason(const string &stopReason) {
       stopReason == "model_missing" || stopReason == "model_refused" ||
       stopReason == "key_refused")
     return "failed";
-  if (stopReason == "end_turn" || stopReason == "max_tokens")
+  if (stopReason == "end_turn" || stopReason == "max_tokens" ||
+      stopReason == "max_turn_requests")
     return "idle"; // the agent is free again either way.
   // Anything else - a stopReason idleTaskStatus never found at all
   // (missing or the wrong JSON type), or a string that isn't one of the
@@ -76,6 +77,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return spoke ? "This answer was cut short."
                  : "The AI ran out of room before it could answer. Try asking "
                    "for something shorter.";
+  if (stopReason == "max_turn_requests")
+    return "Skink stopped here. There may be more to do.";
   if (stopReason == "memory")
     return "There wasn't enough memory to run the model for this turn.";
   if (stopReason == "model_missing")
@@ -96,7 +99,8 @@ json Session::noteUpdate(const string &stopReason, const string &note,
   // Clients join a turn's chunks, so keep the note off its partial reply.
   json data = {{"content",
                 {{"type", "text"}, {"text", (spoke ? "\n\n" : "") + note}}}};
-  if (stopReason == "max_tokens" && spoke)
+  if ((stopReason == "max_tokens" && spoke) ||
+      stopReason == "max_turn_requests")
     data["_meta"]["skink"]["goOn"] = true;
   return data;
 }
@@ -327,7 +331,8 @@ void Session::replayTaskLocked(const string &key) {
                noteUpdate(stopReason, note, replied));
       // An answer cut off at the length limit is still an answer there.
       const bool finished =
-          stopReason == "end_turn" || stopReason == "max_tokens";
+          stopReason == "end_turn" || stopReason == "max_tokens" ||
+          stopReason == "max_turn_requests";
       if (finished && directions && !trimmed(*directions).empty() &&
           trimmed(*directions) != trimmed(answer))
         update(key, "agent_message_chunk",
