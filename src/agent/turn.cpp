@@ -163,6 +163,19 @@ constexpr auto kLook =
 // go on. The page's text doesn't: like any page read, it's read again.
 constexpr auto kLooked =
     "[The user pressed Skink's button on the open page, without typing.]";
+// Whether this turn used a tool that does more than look something up, other
+// than pressing and typing, which says itself what it did.
+bool actsNow(const vector<common_chat_msg> &messages) {
+  for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
+       ++m)
+    if (m->role == "tool" && m->tool_name != "pages__webpane_act" &&
+        m->tool_name != kSearchTool && m->tool_name != "pages__webpane_open" &&
+        m->tool_name != "pages__webpane_read" &&
+        m->tool_name != "pages__webpane_snapshot" &&
+        m->tool_name != "pages__webpane_point")
+      return true;
+  return false;
+}
 // Whether this turn used a tool that does more than look something up.
 bool actedSince(const vector<common_chat_msg> &messages) {
   for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
@@ -1135,7 +1148,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneShown.clear();
     turn.emptyTold.clear();
     turn.misfitTold.clear();
-    turn.wantsDone = turn.unseenStep = false;
+    turn.wantsDone = turn.unseenStep = turn.didStep = false;
     turn.changedNothing.clear();
     turn.yours.clear();
     turn.failedOpens = 0;
@@ -1298,7 +1311,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // With a page open, what it says it did there is checked, and
                 // these words are shown as they are.
                 const bool finished = !draft.tool_calls.empty() ||
-                                      !(!openSite(turn).empty() ||
+                                      !((turn.localTurn && !openSite(turn).empty()) ||
                                         silent(draft.content) ||
                                         writesCommand(draft.content) ||
                                         claimsOpened(visible, draft.content) ||
@@ -1350,6 +1363,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         return chunk(text);
                       opening += text;
                       if (reminderWaits || mustLook || turn.wantsDone ||
+                          (ranNothing && !openSite(turn).empty()) ||
                           turn.unseenStep || !turn.changedNothing.empty() ||
                           opening.size() <= limit || untrue(opening))
                         return;
@@ -1401,61 +1415,65 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 got.role = "assistant";
                 got.tool_calls.push_back(look);
               }
-              // It answered, or began to, without looking at what the page's
-              // buttons are. Every time it missed one that was there, that's
-              // why. It looks first, and then it answers.
               const auto used = [&](const char *tool) {
                 return any_of(sent.begin(), sent.end(), [&](const auto &m) {
                   return m.role == "tool" && m.tool_name == tool;
                 });
               };
-              const bool acts = used("pages__webpane_act");
               const auto offers = [&](const char *tool) {
                 return any_of(tools.begin(), tools.end(),
                               [&](const auto &t) { return t.name == tool; });
               };
-              if (!askedIfWanted && !streaming && !lastRequest && !acts &&
-                  !used("pages__webpane_snapshot") && !turn.pageTaken &&
-                  !turn.chat->denied && offers("pages__webpane_act") &&
-                  offers("pages__webpane_snapshot") && !openSite(turn).empty() &&
-                  (got.tool_calls.empty() ||
-                   got.tool_calls.front().name == "pages__webpane_point")) {
-                askedIfWanted = true;
-                if (wantsItDone(turn, got.tool_calls.empty() ? got.content
-                                                             : string{})) {
-                  turn.wantsDone = true;
-                  common_chat_tool_call look;
-                  look.name = "pages__webpane_snapshot";
-                  look.arguments = "{}";
-                  look.id = "look-first";
-                  got = {};
-                  got.role = "assistant";
-                  got.tool_calls.push_back(look);
-                }
-                require(!turn.stopped);
-              }
-              // What it says about a step comes from the page as it is now.
-              if (turn.unseenStep && !streaming && !lastRequest &&
-                  got.tool_calls.empty() && !turn.pageTaken &&
-                  !turn.chat->denied && offers("pages__webpane_snapshot")) {
-                turn.unseenStep = false; // once: a look can fail
+              const auto lookFirst = [&](const char *id) {
                 common_chat_tool_call look;
                 look.name = "pages__webpane_snapshot";
                 look.arguments = "{}";
-                look.id = "look-after";
+                look.id = id;
                 got = {};
                 got.role = "assistant";
                 got.tool_calls.push_back(look);
-              }
+              };
+              const bool may = !turn.pageTaken && !turn.chat->denied;
+              const bool canLook =
+                  may && !lastRequest && offers("pages__webpane_snapshot");
+              const bool onPage = may && !openSite(turn).empty();
+              const bool canPress =
+                  onPage && canLook && offers("pages__webpane_act");
+              const bool ends = got.tool_calls.empty();
               // Told that nothing changed, it once said the page would load.
-              if (!turn.changedNothing.empty() && !streaming &&
-                  got.tool_calls.empty())
+              if (!turn.changedNothing.empty() && !streaming && ends) {
                 got.content = "Skink pressed " + turn.changedNothing +
                               ", but can't see that anything on the page changed.";
-              if (turn.wantsDone && !acts && got.tool_calls.empty() &&
-                  !silent(got.content) && saysItIsDone(turn, got.content))
-                got.content = "That isn't done. Skink didn't press or type "
-                              "anything on this page.";
+              } else if (turn.unseenStep && canLook && !streaming && ends) {
+                // What it says about a step comes from the page as it is now.
+                turn.unseenStep = false; // once: a look can fail
+                lookFirst("look-after");
+              } else if (onPage && !turn.didStep && !actsNow(sent) &&
+                         (ends || got.tool_calls.front().name ==
+                                      "pages__webpane_point")) {
+                // It answers, or is about to, and nothing was done. Every time
+                // it missed a button that was there, it hadn't looked for one.
+                const bool looked = used("pages__webpane_snapshot") ||
+                                    used("pages__webpane_act");
+                const bool says = ends && !silent(got.content);
+                if (!askedIfWanted && (!looked || says) &&
+                    (canPress || looked)) {
+                  askedIfWanted = true;
+                  turn.wantsDone = wantsItDone(turn, says ? got.content : string{});
+                  require(!turn.stopped);
+                }
+                if (turn.wantsDone && !looked && canPress && !streaming) {
+                  lookFirst("look-first");
+                } else if (turn.wantsDone && says &&
+                           saysItIsDone(turn, got.content)) {
+                  const string truth = "That isn't done. Skink didn't press or "
+                                       "type anything on this page.";
+                  if (streaming)
+                    chunk("\n\n" + truth); // already on screen
+                  got.content = streaming ? got.content + "\n\n" + truth : truth;
+                }
+                require(!turn.stopped);
+              }
               if (lastRequest && !got.tool_calls.empty()) {
                 // Words before a call that won't run are a plan.
                 got.tool_calls.clear();

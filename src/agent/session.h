@@ -148,7 +148,7 @@ private:
     bool wantsDone = false;
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
-    bool unseenStep = false;
+    bool unseenStep = false, didStep = false;
     std::string changedNothing;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
@@ -412,7 +412,8 @@ private:
     std::string leftAsked;
     // The last look at the page of each kind, without its refs, and what was
     // pressed since. If it looks the same, the press did nothing to see.
-    std::map<std::string, std::string> looks;
+    // Only a fingerprint of each: a page's text isn't kept here.
+    std::map<std::string, std::pair<size_t, size_t>> looks;
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;

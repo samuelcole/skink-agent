@@ -49,9 +49,12 @@ public:
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
-      if (words.find("rather than a question?") != string::npos ||
-          words.find("say that this was done?") != string::npos) {
+      if (words.find("rather than a question?") != string::npos) {
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("say that this was done?") != string::npos) {
+        reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
         return reply;
       }
       if (words.find("a step in doing what the user wants?") != string::npos) {

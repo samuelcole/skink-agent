@@ -626,8 +626,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                   "action out, and ask the user to fill in the field "
                   "themselves.");
   for (const auto &step : steps)
-    if (!turn.misfitTold.contains(step.name) && notAskedFor(turn, *page, step)) {
-      turn.misfitTold.insert(step.name);
+    if (const string which = step.role + "\n" + step.name + "\n" + step.under;
+        !turn.misfitTold.contains(which) && notAskedFor(turn, *page, step)) {
+      turn.misfitTold.insert(which);
       return unmade("They didn't ask for " + step.words() + ". If nothing on the "
                     "page does what they asked, tell them it isn't on this page. "
                     "Never use something else instead, and never say it's done.");
@@ -930,6 +931,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       else
         turn.chat->pressedSince = quotedName(step);
       turn.unseenStep = turn.localTurn;
+      turn.didStep = true;
       turn.changedNothing.clear();
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
@@ -1622,19 +1624,24 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              siteText(turn.undoneSteps, 600) +
              ". Do it now if the user still wants it. Otherwise say that it "
              "isn't done.]";
-  if (!failed && turn.wantsDone && name == "pages__webpane_snapshot" &&
-      turn.chat->pressedSince.empty())
+  if (!failed && turn.wantsDone && !turn.didStep &&
+      name == "pages__webpane_snapshot")
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "
              "it, use it now with webpane_act and its ref. If nothing does, "
              "tell them it isn't on this page.]";
-  if (!failed && name == "pages__webpane_open")
-    turn.chat->looks.clear();
+  if (!failed && name == "pages__webpane_open") {
+    turn.chat->looks.clear(); // another page now
+    turn.chat->pressedSince.clear();
+    turn.changedNothing.clear();
+    turn.unseenStep = false;
+  }
   if (!failed && turn.terminalReply.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot")) {
     // Each look numbers its refs anew.
     static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
-    string now = regex_replace(text, refs, "");
+    const string plain = regex_replace(text, refs, "");
+    const pair now{plain.size(), hash<string>{}(plain)};
     json part = args;
     if (part.is_object() && part.value("part", json()) == 1)
       part.erase("part"); // the first is what it gets without asking
@@ -1658,7 +1665,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         looks.clear(); // the others are from before it
       pressed.clear();
       turn.unseenStep = false;
-      looks[kind] = std::move(now);
+      looks[kind] = now;
     }
   }
   if (!typedInstead.empty() && turn.terminalReply.empty())

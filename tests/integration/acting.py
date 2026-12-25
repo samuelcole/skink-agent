@@ -776,6 +776,15 @@ def asked_to_do_something_it_looks_at_the_buttons_first():
         assert say(c, "What is this? CALL []") == [] and c.reply == "OK", c.reply
         assert say(c, "PLEASE DO the next one. CALL []") == ["webpane_snapshot"], c.window.calls
         assert c.reply == "That isn't done. Skink didn't press or type anything on this page.", c.reply
+        # An answer that doesn't claim it stays.
+        c.window.results = [dict(content=[dict(type="text", text="Page 1")])]
+        assert say(c, "PLEASE DO the next one. TELL CALL []") == ["webpane_snapshot"] and c.reply.startswith("Page 1"), c.reply
+        # Nor does looking make it done.
+        one = lambda name, **args: json.dumps([dict(name="pages__" + name, arguments=args)])
+        assert say(c, "PLEASE DO the next one. CALL " + one("webpane_snapshot")) == ["webpane_snapshot"] and "That isn't done" in c.reply, c.reply
+        # One of the page's own tools did something, so that isn't said.
+        say(c, "PLEASE DO the next one. CALL " + one("webpane_tool_run"))
+        assert "That isn't done" not in c.reply, c.reply
         # It looked by itself, or did it: nothing is added.
         calls = json.dumps([dict(name="pages__webpane_snapshot", arguments={}), dict(name="pages__webpane_act", arguments=dict(actions=[NEXT]))])
         shown = lambda text: dict(content=[dict(type="text", text=text)])
@@ -813,6 +822,11 @@ def a_press_that_changed_nothing_is_told():
         assert not c.looked, "it had looked already"
         c.window.results = []
         assert same not in looks('Page 1 [ref=e1]', 'Page 2 [ref=e1]') and "Page 2" in c.reply, c.reply
+        # Another page was opened since, so that press isn't what the answer is about.
+        c.window.results = [page('Page 1'), done, page('Page 1'), page('Opened')]
+        c.do(look, act, look, ("webpane_open", dict(url=ORIGIN + "/other")))
+        assert "can't see" not in c.reply, c.reply
+        c.window.results = []
         # Words typed in a box may not be in what the page shows.
         typing = ("webpane_act", dict(actions=[dict(ref="e1", do="type", text="salt", **WHY)]))
         c.window.targets = {"e1": dict(PLAIN, role="textbox", name="Search")}
