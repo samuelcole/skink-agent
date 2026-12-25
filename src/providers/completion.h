@@ -21,6 +21,8 @@ common_chat_msg chatCompletion(const Generation &step,
                                bool background = false);
 
 inline constexpr const char *kNothingToAdd = "I don't have anything to add.";
+inline constexpr const char *kNoAnswerReply =
+    "There was no answer, so Skink stopped there.";
 // Stands in for an empty local reply after a tool result. Names the site when
 // pages__webpane_open showed a page. Failed, denied and cancelled opens never
 // get here: pages.cpp answers those with terminalReply.

@@ -217,6 +217,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         requests.touch()  # some turns never ask the model
         env = dict(os.environ, SKINK_TEST_SCRIPT=str(script_file), SKINK_TEST_REQUESTS=str(requests),
                    SKINK_TEST_SEARCH_URL=base + "/search")
+        if recall == "nothing":
+            env["SKINK_TEST_PERMISSION_SECONDS"] = "1"
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
                          ("SKINK_SITE_GUIDES", learns)):
             env.pop(name, None)
@@ -261,6 +263,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 elif m.get("method") == "session/request_permission":
                     assert recall, "asked for permission: " + line
                     asked.append(m["params"]["toolCall"]["title"])
+                    if recall == "nothing":
+                        continue
                     if answers == "stop second" and len(asked) == 2:
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
@@ -639,6 +643,50 @@ def _():
     for last in ({"text": PROMISE}, {"text": ""}):
         r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny")
         assert r["said"] == "Okay, I stopped there." and len(r["seen"]) == 2, r["said"]
+
+
+NOT_DONE = "Not done: the user didn't answer in time. They didn't say no."
+LEFT_IT = "There was no answer, so Skink stopped there."
+
+
+def told_last(r):
+    return [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+
+
+@check("no answer about a page's own tool isn't a no, for any AI")
+def _():
+    act = tool("site_page__save", id=STR)
+    for where in ({}, dict(mode="gecko"), ONLINE):
+        r = run([call("site_page__save", id="3"), {"text": "I will save it."}], tools=(OPEN, READ, POINT, act), recall="nothing", **where)
+        assert len(r["asked"]) == 1 and r["calls"] == [] and told_last(r).startswith(NOT_DONE), (where, r["asked"], told_last(r))
+
+
+@check("no answer about a search isn't a no")
+def _():
+    # Asked about because something remembered is in the chat.
+    r = run([ANSWER], moved=[call("web_search", query="library hours"), ANSWER], recall="nothing", mode="gecko")
+    told = [m["content"] for m in r["online"][1]["messages"] if m["role"] == "tool"][-1]
+    assert len(r["asked"]) == 1 and r["searches"] == [] and told.startswith(NOT_DONE), (r["asked"], told)
+
+
+@check("an AI with nothing to say after no answer doesn't make it a no")
+def _():
+    act = tool("site_page__save", id=STR)
+    for last in ({"text": PROMISE}, {"text": ""}):
+        r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="nothing")
+        assert r["said"] == LEFT_IT and len(r["seen"]) == 2, (last, r["said"])
+
+
+@check("nor does one that keeps trying until the turn is over")
+def _():
+    r = run([ANSWER], moved=[call("web_search", query="library hours")] * 11 + [{"text": ""}], recall="nothing", mode="gecko")
+    assert r["searches"] == [] and len(r["asked"]) == 1 and r["said"] == LEFT_IT, (r["asked"], r["said"])
+
+
+@check("no answer about opening an address isn't a no")
+def _():
+    r = run([ANSWER], question="open library.example/hours", recall="nothing")
+    assert not r["calls"] and r["said"] == "There was no answer, so Skink didn't open it.", (r["calls"], r["said"])
 
 
 @check("a no to the highlight doesn't lose the answer")
