@@ -101,6 +101,9 @@ if os.name == "posix":
         example = start(store, SKINK_TEST_THINKING=str(thinking))
         print("+\nwait-please", file=example.stdin, flush=True)
         until(thinking.exists, example)
+        second = run(store, "", "scripted")
+        assert second.returncode and "is using this store" in second.stderr, second
+        assert "Quit Skink Gecko" in second.stderr, second
         os.killpg(example.pid, signal.SIGINT)
         out, errors = example.communicate("hello again\n", timeout=30)
         assert example.returncode == 0 and not errors, (out, errors)

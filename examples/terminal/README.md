@@ -104,7 +104,7 @@ Apart from step 2, this is the standard [Agent Client Protocol](https://agentcli
 
 4. Open the task, write, then quit the example before you open Skink Gecko.
 
-This was tried on a Mac with a test copy of the browser, the same version of the agent in both, and a local model in both. A task started with an online model shows its conversation here, but gets no answer from a local one.
+This was tried on a Mac with a test copy of the browser, the same version of the agent on both sides, and a model on the same computer on both sides. A task started with an online model shows its conversation here, but gets no answer from a local one.
 
 ## Settings
 
@@ -117,7 +117,7 @@ This was tried on a Mac with a test copy of the browser, the same version of the
 
 - **"There's no agent at …"** Build and install it as above, or set `SKINK_AGENT`.
 - **"Not enough free memory …"** Close something, or use a smaller model.
-- **"Another skink-agent is using this store"** The example is already open somewhere. Close it, or set `SKINK_STORE` to another folder.
+- **"Another skink-agent is using this store"** Skink Gecko or another copy of the example has it open. Quit that one, or set `SKINK_STORE` to another folder.
 - **"Skink agent startup failed"** Check that the model's path is right, or that `codex login` worked. `agent.log` may say more.
 - **"No answer: {'reason': 'other_provider'}"** The task was started with another model provider. This example doesn't send a conversation from one to another. Run it the way you did when you started the task.
 
