@@ -2008,6 +2008,14 @@ def _():
     assert asked_with(r["seen"][8]).endswith(asked + "\n" + more), asked_with(r["seen"][8])[-600:]
 
 
+@check("Skink's own sentence is a paragraph of its own after words that came with an action")
+def _():
+    for last, says in (("", "Let me look.\n\nSkink "), ("It's open until 8.", "Let me look.\n\nIt's open until 8.\n\nSkink ")):
+        r = run([{**OAK, "text": "Let me look."}, {"text": last}], taken=0, online=True, question="open " + OAK["args"]["url"])
+        assert r["said"].startswith(says) and r["said"].count("Let me look.") == 1, (last, r["said"])
+        assert "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk") == r["said"], (last, r["replay"])
+
+
 @check("not known what they meant, and stopped while it's answered, the step is still there to hand back")
 def _():
     asked, slow = "when do the central library and oak hill close on tuesday?", {"text": "Hours", "slow": True}
