@@ -326,9 +326,14 @@ private:
   // What goes ahead of something newer has this long in all, so that an AI that
   // gives no answer can't keep a "Forget ..." waiting.
   static constexpr auto aheadTime = std::chrono::seconds(10);
-  bool saveAhead(MemoryService &service, MemoryWork &older,
+  void saveAhead(MemoryService &service, MemoryWork &older,
                  const std::atomic_bool &stop, bool inTurn,
                  std::chrono::steady_clock::time_point until);
+  // The order of each typed message that's being saved now: by its own turn, or
+  // by the worker (0 if none).
+  std::set<unsigned long> savingNow;
+  unsigned long workerSaves = 0;
+  void savesOlderFirst(const Turn &turn, std::unique_lock<std::mutex> &guard);
   struct Saying {
     MemoryWork save;
     bool sent;

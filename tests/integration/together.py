@@ -114,6 +114,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
 
+        what = what.removeprefix("Forget it and ")
         if what == "search" and last["role"] == "user":
             call = {"name": "pages__test_page__search", "arguments": json.dumps({"q": "for " + task})}
             event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
@@ -699,6 +700,30 @@ def forget_passes_an_ai_that_hangs():
                          "say task-cat": False}, client.log()
 
 
+def nothing_answers_from_before_a_forget():
+    """A task still at work, or waiting for the person, was told to forget
+    something. A newer one looks up its memories only once that's saved."""
+    for what in ("Forget it and hold", "Forget it and search"):
+        with remembering() as (client, server):
+            client.new("ann"), client.new("bob")
+            a = client.prompt(what, "ann", skinkTyped=True)
+            if "search" in what:
+                question = client.question("ann")
+            else:
+                until(lambda: "ann" in server.asked, "ann at work")
+            assert client.saved() == [], client.log()
+            client.ended(client.prompt("say", "bob", skinkTyped=True))
+            steps = [entry[1] for entry in client.log()]
+            assert steps == ["recall", "saved", "recall", "saved"], client.log()
+            assert client.saved() == [f"{what} task-ann", "say task-bob"], client.log()
+            if "search" in what:
+                client.answer(question)
+            server.gate("ann").set()
+            client.ended(a)
+            assert len(client.saved()) == 2, client.log()
+            assert not any(entry[3] for entry in client.log() if entry[1] == "saved"), client.log()
+
+
 def the_service_ends_meanwhile():
     """The memory service dies over the first of several tasks' words. The rest
     is saved by the next one, in order, whoever's turn it was."""
@@ -712,7 +737,7 @@ def the_service_ends_meanwhile():
                 c = client.prompt("say", "cat", skinkTyped=True)
                 until(lambda: server.asked.count("ann") == 2, "ann's words being judged")
                 client.stop("cat")
-                client.ended(c)  # its answer was already there
+                client.ended(c, "cancelled")
                 server.mute["ann"].set()
             else:
                 (Path(client.store) / "memory/die").touch()
@@ -890,6 +915,7 @@ for name, check in [
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
+    ("nothing answers from before a forget", nothing_answers_from_before_a_forget),
     ("the service ends meanwhile", the_service_ends_meanwhile),
     ("memory turned off", memory_turned_off),
     ("saves wait in line", saves_wait_in_line),
