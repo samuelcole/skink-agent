@@ -265,9 +265,14 @@ SaidTo saidTo(const string &provider, const string &root, const json &item) {
     for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId")))
       if (eventField<string>(event, "type", "") == "turn_start") {
         const auto to = eventField<string>(event, "provider", "");
-        if (!to.empty() && to != provider)
+        // The same gateway under another account: signing in again can give the
+        // same person a new one, so that isn't known to be another AI.
+        const auto gateway = [](const string &who) {
+          return who.substr(0, who.find('/'));
+        };
+        if (!to.empty() && gateway(to) != gateway(provider))
           return SaidTo::Another;
-        unknown |= to.empty();
+        unknown |= to != provider;
         said = true;
       }
   } catch (...) {

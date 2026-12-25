@@ -375,6 +375,10 @@ def an_online_ai_asks_about_anothers_tasks():
                 a.open()
                 result = a.ask("Which FROM BEFORE?", (SEARCH, dict(query="radishes")))[0][1]
                 assert ("Pickle radishes" in result) is own and ("Something fits" in result) is not own, result
+                if not own:  # it can be the same person, signed in again
+                    a.share = False
+                    a.ask("Which FROM BEFORE?", (SEARCH, dict(query="radishes", others=True)))
+                    assert a.asked == 1 and a.question["_meta"]["skink"]["known"] is False, a.question
         with agent(root, server) as a:  # and here, all of it, unasked
             a.open()
             for words, name in (("parsnips", "Root vegetables"), ("leeks", "Leeks and marrow")):
