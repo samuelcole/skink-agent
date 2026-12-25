@@ -2092,6 +2092,32 @@ def _():
                         assert "I put the lamp in your cart." in told and "This answer was cut short." in told, (case, told)
 
 
+@check("at the limit, it says there may be more to do, offers to go on, and the next turn is told what was done")
+def _():
+    press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
+    stops, left, whole = "Skink stopped here. There may be more to do.", "The socks are still to do.", {"text": "All of it is in the cart."}
+    how = dict(tools=(OPEN, READ, POINT, tool("webpane_act", id=STR)), recall="allow", mode="gecko", question="put the shirts and socks in the cart")
+    # Its own words, none worth showing, and one more call, which never runs.
+    for online, last, says in ((True, [{"text": left}], left + "\n\n" + stops), (True, [{"text": ""}], stops), (True, [press, {"text": left}], left + "\n\n" + stops), (False, [], stops)):
+        for again in (False, True):
+            script = [press] * 59 + last
+            r = run(script if again else script + [press, whole], restart=[press, whole] if again else None, online=online, then="Go on", **how)
+            case = (online, last, again)
+            assert [c[0] for c in r["calls"]] == ["webpane_act"] * 60, (case, len(r["calls"]))  # 59, and one after going on
+            for updates in (r["updates"], r["replay"]):
+                chunks = [u for u in updates if u.get("sessionUpdate") == "agent_message_chunk"]
+                offered = [u for u in chunks if u.get("_meta", {}).get("skink", {}).get("goOn")]
+                assert len(offered) == 1 and offered[0]["content"]["text"].strip() == stops, (case, offered)
+                assert says in "".join(u["content"]["text"] for u in chunks) and DONE not in json.dumps(updates), (case, chunks[-3:])
+            if online:
+                assert "Skink has to stop here" in json.dumps(r["seen"][59]) and r["seen"][59]["speakOnly"], case
+            told = told_done(r["seen"][-2])
+            assert stops in told and told.count("Clicked \u201cNext\u201d") == 59 and TWICE in told, (case, told)
+    # One that only looks around has nothing to go on with.
+    r = run([press] + [READ_IT] * 20, online=True, **how)
+    assert stops not in json.dumps(r["updates"]) and "goOn" not in json.dumps(r["updates"]), r["updates"][-3:]
+
+
 @check("only what was done, or may have been, is kept from a turn that didn't finish")
 def _():
     add, act = tool("shop_example_page__add_to_cart"), tool("webpane_act", id=STR)

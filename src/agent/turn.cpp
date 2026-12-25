@@ -138,6 +138,14 @@ const char *const kLastStep =
     "results above say. If they don't settle it, say plainly that you couldn't "
     "find out, and what you did find. Say something was done only if a result "
     "above shows it.]";
+// The same when the turn was still getting somewhere. Skink says itself that it
+// stopped, and that there may be more to do.
+const char *const kStopsHere =
+    "\n\n[Skink's note, not the page's. Skink has to stop here, though there may "
+    "be more to do. Don't call a tool or say you will. Tell the user in one or "
+    "two short sentences what is still to do of what they asked. Say something "
+    "was done, or is still to do, only if a result above shows it. If you can't "
+    "tell, say only which part you can't tell about.]";
 // What a last reply is worth to the person: never a call, or a plan that
 // nothing will carry out. Empty when nothing is left.
 string lastWords(string said) {
@@ -740,7 +748,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       // Under the same lock as the log's own line, which a replay makes the
       // same note from: a client that joins now gets it once.
-      if (logged && stopReason == "max_tokens" &&
+      if (logged &&
+          (stopReason == "max_tokens" || stopReason == "max_turn_requests") &&
           (!visible.empty() || turn.looks))
         try {
           const bool spoke = !turn.said.empty();
@@ -1091,6 +1100,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false;
     string draft; // a long text dropped before a tool call: maybe the answer
+    bool stopsHere = false; // at kMostRequests, while it was getting somewhere
     while (true) {
       vector<unique_ptr<Tool>> pages;
       turn.shown = turn.catalog;
@@ -1107,6 +1117,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // then. An online one is told, and asked, not to use them.
             // A look has none to begin with, whatever the model tries.
             const bool lastRequest = left == 0 || turn.looks;
+            stopsHere = left == 0 && requests >= kMostRequests &&
+                        !turn.looks && !turn.done.empty() &&
+                        !turn.chat->denied && !turn.unanswered &&
+                        !turn.chat->leftUndone.is_object() && !pageUsed(turn);
             const auto tools = lastRequest && turn.localTurn
                                    ? decay_t<decltype(offered)>{}
                                    : offered;
@@ -1461,7 +1475,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               return got;
             };
             if (!reused) {
-              if (turn.localTurn && left < 11) {
+              if (stopsHere && turn.localTurn) {
+                // A small model says things were done that weren't. The steps
+                // are in the chat, and what's below says the rest.
+                reply.role = "assistant";
+              } else if (turn.localTurn && left < 11) {
                 auto bounded = messages;
                 compactResults(bounded);
                 if (turn.reader.remoteOnly) {
@@ -1487,7 +1505,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 reply = held(messages, kOpening);
               } else if (lastRequest && !turn.looks) {
                 auto last = messages;
-                last.back().content += kLastStep;
+                last.back().content += stopsHere ? kStopsHere : kLastStep;
                 try {
                   // Not streamed: it's checked before anyone sees it.
                   reply = generate(turn, provider, last, tools, {}, true);
@@ -1511,7 +1529,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   require(!turn.stopped);
                 }
                 reply.content = lastWords(reply.content);
-                if (reply.content.empty())
+                if (reply.content.empty() && !stopsHere)
                   reply.content =
                       turn.unanswered ? kNoAnswerReply
                       : turn.chat->denied ? "Okay, I stopped there."
@@ -1593,7 +1611,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (chat.denied) {
         turn.leftNote.clear();
         chat.leftUndone = nullptr;
-      } else if (!turn.looks && !chat.leftUndone.is_object() && pageUsed(turn)) {
+      } else if (!turn.looks && !stopsHere && !chat.leftUndone.is_object() &&
+                 pageUsed(turn)) {
         // Reading isn't refused, and nothing says a refused highlight or words
         // still being written were the last thing to do. So whenever they used
         // the page meanwhile, they can hand it back.
@@ -1628,6 +1647,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       break;
     }
+    // For the AI's history: closeTurn() says the first part in the chat. An AI
+    // in the cloud has the calls themselves too, until Skink is started again.
+    if (stopsHere)
+      next.back().content += (next.back().content.empty() ? "" : "\n\n") +
+                             noteForStopReason("max_turn_requests") +
+                             alreadyDone(turn);
     // Before the lock, as in the last catch below. The first pass above has
     // always used the preview up, so there's nothing to wait for today.
     plan.reset();
@@ -1666,9 +1691,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       lock.lock();
     }
-    closeTurn("end_turn");
+    const string ending = stopsHere ? "max_turn_requests" : "end_turn";
+    closeTurn(ending);
     busy = false;
-    json response = {{"stopReason", "end_turn"}};
+    json response = {{"stopReason", ending}};
     if (usedPreview)
       response["_meta"] = {{"skinkPreviewUsed", true}};
     result(id, response);
