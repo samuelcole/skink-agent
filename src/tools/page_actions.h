@@ -20,10 +20,16 @@ struct PageStep {
   std::string ref, act, text, key, why, effect;
   // The entry to choose in a list, as the model named it, and as the page does.
   std::string option, entry;
+  // The entry's own optgroup, by the page's words for it. Empty with none.
+  std::string group;
   // What the model thinks doing it will do. Shown only when it isn't sure.
   std::string guess;
   // From the window, never the model. Empty until describeSteps().
   std::string role, name, under;
+  // Whether role came from a real <select>, never from a page's own role on
+  // something else: a div with role="listbox" reads that role too, but isn't
+  // one and can't be chosen in by name.
+  bool select = false;
   std::vector<std::string> alwaysAsks;
   // The boxes beside a button that have nothing in them, by name.
   std::vector<std::string> empty;
@@ -61,6 +67,9 @@ bool alwaysAsks(const PageStep &step);
 // That's for now: signing in and paying as someone isn't designed yet. This is
 // the only place that decides it.
 bool neverTypes(const PageStep &step);
+// An entry's name too long for the question to show in full, which is left to
+// the person rather than cut. The same limit typed text already has.
+bool tooLongEntry(const PageStep &step);
 
 // What the person is asked. The page's words, the agent's and the browser's
 // are kept apart, so the window can say whose each is.

@@ -637,12 +637,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       turn.yours.push_back(name);
   };
   for (const auto &step : steps)
-    if (neverTypes(step))
+    if (neverTypes(step) || tooLongEntry(step))
       leaveToThem(step);
   if (any_of(steps.begin(), steps.end(), neverTypes))
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
+  if (any_of(steps.begin(), steps.end(), tooLongEntry))
+    return unmade("That entry's name, or its group, is too long to show in a "
+                  "question in full, and neither is ever cut. Leave that "
+                  "action out, and ask the user to choose it themselves.");
   for (const auto &step : steps)
     if (const string which = step.role + "\n" + step.name + "\n" + step.under;
         !turn.misfitTold.contains(which) && notAskedFor(turn, *page, step)) {
@@ -715,9 +719,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     update(turn.sid, "tool_call_update", shown);
   };
   const auto tell = [&](const PageStep &step, StepEnd end) {
-    // Later messages are told what was done, but not which entry was chosen.
+    // Later messages are told what was done, but not which entry or group was chosen.
     PageStep noted = step;
     noted.entry.clear();
+    noted.group.clear();
     tellLine(stepLine(step, end), end, stepLine(noted, end));
   };
   constexpr const char *partly =
@@ -754,9 +759,19 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         step.alwaysAsks.empty() && levelNow() == ActingLevel::OnOwn)
       step.effect = "none";
     // Some lists send their form as soon as something is chosen, and nothing
-    // on the page says so.
+    // on the page says so. The window says whether this is a list from the
+    // element itself, in role, never from what a page calls it.
     if (step.act == "choose" && !alwaysAsks(step) &&
         levelNow() == ActingLevel::OnOwn)
+      step.effect = "unsure";
+    // An arrow moves a closed list's own choice, and a click in one whose
+    // entries all show chooses the one under it: the same reason choose
+    // always asks. Unlike a click elsewhere, nothing here waits on the
+    // model's own word that it's harmless.
+    if (!alwaysAsks(step) && levelNow() == ActingLevel::OnOwn &&
+        ((step.act == "press" && step.key.starts_with("Arrow") &&
+          step.role == "combobox") ||
+         (step.act == "click" && step.role == "option")))
       step.effect = "unsure";
     if (!alwaysAsks(step) &&
         (step.act == "click" || step.key == "Enter" || step.key == "Space") &&

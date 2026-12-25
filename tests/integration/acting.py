@@ -276,11 +276,16 @@ def on_its_own_it_stops_for_what_matters():
         ordinary = [NEXT, dict(ref="e2", do="type", text="ferns", **WHY), press("Enter"), press("Space", "e1")]
         assert len(c.act(*ordinary)) == 4 and c.asked == [], c.asked
         assert all(meta["approved"] is False for *_, meta in c.window.calls), c.window.calls
+        c.window.targets["entry"] = dict(PLAIN, role="option", name="Portugal")
         for risky in [dict(NEXT, effect=e) for e in ("pays", "publishes", "sends", "deletes", "unsure", "None", "", 0)] + [
                 dict(ref="e1", do="click", why="To carry on"), dict(ref="form", do="click", **WHY),
                 press("Space", "form"), dict(ref="card", do="click", **WHY), press("Enter", "card"),
                 dict(ref="odd", do="click", **WHY), dict(ref="bare", do="click", **WHY), press("Enter", "bare"),
-                dict(ref="e2", do="type", text="hi\nthere", **WHY), dict(ref="e2", do="type", text="hi\r", **WHY)]:
+                dict(ref="e2", do="type", text="hi\nthere", **WHY), dict(ref="e2", do="type", text="hi\r", **WHY),
+                # A closed list's own arrow, and a click that lands on one of an
+                # open list's entries, choose: the model's own word that it's
+                # harmless is never enough, unlike an ordinary click or key.
+                press("ArrowDown", "country"), dict(ref="entry", do="click", **WHY)]:
             # Only that step asks, alone, and only it is sent as approved.
             assert len(c.act(NEXT, risky)) == 2 and len(c.asked) == 1, (risky, c.said)
             assert len(c.asked[0]["_meta"]["skink"]["ask"]["steps"]) == 1, c.asked
@@ -392,13 +397,27 @@ def never_types_a_password_or_a_card():
                 assert c.reply.endswith("so “Expiry month” is yours to fill in."), c.reply
             c.window.targets["month"] = month
             assert len(c.act(down)) == 1 and len(c.asked) == 1, "any other list still moves"
-            # A click in a list whose entries all show chooses one.
-            for role in ("listbox", "option"):
-                click = dict(ref="open", do="click", **WHY)
-                c.window.targets["open"] = dict(PLAIN, role=role, name="Expiry month", secret=True)
-                assert c.act(click) == [] and c.asked == [], (role, c.said)
-                c.window.targets["open"] = dict(PLAIN, role=role, name="Delivery month")
-                assert len(c.act(click)) == 1, (role, c.said)
+            # A click in a list whose entries all show chooses the one under it.
+            click = dict(ref="open", do="click", **WHY)
+            c.window.targets["open"] = dict(PLAIN, role="option", name="Expiry month", secret=True)
+            assert c.act(click) == [] and c.asked == [], c.said
+            c.window.targets["open"] = dict(PLAIN, role="option", name="Delivery month")
+            assert len(c.act(click)) == 1, c.said
+            # A real <select>'s own listbox names no entry for a click to land
+            # on: refused, not asked, whether or not it's a card's. "Use
+            # choose" instead.
+            for secret in (True, False):
+                c.window.targets["open"] = dict(PLAIN, role="listbox", select=True, name="Delivery month", secret=secret)
+                assert c.act(click) == [] and c.asked == [], (secret, c.said)
+                assert c.said[0][0] == "failed", c.said
+                assert ("password or card" in c.said[0][1] if secret else "Use choose" in c.said[0][1]), c.said
+            # A page's own role="listbox" on something that isn't a <select>
+            # can't be chosen in by name either, so it's never refused that
+            # way: choose() would just be stuck. It's asked about like any
+            # other click instead.
+            c.window.targets["open"] = dict(PLAIN, role="listbox", select=False, name="Delivery month")
+            assert len(c.act(click)) == 1, c.said
+            assert "Use choose" not in json.dumps(c.said), c.said
             # What's gone from the page isn't called a password or card field.
             for gone in (into("gone"), dict(ref="gone", do="click", **WHY)):
                 assert c.act(gone) == [] and c.asked == [] and "Nothing on the page now matches" in c.said[0][1], c.said
@@ -652,6 +671,44 @@ def chooses_an_entry_by_name():
         # A card's list is theirs, and nothing in it is told.
         c.window.choices["2031"] = dict(reason="private")
         assert c.act(choose("2031", ref="card")) == [] and c.asked == [] and "password or card" in c.said[0][1], c.said
+        # The entry's own optgroup is named too, after the verb, in the question
+        # and the chat line, but never sent to a later message for the model.
+        c.window.choices["Today"] = dict(option="Today", group="Cancel my order", list="l3")
+        assert c.act(choose("Today")) == [dict(ref="country", do="choose", option="Today")], c.said
+        step = c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]
+        assert step["page"]["group"] == "Cancel my order", step
+        assert c.lines == [dict(text="Chose “Today” under “Cancel my order” in “Country”", status="completed")], c.lines
+        assert "Done: choose \"Today\" under \"Cancel my order\" in combobox \"Country\"" in c.said[0][1], c.said
+        # Shown in full up to the limit typed text already has; nothing is cut.
+        mid = "B" * 80
+        c.window.choices["Mid"] = dict(option=mid, list="l5")
+        assert c.act(choose("Mid")) == [dict(ref="country", do="choose", option="Mid")], c.said
+        assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["option"] == mid, c.asked
+        assert mid in c.lines[0]["text"], c.lines
+        # Longer than that is left to the person, never cut.
+        long = "A" * 81
+        c.window.choices["Long"] = dict(option=long, list="l6")
+        assert c.act(choose("Long")) == [] and c.asked == [] and c.said[0][0] == "failed", c.said
+        assert "too long" in c.said[0][1], c.said
+        # A too-long group is left to the person too, shown beside the entry.
+        c.window.choices["Short"] = dict(option="Short", group="G" * 81, list="l10")
+        assert c.act(choose("Short")) == [] and c.asked == [] and c.said[0][0] == "failed", c.said
+        assert "too long" in c.said[0][1], c.said
+        # An accented letter or an emoji counts as one character here, as it
+        # does in a message typed to Skink: not by its byte or UTF-16 length.
+        for mark in ("é", "😀"):
+            c.window.choices["Eighty"] = dict(option=mark * 80, list="l11")
+            assert c.act(choose("Eighty")) == [dict(ref="country", do="choose", option="Eighty")], (mark, c.said)
+            c.window.choices["TooMany"] = dict(option=mark * 81, list="l12")
+            assert c.act(choose("TooMany")) == [] and c.said[0][0] == "failed" and "too long" in c.said[0][1], (mark, c.said)
+        # Beside a password or card field, the window's own word asks here too,
+        # the same as it does for a click, Space or Enter.
+        c.window.targets["beside"] = dict(PLAIN, role="combobox", name="Expiry month", clickAlwaysAsks="sensitive")
+        c.window.choices["March"] = dict(option="March", list="l7")
+        for step in (dict(ref="beside", do="choose", option="March", **WHY), dict(ref="beside", do="press", key="ArrowDown", **WHY)):
+            assert len(c.act(step)) == 1 and len(c.asked) == 1, (step, c.said)
+            asks = c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["browser"]["alwaysAsks"]
+            assert "sensitive" in asks, (step, asks)
     # On its own it asks: some lists send their form at once, and nothing on the page says so.
     with chat(OWN) as c:
         assert len(c.act(choose())) == 1 and len(c.asked) == 1, (c.asked, c.said)

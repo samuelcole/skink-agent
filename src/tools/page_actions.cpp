@@ -11,6 +11,10 @@ namespace {
 constexpr size_t kMostSteps = 50, kMostTyped = 1000, kMostWhy = 300;
 // An entry's name, and all the names told to a model that asked for another.
 constexpr size_t kMostEntry = 500, kMostNames = 4000;
+// The most an entry's name can be and still be shown in full in the question:
+// the same limit typed text already has, for the same reason (longText() in
+// pageAsk.ts). Longer than this is left to the person, never cut.
+constexpr size_t kMostEntryShown = 80;
 
 string stringAt(const json &object, const char *key) {
   const auto it = object.find(key);
@@ -105,13 +109,22 @@ json PageStep::request() const {
     out["option"] = option;
   return out;
 }
+// PLACEHOLDER words, pending the maintainer: how a chosen entry's own optgroup
+// is named beside it. Both are already quoted, by whichever rule the caller
+// uses for the page's words.
+static string withGroup(const string &shown, const string &group) {
+  return group.empty() ? shown : shown + " under " + group;
+}
 string PageStep::words(bool entries) const {
   const string on = name.empty() ? role : role + " " + json(name).dump();
   return act == "click"   ? "click " + on
          : act == "press" ? "press " + key + " on " + on
          : act == "choose"
-             ? "choose " + (entries ? json(entry.empty() ? option : entry).dump()
-                                    : "an entry") + " in " + on
+             ? "choose " +
+                   (entries ? withGroup(json(entry.empty() ? option : entry).dump(),
+                                        entry.empty() || group.empty() ? "" : json(group).dump())
+                            : "an entry") +
+                   " in " + on
                           : "type into " + on;
 }
 
@@ -216,6 +229,10 @@ static string notChosen(const PageStep &step, const json &choice) {
   if (reason == "not_list")
     return "That's no plain drop-down list:" + in.substr(3) +
            ". Click it instead, and look at the page again to see its entries.";
+  if (reason == "is_list")
+    return "That's the list itself, not one entry in it, so nothing says "
+           "which entry a click would land on:" + in.substr(3) +
+           ". Use choose with the entry's own name instead.";
   if (reason == "takes_several")
     return "More than one entry can be chosen" + in +
            ". Ask the user to choose there themselves.";
@@ -277,6 +294,7 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
     step.role = shorten(stringAt(target, "role"), 64);
     step.name = shorten(stringAt(target, "name"), 256);
     step.under = shorten(stringAt(target, "under"), 160);
+    step.select = target.value("select", false) == true;
     const auto count = [&](const char *key) {
       const auto it = target.find(key);
       return it != target.end() && it->is_number_integer()
@@ -290,10 +308,21 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
     // the person.
     if (step.act == "choose" && !neverTypes(step)) {
       step.entry = shorten(stringAt(target, "option"), kMostEntry);
+      step.group = shorten(stringAt(target, "group"), kMostEntry);
       if (unchosen.empty() && (blank(step.entry) || stringAt(target, "list").empty()))
         unchosen = "Action " + to_string(i + 1) + ": " +
                    notChosen(step, choices.is_array() && i < choices.size() ? choices[i] : json());
     }
+    // A click has to land on one entry: a real <select>'s own listbox names
+    // none. A page's own role="listbox" on something else isn't one, and
+    // choose() can't act on it, so only a real list is refused this way: the
+    // model would otherwise have no way to do what it was asked at all. A
+    // card's or code's list is left to the person either way, so that's said
+    // first.
+    if (step.act == "click" && step.role == "listbox" && step.select &&
+        !neverTypes(step) && unchosen.empty())
+      unchosen = "Action " + to_string(i + 1) + ": " +
+                 notChosen(step, json({{"reason", "is_list"}}));
     // The window reads these from the page's structure. What it doesn't say,
     // or says in a way this doesn't know, asks.
     const auto structural = [&](const char *key) {
@@ -306,9 +335,10 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
       if (ranges::find(step.alwaysAsks, found) == step.alwaysAsks.end())
         step.alwaysAsks.push_back(found);
     };
-    // Space and Enter on a button click it, and Enter in a form's field sends
-    // the form.
-    if (step.act == "click" || step.key == "Space" || step.key == "Enter")
+    // Space and Enter on a button click it, Enter in a form's field sends the
+    // form, and choosing or moving an arrow in a list can too.
+    if (step.act == "click" || step.act == "choose" || step.key == "Space" ||
+        step.key == "Enter" || step.key.starts_with("Arrow"))
       structural("clickAlwaysAsks");
     if (step.key == "Enter")
       structural("enterAlwaysAsks");
@@ -340,6 +370,14 @@ bool neverTypes(const PageStep &step) {
   return edits && (it == step.target.end() || *it != false);
 }
 
+bool tooLongEntry(const PageStep &step) {
+  // The group is shown right beside the entry, so it's cut no more silently
+  // than the entry itself.
+  return step.act == "choose" &&
+         ((!step.entry.empty() && characters(step.entry) > kMostEntryShown) ||
+          (!step.group.empty() && characters(step.group) > kMostEntryShown));
+}
+
 json question(const LivePage &page, const vector<PageStep> &steps) {
   json shown = json::array();
   for (const auto &step : steps) {
@@ -354,6 +392,8 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
     one["page"]["ref"] = step.ref; // for the window, to outline it
     if (!step.holds.empty())
       one["page"]["holds"] = step.holds;
+    if (step.act == "choose" && !step.group.empty())
+      one["page"]["group"] = step.group;
     if (step.alike > 1) {
       one["page"]["alike"] = step.alike;
       one["page"]["nth"] = step.nth;
@@ -456,7 +496,8 @@ string stepLine(const PageStep &step, StepEnd end) {
                      : step.key == "ArrowRight" ? "the right arrow"
                                                 : step.key;
   const string entry = chose ? quoted(step.entry) : "";
-  const string what = typed ? " in " + on : chose ? " " + (entry.empty() ? "something" : entry) + " in " + on : pressed ? " " + key + " in " + on : " " + on;
+  const string shown = entry.empty() ? "something" : withGroup(entry, quoted(step.group));
+  const string what = typed ? " in " + on : chose ? " " + shown + " in " + on : pressed ? " " + key + " in " + on : " " + on;
   if (end == StepEnd::Doing)
     return (typed ? "Typing" : chose ? "Choosing" : pressed ? "Pressing" : "Clicking") + what;
   if (end == StepEnd::Done)
