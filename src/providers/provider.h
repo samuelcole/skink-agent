@@ -42,6 +42,10 @@ protected:
 
 public:
   const std::string id, name, store;
+  // Which sign-in it's used with, if the application says. Two at one server
+  // share its id, but not what they were told.
+  std::string account;
+  std::string who() const { return account.empty() ? id : id + "/" + account; }
   virtual ~Provider() = default;
   // Called once after locking the store. Returns the model ID for this
   // connection.
