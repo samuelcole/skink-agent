@@ -569,7 +569,21 @@ def chooses_an_entry_by_name():
         for changed in (dict(option="Portugal", list="l2"), dict(option="Portugal!", list="l1"), dict(reason="same_name"), dict(reason="no_entry", names=[], count=0), None):
             c.window.choices["Portugal"] = dict(option="Portugal", list="l1")
             assert c.act(choose(), on_ask=lambda: c.window.choices.update(Portugal=changed)) == [] and len(c.asked) == 1, (changed, c.said)
-            assert c.reply.startswith("The page changed, so Skink didn't choose “Portugal” in “Country”."), c.reply
+            assert c.reply.startswith("The page changed, so Skink didn't choose anything in “Country”."), c.reply
+        # Skink's answers are kept for later messages, and searched. The entry stays out of them.
+        c.window.choices["Portugal"] = dict(option="Portugal", list="l1")
+        c.window.results = [dict(isError=True, structuredContent=dict(ok=False, reason="covered"))]
+        c.act(choose())
+        assert c.reply.startswith("Skink couldn't choose anything in “Country”.") and "Portugal" not in c.reply, c.reply
+        assert c.lines == [dict(text="Couldn't choose “Portugal” in “Country”", status="failed")], c.lines
+        # It becomes a card's list while the question is up: a yes to the old one does nothing.
+        for step in (choose(), dict(ref="country", do="press", key="ArrowDown", **WHY)):
+            c.window.targets["country"] = dict(PLAIN, role="combobox", name="Country")
+            late = lambda: c.window.targets.update(country=dict(PLAIN, role="combobox", name="Country", secret=True))
+            assert c.act(step, on_ask=late) == [] and len(c.asked) == 1, (step, c.said)
+            # From then on nobody is even asked.
+            assert c.act(step) == [] and c.asked == [] and "password or card" in c.said[0][1], (step, c.said)
+        c.window.targets["country"] = dict(PLAIN, role="combobox", name="Country")
         # Nobody is asked about what can't be chosen, and nothing beside it runs.
         for reason, says in (("same_name", "more than one"), ("already", "already"), ("not_list", "click"), ("takes_several", "more than one entry"), ("unheard of", "couldn't be checked")):
             c.window.choices["Portugal"] = dict(reason=reason)
