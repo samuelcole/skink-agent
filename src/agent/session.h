@@ -357,7 +357,8 @@ private:
   void record(Turn &turn, const std::string &visible, const std::string &note);
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(Turn &turn, const std::string &visible,
-                       const std::string &stopReason);
+                       const std::string &stopReason, bool userTyped);
+  void sayQuestion(const std::string &key, const std::string &text, bool typed);
   std::optional<Preview> preview;
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
