@@ -448,6 +448,20 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 )
                 history = [m["content"] for m in requests[-1]["messages"]]
                 assert "route-local" in history
+                # It also keeps who typed the question. A button's words aren't
+                # the person's here either.
+                other = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                for meta in ({"skinkTyped": True}, {"skinkTyped": False},
+                             {"skinkTyped": True, "skinkHandBack": True}):
+                    rpc(p, "_skink/prompt",
+                        {"sessionId": other, "route": "local", "_meta": meta,
+                         "prompt": [{"type": "text", "text": "route-local"}]})
+                [log] = Path(store).rglob(f"tasks/{other}.jsonl")
+                events = map(json.loads, log.read_text(encoding="utf-8").splitlines())
+                marks = [e.get("typed") for e in events if e.get("type") == "turn_start"]
+                assert marks == [True, None, None], marks
                 assert (
                     "Something went wrong, so this turn didn't finish." in history
                 )

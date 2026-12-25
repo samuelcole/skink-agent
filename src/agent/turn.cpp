@@ -818,8 +818,20 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
   chat.history.push_back(std::move(user));
   chat.history.push_back(std::move(assistant));
 }
+
+// A message as the client shows it. `typed` lets a browser that has been
+// closed since know that these were the person's own words.
+void Session::sayQuestion(const string &key, const string &text, bool typed) {
+  json chunk = {{"content", {{"type", "text"}, {"text", text}}}};
+  if (typed)
+    chunk["_meta"] = {{"skink", {{"typed", true}}}};
+  update(key, "user_message_chunk", std::move(chunk));
+}
+
 void Session::recordUnstarted(Turn &turn, const string &visible,
-                              const string &stopReason) {
+                              const string &stopReason, bool userTyped) {
+  // As in run(): what another program sends isn't known to be a person's.
+  const bool marked = userTyped && browserClient;
   try {
     record(turn, visible, noteForStopReason(stopReason));
   } catch (...) {
@@ -828,10 +840,9 @@ void Session::recordUnstarted(Turn &turn, const string &visible,
   try {
     lock_guard<mutex> stream(taskStream);
     auto &chat = *turn.chat;
-    chat.task.turnStart(visible, false, turn.looks);
+    chat.task.turnStart(visible, false, turn.looks, "", marked);
     if (!visible.empty() || turn.looks)
-      update(turn.sid, "user_message_chunk",
-             {{"content", {{"type", "text"}, {"text", visible}}}});
+      sayQuestion(turn.sid, visible, marked);
     chat.task.turnEnd(stopReason);
     sendTask(turn.sid, turn.chat->task, taskStatusForStopReason(stopReason), stopReason);
   } catch (...) {
@@ -920,12 +931,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // started.
     {
       lock_guard<mutex> stream(taskStream);
-      chat.task.turnStart(visible, handedBack, turn.looks, provider.who());
+      // A button's words aren't the person's, and another program's aren't
+      // known to be.
+      const bool marked = userTyped && browserClient && !handedBack;
+      chat.task.turnStart(visible, handedBack, turn.looks, provider.who(),
+                          marked);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
-        update(turn.sid, "user_message_chunk",
-              {{"content",
-                {{"type", "text"}, {"text", handedBack ? "" : visible}}}});
+        sayQuestion(turn.sid, handedBack ? "" : visible, marked);
     }
     try {
       lock_guard<mutex> approvalLock(approval);
