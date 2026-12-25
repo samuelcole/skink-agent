@@ -319,9 +319,10 @@ void Session::replayTaskLocked(const string &key) {
         unpointed = false;
     } else if (type == "turn_end") {
       // Live streams this note only for an answer that was cut short: for the
-      // rest that client learns the outcome from the prompt's reply. An unreadable stopReason counts as failed, the
-      // same as idleTaskStatus. A turn that showed no question (a nudge or
-      // a torn receipt) gets no note, the same as record().
+      // rest that client learns the outcome from the prompt's reply. An
+      // unreadable stopReason counts as failed, the same as idleTaskStatus. A
+      // turn that showed no question (a nudge or a torn receipt) gets no note,
+      // the same as record().
       auto stopReason = requiredField<string>(e, "stopReason").value_or("failed");
       const auto note = noteForStopReason(
           stopReason, eventField<string>(e, "tool", ""), replied);
