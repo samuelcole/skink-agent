@@ -108,8 +108,10 @@ public:
   // and the log. The window is never sent it.
   // looked: they pressed it on a page, with no question at all.
   // provider: the AI it goes to, as Provider::who() says. Empty if none.
+  // typed: the browser said that the person typed the question.
   void turnStart(const std::string &question, bool handedBack = false,
-                 bool looked = false, const std::string &provider = "");
+                 bool looked = false, const std::string &provider = "",
+                 bool typed = false);
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).

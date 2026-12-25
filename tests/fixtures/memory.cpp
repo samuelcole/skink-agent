@@ -55,6 +55,18 @@ public:
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
+      if (words.find("rather than a question?") != string::npos) {
+        reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("say that this was done?") != string::npos) {
+        reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("a step in doing what the user wants?") != string::npos) {
+        reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
+        return reply;
+      }
       // "keep going" means go on; it corrects nothing and asks for no more.
       const bool goesOn = words.find("keep going") != string::npos &&
                           words.find("carry on with that request?") != string::npos;
