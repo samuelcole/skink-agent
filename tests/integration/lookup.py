@@ -2071,10 +2071,10 @@ def _():
     broken = call("shop_example_page__add_to_cart", id="broken")
     press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
     whole = {"text": "It's in your cart."}
-    used = "Used shop_example_page__add_to_cart"
+    used = "Used \u201cshop_example_page__add_to_cart\u201d"
     # The old window asks before a press itself, so the agent only passes it on.
     for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")), (broken, used + ", which answered with an error", dict(mode="gecko")),
-                            (press, "Clicked \u201cNext\u201d", dict(mode="gecko")), (press, "Used webpane_act", dict(mode="gecko", old_ui=True))):
+                            (press, "Clicked \u201cNext\u201d", dict(mode="gecko")), (press, "Used \u201cwebpane_act\u201d", dict(mode="gecko", old_ui=True))):
         # Only a small model is offered a site's own tools.
         for online in (False, True) if step is press else (False,):
             for cut in ({"text": "I put the lamp in your cart. " * 9, "cut": True}, {"cut": True}, {"fails": True}):
@@ -2139,7 +2139,7 @@ def _():
     r = run([buy, {"text": "I haven't bought it yet."}, READ_IT, buy, {"text": "Bou", "cut": True}, {"text": "It's bought."}],
             tools=(OPEN, READ, POINT, tool("shop_example_page__buy")), taken=0, then_free=True, recall="allow", question="buy the lamp", then=HANDED, again="Go on")
     assert [c[0] for c in r["calls"]].count("shop_example_page__buy") == 2, r["calls"]  # refused, then done
-    assert DONE + "Used shop_example_page__buy. " in told_done(r["seen"][-1]), r["seen"][-1]["messages"]
+    assert DONE + "Used \u201cshop_example_page__buy\u201d. " in told_done(r["seen"][-1]), r["seen"][-1]["messages"]
 
 
 @check("stopped at a permission question, the action wasn't refused: it can still be handed back")
