@@ -532,12 +532,50 @@ bool Session::wantsItDone(Turn &turn, const string &answer) {
                      "\nIs that a request to use a button, box or setting on "
                      "the page, rather than a question?",
                  true) == "yes" ||
-         (!silent(answer) && saysItIsDone(turn, answer) &&
-          yesOrNo(turn, *turn.judge,
-                  "The user, looking at a web page, says: " + said +
-                      "\nAre they telling the assistant to do something, "
-                      "instead of asking for information?",
-                  true) == "yes");
+         (!silent(answer) && saysItIsDone(turn, answer) && toldToDo(turn));
+}
+bool Session::toldToDo(Turn &turn) {
+  return yesOrNo(turn, *turn.judge,
+                 "The user, looking at a web page, says: " +
+                     json(siteText(turn.asked, 600)).dump() +
+                     "\nAre they telling the assistant to do something, "
+                     "instead of asking for information?",
+                 true) == "yes";
+}
+// A site's tool can answer "ok" when nothing happened, and a small model then
+// says that it did. So the page and its sound are looked at again. Any change on
+// the page is let pass: this finds claims with nothing to show for them, and
+// proves none.
+string Session::checkedClaim(Turn &turn, const string &answer) {
+  constexpr const char *unsure = "Skink can't tell from the page if that worked.";
+  if (!turn.judge || !turn.beforeSite || !saysItIsDone(turn, answer) ||
+      !toldToDo(turn))
+    return answer;
+  const auto was = *turn.beforeSite;
+  auto now = pageState(turn);
+  const bool sameLook = was.look && now.look && *was.look == *now.look;
+  if (now.sound &&
+      yesOrNo(turn, *turn.judge,
+              "The assistant answered: " + json(siteText(answer, 600)).dump() +
+                  "\nDoes the answer say that something is playing or being "
+                  "read aloud now?",
+              true) == "yes") {
+    // It can take a few seconds to load.
+    for (int looks = 0; looks < 7 && now.sound && !*now.sound; ++looks) {
+      this_thread::sleep_for(700ms);
+      require(!turn.stopped);
+      now = pageState(turn);
+    }
+    if (now.sound.value_or(false))
+      return answer;
+    // Nothing plays and nothing changed, so it isn't true. Anything else the
+    // answer says may be, and stays.
+    if (sameLook && now.sound)
+      return unsure;
+  } else if (was.look && now.look && !sameLook) {
+    return answer;
+  }
+  return answer + "\n\n" + unsure;
 }
 // Whether an answer says it was done. Asked only when nothing was pressed or
 // typed, so then it isn't true: a small model wrote "Successfully pressed".
@@ -1202,7 +1240,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.changedNothing.clear();
     turn.yours.clear();
     turn.failedOpens = 0;
-    turn.failedLooks = 0;
+    turn.siteFailed = false;
+    turn.beforeSite.reset();
+    turn.siteDid = turn.madeUpId = false;
+    turn.siteSaid.clear();
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;
     turn.typedOpened.clear();
@@ -1248,7 +1289,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // with, so that one can only speak. The local model gets no tools
             // then. An online one is told, and asked, not to use them.
             // A look has none to begin with, whatever the model tries.
-            const bool lastRequest = left == 0 || turn.looks;
+            const bool lastRequest = left == 0 || turn.looks || turn.siteFailed;
             const auto tools = lastRequest && turn.localTurn
                                    ? decay_t<decltype(offered)>{}
                                    : offered;
@@ -1417,7 +1458,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       if (reminderWaits || mustLook || turn.wantsDone ||
                           (ranNothing && opening.size() <= 3 * kOpening &&
                            pressable(turn)) ||
-                          turn.unseenStep || !turn.changedNothing.empty() ||
+                          turn.unseenStep || turn.siteDid ||
+                          !turn.changedNothing.empty() ||
                           opening.size() <= limit || untrue(opening))
                         return;
                       streaming = true;
@@ -1510,6 +1552,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // What it says about a step comes from the page as it is now.
                 turn.unseenStep = false; // once: a look can fail
                 lookFirst("look-after");
+              } else if (turn.siteDid && !streaming && ends &&
+                         !silent(got.content)) {
+                turn.siteDid = false;
+                got.content = checkedClaim(turn, got.content);
+                require(!turn.stopped);
               } else if (onPage && !turn.didStep && !actsNow(sent) &&
                          (ends || got.tool_calls.front().name ==
                                       "pages__webpane_point")) {
@@ -1630,6 +1677,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       rest.tool_calls.clear();
                   }
                   rest.role = "assistant";
+                  if (turn.siteDid && rest.tool_calls.empty() &&
+                      !silent(rest.content)) {
+                    turn.siteDid = false;
+                    rest.content = checkedClaim(turn, rest.content);
+                    require(!turn.stopped);
+                  }
                   if (rest.tool_calls.empty() &&
                       (silent(rest.content) || unfinished(rest.content) ||
                        onlyOffers(rest.content))) {

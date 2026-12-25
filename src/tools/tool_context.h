@@ -244,6 +244,15 @@ inline std::string excerptPage(const std::string &text,
 // make it fit.
 inline std::string fitRows(const std::string &text, size_t limit) {
   using json = nlohmann::ordered_json;
+  if (text.size() > 1'000'000)
+    return "";
+  // Written out again, a longer number would lose its last digits.
+  size_t digits = 0;
+  for (const char c : text)
+    if (c < '0' || c > '9')
+      digits = 0;
+    else if (++digits > 18)
+      return "";
   // Copying JSON recurses, so a site's answer may not nest far.
   size_t depth = 0;
   for (const char c : text)
@@ -269,29 +278,47 @@ inline std::string fitRows(const std::string &text, size_t limit) {
       consider(value);
   if (!rows)
     return "";
+  // A row with so many fields isn't a list's, and takes long to go through.
+  if (std::any_of(rows->begin(), rows->end(),
+                  [](const json &row) { return row.size() > 200; }))
+    return "";
+  // Each field's size in all rows, with its name, and a comma and colon.
+  std::unordered_map<std::string, size_t> room;
+  for (const auto &row : *rows)
+    for (const auto &[key, value] : row.items())
+      room[key] += value.dump().size() + json(key).dump().size() + 2;
+  std::vector<std::pair<size_t, std::string>> widest;
+  for (const auto &[key, size] : room)
+    widest.emplace_back(size, key);
+  // By name when two take as much, so that it's the same every time.
+  std::sort(widest.rbegin(), widest.rend());
+  size_t size = whole.dump().size();
   std::string left;
-  while (true) {
-    const std::string out = whole.dump();
-    const std::string note =
-        left.empty() ? "" : "\n[left out of every row to save room: " + left + "]";
-    if (out.size() + note.size() <= limit)
-      return out + note;
-    std::unordered_map<std::string, size_t> room;
-    for (const auto &row : *rows)
-      for (const auto &[key, value] : row.items())
-        room[key] += value.dump().size();
-    if (room.size() < 2)
-      return ""; // nothing would be left to tell the rows apart
-    // By name when two take as much, so that it's the same every time.
-    const auto widest = std::max_element(
-        room.begin(), room.end(), [](const auto &a, const auto &b) {
-          return std::pair(a.second, a.first) < std::pair(b.second, b.first);
-        });
-    const std::string key = widest->first;
+  const auto note = [&] {
+    return left.empty() ? std::string{}
+                        : "\n[left out of every row to save room: " + left + "]";
+  };
+  std::unordered_set<std::string> gone;
+  for (const auto &[takes, key] : widest) {
+    if (size + note().size() <= limit)
+      break;
+    if (left.size() > limit)
+      return "";
+    size -= std::min(size, takes);
+    gone.insert(key);
     left += (left.empty() ? "" : ", ") + json(key).dump();
-    for (auto &row : *rows)
-      row.erase(key);
   }
+  if (gone.size() == room.size())
+    return ""; // nothing would be left to tell the rows apart
+  for (auto &row : *rows) {
+    json kept = json::object();
+    for (const auto &[key, value] : row.items())
+      if (!gone.contains(key))
+        kept[key] = value;
+    row = std::move(kept);
+  }
+  const std::string out = whole.dump() + note();
+  return out.size() <= limit ? out : "";
 }
 
 // The transcript keeps the full tool result.

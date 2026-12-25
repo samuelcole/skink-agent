@@ -137,6 +137,9 @@ class Server(BaseHTTPRequestHandler):
             text = "The page did not load." if failed else json.dumps(shown)
             # The new window calls a site's error a failure, and still says which. The old one doesn't call it that.
             failed = failed or (s.new_window and "status" in shown)
+        elif name == "webpane_snapshot" and s.looks:  # one for each look, then the last again
+            text, sound = s.looks.pop(0) if len(s.looks) > 1 else s.looks[0]
+            more = {"structuredContent": {} if sound is None else {"sound": sound}}
         elif name in ("webpane_read", "webpane_snapshot"):
             text = s.page
         elif name == "webpane_point":
@@ -146,6 +149,10 @@ class Server(BaseHTTPRequestHandler):
             text = "the UI's own search"
         elif "_page__" in name and args.get("id") == "broken":
             text, failed = "Something went wrong.", True
+        elif "_page__" in name and args.get("id") == "unsent":
+            text, failed, more = "The page changed this tool. Ask again.", True, {"structuredContent": {"skink": "not_run"}}
+        elif "_page__" in name and s.site_says and not args:
+            text = s.site_says
         elif "_page__" in name and args.get("id") == "long":
             text = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 200_000
         elif name == "webpane_act" and '"e9"' in json.dumps(args):
@@ -165,7 +172,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
-        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False):
+        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False, looks=(), site_says=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -206,6 +213,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
+    server.looks, server.site_says = list(looks), site_says
     server.online_release = threading.Event()
     server.open_page, server.raw_meta = open_page, raw_meta
     server.searching, server.release = threading.Event(), threading.Event()
@@ -1116,8 +1124,11 @@ def _():
             tools = (OPEN, READ, POINT, own)
             use = lambda id: call(own["name"], id=id)
             for mode in ("gecko", "acp"):
-                r = run([use("broken"), {"text": "It's playing now."}], tools=tools, recall="allow", mode=mode)
-                assert r["said"] == "Skink couldn't tell whether that worked. Look at the page before trying again.", (own["name"], r["said"])
+                r = run([use("broken"), {"text": "The site says something went wrong."}], tools=tools, recall="allow", mode=mode)
+                assert r["said"] == "The site says something went wrong.", (own["name"], r["said"])
+                told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+                assert told.startswith("Something went wrong.") and "may or may not have worked" in told, told
+                assert not r["seen"][1]["tools"], "could act again"
                 assert len(r["calls"]) == 1, r["calls"]
                 # A no isn't a failure: nothing was sent.
                 r = run([use("3"), ANSWER], tools=tools, recall="deny", mode=mode)
@@ -1126,26 +1137,64 @@ def _():
                 r = run([use("3"), ANSWER], tools=tools, recall="allow", **where)
                 told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
                 assert told.startswith("ok\n\n[Skink's note, not the site's. ") and "only if the page shows it" in told, told
-    # One that the site says only reads gets one more try, asked about again.
-    look = {**tool("shop_example_page__find", id=STR), "annotations": {"readOnlyHint": True}}
-    fails, works = call(look["name"], id="broken"), call(look["name"], id="3")
-    lost = "Skink couldn't tell whether that worked. Look at the page before trying again."
-    asks = lambda own, *script, **how: run([*script, ANSWER], tools=(OPEN, READ, POINT, own), mode="gecko", **{"recall": "allow", **how})
-    r = asks(look, fails, works)
-    assert len(r["asked"]) == len(r["calls"]) == 2 and r["said"] == ANSWER["text"], (r["asked"], r["said"])
+    # Nor does another call in the same reply run, or one it writes anyway.
+    r = run([{**call(own["name"], id="broken"), "also": call(own["name"], id="3")}, call(own["name"], id="3"), ANSWER], tools=(OPEN, READ, POINT, own), recall="allow", mode="gecko")
+    assert [c[1] for c in r["calls"]] == [{"id": "broken"}] and len(r["asked"]) == 1, (r["calls"], r["asked"])
+    # What a site says of its own tool changes nothing.
+    own = {**tool("shop_example_page__find", id=STR), "annotations": {"readOnlyHint": True}}
+    r = run([call(own["name"], id="broken"), call(own["name"], id="3"), ANSWER], tools=(OPEN, READ, POINT, own), recall="allow", mode="gecko")
+    assert len(r["asked"]) == len(r["calls"]) == 1, (r["asked"], r["calls"])
+    # The window never sent it, so nothing may have happened, and it can go on.
+    r = run([call(own["name"], id="unsent"), call(own["name"], id="3"), ANSWER], tools=(OPEN, READ, POINT, own), recall="allow", mode="gecko")
     told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
-    assert "may or may not have worked" in told, told
-    r = asks(look, fails, fails, works)
-    assert len(r["asked"]) == len(r["calls"]) == 2 and r["said"] == lost, (r["asked"], r["said"])
-    r = asks(look, fails, works, answers=["allow", "deny"])
-    assert len(r["asked"]) == 2 and len(r["calls"]) == 1, "the label ran it after a no"
-    for says in ({}, {"readOnlyHint": "true"}, {"readOnlyHint": True, "destructiveHint": True}, [], None):
-        r = asks({**look, "annotations": says}, fails, works)
-        assert len(r["calls"]) == 1 and r["said"] == lost, (says, r["said"])
+    assert "may or may not" not in told and len(r["calls"]) == 2 and r["said"] == ANSWER["text"], (told, r["calls"], r["said"])
     for name in ("open_reader", "fetch_book"):
         r = run([call("linked__" + name, id="3"), ANSWER], tools=(OPEN, READ, POINT, tool("linked__" + name, id=STR)), recall="allow", mode="gecko", old_ui=True)
         told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
         assert "The page beside the chat didn't change." in told and r["said"] == ANSWER["text"], (told, r["said"])
+
+
+@check("what a site's tool is said to have done is held against the page and its sound")
+def _():
+    look = tool("webpane_snapshot")
+    doubt = "Skink can't tell from the page if that worked."
+    done, yes, no = {"text": "It's playing now."}, {"text": "Yes"}, {"text": "No"}
+    # Neither the tool's name nor the site's label for it changes anything.
+    for name, says in ("site_page__play", {}), ("site_page__begin", {"annotations": {"readOnlyHint": True}}):
+        own = {**tool(name, id=STR), **says}
+        claim = lambda looks, *judged: run([call(name, id="3"), done, *judged], tools=(OPEN, READ, POINT, look, own),
+                                           question="play this", recall="allow", mode="gecko", looks=looks)["said"]
+        quiet, playing, other = ("Listen", False), ("Listen", True), ("Pause", False)
+        long = ("The outline is too long to show at once.", None)
+        assert claim([quiet], yes, yes, yes) == doubt
+        assert claim([quiet, quiet, playing], yes, yes, yes) == done["text"], "it takes a moment to start"
+        assert claim([playing], yes, yes, yes) == done["text"], "it was playing already"
+        assert claim([quiet, playing], yes, yes, yes) == done["text"], "heard, though the page looks the same"
+        assert claim([quiet, other], yes, yes, yes) == done["text"] + "\n\n" + doubt, "the page changed, and nothing plays"
+        assert claim([quiet, other], yes, yes, no) == done["text"], "it isn't about sound"
+        assert claim([quiet], yes, yes, no) == done["text"] + "\n\n" + doubt, "what else it says may be true"
+        assert claim([("Listen", None)], yes, yes) == done["text"] + "\n\n" + doubt
+        assert claim([long], yes, yes) == done["text"] + "\n\n" + doubt, "a page that can't be compared"
+        assert claim([quiet], no) == done["text"], "nothing is said to be done"
+        assert claim([quiet], yes, no) == done["text"], "they asked, and it's an answer"
+
+
+@check("an ID that a site's tool never gave is sent back once, before anyone is asked")
+def _():
+    own = tool("shop_example_page__show", id=STR)
+    listed = tool("shop_example_page__list")
+    script = lambda *ids: [call(listed["name"]), *(call(own["name"], id=i) for i in ids), ANSWER]
+    go = lambda *ids, **how: run(script(*ids), tools=(OPEN, READ, POINT, listed, own), recall="allow", mode="gecko",
+                                 site_says='{"parts": [{"id": "part-1-7"}, {"id": "part-3-1"}]}', **how)
+    ids = lambda r: [c[1].get("id") for c in r["calls"] if c[0].endswith("show")]
+    r = go("part-7-1", "part-1-7")
+    assert ids(r) == ["part-1-7"] and len(r["asked"]) == 2, (r["calls"], r["asked"])
+    assert ids(go("part-7-1", "part-7-1")) == ["part-7-1"], "only once"
+    for fine in ("part-3-1", "PART-3-1", "7", "a quiet book", "chapter-7"):
+        assert ids(go(fine)) == [fine], fine
+    assert ids(go("part-9-9", question="show part-9-9")) == ["part-9-9"], "they gave it themselves"
+    r = run(script("2026-12-26"), tools=(OPEN, READ, POINT, listed, own), recall="allow", mode="gecko", site_says='{"days": ["2026-12-25", "2026-12-24"]}')
+    assert ids(r) == ["2026-12-26"], "a date isn't an ID"
 
 
 @check("a saved yes covers only the tool it was given for, on that site")

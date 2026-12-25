@@ -158,7 +158,18 @@ private:
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
-    int failedLooks = 0; // a site's tools that say they only read
+    // A site's tool failed, so a small model may only say so.
+    bool siteFailed = false;
+    // The page before a site's tool ran, for the local model: what the site
+    // answers doesn't show that it did anything. Unknown parts are empty.
+    struct PageState {
+      std::optional<std::pair<size_t, size_t>> look;
+      std::optional<bool> sound;
+    };
+    std::optional<PageState> beforeSite;
+    bool siteDid = false;
+    std::string siteSaid;   // what the page's own tools answered this turn
+    bool madeUpId = false;  // told once that an ID isn't one the site gave
     // The person used the page while this turn ran, so the browser refused to
     // open, point at or act on one. leftNote is what they're told at the end.
     bool pageTaken = false;
@@ -598,6 +609,9 @@ private:
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
+  bool toldToDo(Turn &turn);
+  Turn::PageState pageState(Turn &turn);
+  std::string checkedClaim(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,
                  const std::string &site, const std::string &shown,
                  const std::string &page = "");

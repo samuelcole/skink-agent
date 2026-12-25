@@ -167,15 +167,81 @@ bool Session::siteTool(const string &name) {
   static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
   return regex_match(name, page);
 }
-// What a site says of its own tool. Never a reason not to ask.
-static bool onlyReads(const json &list, const string &name) {
-  const auto it = find_if(list.begin(), list.end(),
-                          [&](const auto &t) { return t.at("name") == name; });
-  if (it == list.end())
-    return false;
-  const json says = it->value("annotations", json());
-  return says.is_object() && says.value("readOnlyHint", json()) == true &&
-         says.value("destructiveHint", json()) != true;
+// The browser's outline of a page, if it shows all of it, to compare with a
+// later one. Each look numbers its refs anew.
+static optional<pair<size_t, size_t>> wholeLook(const string &text) {
+  for (const char *part : {"The outline is too long to show at once",
+                           "of your last outline. The page may have changed",
+                           "[This outline is incomplete: "})
+    if (text.find(part) != string::npos)
+      return nullopt;
+  static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
+  const string plain = regex_replace(text, refs, "");
+  return pair{plain.size(), hash<string>{}(plain)};
+}
+// Asked of the window for Skink itself. The model isn't shown it.
+Session::Turn::PageState Session::pageState(Turn &turn) {
+  Turn::PageState state;
+  try {
+    const json r = mcp(turn, "tools/call",
+                       {{"name", "webpane_snapshot"},
+                        {"arguments", json::object()},
+                        {"_meta", {{"skink", {{"peek", true}}}}}});
+    if (r.value("isError", false))
+      return state;
+    string text;
+    for (const auto &part : r.at("content"))
+      if (part.is_object() && part.value("type", json()) == "text")
+        text += part.at("text").get<string>();
+    state.look = wholeLook(text);
+    // The browser's word beside the text, where a page can't put it.
+    const json beside = r.value("structuredContent", json());
+    if (beside.is_object() && beside.value("sound", json()).is_boolean())
+      state.sound = beside.at("sound").get<bool>();
+  } catch (...) {
+    state = {};
+  }
+  return state;
+}
+// An ID shaped like the ones the site gave, but not one of them: from a list
+// with chapter-1-7 in it, the model asked for chapter-7-1.
+// Dates, times and sizes have no letters, and any of those can be meant.
+static string madeUp(const string &listed, const json &args, const string &asked) {
+  const auto lower = [](string text) {
+    for (char &c : text)
+      c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+    return text;
+  };
+  const string given = lower(listed), said = lower(asked);
+  static const regex day("^[0-9]{4}-[0-9]{2}");
+  const auto shape = [](string id) {
+    string out;
+    for (const char c : id)
+      if (!isdigit(static_cast<unsigned char>(c)))
+        out += c;
+      else if (out.empty() || out.back() != '#')
+        out += '#';
+    return out;
+  };
+  static const regex id("\"([^\"\\\\\\s]{2,100})\"");
+  for (const auto &arg : args) {
+    if (!arg.is_string())
+      continue;
+    const string value = lower(arg.get<string>()), form = shape(value);
+    if (value.size() > 100 || form.size() < 3 ||
+        form.find('#') == string::npos ||
+        none_of(form.begin(), form.end(),
+                [](unsigned char c) { return isalpha(c); }) ||
+        regex_search(value, day) ||
+        value.find_first_of(" \t\r\n") != string::npos ||
+        given.find('"' + value + '"') != string::npos ||
+        said.find(value) != string::npos)
+      continue;
+    for (sregex_iterator it(given.begin(), given.end(), id), end; it != end; ++it)
+      if (shape((*it)[1]) == form)
+        return arg.get<string>();
+  }
+  return {};
 }
 json Session::tools(Turn &turn) {
   json list = json::array();
@@ -1245,6 +1311,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Asked for in the same reply as the call that lost them.
       sentBack = failed = true;
       text = "Not done.";
+    } else if (turn.siteFailed) {
+      // Asked for in the same reply as one that failed.
+      sentBack = failed = true;
+      text = "Not done.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
       // Nor is this one made, and no hint should suggest a way around it.
@@ -1286,6 +1356,25 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                   toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
       }
       noteCheck(result.seen);
+    } else if (const string id =
+                   chat.denied || turn.madeUpId || !turn.localTurn ||
+                           !siteTool(name)
+                       ? ""
+                       : madeUp(turn.siteSaid, args,
+                                [&] {
+                                  string said = turn.asked;
+                                  for (const auto &m : turn.chat->history)
+                                    said += "\n" + m.content;
+                                  for (const auto &page : turn.readPages)
+                                    said += "\n" + page;
+                                  return said;
+                                }());
+               !id.empty()) {
+      // Before anyone is asked. Once: the site may have others.
+      turn.madeUpId = sentBack = true;
+      text = "Not used: \"" + id + "\" isn't in what the site listed. Copy "
+             "an ID from there exactly. If the user asked by number, count the "
+             "entries in that list from the first.";
     } else if (const string why = chat.denied ? "" : changedSince();
                !why.empty()) {
       redefined = true;
@@ -1309,6 +1398,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         r = {{"isError", found.failed},
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
       } else {
+        if (turn.localTurn && siteTool(name) && !turn.beforeSite &&
+            any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+              return t.at("name") == "pages__webpane_snapshot";
+            })) {
+          turn.beforeSite = pageState(turn);
+          require(!turn.stopped);
+        }
         ran = true;
         // Said before it's sent: a stop can come before the answer does.
         static const set<string> looking = {
@@ -1346,6 +1442,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         }
       }
       failed = r.value("isError", false);
+      // The window's word, beside the text: the page was never asked.
+      if (failed && siteTool(name) && r.contains("structuredContent") &&
+          r.at("structuredContent").is_object() &&
+          r.at("structuredContent").value("skink", json()) == "not_run") {
+        if (does)
+          turn.done.pop_back();
+        ran = does = false;
+        sentBack = true;
+      }
       if (does)
         turn.done.back() = "Used " + shown +
                            (failed ? ", which answered with an error" : "");
@@ -1464,6 +1569,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     update(turn.sid, "tool_call_update", done);
   }
+  if (turn.localTurn && ran && !failed && siteTool(name)) {
+    turn.siteDid = true;
+    if (turn.siteSaid.size() < 200'000)
+      turn.siteSaid += text + "\n";
+  }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
   if (asksForPerson(turn.sid)) {
@@ -1482,15 +1592,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && failed && ran && siteTool(name) &&
-             !(onlyReads(turn.shown, name) && text != "Stopped" &&
-               ++turn.failedLooks == 1)) {
-    // Any site's tool that may have acted. One the site says only reads gets
-    // one more try. That's the site's word, so it saves no question: where the
-    // agent asks, the second use asks too.
-    turn.terminalReply = text == "Stopped" ? "Stopped."
-                                      : "Skink couldn't tell whether that worked. "
-                                        "Look at the page before trying again.";
+  } else if (turn.localTurn && failed && ran && !left && siteTool(name)) {
+    // It may have acted, whatever the site calls it. The model gets the site's
+    // own words, and may only speak: a small one tried a chapter eight times.
+    turn.siteFailed = turn.siteDid = true;
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
@@ -1524,9 +1629,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       --cut;
     text = text.substr(0, cut) + "\n[The rest of the result is left out.]";
   }
+  if (turn.siteFailed && ran && turn.terminalReply.empty())
+    text += "\nThat may or may not have worked. Tell the user what the site "
+            "said, and don't say that it worked.";
   // It may have happened all the same.
-  if ((siteToolsOnline(turn) || turn.localTurn) && failed && !left && ran &&
-      siteTool(name) && turn.terminalReply.empty())
+  if (siteToolsOnline(turn) && failed && !left && ran && siteTool(name) &&
+      turn.terminalReply.empty())
     text += "\nThat may or may not have worked. Check the page before trying "
             "again, and don't say it worked unless the page shows it.";
   if (!failed && (name == "pages__webpane_read" ||
@@ -1692,13 +1800,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // The window's own words: see SkinkOutline.sys.mjs. A page that has them too
   // only makes this less sure.
   const bool snapshot = name == "pages__webpane_snapshot";
-  const auto says = [&](const char *words) {
-    return text.find(words) != string::npos;
-  };
-  const bool partial =
-      snapshot && (says("The outline is too long to show at once") ||
-                   says("of your last outline. The page may have changed") ||
-                   says("[This outline is incomplete: "));
+  const auto whole = snapshot ? wholeLook(text) : nullopt;
+  const bool partial = snapshot && !whole;
   if (!failed && turn.wantsDone && !turn.didStep && snapshot && !partial)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "
@@ -1706,6 +1809,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              "tell them it isn't on this page.]";
   if (!failed && name == "pages__webpane_open") {
     turn.chat->look = {}; // another page now
+    turn.beforeSite.reset();
+    turn.siteDid = false;
+    turn.siteSaid.clear();
     turn.chat->inParts = false;
     turn.chat->pressedSince.clear();
     turn.changedNothing.clear();
@@ -1716,10 +1822,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // worked, and one part doesn't show the others. Nor does the page's text show
   // its buttons.
   if (snapshot && !failed && turn.terminalReply.empty()) {
-    // Each look numbers its refs anew.
-    static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
-    const string plain = partial ? "" : regex_replace(text, refs, "");
-    const pair now{plain.size(), hash<string>{}(plain)};
+    const auto now = whole.value_or(pair<size_t, size_t>{});
     auto &pressed = turn.chat->pressedSince;
     if (partial || turn.chat->look != now) {
       turn.changedNothing.clear(); // it can have taken a while
