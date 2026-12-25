@@ -303,7 +303,7 @@ private:
     bool late = false;       // late whatever its place
     bool ahead = false;      // something newer waits for it: see saveAhead
     int failed = 0;          // how often it came to nothing by itself
-    int putOff = 0;          // how often its AI took too long for a newer one
+    bool yields = false;     // put off before: gives way again, see saveAhead
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -329,8 +329,9 @@ private:
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   void leaveUnjudged(MemoryWork &&work);
-  // Turns that ended while a newer one was saving their words. If those are put
-  // off after all, they don't wait for the next message to their AI.
+  // Turns that ended while a newer one may still have been saving their words.
+  // If those are put off after all, they don't wait for the next message to
+  // their AI: nobody may ever say anything more to it.
   std::set<unsigned long> endedMeanwhile;
   // With several tasks: what was typed in turns that are still at work, in
   // order. It's saved when its turn ends, or just before anything typed later

@@ -327,6 +327,9 @@ bool Session::doMemoryWork() {
         if (!until)
           until = chrono::steady_clock::now() + aheadTime;
         saveAhead(*service, next, memoryStopped, false, *until);
+      } else if (next.yields) {
+        saveAhead(*service, next, memoryStopped, false,
+                  chrono::steady_clock::now() + aheadTime);
       } else {
         until.reset();
         retain(*service, next, memoryStopped, false);
@@ -881,22 +884,21 @@ Session::typedBefore(Turn &turn, unique_lock<mutex> &guard) {
         return other.save.order == turn.order;
       })) {
     // A newer turn has taken them. If its AI took too long to say what to keep,
-    // they're asked about again now, for as long as any: nobody may ever say
-    // anything more to it.
+    // they're asked about again now.
     if (!erase_if(unjudged, [&](auto &work) {
           if (work.order != turn.order)
             return false;
           work.ahead = false;
+          work.yields = true;
           memoryWork.push_back(std::move(work));
           return true;
-        }))
+        }) &&
+        (memoryBusy || memoryStarting || !memoryWork.empty()))
       endedMeanwhile.insert(turn.order);
     if (!memoryWork.empty() && !memoryBusy)
       beginMemory(guard);
     // Not before it's saved: the next question may depend on it.
     wait(5s, [&] { return !memoryBusy && memoryWork.empty(); });
-    if (!memoryBusy)
-      endedMeanwhile.erase(turn.order);
     return nullopt;
   }
   vector<MemoryWork> first;
@@ -947,7 +949,8 @@ void Session::savesOlderFirst(const Turn &turn, unique_lock<mutex> &guard) {
 }
 
 // Saves a message that something newer waits for. Once the time is up it's left
-// until after that one, and then it can't undo it. Throws CallUnsent if the
+// until after that one, and then it can't undo it. One that was put off before
+// has as long as it needs while nothing else waits. Throws CallUnsent if the
 // service never got it, and what stops the newer one too.
 void Session::saveAhead(MemoryService &service, MemoryWork &older,
                         const atomic_bool &stop, bool inTurn,
@@ -960,9 +963,18 @@ void Session::saveAhead(MemoryService &service, MemoryWork &older,
   mutex guard;
   condition_variable ended;
   bool done = false;
+  // Others that were put off don't count, or they'd take turns for ever.
+  const auto alone = [this, yields = older.yields] {
+    if (!yields)
+      return false;
+    lock_guard lock(memoryGuard);
+    return ranges::all_of(memoryWork,
+                          [](const auto &work) { return work.yields; });
+  };
   thread clock([&] {
     unique_lock lock(guard);
-    while (!done && !stop && chrono::steady_clock::now() < until)
+    while (!done && !stop &&
+           (chrono::steady_clock::now() < until || alone()))
       ended.wait_for(lock, 50ms);
     enough = true;
   });
@@ -1087,8 +1099,9 @@ void Session::leaveUnjudged(MemoryWork &&work) {
   const bool ended = endedMeanwhile.erase(work.order);
   if (!memoryEnabled || memoryStopped || work.failed >= 2)
     return;
-  if (ended && work.ahead) {
+  if (work.yields || (ended && work.ahead)) {
     work.ahead = false;
+    work.yields = true;
     memoryWork.push_back(std::move(work));
     return;
   }
@@ -1137,6 +1150,7 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     leaveUnjudged(std::move(save));
     throw;
   } catch (...) {
+    save.yields = false;
     // It may be this message's doing, so it gets only one more try.
     changedMemories(save.order);
     save.late = true;
@@ -1149,6 +1163,7 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   if (result.value("stored", true) ||
       !result.value("reason", "").starts_with("Not judged yet"))
     return true;
+  save.yields = false; // its AI gave no answer, however long it had
   leaveUnjudged(std::move(save));
   return false;
 }
@@ -1193,11 +1208,12 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     return;
   lock_guard guard(memoryGuard);
   // What took too long before something newer has its turn now. That it had to
-  // wait is no failure of its own. After a few times it gets as long as any.
+  // wait is no failure of its own.
   erase_if(unjudged, [&](auto &work) {
     if (!work.ahead || work.judge->id != judge->id)
       return false;
-    work.ahead = ++work.putOff < 3;
+    work.ahead = false;
+    work.yields = true;
     memoryWork.push_back(std::move(work));
     return true;
   });

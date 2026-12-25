@@ -701,23 +701,29 @@ def forget_passes_an_ai_that_hangs():
 
 
 def words_put_off_are_not_lost():
-    """An AI that says nothing about a long task's words for a while. However
-    often they're put off for newer ones, they're saved in the end, at the
-    latest when their own task ends: nobody has to say anything more."""
+    """An AI that says nothing about an older task's words. However often they
+    make way for newer ones, also once their own task has ended, they're saved
+    as soon as it does, and nobody has to say anything more."""
     with remembering() as (client, server):
         client.new("ann"), client.new("bob")
         server.mute["ann"] = threading.Event()
         a = client.prompt("hold", "ann", skinkTyped=True)
         until(lambda: "ann" in server.asked, "ann at work")
-        for n in range(1, 4):  # each asks about ann's words again, for as long as it may
+        for n in range(1, 5):
+            if n == 3:
+                server.gate("ann").set()
+                client.ended(a)
+            start = time.monotonic()
             client.ended(client.prompt("say", "bob", skinkTyped=True))
             until(lambda: client.saved() == ["say task-bob"] * n, "bob's words")
-            until(lambda: server.asked.count("ann") == 1 + n, "ann's words again", 30)
-        time.sleep(11)
+            assert time.monotonic() - start < 16, "ann's words held bob's up"
+        # As long as it needs, once nothing waits.
+        time.sleep(12)
+        asked = server.asked.count("ann")
+        time.sleep(3)
+        assert server.asked.count("ann") == asked, "asked again and again"
         server.mute["ann"].set()
-        server.gate("ann").set()
-        client.ended(a)
-        until(lambda: client.saved() == ["say task-bob"] * 3 + ["hold task-ann"], "ann's words")
+        until(lambda: client.saved() == ["say task-bob"] * 4 + ["hold task-ann"], "ann's words")
         assert client.log()[-1][3], "ann's words weren't late"
 
 
