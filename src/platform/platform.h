@@ -19,6 +19,18 @@ void lockStore(const std::filesystem::path &directory);
 struct StoreInUse : std::runtime_error {
   StoreInUse() : std::runtime_error("Another process is using this store") {}
 };
+// Notices when the app this program is part of has been deleted. An app that
+// was moved, renamed or replaced by an update is still there.
+class OwnFile {
+  std::string path;
+  int fd = -1;
+
+public:
+  OwnFile();
+  ~OwnFile();
+  OwnFile(const OwnFile &) = delete;
+  bool gone() const;
+};
 // Deletes a file if it exists.
 void removeFile(const std::filesystem::path &path);
 void saveStore(const std::filesystem::path &path, const std::string &data);

@@ -172,6 +172,18 @@ void Session::refuseMemory(unique_lock<mutex> &guard) {
     errorReply(id, -32603);
 }
 
+void Session::finishMemory(chrono::seconds most) {
+  const auto until = chrono::steady_clock::now() + most;
+  while (chrono::steady_clock::now() < until) {
+    {
+      lock_guard guard(memoryGuard);
+      if (!memoryStarting && !memoryBusy)
+        return;
+    }
+    this_thread::sleep_for(20ms);
+  }
+}
+
 // Ends a start, a save or a call that's under way. What isn't saved yet is
 // lost. Call once nothing can start the service again.
 void Session::closeMemory() {

@@ -1,5 +1,7 @@
 #pragma once
 #include "acp/local_listener.h"
+#include "platform/platform.h"
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -17,6 +19,10 @@
 // Each request of theirs gets a number of our own, so that two clients can use
 // the same one, and its reply goes back to whoever asked. What happens in a
 // chat goes to the first client and to each one that has loaded it.
+//
+// Alone, as a service, nobody is on stdin. Then the window is one of those on
+// the socket, one at a time, and has what the first client has here. Tasks go
+// on without one, and the process ends when it's told to or its app is deleted.
 class Clients {
   using json = nlohmann::json;
 
@@ -27,10 +33,16 @@ public:
     json message;
   };
 
-  explicit Clients(const std::string &path);
+  explicit Clients(const std::string &path, bool alone = false);
   ~Clients();
-  // Waits for the next one. False once the launcher has gone.
+  // Waits for the next one. False once the launcher has gone or, alone, when
+  // it's time to end. Alone, a window that goes says so with a message whose
+  // method is "_skink/left".
   bool next(Request &request);
+  // Whether anyone can be asked what only the window decides.
+  bool hasWindow();
+  // Whether it was told to end, by whoever started the process or the system.
+  bool wasTold() const { return told; }
   void send(const json &message);
   // The secret that a socket client has to bring in its initialize before
   // anything else it says counts. The launcher chooses it, and until then
@@ -66,9 +78,20 @@ private:
     std::optional<std::string> line;
   };
   bool admit(Arrival &arrival, Request &request);
+  // Whether this is a client that may be the window, asking to be.
+  bool isWindow(const json &message) const;
+  void toWindow(const std::string &line);
   bool joins(std::uint64_t client, const json &message);
   void refuse(std::uint64_t client, const json &id, int code);
   void arrive(std::uint64_t client, std::optional<std::string> line);
+
+  const bool alone;
+  // Read by the window's program from a file that only this user can open.
+  std::string windowSecret;
+  OwnFile own;
+  bool missing = false; // it was, at the last look
+  bool told = false;
+  std::chrono::steady_clock::time_point nextLook;
 
   // Only next()'s thread uses these.
   std::string secret;
@@ -83,6 +106,7 @@ private:
   std::map<std::string, std::pair<std::uint64_t, json>> asked;
   std::map<std::uint64_t, std::set<std::string>> following;
   std::uint64_t serial = 0;
+  std::uint64_t window = 0; // alone: which one is the window, if any
 
   std::thread input;
   LocalListener listener; // last: its thread uses the rest

@@ -152,6 +152,13 @@ With `SKINK_SHARE_SOCKET` set to an absolute path (`gecko` mode, macOS and Linux
 - Only one shared agent runs for a store, whichever AI it starts with. Any other gets `skink-agent in use` (see Transport). The system lets go of the lock when the process ends, however it ends, and the next one clears away the socket it left.
 - The agent ends when the window closes its stdin.
 
+With `SKINK_SERVICE=1` as well, the agent runs by itself: it doesn't read stdin once it's ready, and goes on with no window at all. **Not for release yet:** nothing checks which program asks to be the window, only that it's this user's.
+
+- The window is then one of the clients on the socket, one at a time. It gets in with the secret in the file beside the socket (its path with `.window` added, new at each start), sent in `initialize` as `_meta.skink.windowKey`. While there is one, another is told `{"reason": "window_open"}`.
+- When the window goes, tasks carry on. A question stays open, and the next window gets it as it was when it loads the session. Replies to requests of the window before aren't given to the next one.
+- With no window, words from another client aren't sent: the reply is `{"reason": "not_sent", "closed": true}`.
+- It ends on SIGTERM or SIGINT, after up to 15 seconds for memories still to be saved or forgotten. It also ends when its app has been deleted or put in the Trash, once no window is connected. It looks once a minute, and has to find it gone twice. An app that was renamed, moved or updated is still there.
+
 ### Local browser controls and history
 
 The native provider also accepts browser_control and browser_choose from the chat's pages server. The browser checks the active document and acting settings. WebMCP uses the site permissions below. Online providers never get these two controls. They get a page's own tools only in the new UI (see Looking things up).

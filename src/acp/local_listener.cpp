@@ -97,6 +97,8 @@ struct LocalListener::State {
   uv_loop_t loop{};
   uv_pipe_t server{};
   uv_async_t wake{};
+  uv_signal_t ends[2]{};
+  bool signals = false;
   map<uint64_t, Client *> clients;
   uint64_t last = 0;
   thread worker;
@@ -207,10 +209,13 @@ struct LocalListener::State {
     for (auto *it : {handle(server), handle(wake)})
       if (!uv_is_closing(it))
         uv_close(it, nullptr);
+    if (signals)
+      for (auto &end : ends)
+        uv_close(handle(end), nullptr);
   }
 };
 
-LocalListener::LocalListener(const string &path, Handler handler)
+LocalListener::LocalListener(const string &path, Handler handler, bool signals)
     : state(make_unique<State>()) {
   auto &s = *state;
   s.path = path;
@@ -230,7 +235,21 @@ LocalListener::LocalListener(const string &path, Handler handler)
   });
   uv_pipe_init(&s.loop, &s.server, 0);
   s.wake.data = s.server.data = &s;
+  s.signals = signals;
+  if (signals)
+    for (auto &end : s.ends) {
+      uv_signal_init(&s.loop, &end);
+      end.data = &s;
+    }
   try {
+    if (signals)
+      for (int i = 0; i < 2; ++i)
+        check(uv_signal_start(&s.ends[i],
+                              [](uv_signal_t *it, int) {
+                                static_cast<State *>(it->data)->handler(0, nullopt);
+                              },
+                              i ? SIGINT : SIGTERM) == 0,
+              "Cannot listen for signals");
     check(uv_pipe_bind(&s.server, path.c_str()) == 0 &&
               uv_listen(State::stream(s.server), 16,
                         [](uv_stream_t *it, int status) {

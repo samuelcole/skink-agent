@@ -81,6 +81,7 @@ if(NOT WIN32)
     "$<TARGET_FILE:tasks-agent>")
   set_tests_properties(sharing PROPERTIES TIMEOUT 120)
   agent_test(races races "$<TARGET_FILE:tasks-agent>")
+  agent_test(service service "$<TARGET_FILE:tasks-agent>")
 endif()
 
 add_test(NAME items COMMAND Python3::Interpreter

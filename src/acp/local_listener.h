@@ -21,8 +21,10 @@ public:
       std::function<void(std::uint64_t client, std::optional<std::string>)>;
 
   // Creates the socket's directory for this user alone if it's missing, and
-  // throws if it exists and anyone else can use it.
-  LocalListener(const std::string &path, Handler handler);
+  // throws if it exists and anyone else can use it. With signals, being told to
+  // end (SIGTERM or SIGINT) comes to the handler as client 0 going, and doesn't
+  // end the process by itself.
+  LocalListener(const std::string &path, Handler handler, bool signals = false);
   ~LocalListener();
   // From any thread. Does nothing for a client that has gone.
   void send(std::uint64_t client, std::string line);

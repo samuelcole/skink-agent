@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <iostream>
 #include <optional>
+#include <random>
 using namespace std;
 using json = nlohmann::json;
 
@@ -85,10 +86,35 @@ bool Clients::ordinary(const json &question) {
   }
 }
 
-Clients::Clients(const string &path)
-    : listener(path, [this](uint64_t client, optional<string> line) {
-        arrive(client, std::move(line));
-      }) {}
+// How often to look whether the app is still there. It's gone if it is twice.
+static chrono::milliseconds lookEvery() {
+  const auto set = environmentVariable("SKINK_TEST_APP_LOOK_MS");
+  return set.empty() ? 60s : chrono::milliseconds(stoi(set));
+}
+
+static string newSecret() {
+  random_device random;
+  string made;
+  for (int i = 0; i < 16; ++i)
+    for (auto value = random() & 0xffff, n = 0u; n < 4; ++n, value >>= 4)
+      made += "0123456789abcdef"[value & 15];
+  return made;
+}
+
+Clients::Clients(const string &path, bool alone)
+    : alone(alone), windowSecret(alone ? newSecret() : ""),
+      nextLook(chrono::steady_clock::now() + lookEvery()),
+      listener(
+          path,
+          [this](uint64_t client, optional<string> line) {
+            arrive(client, std::move(line));
+          },
+          alone) {
+  // The listener has made sure of the folder. Anyone who comes before this is
+  // there is only a guest.
+  if (alone)
+    saveStore(nativePath(path + ".window"), windowSecret);
+}
 
 // Once next() has been called, it's called until stdin is closed.
 Clients::~Clients() {
@@ -105,7 +131,7 @@ void Clients::arrive(uint64_t client, optional<string> line) {
 }
 
 bool Clients::next(Request &request) {
-  if (!input.joinable())
+  if (!alone && !input.joinable())
     input = thread([this] {
       string line;
       while (getline(cin, line))
@@ -116,21 +142,60 @@ bool Clients::next(Request &request) {
     Arrival arrival;
     {
       unique_lock lock(arrivals);
-      arrived.wait(lock, [this] { return !waiting.empty(); });
+      const auto some = [this] { return !waiting.empty(); };
+      if (!alone)
+        arrived.wait(lock, some);
+      else if (!arrived.wait_until(lock, nextLook, some) ||
+               chrono::steady_clock::now() >= nextLook) {
+        nextLook = chrono::steady_clock::now() + lookEvery();
+        const bool gone = !hasWindow() && own.gone();
+        if (gone && exchange(missing, gone))
+          return false;
+        missing = gone;
+        continue;
+      }
       arrival = std::move(waiting.front());
       waiting.pop_front();
     }
-    if (arrival.client == launcher && !arrival.line)
+    if (arrival.client == launcher && !arrival.line) {
+      told = true;
       return false;
-    if (admit(arrival, request))
-      return true;
+    }
+    try {
+      if (admit(arrival, request))
+        return true;
+    } catch (const json::exception &) {
+      // Any program of this user can send something of the wrong shape. It gets
+      // no answer, and everyone else goes on.
+      if (arrival.client == launcher)
+        throw;
+    }
   }
 }
 
 void Clients::expect(string key) {
-  // Short ones could be guessed.
-  if (secret.empty() && key.size() >= 32)
+  // Short ones could be guessed. The next window brings its own.
+  if ((alone || secret.empty()) && key.size() >= 32)
     secret = std::move(key);
+}
+
+bool Clients::hasWindow() {
+  lock_guard lock(guard);
+  return !alone || window != 0;
+}
+
+bool Clients::isWindow(const json &message) const {
+  // The secret is no proof of who asks: any program of this user can read it.
+  return alone && message.value("method", json()) == "initialize" &&
+         message.value("/params/_meta/skink/windowKey"_json_pointer, json()) ==
+             windowSecret;
+}
+
+void Clients::toWindow(const string &line) {
+  if (!alone)
+    cout << line << endl;
+  else if (window)
+    listener.send(window, line);
 }
 
 bool Clients::joins(uint64_t client, const json &message) {
@@ -150,7 +215,11 @@ bool Clients::admit(Arrival &arrival, Request &request) {
     lock_guard lock(guard);
     following.erase(client);
     erase_if(asked, [&](auto &one) { return one.second.first == client; });
-    return false;
+    if (!window || client != window)
+      return false;
+    window = 0;
+    request = {launcher, {{"method", "_skink/left"}}};
+    return true;
   }
   auto message = json::parse(*arrival.line, nullptr, false);
   if (client != launcher) {
@@ -159,7 +228,24 @@ bool Clients::admit(Arrival &arrival, Request &request) {
     const json id = message.value("id", json());
     if (!id.is_null() && !id.is_string() && !id.is_number_integer())
       return false;
-    if (!joins(client, message) || !allowed(message)) {
+    if (isWindow(message)) {
+      lock_guard lock(guard);
+      if (window && window != client) {
+        listener.send(client,
+                      json{{"jsonrpc", "2.0"},
+                           {"id", id},
+                           {"error",
+                            {{"code", -32603},
+                             {"message", "Another window is open"},
+                             {"data", {{"reason", "window_open"}}}}}}
+                          .dump());
+        return false;
+      }
+      window = client;
+    }
+    // Only this thread changes it.
+    const bool guest = !window || client != window;
+    if (guest && (!joins(client, message) || !allowed(message))) {
       if (!id.is_null())
         refuse(client, id, -32601);
       return false;
@@ -170,6 +256,8 @@ bool Clients::admit(Arrival &arrival, Request &request) {
       asked[mine] = {client, id};
       message["id"] = std::move(mine);
     }
+    request = {guest ? client : launcher, std::move(message)};
+    return true;
   }
   request = {client, std::move(message)};
   return true;
@@ -201,11 +289,10 @@ void Clients::send(const json &message) {
     // A reply to a client that has gone.
     if (id.is_string() && id.get_ref<const string &>().starts_with("client-"))
       return;
-    cout << line << endl;
-    return;
+    return toWindow(line);
   }
   if (!only || *only == launcher)
-    cout << line << endl;
+    toWindow(line);
   if (!shown(message.at("method")))
     return;
   const string chat = message.at("params").at("sessionId");

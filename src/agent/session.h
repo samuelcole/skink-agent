@@ -321,6 +321,8 @@ private:
   void putBack(MemoryWork &&work);
   void refuseMemory(std::unique_lock<std::mutex> &guard);
   void closeMemory();
+  // Waits for what's still to be saved or forgotten.
+  void finishMemory(std::chrono::seconds most);
   std::shared_ptr<MemoryService> currentMemory(); // null once it has ended
   void dropMemory(const std::shared_ptr<MemoryService> &used);
   // One memory for every provider, at STORE/memory.
@@ -562,6 +564,7 @@ private:
 
   // Null unless the launcher asked for a socket that others can use.
   std::unique_ptr<Clients> clients;
+  bool alone = false; // it runs as a service, with or without a window
   bool receive(Clients::Request &request);
   // What a client on the socket typed. The window sends it as its own next
   // message there, so that its rules on AIs, pages and memory all apply.

@@ -15,6 +15,7 @@
 #else
 #include <csignal>
 #include <fcntl.h>
+#include <climits>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -441,5 +442,48 @@ void testGate(const char *envVar) {
     fgetc(f);
     fclose(f);
   }
+#endif
+}
+
+OwnFile::OwnFile() {
+  char found[4096];
+  size_t size = sizeof found;
+  if (uv_exepath(found, &size) != 0)
+    return;
+  path.assign(found, size);
+#ifndef _WIN32
+  // Opened, it can be followed to wherever it's moved.
+  fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+#endif
+}
+
+OwnFile::~OwnFile() {
+#ifndef _WIN32
+  if (fd >= 0)
+    close(fd);
+#endif
+}
+
+bool OwnFile::gone() const {
+#ifdef _WIN32
+  return false; // Windows doesn't let go of a program that's running.
+#else
+  struct stat now{};
+  // An update puts another one in its place.
+  if (fd < 0 || lstat(path.c_str(), &now) == 0 || errno != ENOENT ||
+      fstat(fd, &now) != 0)
+    return false;
+  if (now.st_nlink == 0)
+    return true;
+#ifdef __APPLE__
+  // Every volume has a Trash of its own.
+  char moved[PATH_MAX];
+  if (fcntl(fd, F_GETPATH, moved) == 0) {
+    const std::string at = moved;
+    return at.find("/.Trash/") != std::string::npos ||
+           at.find("/.Trashes/") != std::string::npos;
+  }
+#endif
+  return false;
 #endif
 }

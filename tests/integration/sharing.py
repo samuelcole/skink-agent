@@ -252,6 +252,14 @@ def only_with_the_key():
             other.stop("ann")
             assert not [m for m in other.seen if "method" in m], other.seen
             other.leave()
+        # Whatever it sends, everyone else goes on.
+        for bad in ("x", "[]", "{}", '{"id": 1}', '{"id": 1, "method": 7}', *(
+                    json.dumps({"id": 1, "method": "initialize", "params": params})
+                    for params in ([], ["a"], "x", None, {"_meta": []}, {"_meta": {"skink": []}}, {"_meta": {"skink": "x"}}))):
+            other = Second(window, None)
+            print(bad, file=other.lines, flush=True)
+            other.refused("session/list")
+            other.leave()
         assert not [m for m in window.seen if m.get("method") == "_skink/words"]
         # Nor can someone who has it choose another.
         second.ask("initialize", protocolVersion=1, _meta={"skink": {"shareKey": "x" * 40}})

@@ -60,6 +60,10 @@ bool Session::receive(Clients::Request &request) {
   return true;
 }
 void Session::handOver(json id, const json &params) {
+  // Nobody to send it: the window knows which AI may have what.
+  if (!clients->hasWindow())
+    return errorReply(std::move(id), -32603,
+                      {{"reason", "not_sent"}, {"closed", true}});
   // More than anyone types while the window answers.
   require(words.size() < 16);
   Words said{std::move(id), params.at("sessionId"), ""};
@@ -137,6 +141,12 @@ void Session::serve(Provider *provider, const string &modelName) {
       }
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
+      if (m == "_skink/left") {
+        for (auto &[request, said] : exchange(words, {}))
+          errorReply(said.asked, -32603,
+                     {{"reason", "not_sent"}, {"closed", true}});
+        continue;
+      }
       if (guest && (m == "session/prompt" || m == "session/cancel" ||
                     m == "session/close"))
         require(clients->follows(request.client, p.at("sessionId")));
@@ -668,6 +678,12 @@ void Session::serve(Provider *provider, const string &modelName) {
   stopFrames();
   settleAll();
   discardPreview();
+  if (alone) {
+    stopped = false; // only the turns were to stop
+    // The system kills a service that takes 20 seconds to end. Nobody waits
+    // when the app was deleted.
+    finishMemory(clients->wasTold() ? 15s : 300s);
+  }
   closeMemory();
 }
 
@@ -686,6 +702,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   auto provider = selectProvider(source, root, stopped);
   const auto share =
       gecko && provider ? environmentVariable("SKINK_SHARE_SOCKET") : "";
+  alone = !share.empty() && environmentVariable("SKINK_SERVICE") == "1";
   // Each AI's chats have a lock of their own, but there's one list and one
   // socket. So only one shared agent runs here, whichever AI it starts with.
   // The local AI's chats are in root itself, which store.open() locks.
@@ -711,7 +728,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   }
   // Only now that no other process has the store.
   if (!share.empty())
-    clients = make_unique<Clients>(share);
+    clients = make_unique<Clients>(share, alone);
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
   // Strictly after the ready line: nothing the background load's own
