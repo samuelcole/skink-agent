@@ -768,10 +768,11 @@ def what_skink_knows_is_said_as_it_is():
     the AI to say that a password is the person's to type."""
     did = lambda reason: dict(isError=True, structuredContent=dict(ok=False, reason=reason))
     for reason, reply in (("changed", "The page changed, so Skink didn't press “Next”."), ("stale", "The page changed, so Skink didn't press “Next”."),
-                          ("covered", "Skink couldn't press “Next”. Nothing was done.")):
+                          ("covered", "Skink couldn't press “Next”. Nothing was done."), ("hidden", "Skink couldn't press “Next”. Nothing was done.")):
         with chat() as c:
             c.window.results = [did(reason)]
             assert c.act(NEXT) == [SENT_NEXT] and c.reply == reply, (reason, c.reply)
+            assert reason != "hidden" or "looking at another task" in c.said[0][1], c.said
     with chat() as c:
         # Changed while the question was up: not even sent.
         c.window.during, c.window.looking = None, None
