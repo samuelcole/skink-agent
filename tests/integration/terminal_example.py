@@ -1,0 +1,211 @@
+"""Runs examples/terminal/skink.py the way a person would, against tasks-agent,
+the scripted local provider tasks.py also uses."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if hasattr(signal, "alarm"):
+    signal.alarm(100)
+
+binary, real = sys.argv[1:]
+script = Path(__file__).resolve().parents[2] / "examples/terminal/skink.py"
+
+
+def environment(store, agent=binary):
+    return dict(os.environ, SKINK_AGENT=agent, SKINK_STORE=str(store), PYTHONIOENCODING="utf-8")
+
+
+def run(store, typed, *args, agent=binary):
+    return subprocess.run([sys.executable, str(script), *args], input=typed, text=True,
+                          encoding="utf-8", capture_output=True, env=environment(store, agent), timeout=60)
+
+
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "store"
+    first = run(store, "+\nPlan a weekend in Montreal\nWhat about the train?\n\n", "scripted")
+    assert first.returncode == 0 and not first.stderr, first
+    assert "Your tasks\n  + New task" in first.stdout, first.stdout
+    assert first.stdout.count("Skink: OK") == 2, first.stdout
+    assert "You:" not in first.stdout, first.stdout  # They've just typed it.
+    print("PASS a new task is sent, answered and followed up")
+
+    again = run(store, "1\n", "scripted")
+    assert again.returncode == 0 and not again.stderr, again
+    assert "  1. Plan a weekend in Montreal\n" in again.stdout, again.stdout
+    said = [again.stdout.index(words) for words in
+            ("You: Plan a weekend in Montreal", "You: What about the train?")]
+    assert said == sorted(said) and again.stdout.count("Skink: OK") == 2, again.stdout
+    print("PASS another run lists the task and shows its conversation")
+
+    # Another program, or this one in another folder, may have started it. The
+    # agent opens a conversation only with the folder it was started in.
+    store = store.rename(Path(root) / "moved")
+    moved = run(store, "1\nAnd back?\n\n", "scripted")
+    assert moved.returncode == 0 and not moved.stderr, moved
+    assert "You: What about the train?" in moved.stdout and moved.stdout.count("Skink: OK") == 3, moved.stdout
+    print("PASS a task that was started in another folder goes on")
+
+    # Someone may be watching the screen: no other task's words appear.
+    run(store, "+\nBuy a birthday present\n\n", "scripted")
+    last = run(store, "Something small\n\n", "scripted", "--last")
+    assert last.returncode == 0 and not last.stderr, last
+    assert "You: Buy a birthday present" in last.stdout and last.stdout.count("Skink: OK") == 2, last.stdout
+    assert "Montreal" not in last.stdout and "Your tasks" not in last.stdout, last.stdout
+    empty = run(Path(root) / "empty", "", "scripted", "--last")
+    assert empty.returncode and empty.stderr == "There are no tasks yet.\n", empty
+    print("PASS --last goes on with the newest task and shows no other")
+
+    # A task from another model isn't in the agent's list of conversations.
+    other = Path(root) / "other"
+    run(other, "+\nName a tree\n\n", "scripted")
+    chats = json.loads((other / "chats.json").read_text(encoding="utf-8"))
+    (other / "codex").mkdir()
+    chats = {key.replace("native", "codex"): dict(chat, cwd="/elsewhere") for key, chat in chats.items()}
+    (other / "codex/chats.json").write_text(json.dumps(chats), encoding="utf-8")
+    (other / "chats.json").write_text("{}", encoding="utf-8")
+    (log,) = (other / "tasks").iterdir()
+    log.rename(log.with_name(log.name.replace("native", "codex")))
+    items = other / "items/items.json"
+    items.write_text(items.read_text(encoding="utf-8").replace("native-", "codex-"), encoding="utf-8")
+    for typed, args in (("1\n", ()), ("", ("--last",))):
+        refused = run(other, typed, "scripted", *args)
+        assert "probably started with another model" in refused.stdout + refused.stderr, refused
+        assert "Traceback" not in refused.stderr and "Skink: OK" not in refused.stdout, refused
+    print("PASS a task from another model says why it won't open")
+
+    # What a model or another program wrote can't drive the terminal.
+    (store / "items/items.json").write_text((store / "items/items.json").read_text(encoding="utf-8").replace(
+        "Buy a", "Buy\\u001b[2J\\u009b2J\\u0007 a"), encoding="utf-8")
+    codes = run(store, "+\nsay \x1b]52;c;eA==\x07this\n\n3\n", "scripted")
+    assert codes.returncode == 0 and "Buy[2J2J a" in codes.stdout, codes
+    assert "You: say ]52;c;eA==this" in codes.stdout, codes
+    assert not set(codes.stdout) & {"\x1b", "\x07", "\x9b"}, codes
+    print("PASS control codes don't reach the terminal")
+
+    # "Your messages stay on this computer" is true only of a model's file.
+    for args in (("--gateway",), ("scripted", "--lats"), ("--last",)):
+        wrong = run(store, "", *args)
+        assert wrong.returncode and "--codex" in wrong.stderr and not wrong.stdout, wrong
+    print("PASS an option it doesn't know is refused")
+
+    # A copy with tools would otherwise wait for ever.
+    asks = Path(root) / "asks"
+    asks.write_text(f"""#!{sys.executable}
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("method") == "session/prompt":
+        print(json.dumps({{"jsonrpc": "2.0", "id": 1, "method": "session/request_permission", "params": {{"toolCall": {{"title": "Open a page"}}}}}}), flush=True)
+        assert json.loads(sys.stdin.readline())["result"]["outcome"]["outcome"] == "cancelled"
+        result = {{"stopReason": "end_turn"}}
+    else:
+        result = {{"items": [], "item": {{"identifier": "a", "text": "hello"}}, "sessionId": "native-1"}}
+    print(json.dumps({{"jsonrpc": "2.0", "id": message["id"], "result": result}}), flush=True)
+""", encoding="utf-8")
+    asks.chmod(0o755)
+    asked = run(Path(root) / "asked", "+\nhello\n\n", "scripted", agent=str(asks))
+    assert asked.returncode == 0 and "[Not allowed: Open a page]" in asked.stdout, asked
+    print("PASS a request for permission is refused, not left waiting")
+
+    usage = run(store, "")
+    assert usage.returncode and "--codex" in usage.stderr and not usage.stdout, usage
+    print("PASS nothing starts until a model is chosen")
+
+    # The agent's own log stays out of the chat, and says why it didn't start.
+    missing = run(store, "", str(store / "missing.gguf"), agent=real)
+    assert missing.returncode and "stopped: Skink agent startup failed" in missing.stderr, missing
+    assert len(missing.stderr.splitlines()) == 1, missing
+    unbuilt = run(store, "", "scripted", agent=str(store / "nothing"))
+    assert unbuilt.returncode and "Build it first" in unbuilt.stderr, unbuilt
+    print("PASS an agent that can't start says why")
+
+    # The agent takes at most 4 KB for a task's words.
+    long = run(store, "+\n" + "x" * 5000 + "\n+\nshorter\n\n", "scripted")
+    assert long.returncode == 0 and not long.stderr, long
+    assert "[That didn't work" in long.stdout and "Skink: OK" in long.stdout, long.stdout
+    (store / "items/items.json").write_text("torn", encoding="utf-8")
+    torn = run(store, "", "scripted")
+    assert torn.returncode and "items_unreadable" in torn.stderr, torn
+    assert "Traceback" not in torn.stderr, torn
+    print("PASS a refused request is reported, not a crash")
+
+def children(pid):
+    found = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True)
+    return [int(child) for child in found.stdout.split()]
+
+
+def start(store, agent=binary, **extra):
+    return subprocess.Popen(
+        [sys.executable, str(script), "scripted"], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        env=dict(environment(store, agent), **extra))
+
+
+def until(ready, example):
+    end = time.monotonic() + 30
+    while not ready():
+        assert example.poll() is None and time.monotonic() < end, "it never got that far"
+        time.sleep(0.02)
+
+
+# Ctrl-C in a terminal goes to the whole foreground process group. This one
+# must stop the answer and leave both the example and its agent running.
+if os.name == "posix":
+    # A shell's background job ignores Ctrl-C, and so would what it starts.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    with tempfile.TemporaryDirectory() as root:
+        store, thinking = Path(root) / "store", Path(root) / "thinking"
+        example = start(store, SKINK_TEST_THINKING=str(thinking))
+        print("+\nwait-please", file=example.stdin, flush=True)
+        until(thinking.exists, example)
+        second = run(store, "", "scripted")
+        assert second.returncode and "is using this store" in second.stderr, second
+        assert "Quit Skink," in second.stderr, second
+        os.killpg(example.pid, signal.SIGINT)
+        out, errors = example.communicate("hello again\n", timeout=30)
+        assert example.returncode == 0 and not errors, (out, errors)
+        assert "[Stopped.]" in out and out.index("[Stopped.]") < out.index("Skink: OK"), out
+        (item,) = json.loads((store / "items/items.json").read_text(encoding="utf-8"))["items"]
+        assert item["text"] == "wait-please", item
+    print("PASS Ctrl-C stops the answer, and the task goes on")
+
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root) / "store"
+        store.mkdir()
+        (store / "agent.log").write_text("a reason from an earlier run\n")
+        example = start(store)
+        for line in example.stdout:
+            if "+ New task" in line:
+                break
+        (agent,) = children(example.pid)
+        os.kill(agent, signal.SIGKILL)
+        time.sleep(0.5)  # so that its end of the pipe has closed
+        out, errors = example.communicate("+\nhello\n", timeout=30)
+        assert example.returncode and errors.startswith("skink-agent stopped: no reason given"), errors
+        assert "Traceback" not in errors, errors
+    print("PASS an agent that dies is reported, not a crash")
+
+    # Ctrl-C while the model loads leaves no agent behind to hold the store.
+    with tempfile.TemporaryDirectory() as root:
+        slow = Path(root) / "slow"
+        slow.write_text("#!/bin/sh\nexec sleep 60\n")
+        slow.chmod(0o755)
+        example = start(Path(root) / "store", str(slow))
+        until(lambda: children(example.pid), example)
+        (agent,) = children(example.pid)
+        time.sleep(0.5)
+        os.killpg(example.pid, signal.SIGINT)
+        out, errors = example.communicate(timeout=30)
+        assert example.returncode == 0 and not errors, (out, errors)
+        try:
+            os.kill(agent, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("the agent is still running")
+    print("PASS Ctrl-C while the model loads stops the agent too")
