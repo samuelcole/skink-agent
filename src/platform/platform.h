@@ -16,6 +16,9 @@ std::string environmentVariable(const char *name);
 void initializePlatform();
 // Throws StoreInUse if another process has it.
 void lockStore(const std::filesystem::path &directory);
+// Whether it's in one of the system's folders for temporary files. TMPDIR isn't
+// asked, because whoever starts the process sets it.
+bool isTemporary(const std::filesystem::path &directory);
 struct StoreInUse : std::runtime_error {
   StoreInUse() : std::runtime_error("Another process is using this store") {}
 };

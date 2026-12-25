@@ -703,6 +703,13 @@ void Session::start(const string &source, const string &root, bool gecko) {
   const auto share =
       gecko && provider ? environmentVariable("SKINK_SHARE_SOCKET") : "";
   alone = !share.empty() && environmentVariable("SKINK_SERVICE") == "1";
+  optional<Clients::Alone> how;
+  if (alone) {
+    how = {environmentVariable("SKINK_WINDOW_SERVICE"), signingTeam()};
+    // Nothing proves who the window of an unsigned one is, so it gets no tasks
+    // or memories that are anybody's.
+    require(!how->team.empty() || isTemporary(nativePath(root)));
+  }
   // Each AI's chats have a lock of their own, but there's one list and one
   // socket. So only one shared agent runs here, whichever AI it starts with.
   // The local AI's chats are in root itself, which store.open() locks.
@@ -728,7 +735,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   }
   // Only now that no other process has the store.
   if (!share.empty())
-    clients = make_unique<Clients>(share, alone);
+    clients = make_unique<Clients>(share, how);
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
   // Strictly after the ready line: nothing the background load's own

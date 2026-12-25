@@ -3,6 +3,11 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <stdexcept>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/socket.h>
+#endif
 using namespace std;
 using json = nlohmann::json;
 
@@ -101,8 +106,9 @@ static string newSecret() {
   return made;
 }
 
-Clients::Clients(const string &path, bool alone)
-    : alone(alone), windowSecret(alone ? newSecret() : ""),
+Clients::Clients(const string &path, const optional<Alone> &how)
+    : alone(how.has_value()),
+      windowSecret(alone && how->team.empty() ? newSecret() : ""),
       nextLook(chrono::steady_clock::now() + lookEvery()),
       listener(
           path,
@@ -110,10 +116,40 @@ Clients::Clients(const string &path, bool alone)
             arrive(client, std::move(line));
           },
           alone) {
+  if (!alone)
+    return;
   // The listener has made sure of the folder. Anyone who comes before this is
   // there is only a guest.
-  if (alone)
+  if (how->team.empty())
     saveStore(nativePath(path + ".window"), windowSecret);
+  else if (how->windowService && how->windowService->empty())
+    throw runtime_error("The window has no way in");
+  else
+    door.emplace(
+        how->windowService ? how->windowService->c_str() : nullptr,
+        WindowDoor::windowOf(how->team), [this] { return letIn(); },
+        [this] {
+          // Running on, no window could ever get in.
+          cerr << "macOS didn't give Skink its window's service" << endl;
+          arrive(launcher, nullopt);
+        });
+}
+
+int Clients::letIn() {
+#ifdef _WIN32
+  return -1;
+#else
+  int ends[2];
+  if (!alone || socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0)
+    return -1;
+  // No program that's started from here may have either.
+  for (const int end : ends)
+    fcntl(end, F_SETFD, FD_CLOEXEC);
+  // Nothing it says is looked at before it's known who it is.
+  lock_guard lock(arrivals);
+  invited.insert(listener.adopt(ends[0]));
+  return ends[1];
+#endif
 }
 
 // Once next() has been called, it's called until stdin is closed.
@@ -184,9 +220,13 @@ bool Clients::hasWindow() {
   return !alone || window != 0;
 }
 
-bool Clients::isWindow(const json &message) const {
+bool Clients::isWindow(uint64_t client, const json &message) {
+  if (!alone || message.value("method", json()) != "initialize")
+    return false;
+  if (lock_guard lock(arrivals); invited.contains(client))
+    return true;
   // The secret is no proof of who asks: any program of this user can read it.
-  return alone && message.value("method", json()) == "initialize" &&
+  return !windowSecret.empty() &&
          message.value("/params/_meta/skink/windowKey"_json_pointer, json()) ==
              windowSecret;
 }
@@ -212,6 +252,10 @@ bool Clients::admit(Arrival &arrival, Request &request) {
   const auto client = arrival.client;
   if (!arrival.line) {
     joined.erase(client);
+    {
+      lock_guard lock(arrivals);
+      invited.erase(client);
+    }
     lock_guard lock(guard);
     following.erase(client);
     erase_if(asked, [&](auto &one) { return one.second.first == client; });
@@ -228,7 +272,7 @@ bool Clients::admit(Arrival &arrival, Request &request) {
     const json id = message.value("id", json());
     if (!id.is_null() && !id.is_string() && !id.is_number_integer())
       return false;
-    if (isWindow(message)) {
+    if (isWindow(client, message)) {
       lock_guard lock(guard);
       if (window && window != client) {
         listener.send(client,

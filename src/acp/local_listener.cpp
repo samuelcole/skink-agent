@@ -4,13 +4,15 @@ using namespace std;
 
 #ifdef _WIN32
 struct LocalListener::State {};
-LocalListener::LocalListener(const string &, Handler) {
+LocalListener::LocalListener(const string &, Handler, bool) {
   throw runtime_error("Sharing isn't available on Windows");
 }
 LocalListener::~LocalListener() = default;
 void LocalListener::send(uint64_t, string) {}
+uint64_t LocalListener::adopt(int) { return 0; }
 #else
 #include "platform/platform.h"
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <map>
@@ -100,11 +102,12 @@ struct LocalListener::State {
   uv_signal_t ends[2]{};
   bool signals = false;
   map<uint64_t, Client *> clients;
-  uint64_t last = 0;
+  atomic<uint64_t> last = 0;
   thread worker;
 
   mutex guard;
   vector<pair<uint64_t, string>> outgoing;
+  vector<pair<uint64_t, int>> adopted;
   bool closing = false;
 
   static uv_handle_t *handle(auto &it) {
@@ -127,16 +130,25 @@ struct LocalListener::State {
     handler(number, nullopt);
   }
 
-  void accept() {
+  // Whether it has joined. One that was accepted has no connection yet.
+  bool join(uint64_t number, optional<int> connection) {
     auto *client = new Client;
     client->owner = this;
-    client->number = ++last;
+    client->number = number;
     if (uv_pipe_init(&loop, &client->pipe, 0) != 0) {
       delete client;
-      return;
+      if (connection)
+        close(*connection);
+      return false;
     }
     client->pipe.data = client;
-    if (uv_accept(stream(server), stream(client->pipe)) != 0 ||
+    if (connection && uv_pipe_open(&client->pipe, *connection) != 0) {
+      close(*connection);
+      uv_close(handle(client->pipe), release);
+      return false;
+    }
+    if ((!connection &&
+         uv_accept(stream(server), stream(client->pipe)) != 0) ||
         !sameUser(client->pipe) ||
         uv_read_start(
             stream(client->pipe),
@@ -149,9 +161,10 @@ struct LocalListener::State {
               client.owner->read(client, size);
             }) != 0) {
       uv_close(handle(client->pipe), release);
-      return;
+      return false;
     }
     clients[client->number] = client;
+    return true;
   }
 
   void read(Client &client, ssize_t size) {
@@ -190,12 +203,17 @@ struct LocalListener::State {
 
   void woken() {
     vector<pair<uint64_t, string>> ready;
+    vector<pair<uint64_t, int>> joining;
     bool ending;
     {
       lock_guard lock(guard);
       ready.swap(outgoing);
+      joining.swap(adopted);
       ending = closing;
     }
+    for (const auto &[number, connection] : joining)
+      if (!join(number, connection))
+        handler(number, nullopt);
     for (auto &[number, bytes] : ready)
       write(number, std::move(bytes));
     if (ending)
@@ -254,7 +272,10 @@ LocalListener::LocalListener(const string &path, Handler handler, bool signals)
               uv_listen(State::stream(s.server), 16,
                         [](uv_stream_t *it, int status) {
                           if (status == 0)
-                            static_cast<State *>(it->data)->accept();
+                            {
+                            auto &s = *static_cast<State *>(it->data);
+                            s.join(++s.last, nullopt);
+                          }
                         }) == 0,
           "Cannot listen on the socket");
     s.worker = thread([&s] { uv_run(&s.loop, UV_RUN_DEFAULT); });
@@ -283,5 +304,14 @@ void LocalListener::send(uint64_t client, string line) {
   lock_guard lock(s.guard);
   s.outgoing.emplace_back(client, std::move(line));
   uv_async_send(&s.wake);
+}
+
+uint64_t LocalListener::adopt(int connection) {
+  auto &s = *state;
+  const uint64_t number = ++s.last;
+  lock_guard lock(s.guard);
+  s.adopted.emplace_back(number, connection);
+  uv_async_send(&s.wake);
+  return number;
 }
 #endif

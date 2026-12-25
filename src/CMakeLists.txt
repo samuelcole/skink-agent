@@ -26,6 +26,7 @@ add_library(skink-core STATIC
   storage/suggestions.cpp
   learning/site_guides.cpp
   platform/platform.cpp
+  platform/window_door.cpp
   platform/text.cpp
   net/http.cpp
   providers/provider.cpp
@@ -55,6 +56,9 @@ target_include_directories(skink-core PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}/skink-llama-ext")
 target_link_libraries(skink-core PUBLIC llama-common PRIVATE
   llama-server-impl llama vendor::hash CURL::libcurl uv_a)
+if(APPLE)
+  target_link_libraries(skink-core PRIVATE "-framework Security" "-framework CoreFoundation")
+endif()
 if(WIN32)
   target_link_libraries(skink-core PRIVATE advapi32)
   target_compile_definitions(skink-core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)

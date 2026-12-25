@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "platform/platform.h"
 #include <cerrno>
 #include <cstdio>
@@ -111,6 +112,19 @@ void initializePlatform() {
 }
 
 // The process serves a single store. Keep the non-inherited lock until exit.
+bool isTemporary(const std::filesystem::path &directory) {
+  std::error_code failed;
+  const auto real = std::filesystem::weakly_canonical(directory, failed);
+  if (failed)
+    return false;
+  for (const char *place : {"/tmp", "/private/tmp", "/private/var/folders"}) {
+    const std::filesystem::path in(place);
+    if (std::mismatch(in.begin(), in.end(), real.begin(), real.end()).first ==
+        in.end())
+      return true;
+  }
+  return false;
+}
 void lockStore(const std::filesystem::path &directory) {
   std::filesystem::create_directories(directory);
   auto path = directory / "chats.json.lock";

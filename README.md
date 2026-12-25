@@ -152,9 +152,11 @@ With `SKINK_SHARE_SOCKET` set to an absolute path (`gecko` mode, macOS and Linux
 - Only one shared agent runs for a store, whichever AI it starts with. Any other gets `skink-agent in use` (see Transport). The system lets go of the lock when the process ends, however it ends, and the next one clears away the socket it left.
 - The agent ends when the window closes its stdin.
 
-With `SKINK_SERVICE=1` as well, the agent runs by itself: it doesn't read stdin once it's ready, and goes on with no window at all. **Not for release yet:** nothing checks which program asks to be the window, only that it's this user's.
+With `SKINK_SERVICE=1` as well, the agent runs by itself: it doesn't read stdin once it's ready, and goes on with no window at all. **Not for release yet:** the check of who the window is hasn't been tried with a signed app.
 
-- The window is then one of the clients on the socket, one at a time. It gets in with the secret in the file beside the socket (its path with `.window` added, new at each start), sent in `initialize` as `_meta.skink.windowKey`. While there is one, another is told `{"reason": "window_open"}`.
+- The window is then one client, one at a time. While there is one, another is told `{"reason": "window_open"}`.
+- An agent signed for release lets it in only through a Mach service, whose name is in `SKINK_WINDOW_SERVICE` and which launchd has to give it. macOS checks each message there: only the app's main program, signed by the same team as the agent, is answered. The answer holds an open connection, as the file descriptor `window`, on which the window sends its `initialize`. There's no secret, and the socket is never a way to be the window: a socket can't tell who's on it, because a program can open one and then become another.
+- An agent nobody signed is for tests. Its window comes through the socket with the secret in the file beside it (the socket's path with `.window` added, new at each start), sent in `initialize` as `_meta.skink.windowKey`. Any program of this user could do that, so such an agent starts only with a store in the system's temporary folders.
 - When the window goes, tasks carry on. A question stays open, and the next window gets it as it was when it loads the session. Replies to requests of the window before aren't given to the next one.
 - With no window, words from another client aren't sent: the reply is `{"reason": "not_sent", "closed": true}`.
 - It ends on SIGTERM or SIGINT, after up to 15 seconds for memories still to be saved or forgotten. It also ends when its app has been deleted or put in the Trash, once no window is connected. It looks once a minute, and has to find it gone twice. An app that was renamed, moved or updated is still there.

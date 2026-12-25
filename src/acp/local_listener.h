@@ -28,4 +28,7 @@ public:
   ~LocalListener();
   // From any thread. Does nothing for a client that has gone.
   void send(std::uint64_t client, std::string line);
+  // Takes over a connection that's already open, as one more client, and says
+  // which. From any thread.
+  std::uint64_t adopt(int connection);
 };

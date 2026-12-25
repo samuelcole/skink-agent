@@ -1,6 +1,7 @@
 #pragma once
 #include "acp/local_listener.h"
 #include "platform/platform.h"
+#include "platform/window_door.h"
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -33,7 +34,17 @@ public:
     json message;
   };
 
-  explicit Clients(const std::string &path, bool alone = false);
+  // How the window gets in, alone. A released agent has a door for it, and no
+  // other way: windowService is the door's name and team is who signed both.
+  // One that nobody signed is for tests. Its window needs a secret from a file,
+  // which any program of this user can read.
+  // With no name at all, only this process can reach the door.
+  struct Alone {
+    std::optional<std::string> windowService;
+    std::string team;
+  };
+  explicit Clients(const std::string &path,
+                   const std::optional<Alone> &how = std::nullopt);
   ~Clients();
   // Waits for the next one. False once the launcher has gone or, alone, when
   // it's time to end. Alone, a window that goes says so with a message whose
@@ -44,6 +55,9 @@ public:
   // Whether it was told to end, by whoever started the process or the system.
   bool wasTold() const { return told; }
   void send(const json &message);
+  // A connection for the window: whoever has it may be the window. Only the
+  // door gives it away. -1 if there can't be one.
+  int letIn();
   // The secret that a socket client has to bring in its initialize before
   // anything else it says counts. The launcher chooses it, and until then
   // nobody else gets in: any program of this user can open the socket.
@@ -79,19 +93,21 @@ private:
   };
   bool admit(Arrival &arrival, Request &request);
   // Whether this is a client that may be the window, asking to be.
-  bool isWindow(const json &message) const;
+  bool isWindow(std::uint64_t client, const json &message);
   void toWindow(const std::string &line);
   bool joins(std::uint64_t client, const json &message);
   void refuse(std::uint64_t client, const json &id, int code);
   void arrive(std::uint64_t client, std::optional<std::string> line);
 
   const bool alone;
-  // Read by the window's program from a file that only this user can open.
+  // For tests, see Alone. Empty when there's a door.
   std::string windowSecret;
   OwnFile own;
   bool missing = false; // it was, at the last look
   bool told = false;
   std::chrono::steady_clock::time_point nextLook;
+
+  std::set<std::uint64_t> invited; // by the door. Under arrivals.
 
   // Only next()'s thread uses these.
   std::string secret;
@@ -109,5 +125,6 @@ private:
   std::uint64_t window = 0; // alone: which one is the window, if any
 
   std::thread input;
-  LocalListener listener; // last: its thread uses the rest
+  LocalListener listener; // late: its thread uses the rest
+  std::optional<WindowDoor> door; // last: it uses the listener
 };
