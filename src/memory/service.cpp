@@ -214,6 +214,8 @@ json MemoryService::request(const string &method, json params,
                             const atomic_bool &stop, Provider *judge,
                             bool inTurn) {
   const string tool = params.value("name", "");
+  // It changes nothing, so a late one is let go, and the service stays.
+  const bool looksUp = tool == "recall" || tool == "memory_list";
   const auto call = make_shared<Call>();
   call->judges = judge && asksModel(tool);
   unique_lock lock(guard);
@@ -236,7 +238,7 @@ json MemoryService::request(const string &method, json params,
   const auto abandon = [&] {
     call->abandoned = true;
     // A lookup takes well under a second, a save as long as its judge.
-    call->giveUp = Clock::now() + (tool == "recall" ? 30s : 300s);
+    call->giveUp = Clock::now() + (looksUp ? 30s : 300s);
     for (const auto &question : call->questions)
       refuse(question);
     call->questions.clear();
@@ -257,7 +259,7 @@ json MemoryService::request(const string &method, json params,
       throw CallStopped(call->judged);
     }
     if (Clock::now() >= deadline) {
-      if (tool == "recall") {
+      if (looksUp) {
         abandon();
         throw CallLate();
       }
@@ -308,6 +310,16 @@ json MemoryService::call(Provider &judge, const atomic_bool &stop,
                   ? 2500ms
                   : (asksModel(tool) ? 300000ms : 5000ms),
               stop, &judge, inTurn);
+  require(!result.value("isError", false));
+  return result.at("structuredContent");
+}
+json MemoryService::look(const atomic_bool &stop, const string &tool, json args,
+                         chrono::milliseconds most) {
+  auto result = request("tools/call",
+                        {{"name", tool},
+                         {"arguments", std::move(args)},
+                         {"_meta", json::object()}},
+                        most, stop);
   require(!result.value("isError", false));
   return result.at("structuredContent");
 }

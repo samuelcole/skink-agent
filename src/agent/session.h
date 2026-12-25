@@ -5,6 +5,7 @@
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
+#include "storage/corrections.h"
 #include "storage/drafts.h"
 #include "storage/items.h"
 #include "storage/permissions.h"
@@ -318,6 +319,22 @@ private:
                                       const json &id, const json &params);
   json memoryCall(MemoryService &service, const MemoryWork &work);
   void answerMemoryCall(MemoryService &service, const MemoryWork &work);
+  // Looks for one memory in the person's list, until the deadline.
+  struct Look {
+    json memory;            // null: not found
+    bool complete = false;  // it was found, or isn't in the list
+    std::string below;      // where to go on, or to start next time
+  };
+  static Look inList(MemoryService &service, const std::atomic_bool &stop,
+              const Corrections::Corrected &wanted,
+              std::chrono::steady_clock::time_point deadline);
+  // The tasks where Skink, using its memory, answered with these words.
+  std::vector<std::string> answeredWith(const std::set<std::string> &words);
+  // Before memory_edit is sent: the edit's name in corrections, or empty.
+  std::string beginCorrection(const json &before, const json &arguments,
+                              const json &meta);
+  // What the person has corrected in their list since this task had it.
+  std::string correctedSince(Turn &turn, Provider &provider);
   std::string recallTurn(Turn &turn, Provider &provider,
                          const std::string &text, std::string &note);
   std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
@@ -337,6 +354,15 @@ private:
   Items items;
   void itemRequest(const json &id, const json &p);
   Drafts drafts;
+  Corrections corrections;
+  // Memories the person's list has shown, by id, so that an edit knows what it
+  // replaces. Only on the memory thread.
+  std::map<std::string, json> shownMemories;
+  // Counts restores, so that a look begun before one can't call the memory
+  // gone after it. Under memoryGuard, with the marks themselves.
+  unsigned long restores = 0;
+  // Something was saved since corrections last looked for forgotten ones.
+  std::atomic_bool savedSince{false};
   void draftRequest(const json &id, const json &p);
   Suggestions suggestions;
   void suggestionRequest(const json &id, const json &p);
