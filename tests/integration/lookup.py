@@ -424,6 +424,8 @@ def _():
     assert "pages__web_search" in prompt, "no lookup guidance"
     assert "Never say a tool's name" in seen["messages"][0]["content"], "no word on tool names"
     assert "matter of opinion" in prompt, "no word on opinions"
+    # Told there how to talk, the small model stops looking things up.
+    assert "Don't call yourself" not in prompt and "one short line" not in prompt, "the online model's note"
     assert "buy, find, book or cook" in prompt and "To plan an event or a trip" in prompt and "ask which city" in prompt, "no word on chores and plans"
     # A page's own tools appear only once it's open, so it's told to open the page.
     ask = lambda q: run([ANSWER], question=q)["seen"][0]["messages"][-1]["content"]
@@ -541,7 +543,7 @@ def _():
 FILMS = ("The user is asking for the Oscar contenders. I will use the opened page. The frontrunners are All of a Sudden, "
          "La Bola Negra, Digger, I Play Rocky, The Invite, The Odyssey, Possible Love and Project Hail Mary. ")
 PROMISE = "I will summarize the frontrunners from the page in one or two sentences."
-GAVE_UP = "I couldn't finish that. Try asking again."
+GAVE_UP = "That didn't work. Try asking again."
 
 
 @check("a turn that goes silent after pointing still gets its answer")
@@ -634,7 +636,7 @@ def _():
     act = tool("site_page__save", id=STR)
     for last in ({"text": PROMISE}, {"text": ""}):
         r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny")
-        assert r["said"] == "Okay, I stopped there." and len(r["seen"]) == 2, r["said"]
+        assert r["said"] == "Stopped." and len(r["seen"]) == 2, r["said"]
 
 
 NOT_DONE = "Not done: the user didn't answer in time. They didn't say no."
@@ -709,7 +711,7 @@ def _():
         r = run([{"text": "I have opened the page."}], question=f"open {site}")
         assert r["said"] == said and not r["seen"], (site, r["said"])
     r = run([ANSWER], question="open library.example/hours", recall="deny")
-    assert not r["calls"] and r["said"] == "Okay, I didn't open it.", (r["calls"], r["said"])
+    assert not r["calls"] and r["said"] == "Skink didn't open it.", (r["calls"], r["said"])
 
 
 @check("asked for more than opening, the model goes on from the open page")
@@ -899,6 +901,7 @@ def _():
     r = run([call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER], **ONLINE)
     rules, asked = r["seen"][0]["messages"][0]["content"], r["seen"][0]["messages"][-1]["content"]
     assert "don't answer them from memory" in rules and "buy, find, book or plan" in rules, rules[-900:]
+    assert "give it in one short line" in rules and "Don't call yourself" in rules, rules[-900:]
     assert asked == "when does the library close today?", "the question was changed"
     heard = [m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
     assert heard[1:] == [json.dumps({"url": GOOD["args"]["url"], "title": "Hours"}),
@@ -1230,10 +1233,10 @@ def _():
     # An online model is asked about in the same way as the local one, and a no is a no.
     r2 = run([click, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny", **ONLINE)
     assert r2["asked"] == ["pages__webpane_act"] and r2["calls"] == [], (r2["asked"], r2["calls"])
-    assert r["said"] == "I couldn't finish that. Check the page before trying again.", r["said"]
+    assert r["said"] == "That didn't work. Check the page before trying again.", r["said"]
     # After a no, it stays stopped.
     r = run([ANSWER], moved=looking + [{"text": ""}], recall="deny", mode="gecko")
-    assert r["said"] == "Okay, I stopped there." and r["searches"] == [], (r["said"], len(r["searches"]))
+    assert r["said"] == "Stopped." and r["searches"] == [], (r["said"], len(r["searches"]))
     # Empty over the wire too, where a real online reply without words is an error.
     r = run([ANSWER], moved=looking + [{"text": ""}], recall="allow", mode="gecko")
     assert r["said"] == GAVE_UP and len(r["online"]) == 12, r["said"]
@@ -1389,7 +1392,7 @@ def _():
 @check("pages that keep failing end the turn in plain words")
 def _():
     r = run([DEAD] * 8)
-    assert len(r["calls"]) == 3 and r["said"].startswith("I couldn't open"), (r["calls"], r["said"])
+    assert len(r["calls"]) == 3 and r["said"] == "The last page didn't open either.", (r["calls"], r["said"])
 
 
 @check("an answer that didn't point gets one reminder, which may only point")
@@ -1461,7 +1464,7 @@ def _():
     assert r["said"] == told + "\n\nIt's open.", r["said"]
     # So does a message the agent writes itself.
     r = run([{"text": told, **DEAD}] + [DEAD] * 5, tools=(OPEN,))
-    assert r["said"].startswith(told + "\n\nI couldn't open"), r["said"]
+    assert r["said"].startswith(told + "\n\nThe last page didn't open either."), r["said"]
 
 
 @check("after a search, the model is told to check the place and the question before it answers")
