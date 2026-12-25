@@ -5,7 +5,11 @@
 // text included, and so does one about a step that was left to the person,
 // unless it says REDO: then the calls are made again. With TELL in it, a CALL
 // message ends with the last tool's result. A yes-or-no question about a button
-// gets "No.", or something else for one called Remove, Hm or Broken. One about a
+// gets "No.", or something else for one called Remove, Hm or Broken. For one
+// of the four names a list can repeat (Open, View, Download, Play), it says
+// "No." unless a word of the row quoted after "in a row that reads" also
+// turns up in what the user said: a stand-in for a real model reading the two
+// together, never a list of what those words mean. One about a
 // message that holds "FROM BEFORE" gets "yes". A request
 // with "WAIT FOR STOP" anywhere in the user message, also in a question about
 // it, gets no answer until it's ended: by Stop, or by that question's own time
@@ -13,9 +17,13 @@
 // typed, and that each word starting with "secret-" is a password. Any other
 // message opens a page twice.
 #include "providers/provider.h"
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <regex>
+#include <sstream>
 #include <thread>
+#include <vector>
 using namespace std;
 class Scripted final : public Provider {
 public:
@@ -68,7 +76,32 @@ public:
         return reply;
       }
       if (words.find("a step in doing what the user wants?") != string::npos) {
-        reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
+        static const vector<string> ambiguous = {"\"Open\"", "\"View\"", "\"Download\"", "\"Play\""};
+        const bool couldBeAnything = words.find("\"Something else\"") == string::npos &&
+            any_of(ambiguous.begin(), ambiguous.end(), [&](const string &name) {
+              return words.find("called " + name) != string::npos;
+            });
+        if (!couldBeAnything) {
+          reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
+          return reply;
+        }
+        // Only the row named with it, not the name alone, says which one it is.
+        const string marker = ", in a row that reads \"";
+        const auto at = words.find(marker);
+        string row = at == string::npos ? "" : words.substr(at + marker.size(),
+            words.find('"', at + marker.size()) - at - marker.size());
+        const string saidMarker = "The user said: \"";
+        const auto saidAt = words.find(saidMarker);
+        const string said = saidAt == string::npos ? "" : words.substr(saidAt + saidMarker.size(),
+            words.find("\"\nThe page", saidAt) - saidAt - saidMarker.size());
+        bool overlap = false;
+        istringstream rowWords(row);
+        for (string word; rowWords >> word && !overlap;) {
+          while (!word.empty() && !isalnum(static_cast<unsigned char>(word.back())))
+            word.pop_back();
+          overlap = word.size() >= 4 && said.find(word) != string::npos;
+        }
+        reply.content = overlap ? "Yes." : "No.";
         return reply;
       }
       // "keep going" means go on; it corrects nothing and asks for no more.

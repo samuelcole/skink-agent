@@ -650,6 +650,10 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
     }
   }
   const string control = siteText(step.role, 40);
+  // Several links on a page can share a name ("Play", "View", "Open") that
+  // means nothing alone; the words in its row are what tell them apart. Only
+  // the page's own text, so it reads as a quotation and never as more lines.
+  const string &row = step.near.empty() ? step.around : step.near;
   return yesOrNo(turn, *turn.judge,
                  (before.empty() ? ""
                                  : "The assistant said: " + quoted(before, 400) + "\n") +
@@ -659,6 +663,7 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
                      " has a " + control +
                      (step.name.empty() ? " with no words on it"
                                         : " called " + quoted(step.name, 256)) +
+                     (row.empty() ? "" : ", in a row that reads " + quoted(row, 160)) +
                      ".\nIs using that " + control +
                      " a step in doing what the user wants?",
                  true) == "no";
