@@ -139,6 +139,7 @@ void Session::eraseChat(const string &key) {
   if (auto &home = storeFor(key); home.contains(key))
     home.erase(key);
   TaskLog::erase(storeRoot, key);
+  corrections.forget(key);
   live.erase(key);
   turns.erase(key);
 }

@@ -237,6 +237,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         auto key = p.at("sessionId").get<string>();
         store.erase(key);
         TaskLog::erase(storeRoot, key);
+        corrections.forget(key);
         live.erase(key);
         turns.erase(key);
         {
@@ -596,6 +597,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   siteGuides.open(root);
   items.open(root);
   drafts.open(root);
+  corrections.open(root);
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
   browserApprovals = gecko && gate && string(gate) == "1";

@@ -5,6 +5,7 @@
 #include "memory/site_privacy.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
+#include "storage/corrections.h"
 #include "storage/drafts.h"
 #include "storage/items.h"
 #include "storage/permissions.h"
@@ -318,6 +319,13 @@ private:
                                       const json &id, const json &params);
   json memoryCall(MemoryService &service, const MemoryWork &work);
   void answerMemoryCall(MemoryService &service, const MemoryWork &work);
+  // The memories with these ids that still stand, as the person's list has them.
+  std::map<std::string, json> listed(MemoryService &service, Provider &provider,
+                                     const std::atomic_bool &stop,
+                                     const std::vector<std::string> &ids);
+  void noteCorrection(const json &before, const json &after);
+  // What the person has corrected in their list since this task had it.
+  std::string correctedSince(Turn &turn, Provider &provider);
   std::string recallTurn(Turn &turn, Provider &provider,
                          const std::string &text, std::string &note);
   std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
@@ -337,6 +345,11 @@ private:
   Items items;
   void itemRequest(const json &id, const json &p);
   Drafts drafts;
+  Corrections corrections;
+  // The words that corrections in this process took out, by the memory's newest
+  // id. A task whose answers repeated them finds itself by them. Never saved.
+  // Under memoryGuard.
+  std::map<std::string, std::set<std::string>> correctedFrom;
   void draftRequest(const json &id, const json &p);
   Suggestions suggestions;
   void suggestionRequest(const json &id, const json &p);

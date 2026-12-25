@@ -1076,6 +1076,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         require(!turn.stopped);
         recall.clear();
       }
+      // Last, so that it's nearest the question. Without it the message is
+      // still answered.
+      try {
+        recall += correctedSince(turn, provider);
+      } catch (...) {
+        require(!turn.stopped);
+      }
     }
     if (!recall.empty())
       chat.recalled = chat.sawSite = true; // a memory can quote a page

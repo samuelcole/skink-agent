@@ -1,0 +1,194 @@
+"""A memory the person corrects in their list, and the tasks that had it before."""
+import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from memory_runtime import make_runtime
+
+CONTROL = "_skink/memory"
+NOTE = "True now, in the user's own words"
+
+# A memory service with the person's list. It recalls only what shares a word
+# with the question.
+SERVICE = '''
+import json, sys
+from pathlib import Path
+store = Path(sys.argv[sys.argv.index("--storage") + 1]) / "facts"
+facts = json.loads(store.read_text()) if store.exists() else []
+words = lambda text: {w for w in "".join(c if c.isalnum() else " " for c in text.lower()).split() if len(w) > 3} - {"show", "call", "what", "user"}
+shown = lambda f: not f.get("gone") and not f.get("forgotten")
+view = lambda f: {k: f[k] for k in ("id", "content", "provenance", "checked") if k in f}
+def add(content, provenance):
+    facts.append({"id": f"m{len(facts)}", "content": content, "provenance": provenance,
+                  **({} if "unchecked" in content else {"checked": True})})
+    return facts[-1]
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    if req["method"] == "initialize":
+        result = {}
+    elif req["method"] == "tools/list":
+        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate", "memory_list", "memory_edit", "memory_forget", "memory_restore"]]}
+    else:
+        name, args, meta = req["params"]["name"], req["params"]["arguments"], req["params"].get("_meta", {})
+        fact = next((f for f in facts if f["id"] == args.get("id")), None)
+        if name == "retain":
+            add(args["content"], meta["skink/provenance"])
+            answer = {}
+        elif name == "recall":
+            answer = {"memories": [view(f) for f in facts if shown(f) and words(f["content"]) & words(args["query"])
+                                   and (f.get("checked") or not args.get("checked_only"))][-5:]}
+        elif name == "memory_list":
+            newest = facts[::-1]
+            start = next((i + 1 for i, f in enumerate(newest) if f["id"] == args.get("after")), 0)
+            rest = [view(f) for f in newest[start:] if shown(f)]
+            answer = {"memories": rest[:2], "total": len(rest), "more": len(rest) > 2}
+        elif name == "memory_edit":
+            answer = {"memory": None}
+            if fact and shown(fact):
+                fact["gone"] = True
+                answer = {"memory": view(add(args["content"], meta["skink/provenance"]))}
+        elif name == "memory_forget":
+            fact["forgotten"] = True
+            answer = {"forgotten": True}
+        else:
+            del fact["forgotten"]
+            answer = {"memory": view(fact)}
+        store.write_text(json.dumps(facts))
+        result = {"structuredContent": answer}
+    print(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)), flush=True)
+'''
+
+
+@contextmanager
+def start(root, runtime, provider="local"):
+    env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime), SKINK_ONLINE_MEMORY="1")
+    with subprocess.Popen([sys.argv[1], "gecko", provider, str(root)], encoding="utf-8", env=env, stdin=-1, stdout=-1) as proc:
+        try:
+            assert proc.stdout.readline().startswith("skink-agent ")
+
+            def rpc(method, **params):
+                print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), file=proc.stdin, flush=True)
+                said, given = "", []
+                for line in proc.stdout:
+                    msg = json.loads(line)
+                    if msg.get("id") == 1:
+                        assert "result" in msg, msg
+                        return msg["result"], said, given
+                    if msg.get("method") == "_skink/recalled":
+                        given += msg["params"]["contents"]
+                        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(outcome=dict(
+                            outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
+                    update = msg.get("params", {}).get("update", {})
+                    if update.get("sessionUpdate") == "agent_message_chunk":
+                        said += update["content"]["text"]
+                raise AssertionError("agent disconnected")
+
+            rpc("initialize", protocolVersion=1)
+            rpc(CONTROL, action="enable")
+            rpc(CONTROL, action="connect")
+            yield rpc
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=15)
+
+
+def new(rpc):
+    return rpc("session/new", cwd="/", mcpServers=[])[0]["sessionId"]
+
+
+def ask(rpc, sid, text, show=True):
+    """What the AI was sent with a message: with SHOW, its answer is that. With
+    CALL [], its answer is only OK."""
+    _, said, given = rpc("session/prompt", sessionId=sid, _meta=dict(skinkTyped=True),
+                         prompt=[dict(type="text", text=text + (" SHOW" if show else " CALL []"))])
+    return said, given
+
+
+def call(rpc, name, **arguments):
+    meta = {"skink/provenance": dict(source="user_turn", chat_id="settings", at=f"2030-01-01T00:00:{next(clock):02}Z", site=None, fragment=None)}
+    return rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
+
+
+def note(said):
+    """The lines under the note, or none."""
+    if NOTE not in said:
+        return []
+    lines = said[said.index(NOTE):].split("\n\n")[0].splitlines()[1:]
+    return [json.loads(line) for line in lines]
+
+
+clock = iter(range(60))
+with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
+    root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
+    make_runtime(runtime, SERVICE)
+    facts = lambda: json.loads((root / "memory/facts").read_text())
+    find = lambda words: next(f["id"] for f in reversed(facts()) if words in f["content"] and not f.get("gone"))
+    diet = "What may I eat?"  # shares no word with the diet
+
+    with start(root, runtime) as rpc:
+        told, other, asked, given = new(rpc), new(rpc), new(rpc), new(rpc)
+        ask(rpc, told, "I am a vegetarian.", show=False)
+        ask(rpc, other, "My bike is red.")
+        said, _ = ask(rpc, asked, "Which vegetarian am I?")  # given it from memory
+        assert "I am a vegetarian." in said, said
+        # Given it too, and says nothing of it.
+        assert "I am a vegetarian. CALL []" in ask(rpc, given, "Name a vegetarian.", show=False)[1]
+        for sid in (told, other, asked, given):
+            assert not note(ask(rpc, sid, diet)[0])
+
+        call(rpc, "memory_edit", id=find("I am a vegetarian"), content="The user is a pescatarian.")
+        for sid in (told, asked):
+            said, guarded = ask(rpc, sid, diet)
+            assert note(said) == ["The user is a pescatarian."], said
+            assert "The user is a pescatarian." in guarded, "pages aren't guarded against it"
+            assert said.index(NOTE) < said.rindex(diet)
+        for sid in (other, given):
+            assert not note(ask(rpc, sid, diet)[0]), "a task that never spoke of it is told"
+        assert not note(ask(rpc, new(rpc), diet)[0])
+
+    # After a restart, in the task it was said in and the one that was given it.
+    # What's saved for this has no words in it.
+    kept = (root / "memory-corrections.json").read_text()
+    assert "tarian" not in kept and told in kept and asked in kept, kept
+    turns = json.loads((root / "chats.json").read_text())[told]["turns"]
+    assert turns[0]["user"] == "I am a vegetarian. CALL []" and not any(NOTE in t["user"] for t in turns)
+    with start(root, runtime) as rpc:
+        for sid in (told, asked):
+            rpc("session/load", sessionId=sid, cwd="/", mcpServers=[])
+            assert note(ask(rpc, sid, diet)[0]) == ["The user is a pescatarian."]
+
+        # Only the last correction counts, and none once it's forgotten.
+        call(rpc, "memory_edit", id=find("pescatarian"), content="The user is a vegan.")
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+        vegan = find("vegan")
+        call(rpc, "memory_forget", id=vegan)
+        assert not note(ask(rpc, told, diet)[0])
+        call(rpc, "memory_restore", id=vegan)
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+
+        # What nobody looked for passwords in is for the AI on this computer.
+        call(rpc, "memory_edit", id=vegan, content="The user is unchecked.")
+        assert note(ask(rpc, told, diet)[0]) == ["The user is unchecked."]
+
+    # An online AI: only what was checked, in its own tasks.
+    online = "gateway-" + "a" * 64
+    with start(root, runtime, online) as rpc:
+        sid = new(rpc)
+        ask(rpc, sid, "I play the tuba.")
+        call(rpc, "memory_edit", id=find("tuba"), content="The user plays the flute.")
+        assert note(ask(rpc, sid, diet)[0]) == ["The user plays the flute."]
+        call(rpc, "memory_edit", id=find("flute"), content="The user has an unchecked flute.")
+        said, _ = ask(rpc, sid, diet)
+        assert not note(said) and "unchecked" not in said, said
+
+    # A deleted task leaves nothing behind.
+    with start(root, runtime) as rpc:
+        rpc("session/delete", sessionId=told)
+        assert told not in (root / "memory-corrections.json").read_text()
+print("ok")

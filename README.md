@@ -145,6 +145,8 @@ The memory service can take a minute to start, so it does that behind the chat. 
 
 Hidden context stays out of the transcript. The answer the user saw remains in history. A flag on the turn preserves the disclosure requirement when a chat is reloaded. After recall, an ACP client must answer a fresh `session/request_permission` for each outbound tool call. Only an explicit one-time allow dispatches it. Gecko must acknowledge registration of its disclosure guard before the agent uses recalled context.
 
+**Corrected in the person's list.** When `memory_edit` changes a memory, the task it was typed in still holds the old words. So does a task whose answers repeated them. With each typed message there, the AI is given the memory as it now stands, whatever the message asks. An online AI gets it only if it was checked for passwords. It ends when the memory is forgotten or replaced. `memory-corrections.json` in the store keeps only the ids of the memory and its tasks. The words an edit took out are kept until the process ends, to find tasks by their answers. After a restart, a task that only repeated the old words, and had no message since the edit, isn't told.
+
 ### Rules about pages
 
 The agent enforces these itself, whichever client is connected, before it asks for any permission. An approval can't override them.
