@@ -85,10 +85,26 @@ Your tasks
 2. `skink/items` lists the tasks and adds one. This is Skink's own addition to the protocol.
 3. For a new task, `session/new` starts a conversation, and `skink/items` links it to the task.
 4. `session/prompt` sends a message. The answer arrives in pieces as `session/update`, then the reply says why it ended.
-5. `session/load` sends a whole conversation again, in the same `session/update` messages. That's how a task reopens.
+5. `session/load` sends a whole conversation again, in the same `session/update` messages. That's how a task reopens. It needs the folder the conversation was started in, which `session/list` gives.
 6. `session/cancel` stops an answer. The task stays.
 
 Apart from step 2, this is the standard [Agent Client Protocol](https://agentclientprotocol.com).
+
+## Go on with a task from another program
+
+[Skink Gecko](https://github.com/samuelcole/skink-gecko), a browser, runs the same agent. A task started there goes on here, and the new messages are there when it opens again:
+
+1. Quit Skink Gecko. Only one agent can use a folder at a time, so the example won't start while the browser is open.
+2. Copy its folder first if the tasks matter to you. This example works on the real ones.
+3. Start the example on that folder. On a Mac:
+
+   ```sh
+   SKINK_STORE="$HOME/Library/Application Support/Skink/native" python3 examples/terminal/skink.py /path/to/model.gguf
+   ```
+
+4. Open the task, write, then quit the example before you open Skink Gecko.
+
+This was tried on a Mac with a test copy of the browser, the same version of the agent in both, and a local model in both. A task started with an online model shows its conversation here, but gets no answer from a local one.
 
 ## Settings
 

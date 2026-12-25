@@ -42,6 +42,14 @@ with tempfile.TemporaryDirectory() as root:
     assert said == sorted(said) and again.stdout.count("Skink: OK") == 2, again.stdout
     print("PASS another run lists the task and shows its conversation")
 
+    # Another program, or this one in another folder, may have started it. The
+    # agent opens a conversation only with the folder it was started in.
+    store = store.rename(Path(root) / "moved")
+    moved = run(store, "1\nAnd back?\n\n", "scripted")
+    assert moved.returncode == 0 and not moved.stderr, moved
+    assert "You: What about the train?" in moved.stdout and moved.stdout.count("Skink: OK") == 3, moved.stdout
+    print("PASS a task that was started in another folder goes on")
+
     usage = run(store, "")
     assert usage.returncode and "--codex" in usage.stderr and not usage.stdout, usage
     print("PASS nothing starts until a model is chosen")

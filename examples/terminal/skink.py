@@ -92,7 +92,9 @@ def open_task(agent, task):
     session = task.get("sessionId")
     if session:  # The agent sends the whole conversation again.
         agent.speaker, agent.reopening = None, True
-        agent.call("session/load", sessionId=session, cwd=STORE, mcpServers=[])
+        folders = {chat["sessionId"]: chat["cwd"] for chat in agent.call("session/list")["sessions"]}
+        # It opens only with the folder it was started in, maybe by another program.
+        agent.call("session/load", sessionId=session, cwd=folders.get(session, STORE), mcpServers=[])
         print()
     else:
         session = agent.call("session/new", cwd=STORE, mcpServers=[])["sessionId"]
