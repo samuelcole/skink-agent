@@ -5,7 +5,8 @@
 // text included, and so does one about a step that was left to the person,
 // unless it says REDO: then the calls are made again. With TELL in it, a CALL
 // message ends with the last tool's result. A yes-or-no question about a button
-// gets "No.", or something else for one called Remove, Hm or Broken. A request
+// gets "No.", or something else for one called Remove, Hm or Broken. One about a
+// message that holds "FROM BEFORE" gets "yes". A request
 // with "WAIT FOR STOP" anywhere in the user message, also in a question about
 // it, gets no answer until it's ended: by Stop, or by that question's own time
 // limit. Asked by the memory service whether to keep a message, it says yes, as
@@ -18,8 +19,8 @@
 using namespace std;
 class Scripted final : public Provider {
 public:
-  Scripted(const string &root, const atomic_bool &stop)
-      : Provider("native", "fixture", root, stop) {}
+  Scripted(const string &id, const string &root, const atomic_bool &stop)
+      : Provider(id, "fixture", root, stop) {}
   string start() override { return "fixture"; }
   common_chat_msg generate(const Generation &step) override {
     common_chat_msg reply;
@@ -32,6 +33,11 @@ public:
       while (!stopped && !(step.stop && *step.stop))
         this_thread::sleep_for(chrono::milliseconds(20));
       throw runtime_error("Stopped");
+    }
+    if (words.ends_with("Answer with one word, yes or no.") &&
+        words.find("FROM BEFORE") != string::npos) {
+      reply.content = "yes";
+      return reply;
     }
     if (step.messages.front().content.find(
             "You decide whether a message a person typed") != string::npos) {
@@ -49,6 +55,18 @@ public:
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
+      if (words.find("rather than a question?") != string::npos) {
+        reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("say that this was done?") != string::npos) {
+        reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("a step in doing what the user wants?") != string::npos) {
+        reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
+        return reply;
+      }
       // "keep going" means go on; it corrects nothing and asks for no more.
       const bool goesOn = words.find("keep going") != string::npos &&
                           words.find("carry on with that request?") != string::npos;
@@ -94,7 +112,19 @@ public:
     return reply;
   }
 };
-unique_ptr<Provider> selectProvider(const string &, const string &root,
+// Started as "codex" or a gateway's id, it passes for that one. What follows a
+// slash is the account.
+unique_ptr<Provider> selectProvider(const string &given, const string &root,
                                     const atomic_bool &stop) {
-  return make_unique<Scripted>(root, stop);
+  const auto slash = given.find('/');
+  const string source = given.substr(0, slash);
+  const bool online = source == "codex" || source.starts_with("gateway-");
+  // Its chats are kept where the real one's are: see Session::storeFor.
+  const string folder = !online             ? root
+                        : source == "codex" ? root + "/codex"
+                                            : root + "/gateways/" + source.substr(8);
+  auto made = make_unique<Scripted>(online ? source : "native", folder, stop);
+  if (online && slash != string::npos)
+    made->account = given.substr(slash + 1);
+  return made;
 }

@@ -19,6 +19,7 @@ if hasattr(signal, "alarm"):
     signal.alarm(60)
 
 requests = []
+tool_calls = []
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -46,6 +47,7 @@ class Fixture(BaseHTTPRequestHandler):
                     {"jsonrpc": "2.0", "id": request["id"], "result": result}
                 ).encode())
                 return
+            tool_calls.append(request["params"])
             if request["params"].get("arguments", {}).get("url") == "https://ok.example/":
                 result = {"content": [{"type": "text", "text": "opened"}]}
                 self.send_response(200)
@@ -71,8 +73,13 @@ class Fixture(BaseHTTPRequestHandler):
         if last.get("role") == "tool" and prompt == "opened":
             # The provider itself fails on the very next completion, right
             # after a tool call that had already succeeded.
-            self.send_response(401)
+            self.send_response(503)
             self.end_headers()
+            return
+        if prompt.startswith("status "):
+            self.send_response(int(prompt.split()[1]))
+            self.end_headers()
+            self.wfile.write(b'{"error": {"message": "raw words from the service"}}')
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -82,6 +89,15 @@ class Fixture(BaseHTTPRequestHandler):
             # first letter: Stream holds back a possible credential prefix.
             event({"content": "chunk"})
             event({"content": ""}, "length")
+        elif prompt == "cutoff-silent":
+            event({"content": ""}, "length")
+        elif prompt in ("cutoff-in-call", "cutoff-after-call"):
+            # The arguments break off, or happen to be whole already.
+            event({"content": "Opening it"})
+            event({"tool_calls": [{"id": "call1", "index": 0,
+                                    "function": {"name": "pages__webpane_open",
+                                                 "arguments": '{"url":"https://ok.exam' if prompt == "cutoff-in-call"
+                                                 else '{"url":"https://ok.example/"}'}}]}, "length")
         elif prompt == "break-tool":
             event({"tool_calls": [{"id": "call1", "index": 0,
                                     "function": {"name": "pages__webpane_open",
@@ -104,6 +120,9 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\r\n\r\n")
 
 
+offers = []
+
+
 def write(p, msg):
     print(json.dumps(msg), file=p.stdin, flush=True)
 
@@ -111,6 +130,7 @@ def write(p, msg):
 def rpc(p, method, params):
     write(p, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
     chunks = []
+    del offers[:]  # whether the reply can be gone on with, for each note about one
     for line in p.stdout:
         msg = json.loads(line)
         if msg.get("id") == 1:
@@ -121,6 +141,8 @@ def rpc(p, method, params):
                 # Keep the sessionId alongside the text: a chunk must land
                 # in the session it belongs to, not just land somewhere.
                 chunks.append((msg["params"]["sessionId"], update["content"]["text"]))
+                if "goOn" in update.get("_meta", {}).get("skink", {}):
+                    offers.append(update["_meta"]["skink"]["goOn"])
     raise AssertionError("agent disconnected")
 
 
@@ -137,8 +159,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
         try:
             write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
 
-            # A cut-off (max_tokens) turn is recorded quietly: the reply and
-            # stopReason are unchanged, but no live bubble is streamed for it.
+            # A cut-off (max_tokens) turn says so, live and after a reload.
             cutoff = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0][
                 "result"
             ]["sessionId"]
@@ -147,15 +168,16 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 {"sessionId": cutoff, "prompt": [{"type": "text", "text": "cutoff"}]},
             )
             assert result["result"]["stopReason"] == "max_tokens"
-            assert chunks == [(cutoff, "chunk")]  # only the model's own partial reply
-            # Live streams no note for this turn; a reload adds it.
+            assert chunks == [(cutoff, "chunk"), (cutoff, "\n\nThis answer was cut short.")]
+            assert offers == [True], offers
             _, reload_chunks = rpc(
                 p, "session/load", {"sessionId": cutoff, "cwd": store, "mcpServers": [pages]},
             )
             assert reload_chunks == [
                 (cutoff, "chunk"),
-                (cutoff, "\n\n[Cut off before finishing: reached the length limit.]"),
+                (cutoff, "\n\nThis answer was cut short."),
             ]
+            assert offers == [True], offers
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert any(s["sessionId"] == cutoff for s in sessions)
             del requests[:]
@@ -164,9 +186,44 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 {"sessionId": cutoff, "prompt": [{"type": "text", "text": "ok"}]},
             )
             history = [m["content"] for m in requests[-1]["messages"]]
-            assert "cutoff" in history and any(
-                "cut off" in m.lower() for m in history
-            )
+            # What it said is there to go on from.
+            assert "cutoff" in history and "chunk\n\nThis answer was cut short." in history, history
+
+            def ended(prompt):
+                """A new chat's one turn: its reply, and what it said live and after a reload."""
+                sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+                reply, live = rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": prompt}]})
+                offered = list(offers)
+                _, again = rpc(p, "session/load", {"sessionId": sid, "cwd": store, "mcpServers": [pages]})
+                assert offers == offered, (prompt, offers, offered)
+                return reply, "".join(t for _, t in live), "".join(t for _, t in again), offered
+
+            # With nothing written there's nothing to go on from.
+            silent = ("The AI ran out of room before it could answer. "
+                      "Try asking for something shorter.")
+            reply, live, again, offered = ended("cutoff-silent")
+            assert reply["result"]["stopReason"] == "max_tokens" and live == again == silent and not offered, (reply, live, again)
+
+            # Cut off while it writes a call, that call never runs.
+            for prompt in ("cutoff-in-call", "cutoff-after-call"):
+                del tool_calls[:]
+                reply, live, again, offered = ended(prompt)
+                assert reply["result"]["stopReason"] == "max_tokens" and not tool_calls, (reply, tool_calls)
+                assert live == again == "Opening it\n\nThis answer was cut short." and offered == [True], (live, again)
+
+            # The service said no, so the same thing won't work again. Busy or
+            # out of reach, it may. Its own words are never shown.
+            for status, reason, note in (
+                (400, "model_refused", "The AI service turned this down."),
+                (402, "model_refused", "The AI service turned this down."),
+                (404, "model_refused", "The AI service turned this down."),
+                (401, "key_refused", "The AI service didn't accept your key."),
+                *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 429, 500, 503)),
+            ):
+                reply, live, again, _ = ended(f"status {status}")
+                assert reply["error"]["data"] == {"reason": reason}, (status, reply)
+                assert live == "" and again == note, (status, live, again)
+                assert "raw words" not in json.dumps(reply), reply
 
             # A genuine failure (a tool's transport breaking) is recorded,
             # but still replies with a tagged protocol error: the client's
@@ -261,9 +318,10 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 )
                 history = [m["content"] for m in requests[-1]["messages"]]
                 assert failure in history
-                assert (
-                    "Something went wrong, so this turn didn't finish." in history
-                )
+                # The call may have reached the page, so that's kept too.
+                (note,) = [m for m in history if m.startswith(
+                    "Something went wrong, so this turn didn't finish.")]
+                assert "pages: Tried to use a page's own tool. Don't" in note, note
                 # Never the raw tool name, whatever the sanitizer would
                 # have let through.
                 assert not any("linked__" in m for m in history)
@@ -302,7 +360,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             # starts a turn: no completion request ever reaches the
             # fixture, and the session stays out of the list (no turn was
             # ever committed).
-            note = "I can't use part of that message, so I skipped this turn."
+            note = "Skink can't read part of that message, so nothing was done with it."
             unsupported = rpc(
                 p, "session/new", {"cwd": store, "mcpServers": [pages]}
             )[0]["result"]["sessionId"]
@@ -390,6 +448,20 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 )
                 history = [m["content"] for m in requests[-1]["messages"]]
                 assert "route-local" in history
+                # It also keeps who typed the question. A button's words aren't
+                # the person's here either.
+                other = rpc(
+                    p, "session/new", {"cwd": store, "mcpServers": [pages]}
+                )[0]["result"]["sessionId"]
+                for meta in ({"skinkTyped": True}, {"skinkTyped": False},
+                             {"skinkTyped": True, "skinkHandBack": True}):
+                    rpc(p, "_skink/prompt",
+                        {"sessionId": other, "route": "local", "_meta": meta,
+                         "prompt": [{"type": "text", "text": "route-local"}]})
+                [log] = Path(store).rglob(f"tasks/{other}.jsonl")
+                events = map(json.loads, log.read_text(encoding="utf-8").splitlines())
+                marks = [e.get("typed") for e in events if e.get("type") == "turn_start"]
+                assert marks == [True, None, None], marks
                 assert (
                     "Something went wrong, so this turn didn't finish." in history
                 )
