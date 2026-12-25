@@ -793,7 +793,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
 deque<Session::MemoryWork>::iterator
 Session::nextUnjudged(const Provider &judge) {
   return find_if(unjudged.begin(), unjudged.end(), [&](const auto &work) {
-    return work.judge->id == judge.id;
+    return work.judge->who() == judge.who();
   });
 }
 
@@ -826,7 +826,7 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     save.late = save.late || save.order < newestMemory ||
                 any_of(unjudged.begin(), unjudged.end(), [&](const auto &other) {
                   return other.order > save.order &&
-                         other.judge->id != save.judge->id;
+                         other.judge->who() != save.judge->who();
                 });
   }
   if (save.late) {
