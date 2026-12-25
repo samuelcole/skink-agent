@@ -162,6 +162,7 @@ private:
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
+    bool triedAnother = false; // sent on to another search result, once a turn
     // The window stopped saying what it offers, so nothing more is done.
     bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.
@@ -467,6 +468,8 @@ private:
   void offerHandBack(Turn &turn, const std::string &note);
   static json unnamed(const json &step);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
+  bool givesIt(Turn &turn, Provider &provider, const std::string &asked,
+               const std::string &answer);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
   bool pageUsed(Turn &turn);

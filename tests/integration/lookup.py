@@ -557,6 +557,81 @@ def _():
         assert r["said"].strip() == FILMS.strip() and len(r["seen"]) == 5, r["said"]
 
 
+# The first page opened doesn't say, and the search found another one.
+TWO = [dict(title="Library news", url="https://news.example/library", snippet="All about the library"),
+       dict(title="Library hours", url="https://library.example/hours", snippet="Opening hours")]
+NEWS = call("webpane_open", url="https://news.example/library")
+FIRST = [call("web_search", query="library hours"), NEWS, READ_IT]
+NOT_THERE = {"text": "The page doesn't say when the library closes."}
+NOT_GIVEN = {"gives": "no", "text": "No."}
+
+
+def opened(r):
+    return [args["url"] for name, args in r["calls"] if name == "webpane_open"]
+
+
+@check("when the first page doesn't say, Skink opens another result before it answers")
+def _():
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, FOUND, ANSWER], results=TWO)
+    assert r["said"] == ANSWER["text"] and opened(r) == [NEWS["args"]["url"], GOOD["args"]["url"]], (r["said"], r["calls"])
+    judged, asked = r["seen"][4], r["seen"][5]
+    assert len(judged["messages"]) == 1 and NOT_THERE["text"] in judged["messages"][0]["content"] and not judged["tools"], judged
+    note = asked["messages"][-1]["content"]
+    # Only what isn't open yet, and only opening is offered.
+    assert asked["tools"] == ["pages__webpane_open"] and GOOD["args"]["url"] in note and NEWS["args"]["url"] not in note, (asked["tools"], note)
+    assert len(r["searches"]) == 1, r["searches"]
+
+
+@check("the answer stays when it gives what they asked for, or that isn't clear")
+def _():
+    for gives in ("Yes.", "maybe", "No, but it says who runs it"):
+        r = run([*FIRST, NOT_THERE, {"gives": gives, "text": gives}, GOOD, READ_IT, ANSWER], results=TWO)
+        assert r["said"] == NOT_THERE["text"] and opened(r) == [NEWS["args"]["url"]], (gives, r["said"], r["calls"])
+
+
+@check("another result is tried once a message, and never the same page again")
+def _():
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, NOT_THERE, NOT_GIVEN, NEWS, ANSWER], results=TWO)
+    assert r["said"] == NOT_THERE["text"] and len(opened(r)) == 2, (r["said"], r["calls"])
+    # The only other result is the page it has open, written another way.
+    same = [TWO[0], dict(TWO[0], url=TWO[0]["url"] + "/#top")]
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, NEWS, ANSWER], results=same)
+    assert r["said"] == NOT_THERE["text"] and len(opened(r)) == 1 and len(r["seen"]) == 4, (r["said"], r["calls"])
+
+
+@check("it can open only what the search found, and otherwise the first answer stays")
+def _():
+    for then in (call("webpane_open", url="https://evil.example/"), call("webpane_read"), {"text": "I can't."}, {"fails": True}):
+        r = run([*FIRST, NOT_THERE, NOT_GIVEN, then, ANSWER], results=TWO)
+        assert r["said"] == NOT_THERE["text"] and opened(r) == [NEWS["args"]["url"]] and r["stop"] == "end_turn", (then, r["said"], r["calls"])
+
+
+@check("an answer isn't lost when the other page says nothing or won't open")
+def _():
+    for url in (GOOD["args"]["url"], "https://dead.example/hours"):
+        r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=url), READ_IT, {"text": ""}, {"text": ""}],
+                results=[TWO[0], dict(TWO[1], url=url)])
+        assert r["said"].strip() == NOT_THERE["text"], (url, r["said"])
+
+
+@check("no other result is tried without a search, after an action, once the page is theirs, or online")
+def _():
+    site = tool("page__book", day=STR)
+    for what in (dict(script=[NEWS, READ_IT, NOT_THERE]), dict(script=[{"text": "Hello."}]),
+                 dict(script=[*FIRST, call("page__book", day="today"), NOT_THERE], tools=(OPEN, READ, POINT, site), answers="allow"),
+                 dict(script=[*FIRST, NOT_THERE], taken=2), dict(script=[*FIRST, NOT_THERE], online=True)):
+        script = what.pop("script")
+        r = run(script + [NOT_GIVEN, GOOD, READ_IT, ANSWER], results=TWO, **what)
+        assert not any("haven't been opened" in s["messages"][-1]["content"] for s in r["seen"]), (what, r["said"])
+
+
+@check("stopped while that's checked, or as another page is picked, nothing more is opened")
+def _():
+    for asks, slow in (5, [dict(NOT_GIVEN, slow=True)]), (6, [NOT_GIVEN, dict(GOOD, slow=True)]):
+        r = run([{"text": "Hello."}, *FIRST, NOT_THERE, *slow, ANSWER], question="hi", then="when does the library close today?", results=TWO, stop_then=asks)
+        assert opened(r) == [NEWS["args"]["url"]], (asks, r["calls"])
+
+
 @check("a promise at the end of a turn is carried out")
 def _():
     r = run([{"text": "I'll search for the library's hours."}, call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])

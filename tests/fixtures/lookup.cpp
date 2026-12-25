@@ -25,6 +25,15 @@ public:
   }
   string start() override { return "fixture"; }
   common_chat_msg generate(const Generation &step) override {
+    // Skink asks whether an answer gives what was asked. A reply with "gives"
+    // in it is for that question alone. Without one, it's yes, and not noted.
+    if (step.messages.back().content.find("give the user what they asked for?") !=
+            string::npos &&
+        !(next < script.size() && script.at(next).contains("gives"))) {
+      common_chat_msg yes;
+      yes.content = "yes";
+      return yes;
+    }
     json seen = {{"messages", json::array()}, {"tools", json::array()}};
     for (const auto &m : step.messages)
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
