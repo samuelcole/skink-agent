@@ -277,6 +277,10 @@ private:
   std::thread memoryWorker;
   std::atomic_bool memoryStopped{false};
   bool memoryStarting = false, memoryBusy = false;
+  // Why the last start failed: "start", or "unreadable" if the memories are
+  // there and can't be read. Empty once one works, and while there's no
+  // service to start, as during its download.
+  std::string memoryFailed;
   bool memoryAgain = false; // asked for during a start: if it fails, try again
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
@@ -430,6 +434,7 @@ private:
     bool recalled = false;
     std::vector<std::string> restoreGuard;
     std::string cwd, lastProvider;
+    bool toldNoMemory = false; // that its memories couldn't be opened
     // The agent's own durable record of this task, replayed to any client
     // that loads this session, mid-turn or after a restart. Never consulted
     // for model history.

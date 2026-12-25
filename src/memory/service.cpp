@@ -79,6 +79,8 @@ MemoryService::MemoryService(const atomic_bool &stop,
     require(required.empty());
   } catch (...) {
     close();
+    if (unreadable) // the pipe's thread is gone
+      throw MemoryUnreadable();
     throw;
   }
 }
@@ -154,6 +156,12 @@ void MemoryService::run() {
       }
     }
   } catch (...) {
+    // skink-memory's CONTRACT.md: a store that's there and can't be read.
+    const bool cannotRead = !closing && child->exitCode() == 3;
+    {
+      lock_guard lock(guard);
+      unreadable = cannotRead;
+    }
     fail();
   }
 }

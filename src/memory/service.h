@@ -28,6 +28,12 @@ struct CallUnsent : std::runtime_error {
   CallUnsent() : runtime_error("the memory service has ended") {}
 };
 
+// The person's memories are there, but the service can't read them. It has
+// changed nothing.
+struct MemoryUnreadable : std::runtime_error {
+  MemoryUnreadable() : runtime_error("the memories can't be read") {}
+};
+
 // Tasks share one, and call it from their own threads. A lookup is answered
 // while another task's save is being judged.
 class MemoryService {
@@ -51,6 +57,7 @@ class MemoryService {
   std::shared_ptr<Call> judging;
   int serial = 0;
   bool ended = false;
+  bool unreadable = false; // that's why it ended
 
   std::atomic_bool closing{false};
   std::unique_ptr<Cli> child; // used by the pipe's thread alone
@@ -70,7 +77,7 @@ class MemoryService {
 
 public:
   json tools;
-  // stop ends the start, which can take a minute.
+  // stop ends the start, which can take a minute. Throws MemoryUnreadable.
   MemoryService(const std::atomic_bool &stop,
                 const std::filesystem::path &runtime,
                 const std::filesystem::path &storage);
