@@ -2082,7 +2082,9 @@ def _():
         for online in (False, True) if step is press else (False,):
             for cut in ({"text": "I put the lamp in your cart. " * 9, "cut": True}, {"cut": True}, {"fails": True}):
                 for again in (False, True):
-                    begins, asks = [step, cut], "add the lamp to my cart"
+                    # A small model is asked first if a press is what they wanted.
+                    judged = [YES] if step is press and not online and "old_ui" not in how else []
+                    begins, asks = [step, *judged, cut], "add the lamp to my cart"
                     r = run(begins if again else begins + [whole], restart=[whole] if again else None, online=online, tools=(OPEN, READ, POINT, add, act),
                             recall="allow", question=asks, then=asks if "fails" in cut else "Go on", fails="fails" in cut, **how)
                     case = (done, how, online, cut, again)

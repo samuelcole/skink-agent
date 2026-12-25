@@ -198,9 +198,16 @@ void Session::closeMemory() {
   guard.lock();
   memoryWork.clear();
   saying.clear();
+  savingEarly = savesHeldBack = waitedInVain = false;
   unjudged.clear();
   endedMeanwhile.clear();
   memoryStopped = false;
+}
+
+bool Session::catchingUp() const {
+  return !savesHeldBack &&
+         (savingEarly || any_of(memoryWork.begin(), memoryWork.end(),
+                                [](const auto &work) { return work.early; }));
 }
 
 // To be done next. Guides stay ahead of everything else, so that new ones keep
@@ -244,6 +251,11 @@ bool Session::doMemoryWork() {
     {
       lock_guard guard(memoryGuard);
       workerSaves = 0;
+      savingEarly = false;
+      if (none_of(memoryWork.begin(), memoryWork.end(),
+                  [](const auto &work) { return work.early; }))
+        waitedInVain = false;
+      memoryChanged.notify_all();
       const bool left = !memoryWork.empty() || !memoryWaiting.empty();
       if (memoryStopped || !left || memoryTools.is_null()) {
         memoryBusy = false;
@@ -258,6 +270,7 @@ bool Session::doMemoryWork() {
       memoryWork.pop_front();
       if (next.id.is_null() && !next.guide)
         workerSaves = next.order;
+      savingEarly = next.early;
     }
     if (severalTasks && judged(next) && next.judge->id == "native") {
       if (!place.ticket && !localLine.empty())
@@ -282,16 +295,20 @@ bool Session::doMemoryWork() {
           continue;
         next = std::move(*call);
         memoryWork.erase(call);
+        savingEarly = next.early;
       }
     }
     if (next.id.is_null()) {
       try {
         next.judge->prepare(memoryStopped);
+        lock_guard guard(memoryGuard);
+        savesHeldBack = false;
       } catch (const MemoryRefusal &) {
         // The Mac is short of memory. Requests go first meanwhile, and none
         // of this keeps chats from their memories.
         place.leave();
         unique_lock guard(memoryGuard);
+        savesHeldBack = true;
         const auto request = [this] {
           return find_if(memoryWork.begin(), memoryWork.end(),
                          [](const auto &work) { return !work.id.is_null(); });
@@ -638,7 +655,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   if (characters(text) > 1000)
     return {};
   const auto deadline = chrono::steady_clock::now() + 2s;
-  bool late = false;
+  bool late = false, gaveWay = false;
   currentMemory(); // one that has ended is started again
   {
     unique_lock guard(memoryGuard);
@@ -646,9 +663,32 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     while (memoryStarting && !turn.stopped &&
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
+    // What they typed before it was ready may be what they ask about now. If
+    // it couldn't start, nothing is being saved.
+    // With several tasks an online turn waits in savesOlderFirst() instead, and
+    // one that has the Mac's only AI gives it up meanwhile: they need it.
+    const auto unsaved = [&] {
+      return (!severalTasks || turn.localTurn) && memoryBusy && !waitedInVain &&
+             catchingUp() && !turn.stopped;
+    };
+    if (severalTasks && turn.place && unsaved()) {
+      guard.unlock();
+      leaveLine(turn);
+      gaveWay = true;
+      guard.lock();
+    }
+    const auto enough = chrono::steady_clock::now() + 8s;
+    while (unsaved()) {
+      waitedInVain = chrono::steady_clock::now() >= enough;
+      memoryChanged.wait_for(guard, 50ms);
+    }
     late = memoryStarting;
   }
   require(!turn.stopped);
+  if (gaveWay) {
+    turn.first = true; // it had its turn
+    joinLine(turn);
+  }
   if (late) {
     note = "Skink's memory of earlier chats isn't ready yet, so nothing from "
            "it is here. Never say that you don't remember, that you weren't "
@@ -1038,8 +1078,12 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     if (!service || noPlace || memoryStarting || memoryBusy ||
         memoryTools.is_null() || service->isJudging() ||
         nextUnjudged(*save.judge) != unjudged.end()) {
-      for (auto &older : first)
+      save.early = !service || memoryStarting || memoryTools.is_null() ||
+                   catchingUp();
+      for (auto &older : first) {
+        older.early = save.early;
         memoryWork.push_back(std::move(older));
+      }
       memoryWork.push_back(std::move(save));
       beginMemory(guard);
       return;
@@ -1100,7 +1144,7 @@ void Session::leaveUnjudged(MemoryWork &&work) {
   if (!memoryEnabled || memoryStopped || work.failed >= 2)
     return;
   if (work.yields || (ended && work.ahead)) {
-    work.ahead = false;
+    work.ahead = work.early = false; // no question waits for it either
     work.yields = true;
     memoryWork.push_back(std::move(work));
     return;

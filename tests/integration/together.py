@@ -815,6 +815,19 @@ def an_online_task_waits_for_the_macs_save():
         assert steps[:3] == ["saved", "saved", "recall"], client.log()
 
 
+def the_macs_ai_saves_what_was_typed_while_memory_started():
+    """The question waits for that, and gives the Mac's only AI to it meanwhile."""
+    with remembering(slow=5, native=True) as (client, server):
+        client.ended(client.prompt("say", "dan", skinkTyped=True))
+        client.ended(client.prompt("Forget it and say", "cat", skinkTyped=True))
+        assert not client.log(), "memory had started already"
+        began = time.monotonic()
+        client.ended(client.prompt("say", "bob", skinkTyped=True))
+        assert time.monotonic() - began < 6, "it waited for nothing"
+        steps = [entry[1:3] for entry in client.log()]
+        assert [step for step, _ in steps[:3]] == ["saved", "saved", "recall"], client.log()
+
+
 def nothing_answers_from_before_a_forget():
     """A task still at work, or waiting for the person, was told to forget
     something. A newer one looks up its memories only once that's saved."""
@@ -1045,6 +1058,7 @@ for name, check in [
     ("a reply does not wait for a save behind it", a_reply_does_not_wait_for_a_save_behind_it),
     ("a stopped task does not wait", a_stopped_task_does_not_wait),
     ("an online task waits for the Mac's save", an_online_task_waits_for_the_macs_save),
+    ("the Mac's AI saves what was typed while memory started", the_macs_ai_saves_what_was_typed_while_memory_started),
     ("nothing answers from before a forget", nothing_answers_from_before_a_forget),
     ("the service ends meanwhile", the_service_ends_meanwhile),
     ("memory turned off", memory_turned_off),
