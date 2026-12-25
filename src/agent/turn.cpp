@@ -1148,6 +1148,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = turn.triedAnother = false;
+    turn.shown = {};
     turn.before = {};
     turn.quotedQuestion =
         asked.empty() || asked.size() > 600
@@ -1402,13 +1403,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 got.role = "assistant";
                 got.tool_calls.push_back(look);
               }
+              // The other page never loaded, so there's nothing newer to say.
+              if (turn.before.lost && got.tool_calls.empty() && !streaming &&
+                  sent.back().role == "tool" &&
+                  sent.back().tool_name == "pages__webpane_open")
+                got.content = firstAnswer;
               // A small model stops at the first page it opens, even when that
               // page doesn't say, or offers the opposite of what was asked
               // for. Once a turn, it gets to open another of the results its
               // search already found, and nothing else.
               if (got.tool_calls.empty() && !streaming && !lastRequest &&
                   left > 3 && turn.searched && turn.hasRead &&
-                  !turn.triedAnother && !turn.pageTaken &&
+                  !turn.shown.url.empty() && !turn.triedAnother && !turn.pageTaken &&
                   !turn.chat->denied && turn.terminalReply.empty() &&
                   !actedSince(sent) && !silent(got.content) &&
                   !untrue(got.content) && !endsOnPromise(got.content)) {
@@ -1419,9 +1425,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   turn.triedAnother = true;
                   try {
                     json list = json::array();
-                    for (const auto &other : others)
-                      if (list.size() < 5)
-                        list.push_back(other);
+                    for (auto other : others) {
+                      // Its words go inside Skink's own note.
+                      for (auto &[key, value] : other.items())
+                        if (key != "url" && value.is_string())
+                          value = siteText(value.get<string>(), 600);
+                      if (list.size() < 5 &&
+                          other.at("url").get<string>().find_first_of("[]") ==
+                              string::npos)
+                        list.push_back(std::move(other));
+                    }
                     auto again = sent;
                     again.push_back(got);
                     common_chat_msg note;
@@ -1451,13 +1464,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         // Asked last: they may have used the page meanwhile.
                         !pageUsed(turn)) {
                       firstAnswer = got.content;
-                      for (const auto &m : messages)
-                        for (const auto &call : m.tool_calls)
-                          if (call.name == "pages__webpane_open")
-                            turn.before.url = json::parse(call.arguments)
-                                                  .value("url", "");
-                      if (!turn.readPages.empty())
-                        turn.before.text = turn.readPages.back();
+                      turn.before = {turn.shown.url, turn.shown.text, "", false};
                       got = std::move(next);
                       got.content.clear();
                       // The next answer won't come from this page.

@@ -164,8 +164,12 @@ private:
     bool sentBackPoint = false;
     bool searched = false;
     bool triedAnother = false; // sent on to another search result, once a turn
+    // The last page that loaded this turn, with what was read there.
+    struct {
+      std::string url, text;
+    } shown;
     // The page that was open before that, with what was read there. Skink goes
-    // back to it if the other one didn't load (lost), or if the passage the
+    // back to it if no other one loaded (lost), or if the passage the
     // answer came from wasn't on it (missed).
     struct {
       std::string url, text, missed;
