@@ -4,12 +4,26 @@
 #include <fstream>
 #include <regex>
 #include <set>
+#include <vector>
 using namespace std;
 using json = nlohmann::json;
 
 namespace {
-constexpr size_t kMostSearches = 5, kMostFile = 10000;
+constexpr size_t kMostSearches = 5, kMostFile = 10000, kMostListed = 50;
 constexpr int kMostMisses = 3;
+
+// Undoes file()'s own encoding: "://" became the first "-", and a port's ":"
+// became "_". Both are safe to undo, since a host never has either character
+// (siteOrigin only allows [a-z0-9.-] there). Empty for a name file() never made.
+string originFromFile(const string &stem) {
+  const size_t dash = stem.find('-');
+  if (dash == string::npos)
+    return {};
+  string origin = stem.substr(0, dash) + "://" + stem.substr(dash + 1);
+  if (const size_t port = origin.find('_'); port != string::npos)
+    origin[port] = ':';
+  return origin;
+}
 
 string pathOf(const string &url) {
   const size_t start = url.find('/', url.find("://") + 3);
@@ -210,13 +224,38 @@ bool SiteGuides::searching(const string &url) const {
   return any_of(known.begin(), known.end(), [&](const json &one) { return searchesAt(one, url); });
 }
 
-void SiteGuides::forget(const string &origin) const {
+json SiteGuides::list(const string &after) const try {
+  vector<string> origins;
+  if (!folder.empty() && filesystem::is_directory(folder))
+    for (const auto &entry : filesystem::directory_iterator(folder)) {
+      if (!entry.is_regular_file() || entry.path().extension() != ".json")
+        continue;
+      // originFromFile reads the name; searches() checks the content agrees,
+      // so a damaged file or one copied under another site's name drops out
+      // here rather than being shown as that other site's own note.
+      if (const string origin = originFromFile(entry.path().stem().string());
+          !origin.empty() && !searches(origin).empty())
+        origins.push_back(origin);
+    }
+  sort(origins.begin(), origins.end());
+  origins.erase(unique(origins.begin(), origins.end()), origins.end());
+  json sites = json::array();
+  auto at = upper_bound(origins.begin(), origins.end(), after);
+  for (; at != origins.end() && sites.size() < kMostListed; ++at)
+    sites.push_back({{"origin", *at}});
+  return {{"sites", sites}, {"total", origins.size()}, {"more", at != origins.end()}};
+} catch (...) {
+  return {{"sites", json::array()}, {"total", 0}, {"more", false}};
+}
+
+bool SiteGuides::forget(const string &origin) const {
   if (folder.empty() || !publicSite(origin))
-    return;
+    return false;
   lock_guard<mutex> guard(changing);
   auto path = file(origin);
-  filesystem::remove(path);
+  const bool removed = filesystem::remove(path);
   filesystem::remove(path += ".tmp");
+  return removed;
 }
 
 string SiteGuides::shown(const string &origin) const {
