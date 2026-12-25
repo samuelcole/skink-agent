@@ -312,6 +312,10 @@ void Session::serve(Provider *provider, const string &modelName) {
                            (guest && live.contains(named)));
         require(provider);
         require(peek || !occupied(named));
+        if (guest) // which names no folder, and isn't told of any
+          p["cwd"] = live.contains(named)
+                         ? json(live.at(named).cwd)
+                         : storeFor(named).info(named, defaults).at("cwd");
         if (!peek)
           settle();
         optional<Clients::Only> only;
@@ -521,7 +525,10 @@ void Session::serve(Provider *provider, const string &modelName) {
             target = configuredGateway(storeRoot, stopped, route);
           }
         }
-        turn.elsewhere = said != words.end();
+        // What the window sends by itself after them goes on for them.
+        turn.elsewhere = said != words.end() ||
+                         (visible.empty() && !looks && !handedBack &&
+                          turn.elsewhere);
         turn.localTurn = target->id == "native";
         turn.alternate = alternateLocal && target.get() == alternateLocal.get();
         turn.line = severalTasks ? &lineFor(*target) : nullptr;

@@ -85,6 +85,12 @@ public:
   // actions where every step is known to be ordinary: what pays, posts, sends
   // or deletes, or can't be told, waits for the person at the computer.
   static bool ordinary(const json &question);
+  // What a socket client is told of a message that's for all who watch a task,
+  // or nothing: only what it shows. The text of web pages, which tools are used
+  // and with what, and where things are on this computer stay here.
+  static std::optional<json> forGuest(const json &message);
+  // The same for the reply to what it asked with `method`.
+  static json answered(const std::string &method, const json &reply);
 
 private:
   struct Arrival {
@@ -119,7 +125,13 @@ private:
 
   // Guards what follows, and stdout.
   std::mutex guard;
-  std::map<std::string, std::pair<std::uint64_t, json>> asked;
+  struct Asked {
+    std::uint64_t client;
+    json id;
+    std::string method;
+    bool guest; // the window is told everything
+  };
+  std::map<std::string, Asked> asked;
   std::map<std::uint64_t, std::set<std::string>> following;
   std::uint64_t serial = 0;
   std::uint64_t window = 0; // alone: which one is the window, if any

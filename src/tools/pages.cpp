@@ -571,9 +571,12 @@ ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
   const auto allowed = acting(origin);
   const auto &levels = turn.chat->levels;
   const auto it = levels.find(origin);
-  return it != levels.end() && it->second.second == allowed
-             ? min(it->second.first, allowed.limit)
-             : allowed.start;
+  const auto level = it != levels.end() && it->second.second == allowed
+                         ? min(it->second.first, allowed.limit)
+                         : allowed.start;
+  // Words typed on another device never let Skink act without asking: whoever
+  // holds it can't see the page, and may not be the person who allowed it.
+  return turn.elsewhere ? min(level, ActingLevel::WithOk) : level;
 }
 Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                                        const json &args, string &permission) {
@@ -1018,6 +1021,10 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
   }
   if (*to > allowed.limit)
     return tooFar(allowed.limit);
+  if (turn.elsewhere && *to > ActingLevel::WithOk)
+    return unmade("They're writing from another device, where Skink always "
+                  "asks first. They can change it on their computer. Nothing "
+                  "changed.");
   if (*to > from && allowed.askBeforeRaising) {
     auto &refused = turn.chat->raisesDenied;
     const auto before = refused.find(page->origin);

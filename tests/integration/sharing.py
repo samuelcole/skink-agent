@@ -39,7 +39,7 @@ class Second(Agent):
             print(json.dumps(msg), file=self.lines, flush=True)
 
     def load(self, task, **more):
-        return self.ask("session/load", sessionId=self.sessions[task], cwd=self.store, **more)
+        return self.ask("session/load", sessionId=self.sessions[task], **more)
 
     def types(self, what, task):
         """Types there. The window gets it, to send or not."""
@@ -82,6 +82,27 @@ def sharing(started=agent, *args, **options):
         private = [m for m in second.seen if m.get("method") not in
                    (None, "session/update", "_skink/task", "session/request_permission")]
         assert not private, private
+        only_what_it_shows(second.seen, window.store)
+
+
+def only_what_it_shows(seen, store):
+    """Whatever a second client hears of a task: no page's text, no tool's
+    name, arguments or result, and no place on this computer."""
+    for m in seen:
+        assert store not in json.dumps(m), m
+        update = m.get("params", {}).get("update")
+        if update:
+            kind = update["sessionUpdate"]
+            if kind in ("tool_call", "tool_call_update"):
+                assert set(update) <= {"sessionUpdate", "toolCallId", "status", "_meta"}, m
+                assert set(update.get("_meta", {"skink": 0})) == {"skink"}, m
+                assert set((update.get("_meta") or {"skink": {}})["skink"]) <= {"step"}, m
+            else:
+                assert kind in ("user_message_chunk", "agent_message_chunk"), m
+                assert set(update) == {"sessionUpdate", "content"} and set(update["content"]) == {"type", "text"}, m
+        if m.get("method") == "_skink/task":
+            task = m["params"]["task"]
+            assert set(task) <= {"status", "stopReason", "waiting"} and task.get("waiting", True) is True, m
 
 
 def asked(client, task):
@@ -125,6 +146,7 @@ def big_questions_wait_for_the_window():
                   "the question")
             question = second.question("ann")
             assert question["params"]["_meta"]["skink"]["atTheComputer"] is True
+            assert set(question["params"]["toolCall"]) == {"toolCallId"}, question
             assert window.question("ann")["id"] == question["id"]
             assert "_meta" not in window.question("ann")["params"]
             used = len(server.used)
@@ -291,7 +313,13 @@ def what_it_may_not_do():
         assert [i["identifier"] for i in second.ask("skink/items", archived=False)["items"]] == [item]
         sid = window.sessions["ann"]
         words = [{"type": "text", "text": "say task-ann"}]
-        second.load("ann")
+        # It's told no more than a list shows, and can name no folder.
+        window.ask("skink/items", action="update", id=item, sessionId=sid)
+        (row,) = second.ask("skink/items")["items"]
+        assert set(row) == {"identifier", "state", "text", "sessionId", "status"}, row
+        for one in second.ask("session/list")["sessions"]:
+            assert set(one) <= {"sessionId", "title", "updatedAt", "_meta"} and set(one["_meta"]) == {"status"}, one
+        assert second.load("ann", cwd="/somewhere/else") == {}
         for method, params in (
             ("skink/items", {"action": "remove", "id": item}),
             ("skink/items", {"action": "add", "text": "x"}),
