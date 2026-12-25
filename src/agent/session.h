@@ -140,8 +140,21 @@ private:
     // Presses the AI has heard have an empty box beside them. Once is enough:
     // it may be meant to be empty.
     std::set<std::string> emptyTold;
+    // What a small model heard isn't what they asked for. Once: if it still
+    // means it, the person decides.
+    std::set<std::string> misfitTold;
+    // They asked for something to be done on the page, and a small model was
+    // about to answer without looking at what the page's buttons are.
+    bool wantsDone = false;
+    // Something was done on the page and it hasn't been looked at since. And
+    // the press after which it looked the same as before, until it doesn't.
+    bool unseenStep = false, didStep = false;
+    std::string changedNothing;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
+    std::string said; // everything this turn has shown so far
+    // What this turn has done on pages, or may have: see alreadyDone().
+    std::vector<std::string> done;
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
@@ -256,6 +269,7 @@ private:
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
     int failed = 0;          // how often it came to nothing by itself
+    bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -271,6 +285,11 @@ private:
   // did something. The service is told that anything older is late: it only
   // does what that asks to forget. Both under memoryGuard.
   unsigned long memoryOrder = 0, newestMemory = 0;
+  // Whether some of what was typed while the service started isn't saved yet,
+  // unless the Mac is too short of memory for that. Call with memoryGuard.
+  bool catchingUp() const;
+  bool savingEarly = false, savesHeldBack = false;
+  bool waitedInVain = false; // for these: no question waits for them again
   void changedMemories(unsigned long order);
   void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it
@@ -354,7 +373,8 @@ private:
   void record(Turn &turn, const std::string &visible, const std::string &note);
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(Turn &turn, const std::string &visible,
-                       const std::string &stopReason);
+                       const std::string &stopReason, bool userTyped);
+  void sayQuestion(const std::string &key, const std::string &text, bool typed);
   std::optional<Preview> preview;
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
@@ -411,6 +431,11 @@ private:
     // restart needs: see TaskLog::handBack.
     json leftUndone;
     std::string leftAsked;
+    // The last look at the page of each kind, without its refs, and what was
+    // pressed since. If it looks the same, the press did nothing to see.
+    // Only a fingerprint of each: a page's text isn't kept here.
+    std::map<std::string, std::pair<size_t, size_t>> looks;
+    std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
     // The turn that offered it was stopped or failed, so its last words are no
@@ -513,9 +538,18 @@ private:
   std::pair<std::string, std::string> taskState(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
   // The note saved in chats.json, and shown on replay, for a turn that
-  // didn't finish; empty for end_turn. tool must already be sanitized.
+  // didn't finish; empty for end_turn. tool must already be sanitized. spoke:
+  // part of an answer is above it.
   static std::string noteForStopReason(const std::string &stopReason,
-                                       const std::string &tool = "");
+                                       const std::string &tool = "",
+                                       bool spoke = false);
+  // The note as an update. For an answer that was cut short it also lets the
+  // window offer to go on.
+  static json noteUpdate(const std::string &stopReason, const std::string &note,
+                         bool spoke);
+  // What the turn that's ending did on pages, for the AI: its history keeps
+  // nothing else of a turn that didn't finish, and it could do it all again.
+  static std::string alreadyDone(const Turn &turn);
   // A task log loaded fresh (never the live, busy session in this process)
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any
@@ -559,6 +593,10 @@ private:
   // Whether a press nobody will be asked about is sure to do nothing big. A
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
+  bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool pressable(const Turn &turn) const;
+  bool wantsItDone(Turn &turn, const std::string &answer);
+  bool saysItIsDone(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,
                  const std::string &site, const std::string &shown,
                  const std::string &page = "");
