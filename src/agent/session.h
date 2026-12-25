@@ -432,10 +432,11 @@ private:
     // restart needs: see TaskLog::handBack.
     json leftUndone;
     std::string leftAsked;
-    // The last look at the page of each kind, without its refs, and what was
-    // pressed since. If it looks the same, the press did nothing to see.
-    // Only a fingerprint of each: a page's text isn't kept here.
-    std::map<std::string, std::pair<size_t, size_t>> looks;
+    // The last look at the whole page, without its refs, and what was pressed
+    // since. If it looks the same, the press did nothing to see. Its size and
+    // hash, so that no page's text is kept.
+    std::pair<size_t, size_t> look{};
+    bool inParts = false; // the last look showed only part of the page
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
