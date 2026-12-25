@@ -222,7 +222,8 @@ for memories, leads, reminded in (([party, forget], True, True), ([party, claim]
                 newest = [dict(content=m["content"], provenance=m["provenance"]) for m in newest]
                 assert [json.loads(line) for line in lines[:len(memories)]] == newest, lines
                 assert "forgotten" not in sent and "asked to forget this" not in sent, sent
-                assert ('("The user asked to forget Julie.")' in " ".join(lines[len(memories):])) == reminded, lines
+                assert ('The newest memory: "The user asked to forget Julie."' in lines[len(memories):]) == reminded, lines
+                assert reminded or "newest memory" not in sent, sent
             finally:
                 proc.stdin.close()
 

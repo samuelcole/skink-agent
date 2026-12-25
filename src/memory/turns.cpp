@@ -673,18 +673,16 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
     registerRecall(turn, contents, receipts);
   noteRecalled(*turn.chat, contents);
   // A small model answers from the older memory and skips "The user asked to
-  // forget Julie", unless reminded right before the question. Reminded of a
-  // memory about something else, it recites that instead.
+  // forget Julie", unless it reads that again right before the question. Only
+  // the memory itself: told to mention it, the model did so in answers about
+  // something else ("Thank you for the cake. You asked to forget Ravi.").
   const string latest = newest.at("content");
   if (turn.localTurn && userLeads && characters(latest) <= 200 &&
       any_of(records.begin() + 1, records.end(), [&](const auto &older) {
         return shareSubject(latest, older.second.at("content"));
       })) {
     const string reminder =
-        "Answer the question first. If the answer names a person or "
-        "thing that's in the newest memory (" +
-        json(latest).dump() +
-        "), it also mentions that memory, in plain words.\n";
+        "The newest memory: " + json(latest).dump() + "\n";
     if (turn.openPageHost.empty()) {
       context += reminder;
     } else {

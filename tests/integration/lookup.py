@@ -1293,7 +1293,7 @@ def _():
 
 PARTY = {"host": "party.example", "title": "Upcoming events"}
 FORGET = ["Julie is going to Tom's party.", "The user asked to forget Julie."]
-REMINDER = 'Answer the question first. If the answer names a person or thing that\'s in the newest memory ("The user asked to forget Julie.")'
+REMINDER = 'The newest memory: "The user asked to forget Julie."'
 FROM_MEMORY = {"text": "Julie is going to Tom's party."}
 REMINDED = {"text": "Julie is going, but you asked to forget Julie."}
 
@@ -1318,7 +1318,8 @@ def _():
         assert r["said"] == REMINDED["text"], r["said"]
         before, after = asked(r)
         assert REMINDER not in before and after.count(REMINDER) == 1, after[-500:]
-        assert after.endswith("in plain words.\n\n" + ask["question"]), after[-300:]
+        # Only the memory: told to mention it, a small model did so in answers about something else.
+        assert after.endswith("\n" + REMINDER + "\n\n" + ask["question"]), after[-300:]
         assert FROM_MEMORY["text"] not in json.dumps(r["replay"]), r["replay"]
     # Only once, whatever it then says.
     r = run([FROM_MEMORY, FROM_MEMORY], open_page=PARTY, **ask)
