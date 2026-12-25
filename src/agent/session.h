@@ -154,6 +154,7 @@ private:
     // it loses its name: stopped now, it's not one to do again.
     json takingUp;
     bool stoppedAsking = false; // Stop, at a permission question, isn't a no
+    bool unanswered = false;    // nor is a question that ran out
     // When the yes-or-no questions about going on have to be answered by.
     std::chrono::steady_clock::time_point judgeBy;
     // hasRead: since the turn began, or the last yes, after which it may differ.
