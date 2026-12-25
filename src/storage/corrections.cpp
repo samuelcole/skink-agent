@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <fstream>
 #include <set>
+#include <utility>
 using namespace std;
 using json = nlohmann::json;
 
@@ -20,6 +21,7 @@ json Corrections::load() const {
     for (const auto &item : doc.at("items")) {
       require(item.at("memory").is_string() && item.at("at").is_string() &&
               item.at("below").is_string() && item.at("missed").is_boolean() &&
+              item.at("replaces").is_string() &&
               item.at("gone").is_boolean() && item.at("tasks").is_array());
       for (const auto &task : item.at("tasks"))
         require(task.is_string());
@@ -30,28 +32,61 @@ json Corrections::load() const {
   }
 }
 
-void Corrections::move(const string &before, const string &after,
-                       const string &at, const vector<string> &tasks) const {
+string Corrections::begin(const string &memory, const string &at,
+                          const vector<string> &tasks) const {
   constexpr size_t most = 500; // the oldest go first
+  const string edit = "edit " + at;
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
     auto &items = doc.at("items");
     set<string> all(tasks.begin(), tasks.end());
-    for (auto it = items.begin(); it != items.end();) {
-      if (it->at("memory") != before) {
-        ++it;
-        continue;
-      }
-      for (const auto &task : it->at("tasks"))
-        all.insert(task.get<string>());
-      it = items.erase(it);
-    }
-    if (!all.empty())
-      items.push_back(
-          {{"memory", after}, {"at", at}, {"below", ""}, {"missed", false}, {"gone", false}, {"tasks", all}});
+    for (const auto &item : items)
+      if (item.at("memory") == memory)
+        for (const auto &task : item.at("tasks"))
+          all.insert(task.get<string>());
+    if (all.empty())
+      return;
+    items.push_back({{"memory", edit},
+                     {"replaces", memory},
+                     {"at", at},
+                     {"below", ""},
+                     {"missed", false},
+                     {"gone", false},
+                     {"tasks", all}});
     if (items.size() > most)
       items.erase(items.begin());
     saveStore(file, doc.dump());
+  });
+  return edit;
+}
+
+void Corrections::saved(const string &edit, const string &after) const {
+  withFileLock(file.parent_path(), [&] {
+    auto doc = load();
+    auto &items = doc.at("items");
+    string before;
+    for (auto &item : items)
+      if (item.at("memory") == edit) {
+        before = exchange(item["replaces"], "");
+        item["memory"] = after;
+      }
+    if (before.empty())
+      return;
+    for (auto it = items.begin(); it != items.end();)
+      it = it->at("memory") == before ? items.erase(it) : it + 1;
+    saveStore(file, doc.dump());
+  });
+}
+
+void Corrections::dropped(const string &edit) const {
+  withFileLock(file.parent_path(), [&] {
+    auto doc = load();
+    auto &items = doc.at("items");
+    const auto count = items.size();
+    for (auto it = items.begin(); it != items.end();)
+      it = it->at("memory") == edit ? items.erase(it) : it + 1;
+    if (items.size() != count)
+      saveStore(file, doc.dump());
   });
 }
 
@@ -62,8 +97,8 @@ vector<Corrections::Corrected> Corrections::of(const string &task) const {
     if (const auto &tasks = item.at("tasks");
         !item.at("gone").get<bool>() &&
         find(tasks.begin(), tasks.end(), task) != tasks.end())
-      found.insert(found.begin(),
-                   {item.at("memory"), item.at("at"), item.at("below")});
+      found.insert(found.begin(), {item.at("memory"), item.at("at"),
+                                   item.at("below"), item.at("replaces") != ""});
   return found;
 }
 
@@ -103,6 +138,20 @@ void Corrections::back(const string &memory) const {
         saveStore(file, doc.dump());
         return;
       }
+  });
+}
+
+void Corrections::again() const {
+  withFileLock(file.parent_path(), [&] {
+    auto doc = load();
+    bool changed = false;
+    for (auto &item : doc.at("items"))
+      if (item.at("gone").get<bool>()) {
+        item["gone"] = false;
+        changed = true;
+      }
+    if (changed)
+      saveStore(file, doc.dump());
   });
 }
 

@@ -325,14 +325,14 @@ private:
     bool complete = false;  // it was found, or isn't in the list
     std::string below;      // where to go on, or to start next time
   };
-  Look inList(MemoryService &service, Provider &provider,
-              const std::atomic_bool &stop,
+  static Look inList(MemoryService &service, const std::atomic_bool &stop,
               const Corrections::Corrected &wanted,
               std::chrono::steady_clock::time_point deadline);
   // The tasks where Skink, using its memory, answered with these words.
   std::vector<std::string> answeredWith(const std::set<std::string> &words);
-  void noteCorrection(const std::string &old, const json &before,
-                      const json &after);
+  // Before memory_edit is sent: the edit's name in corrections, or empty.
+  std::string beginCorrection(const json &before, const json &arguments,
+                              const json &meta);
   // What the person has corrected in their list since this task had it.
   std::string correctedSince(Turn &turn, Provider &provider);
   std::string recallTurn(Turn &turn, Provider &provider,
@@ -361,6 +361,8 @@ private:
   // Counts restores, so that a look begun before one can't call the memory
   // gone after it. Under memoryGuard, with the marks themselves.
   unsigned long restores = 0;
+  // Something was saved since corrections last looked for forgotten ones.
+  std::atomic_bool savedSince{false};
   void draftRequest(const json &id, const json &p);
   Suggestions suggestions;
   void suggestionRequest(const json &id, const json &p);

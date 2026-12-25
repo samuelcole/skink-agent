@@ -11,7 +11,7 @@ import time
 from memory_runtime import make_runtime
 
 CONTROL = "_skink/memory"
-NOTE = "True now, in the user's own words"
+NOTE = "What's true now about the person"
 
 # A memory service with the person's list. It recalls only what shares a word
 # with the question.
@@ -42,14 +42,23 @@ for line in sys.stdin:
         fact = next((f for f in facts if f["id"] == args.get("id")), None)
         if name == "retain":
             # In the same words, it's the same memory, said again.
-            if (same := next((f for f in facts if shown(f) and f["content"] == args["content"]), None)):
+            if (same := next((f for f in facts if not f.get("gone") and f["content"] == args["content"]), None)):
+                same.pop("forgotten", None)
                 same["provenance"] = meta["skink/provenance"]
             else:
-                add(args["content"], meta["skink/provenance"])
-            answer = {}
+                # As the real one does when its AI says what this is news about.
+                old = [f["id"] for f in facts if "diet" in args["content"] and "vegan" in f["content"]]
+                add(args["content"], meta["skink/provenance"])["news"] = old
+            answer = {"stored": True, "kept": "?" not in args["content"]}
         elif name == "recall":
-            answer = {"memories": [view(f) for f in facts if shown(f) and words(f["content"]) & words(args["query"])
-                                   and (f.get("checked") or not args.get("checked_only"))][-5:]}
+            found = [f for f in facts if shown(f) and words(f["content"]) & words(args["query"])
+                     and (f.get("checked") or not args.get("checked_only"))][-5:]
+            found.sort(key=lambda f: f["content"] != args["query"])
+            placed = []
+            for f in found:
+                newer = [n for n in facts if f["id"] in n.get("news", []) and shown(n) and n["provenance"]["at"] > f["provenance"]["at"]]
+                placed += [g for g in newer[-1:] + [f] if g not in placed]
+            answer = {"memories": [{k: v for k, v in view(f).items() if k != "id"} for f in placed]}
         elif name == "memory_list":
             log("list")
             if (slow := store.with_name("slow")).exists():
@@ -73,6 +82,9 @@ for line in sys.stdin:
             del fact["forgotten"]
             answer = {"memory": view(fact)}
         store.write_text(json.dumps(facts))
+        if name == "memory_edit" and (die := store.with_name("die")).exists():
+            die.unlink()
+            sys.exit(1)
         result = {"structuredContent": answer}
     print(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)), flush=True)
 '''
@@ -85,14 +97,14 @@ def start(root, runtime, provider="local"):
         try:
             assert proc.stdout.readline().startswith("skink-agent ")
 
-            def rpc(method, **params):
+            def rpc(method, lost=False, **params):
                 print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), file=proc.stdin, flush=True)
                 said, given = "", []
                 for line in proc.stdout:
                     msg = json.loads(line)
                     if msg.get("id") == 1:
-                        assert "result" in msg, msg
-                        return msg["result"], said, given
+                        assert ("error" if lost else "result") in msg, msg
+                        return msg.get("result"), said, given
                     if msg.get("method") == "_skink/recalled":
                         given += msg["params"]["contents"]
                         print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(outcome=dict(
@@ -124,9 +136,9 @@ def ask(rpc, sid, text, show=True):
     return said, given
 
 
-def call(rpc, name, at=None, **arguments):
+def call(rpc, name, at=None, lost=False, **arguments):
     meta = {"skink/provenance": dict(source="user_turn", chat_id="settings", at=at or f"2030-01-01T00:00:{next(clock):02}Z", site=None, fragment=None)}
-    return rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
+    return rpc(CONTROL, lost=lost, action="call", name=name, arguments=arguments, _meta=meta)[0]
 
 
 def note(said):
@@ -246,6 +258,32 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         saved.write_text(json.dumps(places))
         notes = [note(ask(rpc, told, diet)[0]) for _ in range(3)]
         assert notes[1:] == [["The user is a vegan."]] * 2, notes
+
+        # Something newer that they said counts, in this task or another. A
+        # request to forget it leaves nothing to tell.
+        call(rpc, "retain", content="The user has a fruit diet.", at="2033-01-01T00:00:00Z")
+        assert note(ask(rpc, told, diet)[0]) == ["The user has a fruit diet."]
+        call(rpc, "memory_forget", id=find("fruit diet"))
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+        call(rpc, "retain", content="The user asked to forget their diet.", at="2034-01-01T00:00:00Z")
+        assert not note(ask(rpc, told, diet)[0])
+        call(rpc, "memory_forget", id=find("asked to forget"))
+        # Forgotten, and typed again in the same words: it's back.
+        call(rpc, "memory_forget", id=vegan)
+        assert not note(ask(rpc, told, diet)[0])
+        call(rpc, "retain", content="The user is a vegan.", at="2035-01-01T00:00:00Z")
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+
+        # An edit can be saved though its answer never comes.
+        aged = new(rpc)
+        ask(rpc, aged, "I am 41.", show=False)
+        (root / "memory/die").touch()
+        call(rpc, "memory_edit", id=find("I am 41"), content="The user is 42.", lost=True)
+        for _ in range(3):  # the service starts again
+            if notes := note(ask(rpc, aged, "How many candles?")[0]):
+                break
+            time.sleep(1)
+        assert notes == ["The user is 42."], notes
 
         # What nobody looked for passwords in is for the AI on this computer.
         call(rpc, "memory_edit", id=vegan, content="The user is unchecked.")

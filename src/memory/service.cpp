@@ -295,7 +295,7 @@ json MemoryService::request(const string &method, json params,
 
 json MemoryService::call(Provider &judge, const atomic_bool &stop,
                          const string &tool, json args, json meta,
-                         bool inTurn, chrono::milliseconds most) {
+                         bool inTurn) {
   // Memories from before passwords were looked for can hold one. The service
   // keeps those from an online model, to answer with or to judge with.
   if (judge.id != "native" &&
@@ -306,11 +306,20 @@ json MemoryService::call(Provider &judge, const atomic_bool &stop,
               {{"name", tool},
                {"arguments", std::move(args)},
                {"_meta", std::move(meta)}},
-              most > 0ms          ? most
-              : tool == "recall"  ? 2500ms
-              : asksModel(tool)   ? 300000ms
-                                  : 5000ms,
+              tool == "recall"
+                  ? 2500ms
+                  : (asksModel(tool) ? 300000ms : 5000ms),
               stop, &judge, inTurn);
+  require(!result.value("isError", false));
+  return result.at("structuredContent");
+}
+json MemoryService::look(const atomic_bool &stop, const string &tool, json args,
+                         chrono::milliseconds most) {
+  auto result = request("tools/call",
+                        {{"name", tool},
+                         {"arguments", std::move(args)},
+                         {"_meta", json::object()}},
+                        most, stop);
   require(!result.value("isError", false));
   return result.at("structuredContent");
 }
