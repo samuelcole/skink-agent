@@ -52,6 +52,7 @@ class Server(ThreadingHTTPServer):
         self.gates, self.asked, self.used, self.problems = {}, [], [], []
         self.now = self.most = 0
         self.refusals = {}  # task: [Retry-After, ...] still to be given
+        self.mute = {}  # task: set once the AI may say whether to keep its words
         self.base = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -84,6 +85,8 @@ class Handler(BaseHTTPRequestHandler):
             server.asked.append(task)
             refuse = server.refusals.get(task)
             retry = refuse.pop(0) if refuse else None
+        if words.startswith("Keep this? ") and task in server.mute:
+            server.mute[task].wait(60)
         if retry is not None:
             self.send_response(429)
             if retry:
@@ -111,6 +114,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
 
+        what = what.removeprefix("Forget it and ")
         if what == "search" and last["role"] == "user":
             call = {"name": "pages__test_page__search", "arguments": json.dumps({"q": "for " + task})}
             event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
@@ -553,14 +557,19 @@ def log(what):
         file.write(json.dumps([os.getpid(), *what]) + "\\n")
 def call(req):
     p = req["params"]
+    if p["name"] == "retain" and (folder / "die").exists():
+        (folder / "die").unlink()
+        os._exit(1)
     if p["name"] == "memory_edit":
         log(["asking about an edit"])
     if p["name"] in ("retain", "memory_edit"):
         asked = f"judge {req['id']}"
         answers[asked] = queue.Queue()
         send(id=asked, method="sampling/createMessage", params=dict(messages=[
-            dict(role="user", content=dict(type="text", text=p["arguments"]["content"]))]))
-        answers[asked].get()
+            dict(role="user", content=dict(type="text", text="Keep this? " + p["arguments"]["content"]))]))
+        if "error" in answers[asked].get():
+            log(["unjudged", p["arguments"]["content"]])
+            return send(id=req["id"], result={"structuredContent": {"stored": False, "reason": "Not judged yet"}})
     said = p.get("_meta", {}).get("skink/provenance", {})
     if p["name"] == "retain":
         facts.append(dict(content=p["arguments"]["content"], provenance=said))
@@ -624,6 +633,122 @@ def looking_things_up():
         client.ended(client.prompt("say", "dan", skinkTyped=True))
         assert client.saved() == ["say task-ann", "say task-cat", "say task-dan"], client.log()
         assert len({pid for pid, *_ in client.log()}) == 1, client.log()
+
+
+def forget_never_waits_long():
+    """Older words that haven't gone to the AI yet can still be stopped, so a
+    newer message gives them a moment. Then it's saved without them, before its
+    own answer ends: a crash after that can't lose a "Forget ...". Words that
+    come after it are late, which can't undo it. Nothing of a turn that was
+    stopped before its AI had it is sent anywhere."""
+    with remembering() as (client, server):
+        client.ended(client.prompt("say", "ann", skinkTyped=True))
+        for bob in ("stops", "goes on in time", "goes on too late"):
+            before = len(client.saved())
+            client.new("bob"), client.new("cat")
+            client.silent.add(client.sessions["bob"])
+            seen = len(client.seen)
+            b = client.prompt("say", "bob", skinkTyped=True)
+            asks = lambda: next((m for m in client.seen[seen:] if m.get("method") == "_skink/recalled"
+                                 and m["params"]["sessionId"] == client.sessions["bob"]), None)
+            until(asks, "bob's memories")
+            asked, start = server.asked.count("bob"), time.monotonic()
+            c = client.prompt("Forget it and say", "cat", skinkTyped=True)
+            if bob == "goes on in time":
+                time.sleep(0.7)
+                client.answer(asks())
+            client.ended(c)
+            assert time.monotonic() - start < 4, "it waited too long"
+            forget = "Forget it and say task-cat"
+            assert client.saved()[before:] == (["say task-bob", forget] if bob == "goes on in time" else [forget]), client.log()
+            if bob != "goes on in time":
+                assert server.asked.count("bob") == asked, "sent before it had to be"
+            if bob == "stops":
+                client.stop("bob")
+                client.ended(b, "cancelled")
+                time.sleep(0.5)
+                assert server.asked.count("bob") == asked and len(client.saved()) == before + 1, client.log()
+            else:
+                if bob == "goes on too late":
+                    client.answer(asks())
+                client.ended(b)
+        late = [entry[2] for entry in client.log() if entry[1] == "saved" and entry[3]]
+        assert late == ["say task-bob"] and client.saved()[-1] == late[0], client.log()
+
+
+def forget_passes_an_ai_that_hangs():
+    """An AI that never says whether to keep a long task's words holds a newer
+    "Forget ..." up for a moment only. They're late then."""
+    with remembering() as (client, server):
+        client.new("ann"), client.new("bob"), client.new("cat")
+        server.mute["ann"] = threading.Event()
+        a, b = client.prompt("hold", "ann", skinkTyped=True), client.prompt("hold", "bob", skinkTyped=True)
+        until(lambda: {"ann", "bob"} <= set(server.asked), "both at work")
+        start = time.monotonic()
+        client.ended(client.prompt("Forget it and say", "cat", skinkTyped=True))
+        took = time.monotonic() - start
+        assert 9 < took < 14, took
+        assert client.saved() == ["Forget it and say task-cat"], client.log()
+        server.mute["ann"].set()
+        for task, id_ in (("ann", a), ("bob", b)):
+            server.gate(task).set()
+            client.ended(id_)
+        client.ended(client.prompt("say", "cat", skinkTyped=True))
+        saved = lambda: {entry[2]: entry[3] for entry in client.log() if entry[1] == "saved"}
+        until(lambda: len(saved()) == 4, "the late ones")
+        assert saved() == {"Forget it and say task-cat": False, "hold task-ann": True, "hold task-bob": True,
+                         "say task-cat": False}, client.log()
+
+
+def nothing_answers_from_before_a_forget():
+    """A task still at work, or waiting for the person, was told to forget
+    something. A newer one looks up its memories only once that's saved."""
+    for what in ("Forget it and hold", "Forget it and search"):
+        with remembering() as (client, server):
+            client.new("ann"), client.new("bob")
+            a = client.prompt(what, "ann", skinkTyped=True)
+            if "search" in what:
+                question = client.question("ann")
+            else:
+                until(lambda: "ann" in server.asked, "ann at work")
+            assert client.saved() == [], client.log()
+            client.ended(client.prompt("say", "bob", skinkTyped=True))
+            steps = [entry[1] for entry in client.log()]
+            assert steps == ["recall", "saved", "recall", "saved"], client.log()
+            assert client.saved() == [f"{what} task-ann", "say task-bob"], client.log()
+            if "search" in what:
+                client.answer(question)
+            server.gate("ann").set()
+            client.ended(a)
+            assert len(client.saved()) == 2, client.log()
+            assert not any(entry[3] for entry in client.log() if entry[1] == "saved"), client.log()
+
+
+def the_service_ends_meanwhile():
+    """The memory service dies over the first of several tasks' words. The rest
+    is saved by the next one, in order, whoever's turn it was."""
+    for stops in (False, True):
+        with remembering() as (client, server):
+            client.new("ann"), client.new("bob"), client.new("cat")
+            held = [client.prompt("hold", task, skinkTyped=True) for task in ("ann", "bob")]
+            until(lambda: {"ann", "bob"} <= set(server.asked), "both at work")
+            if stops:
+                server.mute["ann"] = threading.Event()
+                c = client.prompt("say", "cat", skinkTyped=True)
+                until(lambda: server.asked.count("ann") == 2, "ann's words being judged")
+                client.stop("cat")
+                client.ended(c, "cancelled")
+                server.mute["ann"].set()
+            else:
+                (Path(client.store) / "memory/die").touch()
+                client.ended(client.prompt("Forget it and say", "cat", skinkTyped=True))
+            wanted = ["hold task-bob"] if stops else ["hold task-bob", "Forget it and say task-cat"]
+            on_time = lambda: [entry[2] for entry in client.log() if entry[1] == "saved" and not entry[3]]
+            until(lambda: [text for text in on_time() if text in wanted] == wanted, "the rest")
+            for task, id_ in zip(("ann", "bob"), held):
+                server.gate(task).set()
+                client.ended(id_)
+            assert client.saved().count("hold task-bob") == 1, client.log()
 
 
 def memory_turned_off():
@@ -714,31 +839,37 @@ def changes_keep_their_order():
 
 
 def words_keep_their_time():
-    """A long task saves what was typed in it after what was typed later in
-    another. The memory service can tell only from the times it's given, so
-    those keep the order of typing, however fast it was, and one clock."""
+    """What was typed in a task that's still at work is saved before what was
+    typed later in another, so nothing is late: the service would keep only what
+    a late message asks to forget. The times are the agent's own, on one clock."""
     with remembering() as (client, server):
-        client.new("ann"), client.new("bob"), client.new("cat")
+        client.new("ann"), client.new("bob"), client.new("cat"), client.new("dan")
         a = client.prompt("hold", "ann", skinkTyped=True)
         b = client.prompt("say", "bob", skinkTyped=True)
         client.ended(b)
-        until(lambda: client.saved() == ["say task-bob"], "bob's save")
+        assert client.saved() == ["hold task-ann", "say task-bob"], client.log()
         # Still while ann runs. The window's clock says something else.
-        c = client.prompt("Forget ann and say", "cat", skinkTyped=True)
-        client.ended(c)
-        until(lambda: len(client.saved()) == 2, "the request to forget")
+        client.ended(client.prompt("Forget ann and say", "cat", skinkTyped=True))
+        until(lambda: len(client.saved()) == 3, "the request to forget")
         old = {"source": "user_turn", "chat_id": "list", "at": "2020-01-01T00:00:00.000Z", "site": None, "fragment": None}
         client.ask("_skink/memory", action="call", name="memory_edit", arguments=dict(id="m1", content="x"),
                    _meta={"skink/provenance": old})
+        # Stopped with nothing newer saved: not remembered, as with one task.
+        d = client.prompt("hold", "dan", skinkTyped=True)
+        until(lambda: client.statuses("dan")[-1:] == ["running"], "dan at work")
+        client.stop("dan")
+        client.ended(d, "cancelled")
         server.gate("ann").set()
         client.ended(a)
-        until(lambda: len(client.saved()) == 3, "ann's save")
-        saved = {entry[2].rpartition("-")[2]: entry[3:] for entry in client.log() if entry[1] == "saved"}
-        assert {task: late for task, (late, _) in saved.items()} == {"ann": True, "bob": False, "cat": False}, saved
+        client.ended(client.prompt("say", "bob", skinkTyped=True))
+        until(lambda: len(client.saved()) >= 4, "the last save")
+        saved = [entry[2:] for entry in client.log() if entry[1] == "saved"]
+        assert [text for text, *_ in saved] == ["hold task-ann", "say task-bob", "Forget ann and say task-cat", "say task-bob"], saved
+        assert not any(late for _, late, _ in saved), saved
         edited = [entry[2] for entry in client.log() if entry[1] == "memory_edit"]
         times = [datetime.fromisoformat(at.replace("Z", "+00:00"))
-                 for at in [*(saved[task][1] for task in ("ann", "bob", "cat")), *edited]]
-        assert len(times) == 4 and times == sorted(set(times)), (saved, edited)
+                 for at in [*(at for *_, at in saved[:3]), *edited, saved[3][2]]]
+        assert len(times) == 5 and times == sorted(set(times)), (saved, edited)
 
 
 def todays_window():
@@ -796,6 +927,10 @@ if __name__ == "__main__":
         ("one AI for all", one_ai_for_all),
         ("replies keep their order", replies_keep_their_order),
         ("looking things up", looking_things_up),
+        ("forget never waits long", forget_never_waits_long),
+        ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
+        ("nothing answers from before a forget", nothing_answers_from_before_a_forget),
+        ("the service ends meanwhile", the_service_ends_meanwhile),
         ("memory turned off", memory_turned_off),
         ("saves wait in line", saves_wait_in_line),
         ("changes keep their order", changes_keep_their_order),

@@ -286,7 +286,7 @@ def what_matters_never_shares_a_yes():
             c.answers = ["allow", "deny"][-len(questions):]
             assert len(c.act(*batch)) == 2 and shown(c) == questions, (questions, c.said)
             assert c.said[0][1].startswith("Denied.") and "2. Done" in c.said[0][1] and "3." not in c.said[0][1], c.said
-            assert c.reply == "Okay. Skink did the first part and left the rest.", c.reply
+            assert c.reply == "Skink did the first part and left the rest.", c.reply
             # First in line, nothing comes before its question.
             c.answers = ["deny"]
             assert c.act(pay, NEXT) == [] and shown(c) == [1], c.said
@@ -557,7 +557,7 @@ def stops_when_something_changes():
     # After a no, it says so, and the next message starts afresh.
     with chat() as c:
         c.act(NEXT, answer="deny")
-        assert c.reply == "Okay, Skink didn't do that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
+        assert c.reply == "Skink didn't do that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
         assert c.act(NEXT) == [SENT_NEXT] and c.reply == "OK", c.reply
     # A window that doesn't say it worked hasn't said it worked.
     with chat(OWN) as c:
@@ -751,7 +751,7 @@ def a_press_nobody_is_asked_about_gets_a_second_look():
             if questions:
                 assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "unsure", c.asked
         c.window.targets["e1"] = named("Remove")
-        assert c.act(NEXT, answer="deny") == [] and c.reply == "Okay, Skink didn't do that.", c.reply
+        assert c.act(NEXT, answer="deny") == [] and c.reply == "Skink didn't do that.", c.reply
         # In the middle of a list, what came before is done, and it gets its own question.
         c.window.targets["e3"] = named("Next")
         assert c.act(dict(ref="e3", do="click", **WHY), typing, NEXT, answer="deny") == [dict(ref="e3", do="click"), dict(ref="e2", do="type", text="made-up words")], c.said
@@ -797,10 +797,11 @@ def what_skink_knows_is_said_as_it_is():
     the AI to say that a password is the person's to type."""
     did = lambda reason: dict(isError=True, structuredContent=dict(ok=False, reason=reason))
     for reason, reply in (("changed", "The page changed, so Skink didn't press “Next”."), ("stale", "The page changed, so Skink didn't press “Next”."),
-                          ("covered", "Skink couldn't press “Next”. Nothing was done.")):
+                          ("covered", "Skink couldn't press “Next”. Nothing was done."), ("hidden", "Skink couldn't press “Next”. Nothing was done.")):
         with chat() as c:
             c.window.results = [did(reason)]
             assert c.act(NEXT) == [SENT_NEXT] and c.reply == reply, (reason, c.reply)
+            assert reason != "hidden" or "isn't looking at this task's page" in c.said[0][1], c.said
     with chat() as c:
         # Changed while the question was up: not even sent.
         c.window.during, c.window.looking = None, None

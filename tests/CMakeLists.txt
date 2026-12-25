@@ -165,6 +165,10 @@ target_link_libraries(site-guides-test PRIVATE skink-core)
 add_dependencies(agent-tests site-guides-test)
 add_test(NAME site-guides COMMAND site-guides-test)
 
+add_test(NAME archive COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/archive.py" "$<TARGET_FILE:memory-agent>")
+set_tests_properties(archive PROPERTIES TIMEOUT 120)
+
 add_executable(page-safety-test unit/page_safety.cpp)
 target_link_libraries(page-safety-test PRIVATE skink-core)
 add_dependencies(agent-tests page-safety-test)

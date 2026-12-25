@@ -298,11 +298,13 @@ void TaskLog::flushText() {
 }
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
-                        bool elsewhere) {
+                        const string &provider, bool elsewhere) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
   if (handedBack)
     event["handedBack"] = true;
+  if (!provider.empty())
+    event["provider"] = provider;
   if (looked)
     event["looked"] = true;
   if (elsewhere)

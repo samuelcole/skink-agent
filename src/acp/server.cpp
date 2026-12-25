@@ -424,8 +424,8 @@ void Session::serve(Provider *provider, const string &modelName) {
           update(key, "agent_message_chunk",
                  {{"content",
                    {{"type", "text"},
-                    {"text", "I can't use part of that message, so I "
-                             "skipped this turn."}}}});
+                    {"text", "Skink can't read part of that message, so "
+                             "nothing was done with it."}}}});
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }

@@ -16,6 +16,7 @@ add_library(skink-core STATIC
   tools/page_actions.cpp
   tools/disclosure.cpp
   tools/bot_check.cpp
+  tools/archive.cpp
   storage/store.cpp
   storage/permissions.cpp
   storage/tasks.cpp

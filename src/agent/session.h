@@ -25,6 +25,7 @@
 #include <set>
 #include <thread>
 #include <utility>
+#include <vector>
 
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
@@ -137,6 +138,9 @@ private:
     // model answers without a tool and shares a word with the newest memory.
     // Empty when there's none to add.
     std::string heldReminder, newestMemory;
+    // Its words are in saying, or were and have been saved. sent: they've gone
+    // to the AI. Only its own thread uses these.
+    bool saying = false, sent = false;
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -198,6 +202,13 @@ private:
     // and none runs.
     bool looks = false;
     bool onlyOpening = false; // the turn asked to open an address, and no more
+    // The completed tasks this turn's last search found, as the model was given
+    // them, and whether the person's own words ask for one: see archive.cpp.
+    json foundTasks = json::array();
+    std::optional<bool> archiveWanted;
+    // What they said, this turn, to sharing tasks done with another AI.
+    std::optional<bool> othersShared;
+    bool othersUnanswered = false; // asked, and nobody said yes or no
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
   std::map<std::string, Turn> turns;
@@ -288,6 +299,7 @@ private:
     bool guide = false;
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
+    bool ahead = false;      // something newer waits for it: see saveAhead
     int failed = 0;          // how often it came to nothing by itself
   };
   std::mutex memoryGuard;
@@ -314,6 +326,35 @@ private:
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   void leaveUnjudged(MemoryWork &&work);
+  // With several tasks: what was typed in turns that are still at work, in
+  // order. It's saved when its turn ends, or just before anything typed later
+  // is, so that it isn't late: the service would keep only what it asks to
+  // forget. Until its words have gone to the AI, a turn can be stopped without
+  // anyone having them, so nothing is saved of it. Under memoryGuard.
+  // What goes ahead of something newer has this long in all, so that an AI that
+  // gives no answer can't keep a "Forget ..." waiting.
+  static constexpr auto aheadTime = std::chrono::seconds(10);
+  void saveAhead(MemoryService &service, MemoryWork &older,
+                 const std::atomic_bool &stop, bool inTurn,
+                 std::chrono::steady_clock::time_point until);
+  // The order of each typed message that's being saved now: by its own turn, or
+  // by the worker (0 if none).
+  std::set<unsigned long> savingNow;
+  unsigned long workerSaves = 0;
+  void savesOlderFirst(const Turn &turn, std::unique_lock<std::mutex> &guard);
+  struct Saying {
+    MemoryWork save;
+    bool sent;
+  };
+  std::deque<Saying> saying;
+  void startSaying(Turn &turn, const std::shared_ptr<Provider> &judge,
+                   const std::string &text);
+  void sendsWords(Turn &turn);
+  void stopSaying(Turn &turn);
+  std::optional<std::vector<MemoryWork>>
+  typedBefore(Turn &turn, std::unique_lock<std::mutex> &guard);
+  MemoryWork saveFor(const Turn &turn, std::shared_ptr<Provider> judge,
+                     const std::string &text) const;
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
@@ -369,6 +410,10 @@ private:
   std::atomic_bool offersOnOwn = false;
   Permissions::Acting acting(const std::string &origin) const;
   std::string openPageNote(const Turn &turn) const;
+  json completedTasks(const Turn &turn) const;
+  bool offersArchive(const Turn &turn) const;
+  bool wantsArchive(Turn &turn, Provider &provider);
+  std::string readArchive(Turn &turn, const std::string &name, const json &args);
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
@@ -456,6 +501,8 @@ private:
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
+    // Whether a site's words may be in what the model is given.
+    bool sawSite = false;
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);

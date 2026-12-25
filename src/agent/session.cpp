@@ -670,6 +670,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         live[key].task.receiptTurn(controlId, words, answer);
         storeFor(key).markStarted(key);
       }
+    // An answer it was given then can repeat a page.
+    live.at(key).sawSite = !live.at(key).history.empty();
     restoreLeft(key);
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);
