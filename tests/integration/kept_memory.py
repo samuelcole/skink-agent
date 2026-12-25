@@ -342,7 +342,16 @@ def stopped_while_it_waits(skink):
         assert .5 < time.monotonic() - began < 4, "Stop didn't end the wait"
         assert "Which harp" not in skink.asked("first", False)
     # Closing Skink ends it too, and it's still there the next time.
-    assert [entry["task"] for entry in skink.waiting()]
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Which harp do I like?"))
+        say.start()
+        time.sleep(1.5)
+        assert "Which harp" not in skink.asked("first", False), "it didn't wait"
+        began = time.monotonic()
+    say.join()
+    assert time.monotonic() - began < 4, "closing waited for the AI"
+    assert skink.waiting()
     skink.server.judge_waits = 0
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
