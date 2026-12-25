@@ -2119,13 +2119,18 @@ def _():
                 assert "Skink has to stop here" in json.dumps(r["seen"][59]) and r["seen"][59]["speakOnly"], case
             told = told_done(r["seen"][-2])
             assert stops in told and told.count("Clicked \u201cNext\u201d") == 59 and TWICE in told, (case, told)
-    # Using the page while it writes that, they can hand it back as well.
+    # Using the page while it writes that, they can hand it back as well. It
+    # goes on without asking the model whether that was all.
     for online in (True, False):
-        r = run([press] * 59 + [{"text": left}] * online + [press, whole], online=online, then=HANDED, late=True, **how)
-        for updates in (r["updates"], r["replay"]):
-            assert [offer for offer, _ in offers(updates)][:1] == [BACK], (online, offers(updates))
-            assert json.dumps(updates).count(stops) == 1, (online, updates[-4:])
-        assert stops in told_done(r["seen"][-2]) and len(r["calls"]) == 60, (online, len(r["calls"]))
+        for again in (False, True):
+            script, after = [press] * 59 + [{"text": left}] * online, [press, whole]
+            r = run(script if again else script + after, restart=after if again else None, online=online, then=HANDED, late=True, **how)
+            case = (online, again)
+            for updates in (r["updates"], r["replay"]):
+                assert [offer for offer, _ in offers(updates)][:1] == [BACK], (case, offers(updates))
+                assert json.dumps(updates).count(stops) == 1, (case, updates[-4:])
+            assert len(r["calls"]) == 60, (case, len(r["calls"]))
+            assert stops in told_done(r["seen"][-2]), (case, r["seen"][-2])
     # One that only looks around has nothing to go on with.
     r = run([press] + [READ_IT] * 20, online=True, **how)
     assert stops not in json.dumps(r["updates"]) and "goOn" not in json.dumps(r["updates"]), r["updates"][-3:]

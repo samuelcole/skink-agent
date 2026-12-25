@@ -384,8 +384,7 @@ void Session::restoreLeft(const string &key) {
       chat.leftAsked.clear();
       chat.leftOffered = chat.leftCut = false;
     } else if (type == "turn_end") {
-      const auto reason = eventField<string>(e, "stopReason", "");
-      chat.leftCut = reason != "end_turn" && reason != "max_turn_requests";
+      chat.leftCut = eventField<string>(e, "stopReason", "") != "end_turn";
     } else if (type == "hand_back") {
       const auto tool = eventField<string>(e, "tool", "");
       const auto url = eventField<string>(e, "url", "");

@@ -1696,10 +1696,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     // For the AI's history: closeTurn() says the first part in the chat. An AI
     // in the cloud has the calls themselves too, until Skink is started again.
-    if (stopsHere)
+    if (stopsHere) {
+      chat.leftCut = true; // handed the page back, it isn't asked if that was all
       next.back().content += (next.back().content.empty() ? "" : "\n\n") +
                              noteForStopReason("max_turn_requests") +
                              alreadyDone(turn);
+    }
     // Before the lock, as in the last catch below. The first pass above has
     // always used the preview up, so there's nothing to wait for today.
     plan.reset();
