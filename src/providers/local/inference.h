@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 // The model and its queue live entirely inside the ACP process. Idle for too
@@ -32,6 +33,7 @@ class Inference {
   std::mutex idleMutex;
   std::condition_variable idleWake;
   std::atomic_bool idleStop{false};
+  bool idleLoaded = false; // under idleMutex: a model was loaded since it looked
 
   bool loading = false;
   std::condition_variable loadWake;

@@ -190,6 +190,11 @@ void Inference::loadLocked() { publish(buildState()); }
 void Inference::publish(std::unique_ptr<State> built) {
   state = std::move(built);
   lastUse = std::chrono::steady_clock::now();
+  {
+    std::lock_guard<std::mutex> lock(idleMutex);
+    idleLoaded = true;
+  }
+  idleWake.notify_all();
   if (!idler.joinable()) {
     try {
       idler = std::thread([this] { idleLoop(); });
@@ -224,17 +229,33 @@ std::unique_lock<std::mutex> Inference::turn(const std::atomic_bool &stop) {
 }
 
 void Inference::idleLoop() {
+  // Sleeps until the model could be due, and with none loaded until one is:
+  // the agent runs all day, so nothing may wake it to find nothing to do.
+  auto due = std::optional(std::chrono::steady_clock::now() + idleTimeout());
   while (true) {
-    std::unique_lock<std::mutex> wait(idleMutex);
-    idleWake.wait_for(wait, std::chrono::milliseconds(500),
-                      [this] { return idleStop.load(); });
-    if (idleStop)
-      return;
-    wait.unlock();
+    {
+      std::unique_lock<std::mutex> wait(idleMutex);
+      const auto woken = [this] { return idleStop.load() || idleLoaded; };
+      if (due)
+        idleWake.wait_until(wait, *due, [this] { return idleStop.load(); });
+      else
+        idleWake.wait(wait, woken);
+      if (idleStop)
+        return;
+      idleLoaded = false;
+    }
     std::lock_guard<std::mutex> lock(guard);
-    if (state && !loading &&
-        std::chrono::steady_clock::now() - lastUse >= idleTimeout())
-      state.reset(); // Free the model; the next complete() reloads it.
+    due.reset();
+    if (!state)
+      continue;
+    due = lastUse + idleTimeout();
+    if (loading || std::chrono::steady_clock::now() < *due) {
+      // In use or used since. A load says so itself, but may end late.
+      due = std::max(*due, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+      continue;
+    }
+    state.reset(); // Free the model; the next complete() reloads it.
+    due.reset();
   }
 }
 
