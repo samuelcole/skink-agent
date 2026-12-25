@@ -174,6 +174,7 @@ bool actsNow(const vector<common_chat_msg> &messages) {
   for (auto m = messages.rbegin(); m != messages.rend() && m->role != "user";
        ++m)
     if (m->role == "tool" && m->tool_name != "pages__webpane_act" &&
+        !archiveTool(m->tool_name) &&
         m->tool_name != kSearchTool && m->tool_name != "pages__webpane_open" &&
         m->tool_name != "pages__webpane_read" &&
         m->tool_name != "pages__webpane_snapshot" &&
