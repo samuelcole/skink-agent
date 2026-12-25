@@ -188,6 +188,7 @@ private:
     std::optional<bool> archiveWanted;
     // What they said, this turn, to sharing tasks done with another AI.
     std::optional<bool> othersShared;
+    bool othersUnanswered = false; // asked, and nobody said yes or no
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
   std::map<std::string, Turn> turns;

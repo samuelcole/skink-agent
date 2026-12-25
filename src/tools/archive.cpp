@@ -227,6 +227,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
           turn.stoppedAsking = asked == "cancelled";
           require(!turn.stopped);
           turn.othersShared = asked == "allowed";
+          // The turn goes on without them, so this isn't how it ended.
+          turn.othersUnanswered = exchange(turn.unanswered, false);
         }
         const bool shared = turn.othersShared.value_or(false);
         if (!shared)
@@ -273,7 +275,13 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
         text.clear();
       if (!others.empty())
         text += string(text.empty() ? "" : "\n") +
-                (turn.othersShared
+                (turn.othersUnanswered
+                     ? "[Skink's note. The user was asked whether to share "
+                       "tasks they did with another AI, and didn't answer in "
+                       "time. They didn't say no. Don't ask again now. Answer "
+                       "without them, and say there was no answer if you "
+                       "can't.]"
+                 : turn.othersShared
                      ? "[Skink's note. The user chose not to share tasks they "
                        "did with another AI. Don't ask again. Answer without "
                        "them, and say so if you can't.]"

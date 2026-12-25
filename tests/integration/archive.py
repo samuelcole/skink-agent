@@ -92,7 +92,7 @@ class Agent:
                     self.send(method="session/cancel", params=dict(sessionId=self.sid))
                 elif self.share == "reply":  # they typed a message instead
                     self.send(id=msg["id"], result=dict(outcome=dict(outcome="cancelled"), _meta=dict(skink=dict(replied=True))))
-                else:
+                elif self.share != "away":  # they never answer
                     self.send(id=msg["id"], result=dict(outcome=dict(
                         outcome="selected", optionId="allow" if self.share else "deny")))
             update = msg.get("params", {}).get("update", {})
@@ -398,6 +398,22 @@ def an_online_ai_asks_about_anothers_tasks():
             assert a.asked == 1 and a.question["_meta"]["skink"]["known"] is False, a.question
 
 
+def no_answer_is_not_a_no():
+    others = (SEARCH, dict(query="marrow", others=True))
+    with store() as (root, server):
+        with agent(root, server) as a:
+            fill(a)
+        with agent(root, server, ai="codex", SKINK_TEST_PERMISSION_SECONDS="1") as a:
+            a.share = "away"
+            a.open()
+            told = a.ask("Marrow FROM BEFORE?", others, others)
+            assert a.asked == 1 and len(told) == 2, (a.asked, told)
+            for _, text in told:
+                assert "didn't answer in time" in text and "chose not to" not in text and "stuffed" not in text, told
+            a.share = True  # and the next message can ask again
+            assert "stuffed" in a.ask("Marrow FROM BEFORE?", others)[0][1] and a.asked == 1, a.results
+
+
 def another_ai_works_on_it_meanwhile():
     """Between finding a task and reading it, which several tasks at once allow."""
     with store() as (root, server), agent(root, server, ai="codex") as a:
@@ -436,7 +452,7 @@ def a_prompt(a):
 
 
 for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
-              a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, another_ai_works_on_it_meanwhile,
-              only_in_the_new_ui):
+              a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
+              another_ai_works_on_it_meanwhile, only_in_the_new_ui):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)

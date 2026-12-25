@@ -852,6 +852,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.foundTasks = json::array();
     turn.archiveWanted.reset();
     turn.othersShared.reset();
+    turn.othersUnanswered = false;
     // A look has no tools, so nothing a page says can set one off.
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
     turn.heldReminder.clear();
