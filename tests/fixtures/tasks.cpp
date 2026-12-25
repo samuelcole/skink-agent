@@ -59,7 +59,9 @@ public:
             fclose(f);
           }
       reply.content =
-          last.content == "Denied. Do not retry." ? "Can't search." : "Found it.";
+          last.content == "Denied. Do not retry." ||
+                  last.content.starts_with("Not done: the user didn't answer")
+              ? "Can't search." : "Found it.";
       if (step.chunk)
         step.chunk(reply.content);
       return reply;
