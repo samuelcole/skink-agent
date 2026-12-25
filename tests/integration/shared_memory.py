@@ -722,9 +722,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     now = dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)
     listing = [("memory_list", dict(query="hats", limit=2)), ("memory_edit", dict(id="m1", content="I like straw hats.")),
                ("memory_forget", dict(id="m1")), ("memory_restore", dict(id="m1"))]
+    def caught_up():
+        """Waits for what was left from before the agent was started again."""
+        deadline = time.monotonic() + 10
+        while left := list(root.rglob("memory-waiting.json")):  # an empty one is deleted
+            assert time.monotonic() < deadline, left
+            time.sleep(.05)
+
     for online in ("first", None):
         with start(online) as rpc:
             assert "result" in rpc(CONTROL, action="connect")[0]
+            caught_up()
             server.requests.clear()
             (root / "memory/checked-only").unlink(missing_ok=True)
             for name, arguments in listing:
@@ -759,6 +767,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # that save can't bring it back.
     with start("first") as rpc:
         assert "result" in rpc(CONTROL, action="connect")[0]
+        caught_up()
         (root / "memory/calls").unlink()
         slow_save = dict(action="call", name="retain", arguments=dict(content="I like wool hats."),
                          _meta={"skink/provenance": now})

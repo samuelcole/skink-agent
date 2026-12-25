@@ -187,7 +187,13 @@ class Skink:
 
     def waiting(self):
         """What's still to be saved, for any AI."""
-        return [entry for path in self.lists() for entry in json.loads(path.read_text())["waiting"]]
+        found = []
+        for path in self.lists():
+            try:
+                found += json.loads(path.read_text())["waiting"]
+            except FileNotFoundError:
+                pass  # emptied since
+        return found
 
     def none_wait(self):
         deadline = time.monotonic() + 5
