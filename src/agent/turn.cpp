@@ -993,6 +993,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // A look has no tools, so nothing a page says can set one off.
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
     turn.heldReminder.clear();
+    turn.saysNoMemory = false;
     // A message for the model alone isn't theirs, so what was left stays. So
     // does a look, which may be at another page than the one it was left on.
     json undone;
@@ -1905,6 +1906,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;
+    if (turn.saysNoMemory && !turn.looks)
+      chat.toldNoMemory = true;
     // Words that only mean "go on" say nothing worth remembering.
     if (typed && memoryEnabled && (!goesOn || more)) {
       lock.unlock();

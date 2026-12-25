@@ -894,9 +894,10 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   require(!turn.stopped);
   // Said in every message, it would get in the way of what they came for.
   const auto cannotOpen = [&] {
+    turn.saysNoMemory = true;
     return string("Skink's memories of earlier chats couldn't be opened, so "
                   "none of them are here. Skink hasn't deleted them. ") +
-           (exchange(turn.chat->toldNoMemory, true)
+           (turn.chat->toldNoMemory
                 ? "You have already said so in this chat, so don't bring it up "
                   "again unless the answer depends on something the user told "
                   "you in an earlier chat. "
