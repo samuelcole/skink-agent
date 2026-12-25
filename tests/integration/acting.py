@@ -944,6 +944,12 @@ def a_reply_closes_the_question():
         assert "ferns" not in shown, shown
         assert "isn't a yes" not in next_prompt(c, "SHOW")
         assert c.window.calls == [], c.window.calls
+        # Skink's button pressed on the page in between leaves that for their message.
+        assert c.act(NEXT, answer="reply") == []
+        page = [dict(type="text", text="Page text: Next", annotations=dict(audience=["assistant"]))]
+        assert c.rpc("session/prompt", sessionId=c.sid, prompt=page, _meta=dict(skinkLook=True))["result"]["stopReason"] == "end_turn"
+        assert "isn't a yes" in next_prompt(c, "SHOW") and "isn't a yes" not in next_prompt(c, "SHOW")
+        assert c.window.calls == [], c.window.calls
         # Even "yes, go ahead" needs an Allow, and it was never a lasting no.
         assert c.act(NEXT, answer="reply") == []
         c.on_ask = None

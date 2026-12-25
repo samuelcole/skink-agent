@@ -341,7 +341,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
         auto &chat = live.at(key);
-        if (visible.empty() && chat.denied) {
+        // The window's button, pressed on a page with nothing typed. The page's
+        // text is for the model alone, so nothing in it can pass for theirs.
+        const bool looks =
+            p.value("_meta", json::object()).value("skinkLook", false);
+        require(!looks || visible.empty());
+        if (visible.empty() && chat.denied && !looks) {
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -351,6 +356,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.sid = key;
         turn.chat = &chat;
         stopped = turn.stopped = false;
+        turn.looks = looks;
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);
@@ -438,6 +444,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
           turn.quickControl = p.at("_meta").value("skinkQuick", "");
+        takePlace(turn);
         busy = true;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek

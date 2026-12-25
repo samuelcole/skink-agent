@@ -102,6 +102,8 @@ private:
     // differently now is never used as the one the model read about.
     json shown;
     bool localTurn = false;
+    unsigned long order = 0;  // its message's place in line: see newestMemory
+    std::string typedAt;      // when it came
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
@@ -174,6 +176,10 @@ private:
     std::string excerptQuestion;
     ReaderOutcome reader;
     std::string quickControl;
+    // They pressed Skink's button on a page, with nothing typed. The message is
+    // the page's text, and Skink says something about it: no tool is offered,
+    // and none runs.
+    bool looks = false;
     bool onlyOpening = false; // the turn asked to open an address, and no more
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
@@ -239,7 +245,9 @@ private:
     json id = nullptr, call = nullptr; // or the client's own request
     PersonalTerms terms = {}; // what the user said, for a site's record
     bool guide = false;
-    int asked = 0; // how often its judge gave no answer
+    unsigned long order = 0; // its place in line: see newestMemory
+    bool late = false;       // late whatever its place
+    int failed = 0;          // how often it came to nothing by itself
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -250,9 +258,19 @@ private:
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
   std::deque<MemoryWork> memoryWork;
+  // What the person types, and what they change in the list of what Skink
+  // remembers, is numbered as it comes. newestMemory is the last of those that
+  // did something. The service is told that anything older is late: it only
+  // does what that asks to forget. Both under memoryGuard.
+  unsigned long memoryOrder = 0, newestMemory = 0;
+  void changedMemories(unsigned long order);
+  void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it
   // could hold a password, so it's only here, and gone once the agent closes.
-  std::vector<MemoryWork> unjudged;
+  // Also what may or may not have been saved, as late. In order.
+  std::deque<MemoryWork> unjudged;
+  std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
+  void leaveUnjudged(MemoryWork &&work);
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
@@ -279,6 +297,8 @@ private:
                        const std::string &text);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
+  bool saveMessage(MemoryService &service, MemoryWork &save,
+                   const std::atomic_bool &stop, bool inTurn);
   void retain(MemoryService &service, MemoryWork &save,
               const std::atomic_bool &stop, bool inTurn);
   Permissions permissions;
