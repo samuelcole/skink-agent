@@ -487,7 +487,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
     # Once it has started, a question waits a little for what was typed before
     # then, or it would be answered from older memories alone.
-    slow.write_text("4")
+    slow.write_text("5")
     with start("first") as rpc:
         server.judge_waits = 2
         say(rpc, "I like amber beads.")
@@ -502,6 +502,14 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert time.monotonic() - began < 8
         sent, = received("first")
         assert "I like silver rings." in json.dumps(sent), sent
+    # But not when it doesn't start, as while its download is still running.
+    slow.write_text("0 fail")
+    with start("first") as rpc:
+        say(rpc, "I like opal rings.")
+        began = time.monotonic()
+        say(rpc, "Which opal rings do I like?")
+        assert time.monotonic() - began < 4, "it waited for nothing"
+    slow.write_text("4")
     # Not for long, not after Stop, and not again for the same ones.
     with start("first") as rpc:
         server.requests.clear()

@@ -580,13 +580,14 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     while (memoryStarting && !turn.stopped &&
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
-    late = memoryStarting;
-    // What they typed before it was ready may be what they ask about now.
+    // What they typed before it was ready may be what they ask about now. If
+    // it couldn't start, nothing is being saved.
     const auto enough = chrono::steady_clock::now() + 8s;
-    while (!late && !waitedInVain && catchingUp() && !turn.stopped) {
+    while (memoryBusy && !waitedInVain && catchingUp() && !turn.stopped) {
       waitedInVain = chrono::steady_clock::now() >= enough;
       memoryChanged.wait_for(guard, 50ms);
     }
+    late = memoryStarting;
   }
   require(!turn.stopped);
   if (late) {
