@@ -852,6 +852,73 @@ def a_press_that_changed_nothing_is_told():
         assert same not in looks('Page 1', 'Page 1', typing)
 
 
+def a_long_page_is_never_said_to_be_unchanged():
+    """Too long to show at once, a page comes as a list of its parts, which is
+    the same before and after a press that worked. Told that nothing changed,
+    a person could press again and order twice."""
+    page = lambda text: dict(content=[dict(type="text", text=text)])
+    done = dict(structuredContent=dict(ok=True))
+    act, look = ("webpane_act", dict(actions=[NEXT])), ("webpane_snapshot", {})
+    listed = page("The outline is too long to show at once, so it's in 2 parts. Load the ones you need with webpane_snapshot and part:\nPart 1: Lamps\nPart 2: Chairs")
+    part = page("Part 2 of 2 of your last outline. The page may have changed since: leave part out to read it again.\n\nbutton \"Next\" [ref=e1]")
+    cut = page("Lamps\n\n[This outline is incomplete: the page is too large or too deeply nested to read in one go. Don't say something isn't on the page because it isn't here.]")
+    text, second = page("Page text:\nLamps\n[The rest of the page is left out.]"), ("webpane_snapshot", dict(part=2))
+    read = ("webpane_read", {})
+    unsure = lambda c: "can't see" not in c.reply and "looks exactly as" not in c.reply
+    with chat() as c:
+        for steps, shown, looks in (
+                ((look, second, act), [listed, part, done, listed], True),
+                ((look, second, act, look), [listed, part, done, listed], False),
+                # One part doesn't show what changed in another.
+                ((look, second, act, second), [listed, part, done, part], False),
+                ((look, act), [cut, done, cut], True),
+                ((look, read, act, read), [listed, text, done, text, listed], True),
+                # All its text is the same, but not all its buttons were seen.
+                ((look, read, act, read), [listed, page("Lamps"), done, page("Lamps"), listed], True),
+                # Short before, long after: it changed.
+                ((look, act), [page("Lamps"), done, listed], True)):
+            c.window.results = list(shown)
+            c.do(*steps)
+            assert unsure(c) and c.looked == looks and not c.window.results, (steps, c.looked, c.reply)
+        # Short, it's told as before, whatever was read or asked for in between.
+        same = page("Lamps")
+        for steps, shown in (((look, read, act, read), [same, same, done, same, same]), ((look, act, second), [same, done, same])):
+            c.window.results = list(shown)
+            c.do(*steps)
+            assert c.reply == "Skink pressed “Next”, but can't see that anything on the page changed.", (steps, c.reply)
+        # Pressed for one message and never looked at, since they said no to
+        # the next step. That isn't what the next answer is about.
+        c.window.results = [same, done]
+        c.answers = ["allow", "deny"]
+        c.do(look, act, act)
+        assert not c.looked and not c.answers and len(c.asked) == 2, (c.asked, c.reply)
+        c.window.results = [same]
+        c.do(look)
+        assert unsure(c), c.reply
+        # What they asked for may be in a part that it hasn't seen.
+        c.window.targets = {"e1": dict(PLAIN, name="Something else")}
+        for shown, told in ((listed, False), (part, False), (same, True)):
+            c.window.results = [shown]
+            assert c.do(look, act) == [] and "They didn't ask for" in c.said[-1][1], c.said
+            assert ("it isn't on this page" in c.said[-1][1]) == told != ("another part" in c.said[-1][1]), c.said
+        c.window.targets = {"e1": PLAIN}
+        # A list of parts doesn't show that something isn't there. And nothing
+        # pressed is still nothing done.
+        c.window.shows = dict(host="library.example", path="/", title="Library")
+        for shown, told in ((listed, False), (part, False), (cut, False), (same, True)):
+            for tell, first in (("TELL ", [("webpane_read", {})]), ("", [])):
+                c.window.results = [text] * len(first) + [shown]
+                c.window.calls.clear()
+                c.reply = ""
+                c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=f"PLEASE DO the next one. {tell}CALL " + json.dumps([dict(name="pages__" + name, arguments=args) for name, args in first]))])
+                assert [name for name, *_ in c.window.calls] == [name for name, _ in first] + ["webpane_snapshot"], c.window.calls
+                if tell:
+                    assert ("tell them it isn't on this page" in c.reply) == told, (shown, c.reply)
+                else:
+                    assert c.reply == "That isn't done. Skink didn't press or type anything on this page.", c.reply
+        c.window.results = []
+
+
 def a_press_nobody_is_asked_about_gets_a_second_look():
     """At "Do it for me" only the model's word stands between a button and a
     press. One called "Remove" harmless, and a listing was gone."""
@@ -1306,7 +1373,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

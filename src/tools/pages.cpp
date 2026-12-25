@@ -642,8 +642,11 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (const string which = step.role + "\n" + step.name + "\n" + step.under;
         !turn.misfitTold.contains(which) && notAskedFor(turn, *page, step)) {
       turn.misfitTold.insert(which);
-      return unmade("They didn't ask for " + step.words() + ". If nothing on the "
-                    "page does what they asked, tell them it isn't on this page. "
+      return unmade("They didn't ask for " + step.words() + ". " +
+                    (turn.chat->inParts
+                         ? "What they asked for may be in another part of the page. "
+                         : "If nothing on the page does what they asked, tell "
+                           "them it isn't on this page. ") +
                     "Never use something else instead, and never say it's done.");
     }
   require(!turn.stopped);
@@ -945,7 +948,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       turn.movedOn = true;
       // What's typed may not be in the next look, so it isn't compared.
       if (step.act == "type")
-        turn.chat->looks.clear();
+        turn.chat->look = {};
       else
         turn.chat->pressedSince = quotedName(step);
       turn.unseenStep = turn.localTurn;
@@ -1666,35 +1669,41 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              siteText(turn.undoneSteps, 600) +
              ". Do it now if the user still wants it. Otherwise say that it "
              "isn't done.]";
-  if (!failed && turn.wantsDone && !turn.didStep &&
-      name == "pages__webpane_snapshot")
+  // The window's own words: see SkinkOutline.sys.mjs. A page that has them too
+  // only makes this less sure.
+  const bool snapshot = name == "pages__webpane_snapshot";
+  const auto says = [&](const char *words) {
+    return text.find(words) != string::npos;
+  };
+  const bool partial =
+      snapshot && (says("The outline is too long to show at once") ||
+                   says("of your last outline. The page may have changed") ||
+                   says("[This outline is incomplete: "));
+  if (!failed && turn.wantsDone && !turn.didStep && snapshot && !partial)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "
              "it, use it now with webpane_act and its ref. If nothing does, "
              "tell them it isn't on this page.]";
   if (!failed && name == "pages__webpane_open") {
-    turn.chat->looks.clear(); // another page now
+    turn.chat->look = {}; // another page now
+    turn.chat->inParts = false;
     turn.chat->pressedSince.clear();
     turn.changedNothing.clear();
     turn.unseenStep = false;
   }
-  if (!failed && turn.terminalReply.empty() &&
-      (name == "pages__webpane_read" || name == "pages__webpane_snapshot")) {
+  // Only a look at the whole page shows whether a press changed it. A long page
+  // comes as a list of its parts, the same before and after a press that
+  // worked, and one part doesn't show the others. Nor does the page's text show
+  // its buttons.
+  if (snapshot && !failed && turn.terminalReply.empty()) {
     // Each look numbers its refs anew.
     static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
-    const string plain = regex_replace(text, refs, "");
+    const string plain = partial ? "" : regex_replace(text, refs, "");
     const pair now{plain.size(), hash<string>{}(plain)};
-    json part = args;
-    if (part.is_object() && part.value("part", json()) == 1)
-      part.erase("part"); // the first is what it gets without asking
-    const string kind = name + part.dump();
-    auto &looks = turn.chat->looks;
     auto &pressed = turn.chat->pressedSince;
-    const auto last = looks.find(kind);
-    const bool compared = !pressed.empty() && last != looks.end();
-    if (last != looks.end() && last->second != now)
-      turn.changedNothing.clear(); // it only took a while
-    if (compared && last->second == now) {
+    if (partial || turn.chat->look != now) {
+      turn.changedNothing.clear(); // it can have taken a while
+    } else if (!pressed.empty()) {
       if (turn.localTurn)
         turn.changedNothing = pressed;
       known += "\n\n[Skink's note, not the page's. The page looks exactly as it "
@@ -1702,15 +1711,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                "worked. Tell the user you tried it and nothing on the page "
                "changed. Never say that it worked.]";
     }
-    // Read after a press but not before it, there's nothing to compare with.
-    // The look at its buttons that came before still counts.
-    if (pressed.empty() || compared || name == "pages__webpane_snapshot") {
-      if (!pressed.empty())
-        looks.clear(); // the others are from before it
-      pressed.clear();
-      turn.unseenStep = false;
-      looks[kind] = now;
-    }
+    pressed.clear();
+    turn.unseenStep = false;
+    turn.chat->look = partial ? pair<size_t, size_t>{} : now;
+    turn.chat->inParts = partial;
   }
   if (!typedInstead.empty() && turn.terminalReply.empty())
     known = "\n\n[Skink's note, not the page's. That search didn't work, so the "
