@@ -416,6 +416,7 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
     turn.judgeBy += chrono::steady_clock::now() - asking;
   if (chrono::steady_clock::now() >= turn.judgeBy)
     return "";
+  sendsWords(turn);
   common_chat_msg asked;
   asked.role = "user";
   asked.content = question + " Answer with one word, yes or no.";
@@ -619,6 +620,7 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
   joinLine(turn);
+  sendsWords(turn);
   const function<void(bool)> held = [&](bool waits) { showQueued(turn, waits); };
   vector<common_chat_msg> fewer;
   if (!turn.localTurn)
@@ -750,6 +752,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     noteRecalled(chat, {recall});
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
+  turn.saying = turn.sent = false;
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared active) must never fall into a catch below and close it again.
@@ -761,6 +764,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Whoever waits needn't wait for the bookkeeping.
     leaveLine(turn);
     turn.queued = false;
+    stopSaying(turn); // stopped or failed: not remembered, if not saved yet
     bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);
@@ -833,6 +837,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     // The question is on record by now, so a task that never got its place is
     // still there after a restart.
+    if (severalTasks && typed && memoryEnabled)
+      startSaying(turn, judge, visible);
     joinLine(turn);
     if (turn.alternate && !alternateLoaded) {
       provider.start();
@@ -928,6 +934,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
+    if (goesOn && !more)
+      stopSaying(turn); // nothing worth remembering: see retainTurn below
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then
     // it's part of the question. Only in a note, a small model passed over it.
     const string asked =

@@ -135,6 +135,9 @@ private:
     // model answers without a tool and shares a word with the newest memory.
     // Empty when there's none to add.
     std::string heldReminder, newestMemory;
+    // Its words are in saying, or were and have been saved. sent: they've gone
+    // to the AI. Only its own thread uses these.
+    bool saying = false, sent = false;
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -313,6 +316,21 @@ private:
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   void leaveUnjudged(MemoryWork &&work);
+  // With several tasks: what was typed in turns that are still at work, in
+  // order. It's saved when its turn ends, or just before anything typed later
+  // is, so that nothing is late: the service would keep only what it asks to
+  // forget. Until its words have gone to the AI, a turn can be stopped without
+  // anyone having them, so what was typed later waits for that. Under
+  // memoryGuard.
+  enum class Said { Waits, Sent, Done };
+  std::deque<std::pair<Said, MemoryWork>> saying;
+  void startSaying(Turn &turn, const std::shared_ptr<Provider> &judge,
+                   const std::string &text);
+  void sendsWords(Turn &turn);
+  void stopSaying(Turn &turn);
+  void saveInOrder(std::unique_lock<std::mutex> &guard);
+  MemoryWork saveFor(const Turn &turn, std::shared_ptr<Provider> judge,
+                     const std::string &text) const;
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();

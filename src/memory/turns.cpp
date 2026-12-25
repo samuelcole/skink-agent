@@ -197,6 +197,7 @@ void Session::closeMemory() {
   refuseMemory(guard);
   guard.lock();
   memoryWork.clear();
+  saying.clear();
   unjudged.clear();
   memoryStopped = false;
 }
@@ -782,6 +783,68 @@ void Session::registerRecall(Turn &turn, const vector<string> &contents,
   require(!turn.stopped && turn.decision.value_or(false));
 }
 
+Session::MemoryWork Session::saveFor(const Turn &turn, shared_ptr<Provider> judge,
+                                     const string &text) const {
+  MemoryWork save{std::move(judge), text,
+                  {{"source", "user_turn"},
+                   {"chat_id", turn.sid},
+                   {"at", turn.typedAt},
+                   {"site", nullptr},
+                   {"fragment", nullptr}}};
+  save.order = turn.order;
+  return save;
+}
+
+void Session::startSaying(Turn &turn, const shared_ptr<Provider> &judge,
+                          const string &text) {
+  if (text.empty() || characters(text) > 4000)
+    return;
+  lock_guard guard(memoryGuard);
+  const auto place = find_if(
+      saying.begin(), saying.end(),
+      [&](const auto &other) { return other.second.order > turn.order; });
+  // The Mac's own AI is no one else.
+  saying.emplace(place, turn.localTurn ? Said::Sent : Said::Waits,
+                 saveFor(turn, judge, text));
+  turn.saying = true;
+}
+
+// Call just before anything with the turn's words goes to its AI.
+void Session::sendsWords(Turn &turn) {
+  if (!turn.saying || exchange(turn.sent, true))
+    return;
+  unique_lock guard(memoryGuard);
+  for (auto &[said, save] : saying)
+    if (save.order == turn.order && said == Said::Waits)
+      said = Said::Sent;
+  saveInOrder(guard);
+}
+
+// The turn ended without being remembered. What was saved already stays.
+void Session::stopSaying(Turn &turn) {
+  if (!exchange(turn.saying, false))
+    return;
+  unique_lock guard(memoryGuard);
+  erase_if(saying, [&](const auto &entry) {
+    return entry.first != Said::Done && entry.second.order == turn.order;
+  });
+  saveInOrder(guard);
+}
+
+// Hands over what's done, and first what was typed before it.
+void Session::saveInOrder(unique_lock<mutex> &guard) {
+  const auto done = [](const auto &entry) { return entry.first == Said::Done; };
+  bool any = false;
+  while (any_of(saying.begin(), saying.end(), done) &&
+         saying.front().first != Said::Waits) {
+    memoryWork.push_back(std::move(saying.front().second));
+    saying.pop_front();
+    any = true;
+  }
+  if (any)
+    beginMemory(guard);
+}
+
 // Saves what was said now, or once the service has started or is done with
 // what came before.
 void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
@@ -789,19 +852,29 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   require(remembers(*provider));
   if (characters(text) > 4000)
     return;
-  MemoryWork save{std::move(provider), text,
-                  {{"source", "user_turn"},
-                   {"chat_id", turn.sid},
-                   {"at", turn.typedAt},
-                   {"site", nullptr},
-                   {"fragment", nullptr}}};
-  save.order = turn.order;
+  auto save = saveFor(turn, std::move(provider), text);
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
     // Turned off: it mustn't be saved when it's turned on again.
     if (!memoryEnabled)
       return;
+    // One step with what follows, so that two turns that end together still
+    // save in the order they were typed.
+    if (turn.saying) {
+      const auto own =
+          find_if(saying.begin(), saying.end(), [&](const auto &entry) {
+            return entry.second.order == save.order;
+          });
+      if (own == saying.end())
+        return; // saved already, before something newer
+      if (own != saying.begin()) {
+        own->first = Said::Done;
+        saveInOrder(guard);
+        return;
+      }
+      saying.erase(own);
+    }
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     // One that has given up its place at the only AI doesn't wait for another.

@@ -559,7 +559,7 @@ def call(req):
         asked = f"judge {req['id']}"
         answers[asked] = queue.Queue()
         send(id=asked, method="sampling/createMessage", params=dict(messages=[
-            dict(role="user", content=dict(type="text", text=p["arguments"]["content"]))]))
+            dict(role="user", content=dict(type="text", text="Keep this? " + p["arguments"]["content"]))]))
         answers[asked].get()
     said = p.get("_meta", {}).get("skink/provenance", {})
     if p["name"] == "retain":
@@ -624,6 +624,36 @@ def looking_things_up():
         client.ended(client.prompt("say", "dan", skinkTyped=True))
         assert client.saved() == ["say task-ann", "say task-cat", "say task-dan"], client.log()
         assert len({pid for pid, *_ in client.log()}) == 1, client.log()
+
+
+def a_newer_save_waits_a_moment():
+    """Older words that haven't gone to the AI yet can still be stopped, so
+    what was typed later isn't saved before that's settled. Nothing of a turn
+    that was stopped by then is sent anywhere, and nothing is late."""
+    with remembering() as (client, server):
+        client.ended(client.prompt("say", "ann", skinkTyped=True))
+        for stopped in (True, False):
+            before = len(client.saved())
+            client.new("bob")
+            client.silent.add(client.sessions["bob"])
+            seen = len(client.seen)
+            b = client.prompt("say", "bob", skinkTyped=True)
+            until(lambda: any(m.get("method") == "_skink/recalled" for m in client.seen[seen:]), "bob's memories")
+            asked = server.asked.count("bob")
+            client.ended(client.prompt("Forget it and say", "cat", skinkTyped=True))
+            time.sleep(0.5)
+            assert len(client.saved()) == before and server.asked.count("bob") == asked, client.log()
+            if stopped:
+                client.stop("bob")
+                client.ended(b, "cancelled")
+                wanted = ["Forget it and say task-cat"]
+            else:
+                question = next(m for m in client.seen[seen:] if m.get("method") == "_skink/recalled")
+                client.write(dict(jsonrpc="2.0", id=question["id"], result={}))
+                client.ended(b)
+                wanted = ["say task-bob", "Forget it and say task-cat"]
+            until(lambda: client.saved()[before:] == wanted, f"saves in order: {wanted}")
+        assert not any(entry[3] for entry in client.log() if entry[1] == "saved"), client.log()
 
 
 def memory_turned_off():
@@ -714,31 +744,37 @@ def changes_keep_their_order():
 
 
 def words_keep_their_time():
-    """A long task saves what was typed in it after what was typed later in
-    another. The memory service can tell only from the times it's given, so
-    those keep the order of typing, however fast it was, and one clock."""
+    """What was typed in a task that's still at work is saved before what was
+    typed later in another, so nothing is late: the service would keep only what
+    a late message asks to forget. The times are the agent's own, on one clock."""
     with remembering() as (client, server):
-        client.new("ann"), client.new("bob"), client.new("cat")
+        client.new("ann"), client.new("bob"), client.new("cat"), client.new("dan")
         a = client.prompt("hold", "ann", skinkTyped=True)
         b = client.prompt("say", "bob", skinkTyped=True)
         client.ended(b)
-        until(lambda: client.saved() == ["say task-bob"], "bob's save")
+        until(lambda: client.saved() == ["hold task-ann", "say task-bob"], "both saves")
         # Still while ann runs. The window's clock says something else.
-        c = client.prompt("Forget ann and say", "cat", skinkTyped=True)
-        client.ended(c)
-        until(lambda: len(client.saved()) == 2, "the request to forget")
+        client.ended(client.prompt("Forget ann and say", "cat", skinkTyped=True))
+        until(lambda: len(client.saved()) == 3, "the request to forget")
         old = {"source": "user_turn", "chat_id": "list", "at": "2020-01-01T00:00:00.000Z", "site": None, "fragment": None}
         client.ask("_skink/memory", action="call", name="memory_edit", arguments=dict(id="m1", content="x"),
                    _meta={"skink/provenance": old})
+        # Stopped with nothing newer saved: not remembered, as with one task.
+        d = client.prompt("hold", "dan", skinkTyped=True)
+        until(lambda: client.statuses("dan")[-1:] == ["running"], "dan at work")
+        client.stop("dan")
+        client.ended(d, "cancelled")
         server.gate("ann").set()
         client.ended(a)
-        until(lambda: len(client.saved()) == 3, "ann's save")
-        saved = {entry[2].rpartition("-")[2]: entry[3:] for entry in client.log() if entry[1] == "saved"}
-        assert {task: late for task, (late, _) in saved.items()} == {"ann": True, "bob": False, "cat": False}, saved
+        client.ended(client.prompt("say", "bob", skinkTyped=True))
+        until(lambda: len(client.saved()) >= 4, "the last save")
+        saved = [entry[2:] for entry in client.log() if entry[1] == "saved"]
+        assert [text for text, *_ in saved] == ["hold task-ann", "say task-bob", "Forget ann and say task-cat", "say task-bob"], saved
+        assert not any(late for _, late, _ in saved), saved
         edited = [entry[2] for entry in client.log() if entry[1] == "memory_edit"]
         times = [datetime.fromisoformat(at.replace("Z", "+00:00"))
-                 for at in [*(saved[task][1] for task in ("ann", "bob", "cat")), *edited]]
-        assert len(times) == 4 and times == sorted(set(times)), (saved, edited)
+                 for at in [*(at for *_, at in saved[:3]), *edited, saved[3][2]]]
+        assert len(times) == 5 and times == sorted(set(times)), (saved, edited)
 
 
 def todays_window():
@@ -782,6 +818,7 @@ for name, check in [
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
     ("looking things up", looking_things_up),
+    ("a newer save waits a moment", a_newer_save_waits_a_moment),
     ("memory turned off", memory_turned_off),
     ("saves wait in line", saves_wait_in_line),
     ("changes keep their order", changes_keep_their_order),
