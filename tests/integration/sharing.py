@@ -184,6 +184,31 @@ def it_goes_on_with_a_task():
         second.refused("session/prompt", sessionId=window.sessions["ann"], prompt=[{"type": "text", "text": "x"}])
 
 
+def one_that_waits_is_stopped_there():
+    """Sent from there while four others run, and stopped before its turn: its
+    words are kept, and so is where they came from."""
+    others = ["bob", "cat", "dan", "eve"]
+    with sharing(agent, ["ann", *others]) as (window, second, server):
+        window.ended(window.prompt("say", "ann"))
+        second.load("ann")
+        ids = [window.prompt("hold", task) for task in others]
+        until(lambda: server.now == 4, "four at once")
+        typed, words = second.types("hold", "ann")
+        a = sends(window, words)
+        assert "result" in second.reply(typed)
+        until(lambda: second.statuses("ann")[-1] == "queued", "it waits")
+        second.stop("ann")
+        window.ended(a, "cancelled")
+        assert server.asked.count("ann") == 1 and window.listed()["ann"] == "cancelled"
+        for task, one in zip(others, ids):
+            server.gate(task).set()
+            window.ended(one)
+        turns = [e for file in Path(window.store).rglob("*.jsonl")
+                 for e in map(json.loads, file.read_text(encoding="utf-8").splitlines())
+                 if e.get("type") == "turn_start" and "task-ann" in json.dumps(e)]
+        assert [e.get("elsewhere", False) for e in turns] == [False, True], turns
+
+
 def the_window_decides_what_is_sent():
     with sharing(agent, ["ann", "bob"]) as (window, second, server):
         window.new("ann"), window.new("bob")
@@ -307,6 +332,7 @@ run([
     ("both watch", both_watch),
     ("big questions wait for the window", big_questions_wait_for_the_window),
     ("it goes on with a task", it_goes_on_with_a_task),
+    ("one that waits is stopped there", one_that_waits_is_stopped_there),
     ("the window decides what is sent", the_window_decides_what_is_sent),
     ("only with the key", only_with_the_key),
     ("it leaves", it_leaves),
