@@ -63,8 +63,14 @@ if(NOT SKINK_TEST_MODEL)
   # the rest would look like a full pass.
   set(needs_model local memory controls lifecycle memory-fit startup tasks)
   set_tests_properties(${needs_model} PROPERTIES DISABLED TRUE)
+  list(LENGTH needs_model needs_model_count)
   list(JOIN needs_model ", " needs_model)
   message(WARNING "SKINK_TEST_MODEL isn't set, so these tests won't run: ${needs_model}")
+  # ctest runs this last, so its "100% tests passed" isn't the final word.
+  file(WRITE "${CMAKE_BINARY_DIR}/CTestCustom.cmake" "set(CTEST_CUSTOM_POST_TEST
+  [[\"${CMAKE_COMMAND}\" -E echo \"Not the full suite: SKINK_TEST_MODEL isn't set, so ${needs_model_count} tests can't run.\"]])\n")
+else()
+  file(REMOVE "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
 endif()
 
 add_test(NAME items COMMAND Python3::Interpreter
