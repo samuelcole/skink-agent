@@ -192,7 +192,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     free again for the then question with then_free, or once the tool freed_by runs.
     again is one more message after then. restart is the script of a new agent
     process, started and given the chat before then. answers is recall's answers
-    alone, with nothing remembered. "stop second" says yes, but presses Stop at the
+    alone, with nothing remembered, or a list with one for each question. "stop second" says yes, but presses Stop at the
     second. stop_then presses Stop during then, once the
     model has been asked that many things about it. fails says a turn may fail."""
     recall = answers or recall
@@ -269,7 +269,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
-                        outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall)))), file=proc.stdin, flush=True)
+                        outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall[len(asked) - 1] if isinstance(recall, list) else recall)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
                     if "error" in m and fails and method == "session/prompt" and m["error"].get("data") == dict(reason="turn_failed"):
                         return dict(stopReason="failed"), updates
