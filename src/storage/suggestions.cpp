@@ -137,10 +137,10 @@ json Suggestions::load() const {
     if (doc.contains("decided")) {
       require(doc.at("decided").is_array());
       for (const auto &entry : doc.at("decided")) {
-        for (auto key : {"source", "at"})
+        // A later version may know other outcomes. One it wrote is kept as it
+        // is, rather than making every suggestion unreadable here.
+        for (auto key : {"source", "at", "outcome"})
           require(entry.at(key).is_string());
-        require(entry.at("outcome") == "picked" ||
-                entry.at("outcome") == "cleared");
         for (auto key : {"text", "url"})
           require(!entry.contains(key) || entry.at(key).is_string());
       }

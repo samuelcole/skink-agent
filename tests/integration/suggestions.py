@@ -278,7 +278,7 @@ with tempfile.TemporaryDirectory() as root:
         json.dumps({**good, "suggestions": [{**first, "checked": "yes"}]}).encode(),
         json.dumps({**good, "decided": {}}).encode(),
         json.dumps({**good, "decided": [{"source": "first_day", "outcome": "picked"}]}).encode(),
-        json.dumps({**good, "decided": [{"source": "first_day", "outcome": "ignored",
+        json.dumps({**good, "decided": [{"source": "first_day", "outcome": 3,
                                          "at": "2030-01-01T00:00:00Z"}]}).encode(),
         json.dumps({**good, "decided": [{"source": "first_day", "outcome": "picked", "text": 3,
                                          "at": "2030-01-01T00:00:00Z"}]}).encode(),
@@ -377,6 +377,23 @@ with tempfile.TemporaryDirectory() as root:
         agent.call("skink/suggestions", action="accept", id=first)
         assert [r["outcome"] for r in decided(store)] == ["picked"]
 print("PASS (h2) a decision that wasn't saved isn't on record")
+
+# (h3) An outcome from a later version doesn't hide the suggestions, and stays
+# on record when something else is decided.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "later-version"
+    with Agent(store) as agent:
+        first = agent.suggestions()[0]["identifier"]
+    saved = json.loads(store_file(store).read_text(encoding="utf-8"))
+    later = {"source": "first_day", "outcome": "ignored", "at": "2030-01-01T00:00:00Z", "why": "new"}
+    saved["decided"] = [later]
+    store_file(store).write_text(json.dumps(saved), encoding="utf-8")
+    with Agent(store) as agent:
+        assert len(agent.suggestions()) == 3
+        agent.call("skink/suggestions", action="dismiss", id=first)
+    kept = json.loads(store_file(store).read_text(encoding="utf-8"))["decided"]
+    assert kept[0] == later and [r["outcome"] for r in kept] == ["ignored", "cleared"], kept
+print("PASS (h3) a later version's outcome is kept and hides nothing")
 
 # (i) The words are kept only when they're known to hold no password: Skink's
 # own, or checked by whoever proposed them. Otherwise only the rest is kept.

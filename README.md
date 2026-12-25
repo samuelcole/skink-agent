@@ -234,6 +234,7 @@ Both also go on record in that file, under `decided`: the `source`, the `outcome
 - No reply carries it, and it isn't sent to the memory service or to a model. It's about suggestions, not facts about the person, and is never to be shown as a list.
 - The words are kept only when they're known to hold no password or card number: Skink's own, or a suggestion its proposer stored with `checked: true`. Nothing sets that yet. Whatever does must first have a model look for them, in an address too. Otherwise the rest is kept without the words.
 - A suggestion nobody answered isn't in it. The newest 200 are kept.
+- A cleared suggestion's `key` stays in the file for good, under `dismissed`, checked or not. So a key names an idea in Skink's own words, and never holds words from a person or a page.
 - Forgetting doesn't reach it yet, and nothing reads it yet. Before any of it goes to a model, what the person asked to forget has to be left out.
 
 No action adds one, so neither a client, a page nor a model can. `suggestions_unreadable` is the counterpart of `items_unreadable`.
