@@ -677,8 +677,8 @@ def chooses_an_entry_by_name():
         assert c.act(choose("Today")) == [dict(ref="country", do="choose", option="Today")], c.said
         step = c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]
         assert step["page"]["group"] == "Cancel my order", step
-        assert c.lines == [dict(text="Chose “Today” under “Cancel my order” in “Country”", status="completed")], c.lines
-        assert "Done: choose \"Today\" under \"Cancel my order\" in combobox \"Country\"" in c.said[0][1], c.said
+        assert c.lines == [dict(text="Chose “Today” from “Cancel my order” in “Country”", status="completed")], c.lines
+        assert "Done: choose \"Today\" from \"Cancel my order\" in combobox \"Country\"" in c.said[0][1], c.said
         # Shown in full up to the limit typed text already has; nothing is cut.
         mid = "B" * 80
         c.window.choices["Mid"] = dict(option=mid, list="l5")

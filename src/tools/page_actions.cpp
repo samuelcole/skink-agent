@@ -110,10 +110,11 @@ json PageStep::request() const {
   return out;
 }
 // PLACEHOLDER words, pending the maintainer: how a chosen entry's own optgroup
-// is named beside it. Both are already quoted, by whichever rule the caller
-// uses for the page's words.
+// is named beside it, as "from" to match the window's own wording (pageAsk.ts).
+// Both are already quoted, by whichever rule the caller uses for the page's
+// words.
 static string withGroup(const string &shown, const string &group) {
-  return group.empty() ? shown : shown + " under " + group;
+  return group.empty() ? shown : shown + " from " + group;
 }
 string PageStep::words(bool entries) const {
   const string on = name.empty() ? role : role + " " + json(name).dump();
