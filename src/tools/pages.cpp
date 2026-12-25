@@ -1478,6 +1478,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                        name == "pages__webpane_open" ||
                        name == "pages__webpane_close"))
     turn.unpointedRead = false;
+  if (name == "pages__webpane_open" && ran && !left && !sentBack) {
+    if (!failed)
+      turn.loaded = {args.value("url", ""), ""};
+    turn.before.lost = failed && !turn.before.url.empty() &&
+                       turn.loaded.url == turn.before.url;
+  }
+  if (!turn.before.url.empty() && ran && !left && !sentBack) {
+    if (name == "pages__webpane_open" || name == "pages__webpane_point")
+      turn.before.missed = failed && args.contains("text") &&
+                                   args.at("text").is_string()
+                               ? args.at("text").get<string>()
+                               : "";
+  }
   if (turn.localTurn && failed && !left && turn.terminalReply.empty()) {
     const bool refused = turn.chat->denied;
     if (name == "pages__webpane_act" && !unmade && !asksForPerson(turn.sid)) {
@@ -1581,6 +1594,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       string page = context;
       replace(page.begin(), page.end(), '[', '(');
       replace(page.begin(), page.end(), ']', ')');
+      turn.loaded.text = page;
       turn.readPages.push_back(std::move(page));
       // The oldest go first. One is 12 KB at most: see toolContext().
       if (turn.readPages.size() > 3)

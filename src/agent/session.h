@@ -163,6 +163,18 @@ private:
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
+    bool triedAnother = false; // sent on to another search result, once a turn
+    // The last page that loaded this turn, with what was read there.
+    struct {
+      std::string url, text;
+    } loaded;
+    // The page that was open before that, with what was read there. Skink goes
+    // back to it if no other one loaded (lost), or if the passage the
+    // answer came from wasn't on it (missed).
+    struct {
+      std::string url, text, missed;
+      bool lost = false;
+    } before;
     // The window stopped saying what it offers, so nothing more is done.
     bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.
@@ -349,6 +361,7 @@ private:
     return !turn.localTurn && searches(turn);
   }
   bool canLookUp(const Turn &turn) const;
+  void goBack(Turn &turn);
   void pointAtAnswer(Turn &turn, Provider &provider,
                      const std::vector<common_chat_msg> &messages);
   void record(Turn &turn, const std::string &visible, const std::string &note);
@@ -481,6 +494,8 @@ private:
   void offerHandBack(Turn &turn, const std::string &note);
   static json unnamed(const json &step);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
+  bool givesIt(Turn &turn, Provider &provider, const std::string &asked,
+               const std::string &answer);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
   bool pageUsed(Turn &turn);
