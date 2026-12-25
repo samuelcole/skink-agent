@@ -1272,11 +1272,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             kSearchTool, "pages__webpane_open", "pages__webpane_read",
             "pages__webpane_snapshot", "pages__webpane_point"};
         does = !looking.contains(name);
-        // The model reads the note as Skink's. A site's tool has been checked
-        // already, but a linked page's can be named anything.
+        // The model reads the note as Skink's, and a page names its own tools.
+        // So the name is in quotes, as a button's is, and only if it's plain.
         static const regex plain("pages__[A-Za-z0-9_-]{1,64}");
-        shown = siteTool(name) || regex_match(name, plain) ? name.substr(7)
-                                                           : "a page's own tool";
+        shown = regex_match(name, plain) ? "\u201c" + name.substr(7) + "\u201d"
+                                         : "a page's own tool";
         if (does)
           turn.done.push_back("Tried to use " + shown);
         // It may have worked even if the turn is stopped before saying so.
