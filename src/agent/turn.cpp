@@ -617,6 +617,37 @@ bool Session::pageUsed(Turn &turn) {
     return false; // a browser that can't say
   }
 }
+// Skink opened another search result, but the answer is on the page before it:
+// the other one didn't load, or lacks the passage the model meant to point out.
+// The page is there to be read, so the one that shows the answer comes back.
+void Session::goBack(Turn &turn) {
+  const auto before = exchange(turn.before, {});
+  const auto plain = [](string text) {
+    replace(text.begin(), text.end(), '[', '(');
+    replace(text.begin(), text.end(), ']', ')');
+    string words;
+    for (const unsigned char c : text)
+      if (!isspace(c))
+        words += static_cast<char>(c);
+      else if (!words.empty() && words.back() != ' ')
+        words += ' ';
+    return words;
+  };
+  const auto passage = plain(before.missed);
+  const bool there =
+      !passage.empty() && plain(before.text).find(passage) != string::npos;
+  if (before.url.empty() || (!before.lost && !there) || turn.chat->denied ||
+      asksForPerson(turn.sid) || turn.stopped || pageUsed(turn))
+    return;
+  try {
+    execute(turn, "pages__webpane_open", {{"url", before.url}});
+    if (there)
+      execute(turn, "pages__webpane_point", {{"text", before.missed}});
+  } catch (...) {
+    // The answer stands. A stop is noticed right after this.
+  }
+  turn.lastToolName.clear();
+}
 // The answer is already said. If it came from a page and nothing there is
 // pointed out, ask once for the passage, so the person sees where it came
 // from. Only pointing is possible here, and a failure costs nothing.
@@ -1100,6 +1131,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
     turn.searched = turn.triedAnother = false;
+    turn.before = {};
     turn.quotedQuestion =
         asked.empty() || asked.size() > 600
             ? ""
@@ -1166,7 +1198,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             if (!turn.terminalReply.empty()) {
               common_chat_msg reply;
               reply.role = "assistant";
-              reply.content = turn.terminalReply;
+              // What the first page gave is still their answer.
+              reply.content = (firstAnswer.empty() ? "" : firstAnswer + "\n\n") +
+                              turn.terminalReply;
               if (chunk)
                 chunk(reply.content);
               return reply;
@@ -1400,6 +1434,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         // Asked last: they may have used the page meanwhile.
                         !pageUsed(turn)) {
                       firstAnswer = got.content;
+                      for (const auto &m : messages)
+                        for (const auto &call : m.tool_calls)
+                          if (call.name == "pages__webpane_open")
+                            turn.before.url = json::parse(call.arguments)
+                                                  .value("url", "");
+                      if (!turn.readPages.empty())
+                        turn.before.text = turn.readPages.back();
                       got = std::move(next);
                       got.content.clear();
                       // The next answer won't come from this page.
@@ -1679,6 +1720,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         continue;
       }
       pointAtAnswer(turn, provider, next);
+      goBack(turn);
       next.erase(next.begin());
       // After a no, or at a bot check, the answer says so itself, and there's
       // nothing to go on with.

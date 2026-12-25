@@ -134,9 +134,11 @@ class Server(BaseHTTPRequestHandler):
             # The new window calls a site's error a failure, and still says which. The old one doesn't call it that.
             failed = failed or (s.new_window and "status" in shown)
         elif name in ("webpane_read", "webpane_snapshot"):
-            text = s.page
+            text = s.page if isinstance(s.page, str) else s.page[[a["url"] for n, a in s.calls if n == "webpane_open"][-1]]
         elif name == "webpane_point":
             failed = "8 p.m." not in args["text"]
+            if not isinstance(s.page, str):
+                failed = args["text"] not in s.page[[a["url"] for n, a in s.calls if n == "webpane_open"][-1]]
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
@@ -182,6 +184,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     counted from 1, and lists_bad that they come back without a list.
     learns has it keep and use site guides. tell is what the window tells it about
     sites before the first question.
+    page is the text of every page, or one text for each address.
     taken is how many tool calls ran before the person used the page. It's
     free again for the then question with then_free, or once the tool freed_by runs.
     again is one more message after then. restart is the script of a new agent
@@ -620,6 +623,28 @@ def _():
         r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=url), READ_IT, {"text": ""}, {"text": ""}],
                 results=[TWO[0], dict(TWO[1], url=url)])
         assert r["said"].strip() == NOT_THERE["text"], (url, r["said"])
+
+
+@check("the page that shows the answer comes back when the other one doesn't show it")
+def _():
+    first, second = NEWS["args"]["url"], GOOD["args"]["url"]
+    pages = {first: "The library closes\n at 8 p.m. [Tuesday]", second: "All about books"}
+    point = call("webpane_point", text="at 8 p.m. [Tuesday]")
+    script = [*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, point, ANSWER]
+    r = run(script, results=TWO, page=pages)
+    assert opened(r) == [first, second, first] and r["calls"][-1] == ("webpane_point", point["args"]), r["calls"]
+    assert r["said"] == ANSWER["text"], r["said"]
+    # The other page shows it, or neither does: the last one stays.
+    for last in (dict(pages, **{second: pages[first]}), dict(pages, **{first: "Library news"})):
+        r = run(script, results=TWO, page=last)
+        assert opened(r) == [first, second], (last, r["calls"])
+    # The other page never loaded.
+    dead = "https://dead.example/hours"
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, call("webpane_open", url=dead), NOT_THERE], results=[TWO[0], dict(TWO[1], url=dead)])
+    assert opened(r) == [first, dead, first] and r["said"] == NOT_THERE["text"], (r["said"], r["calls"])
+    # They're using the page by then, so it's left alone.
+    r = run(script, results=TWO, page=pages, taken=5)
+    assert opened(r) == [first, second], r["calls"]
 
 
 @check("no other result is tried without a search, after an action, once the page is theirs, or online")
