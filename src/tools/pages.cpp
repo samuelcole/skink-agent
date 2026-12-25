@@ -82,14 +82,6 @@ chrono::seconds permissionTimeout() {
   return chrono::seconds(90);
 }
 } // namespace
-// A tool's name for a note the model reads as Skink's. A site's tool has been
-// checked already. A linked page's can hold anything, so only a plain one is said.
-static string plainName(const string &name) {
-  static const regex plain("pages__[A-Za-z0-9_-]{1,64}");
-  return siteTool(name) || regex_match(name, plain) ? name.substr(7)
-                                                    : "a page's own tool";
-}
-
 // A page's host, path or title, written by the site. Strip the note's own
 // "["/"]" delimiters, double quotes and curly ones, and their closest
 // lookalikes (not every one: other writing uses some of them), so a
@@ -1254,6 +1246,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
       json r;
+      string shown; // the tool, in the note of what was done
       called = true;
       // The person may have set up a search in the UI since the last list.
       // It wins, so the query mustn't go anywhere else.
@@ -1270,8 +1263,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             kSearchTool, "pages__webpane_open", "pages__webpane_read",
             "pages__webpane_snapshot", "pages__webpane_point"};
         does = !looking.contains(name);
+        // The model reads the note as Skink's. A site's tool has been checked
+        // already, but a linked page's can be named anything.
+        static const regex plain("pages__[A-Za-z0-9_-]{1,64}");
+        shown = siteTool(name) || regex_match(name, plain) ? name.substr(7)
+                                                           : "a page's own tool";
         if (does)
-          turn.done.push_back("Tried to use " + plainName(name));
+          turn.done.push_back("Tried to use " + shown);
         // It may have worked even if the turn is stopped before saying so.
         if (siteTool(name))
           for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
@@ -1297,7 +1295,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       }
       failed = r.value("isError", false);
       if (does)
-        turn.done.back() = "Used " + plainName(name) +
+        turn.done.back() = "Used " + shown +
                            (failed ? ", which answered with an error" : "");
       // The model reads text. Other blocks belong to the page or its frame.
       for (auto &part : r.at("content"))
