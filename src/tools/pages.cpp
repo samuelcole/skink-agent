@@ -1279,7 +1279,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // which cuts it for the local model only.
         if (name == "pages__webpane_snapshot" && !turn.localTurn)
           asked["_meta"]["skink"]["online"] = true;
-        r = mcp(turn, "tools/call", asked);
+        try {
+          r = mcp(turn, "tools/call", asked);
+        } catch (const NotSent &) {
+          if (does)
+            turn.done.pop_back();
+          throw;
+        }
       }
       failed = r.value("isError", false);
       if (does)
