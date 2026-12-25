@@ -821,12 +821,12 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           const bool expired = permission == "expired";
           out.text = notAllowed(turn.unanswered);
           out.reply = expired ? "There was no answer, so Skink didn't do that."
-                              : "Okay, Skink didn't do that.";
+                              : "Skink didn't do that.";
           if (!report.empty()) {
             out.text += "\n\nBefore that:" + report;
             out.reply = expired ? "Skink did the first part. There was no answer "
                                   "about the rest, so Skink left it."
-                                : "Okay. Skink did the first part and left the rest.";
+                                : "Skink did the first part and left the rest.";
           }
           return out;
         }
@@ -1027,7 +1027,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
       out.text = notAllowed(turn.unanswered);
       out.reply = permission == "expired"
                       ? "There was no answer, so Skink didn't do that."
-                      : "Okay, Skink didn't do that.";
+                      : "Skink didn't do that.";
       return out;
     }
     // They may have lowered the limit while the question was up.
