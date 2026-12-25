@@ -48,6 +48,7 @@ class Pages(BaseHTTPRequestHandler):
         elif request["method"] == "tools/call":
             name, args = request["params"]["name"], request["params"]["arguments"]
             self.server.calls.append((name, args))
+            self.server.meanwhile()
             result = dict(content=[dict(type="text", text=self.server.page)], isError=False)
             if name == "webpane_point":
                 result["structuredContent"] = dict(
@@ -139,6 +140,7 @@ class Agent:
 def store():
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Pages) as server:
         server.calls, server.page, server.open_page, server.site_tools = [], "ok", None, []
+        server.meanwhile = lambda: None
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             yield Path(folder), server
@@ -396,6 +398,25 @@ def an_online_ai_asks_about_anothers_tasks():
             assert a.asked == 1 and a.question["_meta"]["skink"]["known"] is False, a.question
 
 
+def another_ai_works_on_it_meanwhile():
+    """Between finding a task and reading it, which several tasks at once allow."""
+    with store() as (root, server), agent(root, server, ai="codex") as a:
+        a.complete("Leeks and marrow", ("Leeks are in season. SHOW",))
+        log = next((root / "tasks").glob("*.jsonl"))
+
+        def write():
+            with log.open("a", encoding="utf-8") as file:
+                for event in (dict(type="turn_start", question="Where's the key?", provider="local"), dict(type="text", text=SECRET)):
+                    print(json.dumps(event), file=file)
+        a.open()
+        calls = (SEARCH, dict(query="leeks")), ("pages__webpane_read", {}), (READ, dict(task=1))
+        found, _, read = a.ask("Any FROM BEFORE?", *calls)
+        assert "Leeks" in found[1] and read[0] == "completed" and "in season" in read[1], (found, read)
+        server.meanwhile = write
+        found, _, read = a.ask("Any FROM BEFORE?", *calls)
+        assert "Leeks" in found[1] and read[0] == "failed" and SECRET not in read[1], (found, read)
+
+
 def only_in_the_new_ui():
     with store() as (root, server):
         with agent(root, server) as a:
@@ -415,6 +436,7 @@ def a_prompt(a):
 
 
 for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
-              a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, only_in_the_new_ui):
+              a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, another_ai_works_on_it_meanwhile,
+              only_in_the_new_ui):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)

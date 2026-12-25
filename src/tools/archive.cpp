@@ -177,6 +177,15 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   string text;
   bool failed = true;
   exception_ptr ends;
+  // Checked once the words are read as well as before: another task can write
+  // to its log meanwhile, and a turn's start is there before its words.
+  const auto with = [&](const json &item) {
+    return saidTo(turn.judge->who(), storeRoot, item);
+  };
+  const auto hidden = [&](const json &item) {
+    return !turn.localTurn && !turn.othersShared.value_or(false) &&
+           item.contains("sessionId") && with(item) != SaidTo::Same;
+  };
   string asked; // what became of the question, if there was one
   vector<string> given; // what the model learns, which no page may be sent
   try {
@@ -199,9 +208,6 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       // The model on this computer sends nothing anywhere.
       json tasks = completedTasks(turn), others = json::array(), own = tasks;
       if (!turn.localTurn) {
-        const auto with = [&](const json &item) {
-          return saidTo(turn.judge->who(), storeRoot, item);
-        };
         own = json::array();
         for (auto &item : tasks)
           if (with(item) == SaidTo::Same)
@@ -233,6 +239,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       const bool none = turn.foundTasks.empty() && others.empty();
       if (none)
         turn.foundTasks = searchTasks(own, "", storeRoot); // a yes was for what fits
+      erase_if(turn.foundTasks.get_ref<json::array_t &>(), hidden);
       const bool last =
           none || query.find_first_not_of(" \t\n") == string::npos;
       failed = false;
@@ -279,7 +286,9 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
              "number from its results.";
     } else {
       const auto transcript = taskTranscript(storeRoot, chosen);
-      if (transcript.empty()) {
+      if (hidden(chosen)) {
+        text = "Another AI has worked on that task since. Search again.";
+      } else if (transcript.empty()) {
         text = "Nothing was said in that task.";
       } else {
         failed = false;
