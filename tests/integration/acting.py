@@ -123,9 +123,11 @@ class Chat:
         # After a step, the agent looks at the page by itself before it answers.
         # That's kept apart, so what's left is what the script did.
         names = [name for name, *_ in self.window.calls]
-        self.looked = names.count("webpane_snapshot") > sum(name == "webpane_snapshot" for name, _ in calls)
+        scripted = [name for name, _ in calls]
+        extra = names.count("webpane_snapshot") - scripted.count("webpane_snapshot")
+        self.looked = extra > 0
         if self.looked:
-            assert names[-1] == "webpane_snapshot", names
+            assert extra == 1 and names[-1] == "webpane_snapshot" and len(self.said) == len(scripted) + 1, (names, self.said)
             self.window.calls.pop()
             self.said.pop()
             self.updates.pop()

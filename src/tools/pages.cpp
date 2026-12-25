@@ -689,8 +689,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                                                   : "failed";
       turn.stepLines.push_back({{"text", line}, {"status", status}});
       // One that may have happened counts. One known not to have doesn't.
-      if (end == StepEnd::Done || end == StepEnd::Unknown)
+      if (end == StepEnd::Done || end == StepEnd::Unknown) {
         turn.done.push_back(line);
+        turn.didStep = true;
+      }
       try {
         if (auto &task = turn.chat->task; task.isOpen())
           task.toolStep(key, line, status);
@@ -947,7 +949,6 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       else
         turn.chat->pressedSince = quotedName(step);
       turn.unseenStep = turn.localTurn;
-      turn.didStep = true;
       turn.changedNothing.clear();
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
