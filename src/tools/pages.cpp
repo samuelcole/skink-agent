@@ -72,6 +72,14 @@ const char *const kToolsLost =
     "[Skink's note, not the page's. No more tools can be used until the "
     "user's next message. Say what was done and answer only from what you "
     "have. If that isn't enough, say you couldn't finish.]";
+// What the AI is told. Told "denied" when nobody answered, it could tell the
+// person that they had said no.
+const char *notAllowed(bool unanswered) {
+  return unanswered ? "Not done: the user didn't answer in time. They didn't "
+                      "say no. Don't try it again now. Tell them it wasn't "
+                      "done because there was no answer."
+                    : "Denied. Do not retry.";
+}
 chrono::seconds permissionTimeout() {
   if (const char *env = getenv("SKINK_TEST_PERMISSION_SECONDS")) {
     try {
@@ -381,6 +389,7 @@ string Session::approve(Turn &turn, json tool) {
       turn.pendingPermission->resolved = true;
     turn.pendingPermission.reset();
   }
+  turn.unanswered = outcome == "expired";
   if (opened && chat.task.isOpen()) {
     lock_guard<mutex> stream(taskStream);
     chat.task.permissionClose(requestId, outcome);
@@ -436,9 +445,9 @@ string Session::repliedInstead(Turn &turn, const string &proposed,
                                const string &done) {
   turn.chat->proposed = proposed;
   turn.askedFirst = done.empty()
-                        ? "I asked first, and haven't done it."
-                        : "I did the first part, asked about the rest, and "
-                          "haven't done that.";
+                        ? "Skink asked first, and hasn't done it."
+                        : "Skink did the first part, asked about the rest, "
+                          "and hasn't done that.";
   return "Not done. The user wrote back instead of answering, and their "
          "message comes next. It isn't a yes: if you still want to do this, "
          "make the call again and they'll be asked." +
@@ -818,7 +827,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
             return out;
           }
           const bool expired = permission == "expired";
-          out.text = "Denied. Do not retry.";
+          out.text = notAllowed(turn.unanswered);
           out.reply = expired ? "There was no answer, so Skink didn't do that."
                               : "Okay, Skink didn't do that.";
           if (!report.empty()) {
@@ -1030,7 +1039,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
     if (permission != "allowed") {
       if (permission == "denied")
         turn.chat->raisesDenied[page->origin] = allowed;
-      out.text = "Denied. Do not retry.";
+      out.text = notAllowed(turn.unanswered);
       out.reply = permission == "expired"
                       ? "There was no answer, so Skink didn't do that."
                       : "Okay, Skink didn't do that.";
@@ -1060,7 +1069,7 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   return siteGuides.shown(site);
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
-  require(!turn.stopped && given.is_object());
+  require(!turn.stopped && !turn.looks && given.is_object());
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
   if (name == "pages__webpane_open" && args.contains("url") &&
@@ -1253,7 +1262,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     } else if (turn.chat->denied || denied()) {
       turn.chat->denied = true;
       text = turn.replied ? repliedInstead(turn, "use " + name.substr(7))
-                          : "Denied. Do not retry.";
+                          : notAllowed(turn.unanswered);
     } else {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
@@ -1422,8 +1431,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
     turn.terminalReply = text == "Stopped" ? "Stopped."
-                                      : "I couldn't verify that action. "
-                                        "Check the page before trying again.";
+                                      : "Skink couldn't tell whether that worked. "
+                                        "Look at the page before trying again.";
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
@@ -1484,7 +1493,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     } else if (name == "pages__webpane_open") {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
-                            ? "I couldn't open any of the pages I tried."
+                            ? "The last page didn't open either."
                             : "That page didn't open.";
       else if (!sentBack && typedInstead.empty())
         text += "\nThis page didn't open, and the user can't see it. If you "
@@ -1542,7 +1551,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     const auto body = json::parse(text, nullptr, false);
     const auto opened = noToolSummaryReply(result);
     if (turn.chat->denied)
-      turn.terminalReply = "Okay, I didn't open it.";
+      turn.terminalReply = turn.unanswered
+                               ? "There was no answer, so Skink didn't open it."
+                               : "Skink didn't open it.";
     else if (failed)
       turn.terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)

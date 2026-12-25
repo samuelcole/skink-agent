@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as root:
                     assert result["stopReason"] == "end_turn"
                     # Unlike the shortcut-receipt turns above, this is a real
                     # run() turn, so it also streams its own question live.
-                    assert chunks == ["Zoom in.", "I couldn't apply that browser control."], chunks
+                    assert chunks == ["Zoom in.", "That control didn't work."], chunks
                     action["action"] = "delete"
                     request("session/load", load, True)
             finally:

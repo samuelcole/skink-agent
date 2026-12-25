@@ -331,8 +331,8 @@ void Session::serve(Provider *provider, const string &modelName) {
           update(key, "agent_message_chunk",
                  {{"content",
                    {{"type", "text"},
-                    {"text", "I can't use part of that message, so I "
-                             "skipped this turn."}}}});
+                    {"text", "Skink can't read part of that message, so "
+                             "nothing was done with it."}}}});
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -341,7 +341,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
         auto &chat = live.at(key);
-        if (visible.empty() && chat.denied) {
+        // The window's button, pressed on a page with nothing typed. The page's
+        // text is for the model alone, so nothing in it can pass for theirs.
+        const bool looks =
+            p.value("_meta", json::object()).value("skinkLook", false);
+        require(!looks || visible.empty());
+        if (visible.empty() && chat.denied && !looks) {
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -351,6 +356,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.sid = key;
         turn.chat = &chat;
         stopped = turn.stopped = false;
+        turn.looks = looks;
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);

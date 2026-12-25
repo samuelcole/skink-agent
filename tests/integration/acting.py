@@ -83,6 +83,8 @@ class Chat:
                     self.on_ask()
                 said = self.answers.pop(0) if self.answers else self.answer
                 # What the window sends when they typed a message instead of answering.
+                if said == "nothing":
+                    continue
                 self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="deny"), _meta=dict(skink=dict(replied=True)))
                           if said == "reply" else dict(outcome=dict(outcome="selected", optionId=said)))
             update = msg.get("params", {}).get("update", {})
@@ -118,6 +120,15 @@ class Chat:
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
         assert reply.get("result", {}).get("stopReason") == ended, reply
+        # After a step, the agent looks at the page by itself before it answers.
+        # That's kept apart, so what's left is what the script did.
+        names = [name for name, *_ in self.window.calls]
+        self.looked = names.count("webpane_snapshot") > sum(name == "webpane_snapshot" for name, _ in calls)
+        if self.looked:
+            assert names[-1] == "webpane_snapshot", names
+            self.window.calls.pop()
+            self.said.pop()
+            self.updates.pop()
         return [args["actions"][0] for name, args, _ in self.window.calls if name == "webpane_act"]
 
     def act(self, *actions, **how):
@@ -360,9 +371,27 @@ def never_types_a_password_or_a_card():
                 assert "password or card" in c.said[0][1], c.said
             c.window.during = None
             # Keys that change what's in it count as typing. Others don't.
-            for key in ("Space", "Backspace", "Delete"):
+            for key in ("Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"):
                 assert c.act(dict(ref="card", do="press", key=key, **WHY)) == [] and c.asked == [], (key, c.said)
             assert len(c.act(dict(ref="card", do="press", key="Tab", **WHY))) == 1, c.said
+            # An arrow moves a list, such as the month a card runs out.
+            month = dict(PLAIN, role="combobox", name="Expiry month")
+            down = dict(ref="month", do="press", key="ArrowDown", why="To set it", effect="unsure")
+            c.window.targets["month"] = dict(month, secret=True)
+            for batch in ([down], [NEXT, down]):
+                assert c.act(*batch) == [] and c.asked == [], c.said
+                assert c.reply.endswith("so “Expiry month” is yours to fill in."), c.reply
+            c.window.targets["month"] = month
+            assert len(c.act(down)) == 1 and len(c.asked) == 1, "any other list still moves"
+            # It becomes a card's while the question is up, or after the step before it.
+            late = lambda: c.window.targets.update(month=dict(month, secret=True))
+            assert c.act(down, on_ask=late) == [] and len(c.asked) == 1, c.said
+            c.window.targets["month"] = month
+            c.window.during = late
+            assert c.act(NEXT, down) == [SENT_NEXT], c.said
+            assert all(step["do"] != "press" for a in c.asked for step in a["_meta"]["skink"]["ask"]["steps"]), c.asked
+            assert "password or card" in c.said[0][1], c.said
+            c.window.during = None
             # The person filled it in. Pressing the button beside it still asks alone.
             assert len(c.act(dict(ref="card", do="click", **WHY))) == 1 and len(c.asked) == 1, c.said
 
@@ -636,6 +665,15 @@ def what_was_done_survives_a_full_disk():
         finally:
             saving(c, True)
         assert len(c.window.calls) == 1 and c.said and "1. Done" in c.said[-1][1], c.said
+    # A no that can't be saved is still a no.
+    with chat(OWN) as c:
+        try:
+            c.act(NEXT, dict(NEXT, effect="pays"), answer="deny", on_ask=lambda: saving(c, False))
+        except AssertionError:
+            pass
+        finally:
+            saving(c, True)
+        assert len(c.asked) == len(c.window.calls) == 1 and c.said[-1][1].startswith("Denied. Do not retry."), c.said
 
 
 def a_small_model_is_told_to_act():
@@ -740,7 +778,9 @@ def asked_to_do_something_it_looks_at_the_buttons_first():
         assert c.reply == "That isn't done. Skink didn't press or type anything on this page.", c.reply
         # It looked by itself, or did it: nothing is added.
         calls = json.dumps([dict(name="pages__webpane_snapshot", arguments={}), dict(name="pages__webpane_act", arguments=dict(actions=[NEXT]))])
-        assert say(c, "PLEASE DO the next one. CALL " + calls) == ["webpane_snapshot", "webpane_act"] and c.reply == "OK", c.reply
+        shown = lambda text: dict(content=[dict(type="text", text=text)])
+        c.window.results = [shown("Page 1"), dict(structuredContent=dict(ok=True)), shown("Page 2")]
+        assert say(c, "PLEASE DO the next one. CALL " + calls) == ["webpane_snapshot", "webpane_act", "webpane_snapshot"] and c.reply == "OK", c.reply
 
 
 def a_press_that_changed_nothing_is_told():
@@ -763,11 +803,14 @@ def a_press_that_changed_nothing_is_told():
         read = ("webpane_read", {})
         c.window.results = [page('Page 1 [ref=e1]'), done, page('Page 1'), page('Page 1 [ref=e8]')]
         c.do(look, act, read)
-        assert [n for n, *_ in c.window.calls][-1] == "webpane_snapshot" and "can't see that anything" in c.reply, c.reply
+        assert c.looked and "can't see that anything" in c.reply, c.reply
         # Done and not looked at: it looks before it says anything.
         c.window.results = [page('Page 1'), done, page('Page 2')]
         c.do(look, act)
-        assert len(c.window.calls) == 3 and "can't see" not in c.reply, (c.window.calls, c.reply)
+        assert c.looked and "can't see" not in c.reply, c.reply
+        c.window.results = [page('Page 1'), done, page('Page 2')]
+        c.do(look, act, look)
+        assert not c.looked, "it had looked already"
         c.window.results = []
         assert same not in looks('Page 1 [ref=e1]', 'Page 2 [ref=e1]') and "Page 2" in c.reply, c.reply
         # Words typed in a box may not be in what the page shows.
@@ -907,6 +950,32 @@ def a_field_without_a_name_is_told_by_what_it_holds():
         assert "Fern" not in "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
 
 
+def no_answer(acting, *call):
+    with chat(acting, SKINK_TEST_PERMISSION_SECONDS="1") as c:
+        c.do(call, answer="nothing")
+        assert len(c.asked) == 1 and not [n for n, *_ in c.window.calls if n != "webpane_targets"], (c.asked, c.window.calls)
+        assert len(c.said) == 1 and c.said[0][1].startswith("Not done: the user didn't answer in time. They didn't say no."), c.said
+        # The next message starts afresh, and a no is still a no.
+        assert c.act(dict(NEXT, effect="pays"), answer="deny") == [] and c.said == [("failed", "Denied. Do not retry.")], c.said
+
+
+def no_answer_to_a_click_is_not_a_no():
+    no_answer(OWN, "webpane_act", dict(actions=[dict(NEXT, effect="pays")]))
+
+
+def no_answer_after_a_first_step_is_not_a_no():
+    with chat(OWN, SKINK_TEST_PERMISSION_SECONDS="1") as c:
+        assert c.act(NEXT, dict(NEXT, effect="pays"), answer="nothing") == [SENT_NEXT], c.said
+        told = c.said[-1][1]
+        assert told.startswith("Not done: the user didn't answer in time.") and "1. Done" in told, told
+        assert c.reply == "Skink did the first part. There was no answer about the rest, so Skink left it.", c.reply
+
+
+def no_answer_to_going_further_is_not_a_no():
+    no_answer(dict(ceiling=4, origins={ORIGIN: dict(ceiling=4, useAsDefault=False)}),
+              "set_site_level", dict(level="act_on_own", reason="to go on"))
+
+
 def nothing_more_after_a_no():
     """Whatever the AI tries next, until the person writes again."""
     with chat() as c:
@@ -1010,6 +1079,12 @@ def a_reply_closes_the_question():
         assert shown.endswith("wait, the blue one SHOW") and 'click button "Next"' in shown and "isn't a yes" in shown, shown
         assert "ferns" not in shown, shown
         assert "isn't a yes" not in next_prompt(c, "SHOW")
+        assert c.window.calls == [], c.window.calls
+        # Skink's button pressed on the page in between leaves that for their message.
+        assert c.act(NEXT, answer="reply") == []
+        page = [dict(type="text", text="Page text: Next", annotations=dict(audience=["assistant"]))]
+        assert c.rpc("session/prompt", sessionId=c.sid, prompt=page, _meta=dict(skinkLook=True))["result"]["stopReason"] == "end_turn"
+        assert "isn't a yes" in next_prompt(c, "SHOW") and "isn't a yes" not in next_prompt(c, "SHOW")
         assert c.window.calls == [], c.window.calls
         # Even "yes, go ahead" needs an Allow, and it was never a lasting no.
         assert c.act(NEXT, answer="reply") == []
@@ -1198,7 +1273,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
