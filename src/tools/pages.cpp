@@ -616,6 +616,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
+  for (const auto &step : steps)
+    if (!turn.misfitTold.contains(step.name) && notAskedFor(turn, *page, step)) {
+      turn.misfitTold.insert(step.name);
+      return unmade("They didn't ask for " + step.words() + ". If nothing on the "
+                    "page does what they asked, tell them it isn't on this page. "
+                    "Never use something else instead, and never say it's done.");
+    }
+  require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
   const auto lookAgain = [&](const PageStep &step) -> optional<PageStep> {
@@ -907,6 +915,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
       turn.movedOn = true;
+      // What's typed may not be in the next look, so it isn't compared.
+      if (step.act == "type")
+        turn.chat->looks.clear();
+      else
+        turn.chat->pressedSince = quotedName(step);
+      turn.unseenStep = turn.localTurn;
+      turn.changedNothing.clear();
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
@@ -1596,6 +1611,45 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              siteText(turn.undoneSteps, 600) +
              ". Do it now if the user still wants it. Otherwise say that it "
              "isn't done.]";
+  if (!failed && turn.wantsDone && name == "pages__webpane_snapshot" &&
+      turn.chat->pressedSince.empty())
+    known += "\n\n[Skink's note, not the page's. The user asked for something to "
+             "be done here, and nothing is done yet. If something above does "
+             "it, use it now with webpane_act and its ref. If nothing does, "
+             "tell them it isn't on this page.]";
+  if (!failed && name == "pages__webpane_open")
+    turn.chat->looks.clear();
+  if (!failed && turn.terminalReply.empty() &&
+      (name == "pages__webpane_read" || name == "pages__webpane_snapshot")) {
+    // Each look numbers its refs anew.
+    static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
+    string now = regex_replace(text, refs, "");
+    json part = args;
+    if (part.is_object() && part.value("part", json()) == 1)
+      part.erase("part"); // the first is what it gets without asking
+    const string kind = name + part.dump();
+    auto &looks = turn.chat->looks;
+    auto &pressed = turn.chat->pressedSince;
+    const auto last = looks.find(kind);
+    const bool compared = !pressed.empty() && last != looks.end();
+    if (compared && last->second == now) {
+      if (turn.localTurn)
+        turn.changedNothing = pressed;
+      known += "\n\n[Skink's note, not the page's. The page looks exactly as it "
+               "did before " + pressed + " was pressed. So nothing shows that it "
+               "worked. Tell the user you tried it and nothing on the page "
+               "changed. Never say that it worked.]";
+    }
+    // Read after a press but not before it, there's nothing to compare with.
+    // The look at its buttons that came before still counts.
+    if (pressed.empty() || compared || name == "pages__webpane_snapshot") {
+      if (!pressed.empty())
+        looks.clear(); // the others are from before it
+      pressed.clear();
+      turn.unseenStep = false;
+      looks[kind] = std::move(now);
+    }
+  }
   if (!typedInstead.empty() && turn.terminalReply.empty())
     known = "\n\n[Skink's note, not the page's. That search didn't work, so the "
             "saved notes may be out of date. Open " + typedInstead + " instead.]";

@@ -140,6 +140,16 @@ private:
     // Presses the AI has heard have an empty box beside them. Once is enough:
     // it may be meant to be empty.
     std::set<std::string> emptyTold;
+    // What a small model heard isn't what they asked for. Once: if it still
+    // means it, the person decides.
+    std::set<std::string> misfitTold;
+    // They asked for something to be done on the page, and a small model was
+    // about to answer without looking at what the page's buttons are.
+    bool wantsDone = false;
+    // Something was done on the page and it hasn't been looked at since. And
+    // the press after which it looked the same as before, until it doesn't.
+    bool unseenStep = false;
+    std::string changedNothing;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
     // This turn's looking up: pages that wouldn't open, whether the last page
@@ -395,6 +405,10 @@ private:
     // restart needs: see TaskLog::handBack.
     json leftUndone;
     std::string leftAsked;
+    // The last look at the page of each kind, without its refs, and what was
+    // pressed since. If it looks the same, the press did nothing to see.
+    std::map<std::string, std::string> looks;
+    std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
     // The turn that offered it was stopped or failed, so its last words are no
@@ -541,6 +555,9 @@ private:
   // Whether a press nobody will be asked about is sure to do nothing big. A
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
+  bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool wantsItDone(Turn &turn, const std::string &answer);
+  bool saysItIsDone(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,
                  const std::string &site, const std::string &shown,
                  const std::string &page = "");

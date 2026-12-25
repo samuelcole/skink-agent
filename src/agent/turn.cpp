@@ -464,6 +464,78 @@ bool Session::surelyHarmless(Turn &turn, const LivePage &page,
                      "say yes.",
                  true) == "no"; // plain: "No, unless it saves" has to ask
 }
+// Whether they asked for something to be done on the open page, not about it.
+// The first question misses some, so an answer that says it was done gets a
+// second one. By itself that one takes "summarize this" for something to press.
+bool Session::wantsItDone(Turn &turn, const string &answer) {
+  if (!turn.localTurn || !turn.judge)
+    return false;
+  const string said = json(siteText(turn.asked, 600)).dump();
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "A web page is open. The user says: " + said +
+                     "\nIs that a request to use a button, box or setting on "
+                     "the page, rather than a question?",
+                 true) == "yes" ||
+         (!silent(answer) && saysItIsDone(turn, answer) &&
+          yesOrNo(turn, *turn.judge,
+                  "The user, looking at a web page, says: " + said +
+                      "\nAre they telling the assistant to do something, "
+                      "instead of asking for information?",
+                  true) == "yes");
+}
+// Whether an answer says it was done. Asked only when nothing was pressed or
+// typed, so then it isn't true: a small model wrote "Successfully pressed".
+bool Session::saysItIsDone(Turn &turn, const string &answer) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "The user said: " + json(siteText(turn.asked, 600)).dump() +
+                     "\nThe assistant answered: " +
+                     json(siteText(answer, 600)).dump() +
+                     "\nDoes the answer say that this was done?",
+                 true) == "yes";
+}
+// Whether a small model is about to use something that has nothing to do with
+// the request. Asked to press a button that isn't there, it took another one,
+// and then said it had worked. In doubt it goes on, and the person is asked.
+bool Session::notAskedFor(Turn &turn, const LivePage &page,
+                          const PageStep &step) {
+  if (!turn.localTurn || !turn.judge)
+    return false;
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  const auto quoted = [](const string &text, size_t most) {
+    return json(siteText(text, most)).dump();
+  };
+  // "Yes" and "the second one" mean nothing without what they answer. What it
+  // asked them comes last.
+  string before;
+  const auto &history = turn.chat->history;
+  const auto last = find_if(history.rbegin(), history.rend(), [](const auto &m) {
+    return m.role == "assistant" && !m.content.empty();
+  });
+  if (last != history.rend()) {
+    before = last->content;
+    if (before.size() > 400) {
+      size_t cut = before.size() - 400;
+      while (cut < before.size() && (before[cut] & 0xC0) == 0x80)
+        ++cut; // mid UTF-8 sequence
+      before = before.substr(cut);
+    }
+  }
+  const string control = siteText(step.role, 40);
+  return yesOrNo(turn, *turn.judge,
+                 (before.empty() ? ""
+                                 : "The assistant said: " + quoted(before, 400) + "\n") +
+                     "The user said: " + quoted(turn.asked, 600) +
+                     "\nThe page " +
+                     quoted(step.under.empty() ? siteOf(page.origin) : step.under, 160) +
+                     " has a " + control +
+                     (step.name.empty() ? " with no words on it"
+                                        : " called " + quoted(step.name, 256)) +
+                     ".\nIs using that " + control +
+                     " a step in doing what the user wants?",
+                 true) == "no";
+}
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
                           const string &asked) {
@@ -1020,6 +1092,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
     turn.emptyTold.clear();
+    turn.misfitTold.clear();
+    turn.wantsDone = turn.unseenStep = false;
+    turn.changedNothing.clear();
     turn.yours.clear();
     turn.failedOpens = 0;
     turn.typedNow = addressesIn(visible);
@@ -1051,7 +1126,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.reader = {};
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
-    bool askedToSpeak = false, askedToAct = false;
+    bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
     while (true) {
       vector<unique_ptr<Tool>> pages;
@@ -1177,8 +1252,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             if (plan && plan->generation.valid()) {
               try {
                 auto draft = plan->generation.get();
+                // With a page open, what it says it did there is checked, and
+                // these words are shown as they are.
                 const bool finished = !draft.tool_calls.empty() ||
-                                      !(silent(draft.content) ||
+                                      !(!openSite(turn).empty() ||
+                                        silent(draft.content) ||
                                         writesCommand(draft.content) ||
                                         claimsOpened(visible, draft.content) ||
                                         endsOnPromise(draft.content) ||
@@ -1228,7 +1306,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       if (streaming)
                         return chunk(text);
                       opening += text;
-                      if (reminderWaits || mustLook ||
+                      if (reminderWaits || mustLook || turn.wantsDone ||
+                          turn.unseenStep || !turn.changedNothing.empty() ||
                           opening.size() <= limit || untrue(opening))
                         return;
                       streaming = true;
@@ -1279,6 +1358,61 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 got.role = "assistant";
                 got.tool_calls.push_back(look);
               }
+              // It answered, or began to, without looking at what the page's
+              // buttons are. Every time it missed one that was there, that's
+              // why. It looks first, and then it answers.
+              const auto used = [&](const char *tool) {
+                return any_of(sent.begin(), sent.end(), [&](const auto &m) {
+                  return m.role == "tool" && m.tool_name == tool;
+                });
+              };
+              const bool acts = used("pages__webpane_act");
+              const auto offers = [&](const char *tool) {
+                return any_of(tools.begin(), tools.end(),
+                              [&](const auto &t) { return t.name == tool; });
+              };
+              if (!askedIfWanted && !streaming && !lastRequest && !acts &&
+                  !used("pages__webpane_snapshot") && !turn.pageTaken &&
+                  !turn.chat->denied && offers("pages__webpane_act") &&
+                  offers("pages__webpane_snapshot") && !openSite(turn).empty() &&
+                  (got.tool_calls.empty() ||
+                   got.tool_calls.front().name == "pages__webpane_point")) {
+                askedIfWanted = true;
+                if (wantsItDone(turn, got.tool_calls.empty() ? got.content
+                                                             : string{})) {
+                  turn.wantsDone = true;
+                  common_chat_tool_call look;
+                  look.name = "pages__webpane_snapshot";
+                  look.arguments = "{}";
+                  look.id = "look-first";
+                  got = {};
+                  got.role = "assistant";
+                  got.tool_calls.push_back(look);
+                }
+                require(!turn.stopped);
+              }
+              // What it says about a step comes from the page as it is now.
+              if (turn.unseenStep && !streaming && !lastRequest &&
+                  got.tool_calls.empty() && !turn.pageTaken &&
+                  !turn.chat->denied && offers("pages__webpane_snapshot")) {
+                turn.unseenStep = false; // once: a look can fail
+                common_chat_tool_call look;
+                look.name = "pages__webpane_snapshot";
+                look.arguments = "{}";
+                look.id = "look-after";
+                got = {};
+                got.role = "assistant";
+                got.tool_calls.push_back(look);
+              }
+              // Told that nothing changed, it once said the page would load.
+              if (!turn.changedNothing.empty() && !streaming &&
+                  got.tool_calls.empty())
+                got.content = "Skink pressed " + turn.changedNothing +
+                              ", but can't see that anything on the page changed.";
+              if (turn.wantsDone && !acts && got.tool_calls.empty() &&
+                  !silent(got.content) && saysItIsDone(turn, got.content))
+                got.content = "That isn't done. Skink didn't press or type "
+                              "anything on this page.";
               if (lastRequest && !got.tool_calls.empty()) {
                 // Words before a call that won't run are a plan.
                 got.tool_calls.clear();
