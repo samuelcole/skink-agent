@@ -721,6 +721,49 @@ def words_put_off_are_not_lost():
         assert client.log()[-1][3], "ann's words weren't late"
 
 
+def words_put_off_after_their_task_ended():
+    """A newer task on another AI takes the words of two older ones along. The
+    first one's AI uses up the time, and by then the second task has ended."""
+    with remembering() as (client, server):
+        client.new("ann"), client.new("bob"), client.new("cat")
+        server.mute["ann"] = threading.Event()
+        a, b = client.prompt("hold", "ann", skinkTyped=True), client.prompt("hold", "bob", skinkTyped=True)
+        until(lambda: {"ann", "bob"} <= set(server.asked), "both at work")
+        c = client.begin("_skink/prompt", sessionId=client.sessions["cat"], _meta=dict(skinkTyped=True),
+                         prompt=[dict(type="text", text="say task-cat")],
+                         route=dict(api=server.base + "/other/v1", model="stand-in", key=KEY))
+        until(lambda: server.asked.count("ann") == 2, "ann's words being judged")
+        server.gate("bob").set()
+        client.ended(b)
+        client.ended(c)
+        until(lambda: "hold task-bob" in client.saved(), "bob's words, with nothing more said")
+        server.mute["ann"].set()
+        server.gate("ann").set()
+        client.ended(a)
+        until(lambda: "hold task-ann" in client.saved(), "ann's words")
+        assert len(client.saved()) == 3, client.log()
+
+
+def a_reply_does_not_wait_for_a_save_behind_it():
+    """A reply goes ahead of a save that waits for the only AI. The save can't
+    go on before the reply is done, so the reply doesn't wait for it."""
+    with remembering(slow=3, native=True) as (client, server):
+        client.ended(client.prompt("say", "dan", skinkTyped=True))
+        a = client.prompt("wait-please", "ann")
+        until(lambda: client.began() == 1, "ann thinks")
+        client.ask("_skink/memory", action="connect")
+        time.sleep(0.5)  # dan's words wait in line now
+        b = client.prompt("say", "bob", skinkTyped=True, skinkReply=True)
+        client.reaches("bob", "queued")
+        start = time.monotonic()
+        client.stop("ann")
+        client.ended(a, "cancelled")
+        until(lambda: client.said("bob"), "bob's answer")
+        took = time.monotonic() - start
+        client.ended(b)
+        assert took < 5, took
+
+
 def a_stopped_task_does_not_wait():
     """A task whose words are being saved for a newer one is stopped."""
     with remembering() as (client, server):
@@ -796,8 +839,18 @@ def the_service_ends_meanwhile():
     for stops in (False, True):
         with remembering() as (client, server):
             client.new("ann"), client.new("bob"), client.new("cat")
-            held = [client.prompt("hold", task, skinkTyped=True) for task in ("ann", "bob")]
-            until(lambda: {"ann", "bob"} <= set(server.asked), "both at work")
+            # bob is at work before ann's words go to the AI, or they'd be saved
+            # as bob looks up memories. The window is asked once there are some.
+            client.ended(client.prompt("say", "dan", skinkTyped=True))
+            client.silent.add(client.sessions["ann"])
+            held = [client.prompt("hold", "ann", skinkTyped=True)]
+            asks = until(lambda: next((m for m in client.seen if m.get("method") == "_skink/recalled"
+                                       and m["params"]["sessionId"] == client.sessions["ann"]), None), "ann's memories")
+            held.append(client.prompt("hold", "bob", skinkTyped=True))
+            until(lambda: "bob" in server.asked, "bob at work")
+            client.answer(asks)
+            until(lambda: "ann" in server.asked, "ann at work")
+            assert client.saved() == ["say task-dan"], client.log()
             if stops:
                 server.mute["ann"] = threading.Event()
                 c = client.prompt("say", "cat", skinkTyped=True)
@@ -982,6 +1035,8 @@ for name, check in [
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
     ("words put off are not lost", words_put_off_are_not_lost),
+    ("words put off after their task ended", words_put_off_after_their_task_ended),
+    ("a reply does not wait for a save behind it", a_reply_does_not_wait_for_a_save_behind_it),
     ("a stopped task does not wait", a_stopped_task_does_not_wait),
     ("an online task waits for the Mac's save", an_online_task_waits_for_the_macs_save),
     ("nothing answers from before a forget", nothing_answers_from_before_a_forget),

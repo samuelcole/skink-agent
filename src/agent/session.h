@@ -329,6 +329,9 @@ private:
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   void leaveUnjudged(MemoryWork &&work);
+  // Turns that ended while a newer one was saving their words. If those are put
+  // off after all, they don't wait for the next message to their AI.
+  std::set<unsigned long> endedMeanwhile;
   // With several tasks: what was typed in turns that are still at work, in
   // order. It's saved when its turn ends, or just before anything typed later
   // is: that may depend on it, and a late one costs its AI more questions.

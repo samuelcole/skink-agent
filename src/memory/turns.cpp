@@ -199,6 +199,7 @@ void Session::closeMemory() {
   memoryWork.clear();
   saying.clear();
   unjudged.clear();
+  endedMeanwhile.clear();
   memoryStopped = false;
 }
 
@@ -264,7 +265,11 @@ bool Session::doMemoryWork() {
       if (place.ticket && !localLine.has(place.ticket)) {
         // What needs no AI goes first meanwhile. A task can be waiting for it
         // while it has the place.
+        // It's back in line for as long, so that a turn that has the place can
+        // tell it isn't being saved: see savesOlderFirst().
         unique_lock guard(memoryGuard);
+        workerSaves = 0;
+        memoryWork.push_front(std::move(next));
         const auto quick = [&] {
           return ranges::find_if(memoryWork, canPass);
         };
@@ -273,14 +278,10 @@ bool Session::doMemoryWork() {
             return memoryStopped || quick() != memoryWork.end();
           });
         const auto call = quick();
-        if (call == memoryWork.end()) {
-          memoryWork.push_front(std::move(next));
+        if (call == memoryWork.end())
           continue;
-        }
-        auto first = std::move(*call);
+        next = std::move(*call);
         memoryWork.erase(call);
-        memoryWork.push_front(std::move(next));
-        next = std::move(first);
       }
     }
     if (next.id.is_null()) {
@@ -880,17 +881,22 @@ Session::typedBefore(Turn &turn, unique_lock<mutex> &guard) {
         return other.save.order == turn.order;
       })) {
     // A newer turn has taken them. If its AI took too long to say what to keep,
-    // they're asked about again now: nobody may ever say anything more to it.
-    erase_if(unjudged, [&](auto &work) {
-      if (work.order != turn.order)
-        return false;
-      memoryWork.push_back(std::move(work));
-      return true;
-    });
+    // they're asked about again now, for as long as any: nobody may ever say
+    // anything more to it.
+    if (!erase_if(unjudged, [&](auto &work) {
+          if (work.order != turn.order)
+            return false;
+          work.ahead = false;
+          memoryWork.push_back(std::move(work));
+          return true;
+        }))
+      endedMeanwhile.insert(turn.order);
     if (!memoryWork.empty() && !memoryBusy)
       beginMemory(guard);
     // Not before it's saved: the next question may depend on it.
     wait(5s, [&] { return !memoryBusy && memoryWork.empty(); });
+    if (!memoryBusy)
+      endedMeanwhile.erase(turn.order);
     return nullopt;
   }
   vector<MemoryWork> first;
@@ -1078,8 +1084,14 @@ Session::nextUnjudged(const Provider &judge) {
 // other AI is sent it.
 void Session::leaveUnjudged(MemoryWork &&work) {
   lock_guard guard(memoryGuard);
+  const bool ended = endedMeanwhile.erase(work.order);
   if (!memoryEnabled || memoryStopped || work.failed >= 2)
     return;
+  if (ended && work.ahead) {
+    work.ahead = false;
+    memoryWork.push_back(std::move(work));
+    return;
+  }
   const auto place =
       find_if(unjudged.begin(), unjudged.end(),
               [&](const auto &other) { return other.order > work.order; });
