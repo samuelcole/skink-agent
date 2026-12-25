@@ -104,7 +104,7 @@ Apart from step 2, this is the standard [Agent Client Protocol](https://agentcli
 
 4. Open the task, write, then quit the example before you open Skink Gecko.
 
-This was tried on a Mac with a test copy of the browser, the same version of the agent on both sides, and a model on the same computer on both sides. With a local model, a task started with an online one is listed but won't open.
+This was tried on a Mac with a test copy of the browser, the same version of the agent on both sides, and a model on the same computer on both sides. With a local model, a task started with an online one is listed but may not open.
 
 ## Settings
 
