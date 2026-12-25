@@ -113,6 +113,7 @@ json Items::load() const {
         require(!item.contains(key) || item.at(key).is_string());
       require(!item.contains("page") || item.at("page").is_null() ||
               item.at("page").is_string());
+      require(!item.contains("typed") || item.at("typed").is_boolean());
       require(validState(item.at("state")));
       require(item.contains("text") || item.contains("url"));
       require(!item.contains("parent") ||
@@ -145,7 +146,7 @@ json Items::list(bool archived) const {
 }
 
 json Items::add(const json &request) const {
-  onlyFields(request, {"action", "text", "url", "parent"});
+  onlyFields(request, {"action", "text", "url", "parent", "typed"});
   require(request.contains("text") || request.contains("url"));
   auto stamp = now();
   json item = {{"identifier", TaskLog::mintIdentifier()},
@@ -156,6 +157,11 @@ json Items::add(const json &request) const {
     setText(item, request.at("text"));
   if (request.contains("url"))
     item["url"] = webAddress(request.at("url"));
+  if (request.contains("typed")) {
+    require(request.contains("text"));
+    if (request.at("typed").get<bool>())
+      item["typed"] = true;
+  }
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
     if (request.contains("parent")) {
@@ -169,7 +175,7 @@ json Items::add(const json &request) const {
   return item;
 }
 
-json Items::update(const json &request) const {
+json Items::update(const json &request, bool byPerson) const {
   onlyFields(request,
              {"action", "id", "text", "url", "page", "state", "sessionId"});
   require(request.size() > 2);
@@ -178,8 +184,11 @@ json Items::update(const json &request) const {
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
     auto &item = find(doc.at("items"), id);
-    if (request.contains("text"))
+    if (request.contains("text")) {
       setText(item, request.at("text"));
+      if (!byPerson)
+        item.erase("typed");
+    }
     if (request.contains("url"))
       item["url"] = webAddress(request.at("url"));
     if (request.contains("page"))
