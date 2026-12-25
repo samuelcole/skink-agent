@@ -188,7 +188,6 @@ private:
     // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
     // never shown to the model and never length-capped.
     std::string excerptQuestion;
-    ReaderOutcome reader;
     std::string quickControl;
     // They pressed Skink's button on a page, with nothing typed. The message is
     // the page's text, and Skink says something about it: no tool is offered,

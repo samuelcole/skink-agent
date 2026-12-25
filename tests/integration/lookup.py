@@ -182,7 +182,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     testing a malformed reply the real browser would never send.
     memories are what the memory service recalls, newest last.
     after_call is what the window offers once a tool has run.
-    trusted is a site the person's saved permissions let Skink use.
+    trusted is a site the person's saved permissions let Skink use, or all of them.
     nudge is a message for the model alone, that the person never sees, sent
     before then. lists_fail says which of the window's lists of tools fail,
     counted from 1, and lists_bad that they come back without a list.
@@ -237,7 +237,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if trusted:
             Path(root, "store/permissions").mkdir(parents=True)
             Path(root, "store/permissions/grants.json").write_text(json.dumps(dict(
-                version=1, revision=1, access=[trusted], acting={}, tools={})))
+                **{**dict(version=1, revision=1, acting={}, access=[trusted], tools={}), **(trusted if isinstance(trusted, dict) else {})})))
         def launch():
             started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                        text=True, encoding="utf-8", env=env)
@@ -1076,6 +1076,82 @@ def _():
         assert r["asked"] == [SITE] and len(r["calls"]) == 1, (where, r["asked"], r["calls"])
 
 
+# Two made-up sites that can do the same. The second has the names a real site
+# uses, which Skink once treated in a way of its own.
+SAME = {"start_narration": "play", "stop_narration": "pause", "show_section": "go_to", "table_of_contents": "outline_tale",
+        "current_place": "reading_position", "find_titles": "search_tales"}
+
+
+def reading_site(host, renamed=lambda name: name):
+    return [{**tool(f"{host}_page__{renamed(name)}", id=STR), "description": "Part of this site."} for name in SAME]
+
+
+@check("a site's tools are offered and described the same whatever the site and its tools are called")
+def _():
+    sites = [("shop_example", lambda name: name), ("tale_fyi", SAME.get)]
+    windows = dict(new=dict(mode="gecko"), old=dict(mode="gecko", old_ui=True), other=dict(mode="acp"))
+    for window, where in windows.items():
+        for online in (False, True):
+            got = []
+            for host, renamed in sites:
+                own = reading_site(host, renamed)
+                seen = json.dumps(run([ANSWER], tools=(OPEN, READ, POINT, *own), question="play chapter 7", online=online, **where)["seen"])
+                assert seen.count("_page__") == 0 if online and window != "new" else all(t["name"] in seen for t in own), (window, online, host)
+                # With each name put back, there's nothing left to tell the two sites apart.
+                for name in SAME:
+                    seen = seen.replace(f"{host}_page__{renamed(name)}", "SITE_" + name)
+                got.append(seen)
+            assert got[0] == got[1], (window, online)
+            # Without those tools, no site and no site's tool is mentioned at all.
+            plain = json.dumps(run([ANSWER], question="play chapter 7", online=online, **where)["seen"]).lower()
+            for name in ("tale", "reader", "outline", "chapter navigation", "audiobook", "playback", *SAME.values()):
+                assert name in ("play", "pause") or name not in plain, (window, online, name)
+
+
+@check("a site's tool that fails, or only says it worked, is told the same way whatever it's called")
+def _():
+    for renamed in (lambda name: name, SAME.get):
+        for name in SAME:
+            own = tool("shop_example_page__" + renamed(name), id=STR)
+            tools = (OPEN, READ, POINT, own)
+            use = lambda id: call(own["name"], id=id)
+            for mode in ("gecko", "acp"):
+                r = run([use("broken"), {"text": "It's playing now."}], tools=tools, recall="allow", mode=mode)
+                assert r["said"] == "Skink couldn't tell whether that worked. Look at the page before trying again.", (own["name"], r["said"])
+                assert len(r["calls"]) == 1, r["calls"]
+                # A no isn't a failure: nothing was sent.
+                r = run([use("3"), ANSWER], tools=tools, recall="deny", mode=mode)
+                assert r["calls"] == [] and "couldn't tell" not in r["said"], (own["name"], r["said"])
+            for where in (dict(mode="gecko"), ONLINE):
+                r = run([use("3"), ANSWER], tools=tools, recall="allow", **where)
+                told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+                assert told.startswith("ok\n\n[Skink's note, not the site's. ") and "only if the page shows it" in told, told
+    for name in ("open_reader", "fetch_book"):
+        r = run([call("linked__" + name, id="3"), ANSWER], tools=(OPEN, READ, POINT, tool("linked__" + name, id=STR)), recall="allow", mode="gecko", old_ui=True)
+        told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+        assert "The page beside the chat didn't change." in told and r["said"] == ANSWER["text"], (told, r["said"])
+
+
+@check("a saved yes covers only the tool it was given for, on that site")
+def _():
+    # Outside the new window, where saved answers count.
+    labels = {"destructiveHint": False}
+    who = {"origin": "https://shop.example", "tool": "orders", "documentBound": True}
+    known = {**ORDERS, "annotations": labels, "_meta": {"skink": who}}
+    saved = dict(access=[who["origin"]], tools={who["origin"]: {"page:orders": json.dumps([ORDERS["description"], ORDERS["inputSchema"], labels])}})
+    asked = lambda own, trusted=saved, **more: run([LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, own), trusted={**trusted, **more}, recall="deny")
+    r = asked(known)
+    assert r["asked"] == [] and len(r["calls"]) == 1, (r["asked"], r["calls"])
+    for other in (ORDERS, {**known, "description": "different"}, {**known, "annotations": {"destructiveHint": True}},
+                  {**known, "_meta": {"skink": {"documentBound": True}}}, {**known, "_meta": {"skink": {**who, "origin": "https://other.example"}}}):
+        r = asked(other)
+        assert r["asked"] == [SITE] and r["calls"] == [], (other, r["asked"], r["calls"])
+    r = asked(known, dict(access=[], tools={}))
+    assert r["asked"] == [SITE] and r["calls"] == [], r["asked"]
+    r = asked(known, acting={"ceiling": 1})
+    assert r["asked"] == [] and r["calls"] == [], "used where only guiding is allowed"
+
+
 @check("a schema nested too deep to write out is left out, for any model")
 def _():
     deep = tool("shop_example_page__deep", x="NESTED")
@@ -1089,7 +1165,7 @@ def _():
 def _():
     r = run([call("shop_example_page__orders", id="long"), SHIPPED], tools=(OPEN, READ, POINT, ORDERS), recall="allow", **ONLINE)
     told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
-    assert len(told.encode()) < 30_100 and told.endswith("[The rest of the result is left out.]"), (len(told), told[-60:])
+    assert len(told.encode()) < 30_400 and "[The rest of the result is left out.]\n\n[Skink's note" in told, (len(told), told[-300:])
 
 
 @check("an online model is told when a page's tool may not have worked, and is asked about again")

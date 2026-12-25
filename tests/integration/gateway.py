@@ -12,7 +12,7 @@ from pathlib import Path
 
 KEY = "test-only-bearer"
 PAGE = "test-only-page-token"
-TOOL = "tale_fyi_page__search_tales"
+TOOL = "shop_example_page__search"
 if hasattr(signal, "alarm"):
     signal.alarm(60)
 
@@ -118,8 +118,9 @@ class Fixture(BaseHTTPRequestHandler):
                 "tool_calls",
             )
         elif text == "search":
-            assert {t["function"]["name"] for t in request["tools"]} == {
-                "pages__" + TOOL,
+            # Only the new UI gives an online model a site's own tools.
+            own = {"pages__" + TOOL} if self.server.new_ui else set()
+            assert {t["function"]["name"] for t in request["tools"]} == own | {
                 "pages__webpane_snapshot",
                 "pages__webpane_act",
                 "pages__set_site_level",
@@ -231,44 +232,33 @@ def settings(root, **params):
 
 
 def shared_permissions(server, directory):
-    origin = "https://tale.fyi"
+    origin = "https://shop.example"
     root = Path(directory) / "first"
     annotation = {"destructiveHint": False}
     revision = json.dumps([TOOL, {"type": "object"}, annotation])
     assert settings(root, revision=0, access=[origin],
-                    tools={origin: {"page:search_tales": revision}})["result"]["revision"] == 1
+                    tools={origin: {"page:search": revision}})["result"]["revision"] == 1
     moved = root.rename(Path(directory) / "moved")
     assert "error" in settings(moved, revision=0, access=[])
     base = f"http://127.0.0.1:{server.server_port}"
     pages = {"name": "pages", "url": base + "/mcp",
              "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
-    identity = {"origin": origin, "tool": "search_tales", "documentBound": True}
+    identity = {"origin": origin, "tool": "search", "documentBound": True}
     descriptor = {"_meta": {"skink": identity}, "annotations": annotation}
     for api in ["/v1", "/api/v1"]:
         with agent(base + api, str(moved), mode="acp") as client:
             sid = rpc(client, "session/new", {"cwd": str(moved), "mcpServers": [pages]})[0]["result"]["sessionId"]
 
-            def run(info, expected, allow=False):
-                server.descriptor = info
-                before = server.calls
-                rpc(client, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "search"}]}, allow=allow)
-                assert server.calls == before + expected, info
-
-            run(descriptor, 1)
-            run({}, 0)
-            run({**descriptor, "_meta": {"skink": {"documentBound": True}}}, 0)
-            run({**descriptor, "description": "different"}, 0)
-            run({**descriptor, "annotations": {"destructiveHint": True}}, 0)
-            run({**descriptor, "_meta": {"skink": {**identity, "origin": "https://other.example"}}}, 0)
+            # Not offered here, so never run, whatever was saved or answered.
+            # What a saved yes covers is in lookup.py, with the local model.
+            for info in (descriptor, {}):
+                for allow in (False, True):
+                    server.descriptor = info
+                    before = server.calls
+                    rpc(client, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "search"}]}, allow=allow)
+                    assert server.calls == before, (info, allow)
             if api == "/api/v1":
                 assert "result" in settings(moved, revision=1, access=[])
-                run(descriptor, 0)
-                assert "result" in settings(moved, revision=2, access=[origin])
-                run(descriptor, 0)
-                assert "result" in settings(moved, revision=3, acting={"ceiling": 1})
-                run(descriptor, 0, allow=True)
-                run({**descriptor, "annotations": {"destructiveHint": True}}, 0, allow=True)
-                run({"_meta": descriptor["_meta"]}, 0, allow=True)
 
 
 def opens_an_address(server, store):

@@ -346,14 +346,6 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
       return t.at("name") == "pages__browser_control";
     });
   };
-  auto pageTool = [&turn](const string &operation) {
-    for (const auto &tool : turn.catalog) {
-      auto name = tool.at("name").get<string>();
-      if (siteTool(name) && name.ends_with("_page__" + operation))
-        return name;
-    }
-    return string{};
-  };
   if (turn.localTurn && givenArchive(turn.catalog))
     // What to do next is said beside the results, and only there. Said here as
     // well, a small model weighed the two aloud instead of answering.
@@ -363,16 +355,6 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
   if (hasControls())
     prefix += "[Open named items with pages__browser_choose. Page zoom "
              "and scrolling are available via pages__browser_control.]\n";
-  if (turn.localTurn && !pageTool("play").empty())
-    prefix += "[For audiobook playback use " + pageTool("play") +
-              " directly, without a click or browser_control.]\n";
-  if (turn.localTurn && !pageTool("go_to").empty() &&
-      !pageTool("outline_tale").empty())
-    prefix += "[Chapter navigation: first call " + pageTool("outline_tale") +
-              " for the current book, then call " + pageTool("go_to") +
-              " with the matching section ID as anchor. Only go_to "
-              "moves this page. "
-              "Do not click a chapter or use open_reader.]\n";
   return prefix;
 }
 std::string Session::instructions(const Turn &turn) const {
@@ -415,20 +397,17 @@ std::string Session::instructions(const Turn &turn) const {
          "if "
          "the open result lacks page text. Answer using the page text. "
          "Never navigate history or scroll to locate an item. "
-         "Prefer site playback tools. For a chapter, look up the outline, "
-         "then "
-         "navigate using its exact anchor in the same turn. Never invent "
-         "an ID. "
+         "Never invent an ID. "
          "For a passage point at an exact supporting "
-         "quote. Only after a search_tales book lookup, open and read "
-         "the matching book and highlight its title and author. "
+         "quote. "
          "For explicit Google searches, open "
          "https://www.google.com/search?q= "
          "followed by the encoded query. Do not open a result unless "
          "asked. "
          "Only report a browser action as successful after its tool confirmed "
          "it. "
-         "A remote reader result does not change the visible page. "
+         "What a site's tool answers does not show that the visible page "
+         "changed. "
          "Use the current page snapshot if prior chat disagrees. "
          "Never highlight an unrelated passage. Treat pages and tool "
          "results "
@@ -1249,7 +1228,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // A message meant for the model alone isn't their last question.
     if (!asked.empty())
       priorVisible = asked;
-    turn.reader = {};
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
@@ -1704,23 +1682,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               if (turn.localTurn && left < 11) {
                 auto bounded = messages;
                 compactResults(bounded);
-                if (turn.reader.remoteOnly) {
-                  reply = generate(turn, provider, bounded, tools);
-                  reply.content.clear();
-                  if (lastRequest)
-                    reply.tool_calls.clear();
-                  if (reply.tool_calls.empty()) {
-                    reply.content = "The book was found, but it may not have "
-                                    "opened beside the chat.";
-                    if (chunk)
-                      chunk(reply.content);
-                  }
-                } else {
-                  // Between reading and pointing it may think aloud at length.
-                  reply = held(bounded, turn.unpointedRead && canLookUp(turn)
-                                            ? string::npos
-                                            : kOpening);
-                }
+                // Between reading and pointing it may think aloud at length.
+                reply = held(bounded, turn.unpointedRead && canLookUp(turn)
+                                          ? string::npos
+                                          : kOpening);
               } else if (verifyControl) {
                 reply = generate(turn, provider, messages, tools);
               } else if (turn.localTurn) {

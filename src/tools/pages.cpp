@@ -21,7 +21,6 @@ constexpr size_t kLongPassage = 120;
 // backstop, with room for ones that take several bytes each.
 constexpr size_t kOpenPageHostLimit = 260, kOpenPagePathLimit = 500,
                  kOpenPageTitleLimit = 800;
-const string searchName = "pages__tale_fyi_page__search_tales";
 // What one page's own tools may add to each request to an online model.
 constexpr size_t kMostSiteTools = 32, kMostSiteToolBytes = 16'000;
 // Services refuse a whole request over one longer or repeated name.
@@ -251,8 +250,7 @@ json Session::tools(Turn &turn) {
         (name == "pages__webpane_tool_run" &&
          (!browserClient || browserApprovals)) ||
         name.starts_with("pages__linked__") ||
-        (siteToolsOnline(turn) ? siteTool(name) && fits(name, t)
-                           : name == searchName) ||
+        (siteToolsOnline(turn) && siteTool(name) && fits(name, t)) ||
         (turn.localTurn && (siteTool(name) || name == "pages__browser_control" ||
                         name == "pages__browser_choose"))) {
       t["name"] = name;
@@ -1474,9 +1472,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && failed && !redefined &&
-             (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
-              name.ends_with("_page__go_to"))) {
+  } else if (turn.localTurn && failed && ran && siteTool(name)) {
+    // Any site's tool: its name doesn't say whether it changes something.
     turn.terminalReply = text == "Stopped" ? "Stopped."
                                       : "Skink couldn't tell whether that worked. "
                                         "Look at the page before trying again.";
@@ -1517,8 +1514,6 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (siteToolsOnline(turn) && failed && !left && ran && siteTool(name))
     text += "\nThat may or may not have worked. Check the page before trying "
             "again, and don't say it worked unless the page shows it.";
-  if (turn.localTurn)
-    turn.reader.observe(name, failed, text);
   if (!failed && (name == "pages__webpane_read" ||
                   name == "pages__webpane_snapshot"))
     turn.unpointedRead = true;
@@ -1663,6 +1658,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
+  // An answer from a site isn't the page: the model has said that a book was
+  // playing, or a chapter open, when nothing on the page had changed.
+  if (!failed && turn.terminalReply.empty() &&
+      name.starts_with("pages__linked__"))
+    known += "\n\n[Skink's note, not the site's. This came from the site's "
+             "server. The page beside the chat didn't change.]";
+  else if (!failed && ran && turn.terminalReply.empty() && siteTool(name))
+    known += "\n\n[Skink's note, not the site's. This is only what the site "
+             "answered. It doesn't show that anything on the page changed. Say "
+             "that something happened only if the page shows it.]";
   if (!failed && !turn.undoneSteps.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     known += "\n\n[Skink's note, not the page's. Still not done: " +

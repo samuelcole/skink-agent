@@ -238,43 +238,73 @@ inline std::string excerptPage(const std::string &text,
   return out;
 }
 
-// The transcript keeps the full tool result. Give the local model an index
-// instead of repeating each chapter's URL, paragraph range and metadata.
+// A long list keeps every row, without the fields that take the most room, so
+// that the end of it isn't lost. Which ones goes by size alone, and the same
+// ones go from every row. Empty when text isn't such a list, or no field could
+// make it fit.
+inline std::string fitRows(const std::string &text, size_t limit) {
+  using json = nlohmann::ordered_json;
+  // Copying JSON recurses, so a site's answer may not nest far.
+  size_t depth = 0;
+  for (const char c : text)
+    if ((c == '[' || c == '{') && ++depth > 100)
+      return "";
+    else if ((c == ']' || c == '}') && depth)
+      --depth;
+  auto whole = json::parse(text, nullptr, false);
+  json *rows = nullptr;
+  size_t most = 0;
+  const auto consider = [&](json &value) {
+    if (value.is_array() && value.size() > 1 &&
+        std::all_of(value.begin(), value.end(),
+                    [](const json &row) { return row.is_object(); }) &&
+        value.dump().size() > most) {
+      most = value.dump().size();
+      rows = &value;
+    }
+  };
+  consider(whole);
+  if (whole.is_object())
+    for (auto &[key, value] : whole.items())
+      consider(value);
+  if (!rows)
+    return "";
+  std::string left;
+  while (true) {
+    const std::string out = whole.dump();
+    const std::string note =
+        left.empty() ? "" : "\n[left out of every row to save room: " + left + "]";
+    if (out.size() + note.size() <= limit)
+      return out + note;
+    std::unordered_map<std::string, size_t> room;
+    for (const auto &row : *rows)
+      for (const auto &[key, value] : row.items())
+        room[key] += value.dump().size();
+    if (room.size() < 2)
+      return ""; // nothing would be left to tell the rows apart
+    // By name when two take as much, so that it's the same every time.
+    const auto widest = std::max_element(
+        room.begin(), room.end(), [](const auto &a, const auto &b) {
+          return std::pair(a.second, a.first) < std::pair(b.second, b.first);
+        });
+    const std::string key = widest->first;
+    left += (left.empty() ? "" : ", ") + json(key).dump();
+    for (auto &row : *rows)
+      row.erase(key);
+  }
+}
+
+// The transcript keeps the full tool result.
 inline std::string toolContext(const std::string &name,
                                const std::string &text,
                                const std::string &question = "") {
-  using json = nlohmann::json;
   constexpr size_t limit = 12288;
-  if (name.ends_with("_page__outline_tale") ||
-      name == "pages__linked__outline_tale") {
-    auto outline = json::parse(text, nullptr, false);
-    if (outline.is_object() && outline.contains("sections") &&
-        outline.at("sections").is_array()) {
-      size_t chapter = 0;
-      std::string index =
-          "Chapters numbered in reading order. Title and anchor ID:\n";
-      for (const auto &section : outline.at("sections")) {
-        if (!section.is_object() || !section.contains("id") ||
-            !section.at("id").is_string())
-          continue;
-        const auto &id = section.at("id");
-        std::string row;
-        if (id.get_ref<const std::string &>().starts_with("chapter-"))
-          row = "Chapter " + std::to_string(++chapter) + " ";
-        if (section.contains("title") && section.at("title").is_string())
-          row += section.at("title").dump() + " ";
-        row += id.dump();
-        if (index.size() + row.size() + 1 > limit)
-          return index + "[remaining sections omitted]";
-        index += row + "\n";
-      }
-      return index;
-    }
-  }
   if (text.size() <= limit)
     return text;
   if (name == "pages__webpane_read")
     return excerptPage(text, question, limit);
+  if (const auto rows = fitRows(text, limit); !rows.empty())
+    return rows;
   return excerpt_detail::flatCut(text, limit);
 }
 
@@ -340,18 +370,3 @@ template <class Messages> void dropOldLooks(Messages &messages) {
     }
   }
 }
-
-// The relay can return a book without opening a pane. Only an actual visible
-// navigation can supersede this result, even if a later highlight succeeds.
-struct ReaderOutcome {
-  bool remoteOnly = false;
-  void observe(const std::string &name, bool failed, const std::string &text) {
-    if (failed)
-      return;
-    if (name == "pages__linked__open_reader" &&
-        text.starts_with("Remote reader result only."))
-      remoteOnly = true;
-    else if (name == "pages__webpane_open" || name.ends_with("_page__go_to"))
-      remoteOnly = false;
-  }
-};

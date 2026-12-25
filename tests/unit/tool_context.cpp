@@ -1,5 +1,6 @@
 #include "tools/tool_context.h"
 #include "agent/check.h"
+#include <array>
 
 int main() {
   using json = nlohmann::json;
@@ -14,19 +15,42 @@ int main() {
       std::vector<Call>{{"pages__webpane_open", zoom.arguments}}, "zoom_in"));
   require(
       !matchesControl(std::vector<Call>{{zoom.name, "invalid"}}, "zoom_in"));
-  const auto name = "pages__reader_page__outline_tale";
-  json sections = json::array({{{"id", "book-1"}}, {{"id", "part-1-1"}}});
-  for (int i = 1; i <= 300; ++i)
-    sections.push_back({{"id", "chapter-1-1-" + std::to_string(i)},
-                        {"title", "Title"},
-                        {"url", std::string(240, 'x')}});
-  auto outline = json{{"sections", sections}}.dump();
-  auto index = toolContext(name, outline);
-  require(index.size() < 12288);
-  require(index.find("Chapter 2 \"Title\" \"chapter-1-1-2\"") !=
-          std::string::npos);
-  require(index.find("Chapter 300 ") != std::string::npos);
-  require(toolContext(name, "not JSON") == "not JSON");
+  // A long list keeps every row, whatever the site calls it or its fields.
+  for (const auto &[name, list, id, title] :
+       {std::array{"pages__reader_page__outline_tale", "sections", "id", "title"},
+        std::array{"pages__shop_example_page__aisles", "shelves", "code", "sign"}}) {
+    json rows = json::array();
+    for (int i = 1; i <= 300; ++i)
+      rows.push_back({{id, "part-" + std::to_string(i)},
+                      {title, "Title " + std::to_string(i)},
+                      {"address", std::string(240, 'x')}});
+    for (const json &whole : {json{{list, rows}, {"count", 300}}, rows}) {
+      const auto kept = toolContext(name, whole.dump());
+      require(kept.size() <= 12288);
+      require(kept.find("\"part-1\"") != std::string::npos &&
+              kept.find("\"part-300\"") != std::string::npos);
+      require(kept.find("Title 300") != std::string::npos);
+      require(kept.find("xxx") == std::string::npos);
+      require(kept.ends_with("save room: \"address\"]"));
+    }
+    // One that fits is left alone.
+    const auto few = json{{list, {rows[0], rows[1]}}}.dump();
+    require(toolContext(name, few) == few);
+  }
+  // Too many rows even so, one field each, no rows, or nested without end:
+  // cut as any other text.
+  json many = json::array(), single = json::array();
+  for (int i = 0; i < 4000; ++i) {
+    many.push_back({{"id", i}, {"name", "x"}});
+    single.push_back({{"id", i}});
+  }
+  for (const std::string &text :
+       {many.dump(), single.dump(), json{{"a", std::string(20000, 'x')}}.dump(),
+        std::string(200000, '['), "not JSON" + std::string(20000, 'x')}) {
+    const auto cut = toolContext("pages__shop_example_page__list", text);
+    require(cut.ends_with("[remaining tool output omitted]") && cut.size() < 12400);
+  }
+  require(toolContext("pages__shop_example_page__list", "not JSON") == "not JSON");
   require(toolContext("read", "short") == "short");
   auto clipped = toolContext("read", std::string(12287, 'x') + "📚");
   require(clipped.at(12287) == '\n');
@@ -82,16 +106,6 @@ int main() {
   pages = {four[0], look("https://b.example/", "\n\n" + std::string(200000, 'x'))};
   dropOldLooks(pages);
   require(pages[0].content == kOldLook && pages[1].content.size() > 200000);
-  ReaderOutcome reader;
-  reader.observe("pages__linked__open_reader", false,
-                 "Remote reader result only. The visible page did not move.");
-  require(reader.remoteOnly);
-  reader.observe("pages__webpane_point", false, "Highlighted");
-  reader.observe("pages__webpane_open", true, "Failed");
-  require(reader.remoteOnly);
-  reader.observe("pages__webpane_open", false, "Opened");
-  require(!reader.remoteOnly);
-
   // webpane_read, over budget: the right piece survives regardless of where
   // on the page it sits, a no-match question falls back to the plain start,
   // and a page within budget is never touched at all.
