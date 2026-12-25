@@ -1,6 +1,6 @@
 # A terminal client
 
-[`skink.py`](skink.py) is a to-do list and chat in less than 150 lines of Python. It uses only the standard library. Read it to see what a client has to do, or start from it: give it a look of your own, put your tasks on a different screen, or add them from a script.
+[`skink.py`](skink.py) is a to-do list and chat in about 170 lines of Python. It uses only the standard library. Read it to see what a client has to do, or start from it: give it a look of your own, put your tasks on a different screen, or add them from a script.
 
 It keeps no tasks or messages itself. The agent does, so you can delete this program, write another, and go on with the same work.
 
@@ -25,6 +25,8 @@ It keeps no tasks or messages itself. The agent does, so you can delete this pro
 python3 examples/terminal/skink.py /path/to/model.gguf
 python3 examples/terminal/skink.py --codex
 ```
+
+Add `--last` to go straight to the newest task. The others never appear, which helps when someone can see your screen.
 
 Type a task's number to open it, or `+` for a new one. Ctrl-C stops an answer. Enter goes back to the list, and Ctrl-D there quits.
 
@@ -95,7 +97,12 @@ Apart from step 2, this is the standard [Agent Client Protocol](https://agentcli
 [Skink Gecko](https://github.com/samuelcole/skink-gecko), a browser, runs the same agent. A task started there goes on here, and the new messages are there when it opens again:
 
 1. Quit Skink Gecko. Only one agent can use a folder at a time, so the example won't start while the browser is open.
-2. Back up its folder if the tasks matter to you: the next step uses your real ones, not a copy. On a Mac it's `~/Library/Application Support/Skink/native`.
+2. Back up its folder. The next step uses your real tasks, not a copy. On a Mac:
+
+   ```sh
+   cp -R "$HOME/Library/Application Support/Skink/native" "$HOME/skink-tasks-backup"
+   ```
+
 3. Start the example on that folder:
 
    ```sh
@@ -104,7 +111,7 @@ Apart from step 2, this is the standard [Agent Client Protocol](https://agentcli
 
 4. Open the task, write, then quit the example before you open Skink Gecko.
 
-This was tried on a Mac with a test copy of the browser, the same version of the agent on both sides, and a model on the same computer on both sides. With a local model, a task started with an online one is listed but may not open.
+This was tried on a Mac with a test copy of the browser, the same version of the agent on both sides, and a model on the same computer on both sides. Other pairs of versions haven't been tried. With a local model, a task started with an online one is listed but may not open.
 
 ## Settings
 
@@ -119,6 +126,6 @@ This was tried on a Mac with a test copy of the browser, the same version of the
 - **"Not enough free memory …"** Close something, or use a smaller model.
 - **"Another skink-agent is using this store"** Skink Gecko or another copy of the example has it open. Quit that one, or set `SKINK_STORE` to another folder.
 - **"Skink agent startup failed"** Check that the model's path is right, or that `codex login` worked. `agent.log` may say more.
-- **"No answer: {'reason': 'other_provider'}"** The task was started with another model provider. This example doesn't send a conversation from one to another. Run it the way you did when you started the task.
+- **"This task won't open"** or **"No answer: {'reason': 'other_provider'}"** The task was started with another model provider. This example doesn't send a conversation from one to another. Run it the way you did when you started the task.
 
-It has no web access or tools, and doesn't turn on memory.
+It has no web access or tools, and doesn't turn on memory. If you give it tools, it refuses each one that asks for permission, until you write that question.

@@ -3,9 +3,12 @@
 
     python skink.py /path/to/model.gguf    a model on this computer
     python skink.py --codex                OpenAI, through your signed-in Codex CLI
+
+Add --last to go on with the newest task without showing the others.
 """
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -15,6 +18,11 @@ ROOT = Path(__file__).resolve().parents[2]
 AGENT = os.environ.get("SKINK_AGENT", str(ROOT / "stage/bin/skink-agent"))
 STORE = os.environ.get("SKINK_STORE", str(Path.home() / ".skink-terminal"))
 LOG = Path(STORE, "agent.log")  # What the model's runtime says about itself.
+
+
+def plain(text):
+    """Without control codes, which can drive the terminal. A model or a web page may have written this."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
 
 
 class Agent:
@@ -37,21 +45,23 @@ class Agent:
             self.process.wait()
             raise
 
-    def send(self, method, params, **extra):
-        message = {"jsonrpc": "2.0", "method": method, "params": params, **extra}
+    def send(self, **message):
         try:
-            print(json.dumps(message), file=self.process.stdin, flush=True)
+            print(json.dumps({"jsonrpc": "2.0", **message}), file=self.process.stdin, flush=True)
         except BrokenPipeError:
             pass  # The agent is gone. call() says so when nothing comes back.
 
     def call(self, method, **params):
         """Send a request, show what streams in meanwhile, and return the result."""
         self.last_id += 1
-        self.send(method, params, id=self.last_id)
+        self.send(id=self.last_id, method=method, params=params)
         for line in self.process.stdout:
             message = json.loads(line)
             if message.get("method") == "session/update":
                 self.show(message["params"]["update"])
+            elif message.get("method") == "session/request_permission":
+                print(f"\n[Not allowed: {plain(message['params']['toolCall'].get('title') or 'a tool')}]")
+                self.send(id=message["id"], result={"outcome": {"outcome": "cancelled"}})
             elif message.get("id") == self.last_id and "method" not in message:
                 if "error" in message:
                     raise RuntimeError(message["error"].get("data", message["error"]))
@@ -70,12 +80,12 @@ class Agent:
             print(f"\n{name}: ", end="")
             self.speaker = name
         if name:
-            print(update["content"]["text"], end="", flush=True)
+            print(plain(update["content"]["text"]), end="", flush=True)
 
     def ask(self, session, text):
         """Send a message. Ctrl-C stops the answer, not the program."""
         def cancel(*_):
-            self.send("session/cancel", {"sessionId": session})
+            self.send(method="session/cancel", params={"sessionId": session})
 
         before = signal.signal(signal.SIGINT, cancel)
         try:
@@ -89,24 +99,30 @@ class Agent:
             signal.signal(signal.SIGINT, before)
 
 
-def open_task(agent, task):
+def open_task(agent, task, leave="go back"):
     session = task.get("sessionId")
     if session:  # The agent sends the whole conversation again.
         agent.speaker, agent.reopening = None, True
         folders = {chat["sessionId"]: chat["cwd"] for chat in agent.call("session/list")["sessions"]}
         # It opens only with the folder it was started in, maybe by another program.
-        agent.call("session/load", sessionId=session, cwd=folders.get(session, STORE), mcpServers=[])
+        try:
+            agent.call("session/load", sessionId=session, cwd=folders.get(session, STORE), mcpServers=[])
+        except RuntimeError:
+            if session in folders:
+                raise
+            raise RuntimeError("This task won't open. It was probably started with another model") from None
         print()
     else:
         session = agent.call("session/new", cwd=STORE, mcpServers=[])["sessionId"]
         agent.call("skink/items", action="update", id=task["identifier"], sessionId=session)
         agent.ask(session, task.get("text") or task["url"])
-    while text := input("\nMessage (Enter to go back): ").strip():
+    while text := input(f"\nMessage (Enter to {leave}): ").strip():
         agent.ask(session, text)
 
 
 def main():
-    if len(sys.argv) != 2:
+    last = sys.argv[2:] == ["--last"]
+    if len(sys.argv) != 2 + last or sys.argv[1].startswith("-") and sys.argv[1] != "--codex":
         sys.exit(__doc__)
     if not Path(AGENT).is_file():
         sys.exit(f"There's no agent at {AGENT}. Build it first: see README.md.")
@@ -119,10 +135,12 @@ def main():
     try:
         agent = Agent(model)
         while True:
-            tasks = agent.call("skink/items")["items"]
+            tasks = agent.call("skink/items")["items"]  # The newest is at the end.
+            if last:
+                return open_task(agent, tasks[-1], "quit") if tasks else sys.exit("There are no tasks yet.")
             print("\nYour tasks")
             for number, task in enumerate(tasks, 1):
-                print(f"  {number}. {task.get('text') or task['url']}")
+                print(f"  {number}. {plain(task.get('text') or task['url'])}")
             print("  + New task")
             choice = input("> ").strip()
             try:
