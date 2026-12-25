@@ -445,9 +445,9 @@ string Session::repliedInstead(Turn &turn, const string &proposed,
                                const string &done) {
   turn.chat->proposed = proposed;
   turn.askedFirst = done.empty()
-                        ? "I asked first, and haven't done it."
-                        : "I did the first part, asked about the rest, and "
-                          "haven't done that.";
+                        ? "Skink asked first, and hasn't done it."
+                        : "Skink did the first part, asked about the rest, "
+                          "and hasn't done that.";
   return "Not done. The user wrote back instead of answering, and their "
          "message comes next. It isn't a yes: if you still want to do this, "
          "make the call again and they'll be asked." +
@@ -824,12 +824,12 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           const bool expired = permission == "expired";
           out.text = notAllowed(turn.unanswered);
           out.reply = expired ? "There was no answer, so Skink didn't do that."
-                              : "Okay, Skink didn't do that.";
+                              : "Skink didn't do that.";
           if (!report.empty()) {
             out.text += "\n\nBefore that:" + report;
             out.reply = expired ? "Skink did the first part. There was no answer "
                                   "about the rest, so Skink left it."
-                                : "Okay. Skink did the first part and left the rest.";
+                                : "Skink did the first part and left the rest.";
           }
           return out;
         }
@@ -1030,7 +1030,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
       out.text = notAllowed(turn.unanswered);
       out.reply = permission == "expired"
                       ? "There was no answer, so Skink didn't do that."
-                      : "Okay, Skink didn't do that.";
+                      : "Skink didn't do that.";
       return out;
     }
     // They may have lowered the limit while the question was up.
@@ -1443,8 +1443,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
               name.ends_with("_page__go_to"))) {
     turn.terminalReply = text == "Stopped" ? "Stopped."
-                                      : "I couldn't verify that action. "
-                                        "Check the page before trying again.";
+                                      : "Skink couldn't tell whether that worked. "
+                                        "Look at the page before trying again.";
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
@@ -1505,7 +1505,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     } else if (name == "pages__webpane_open") {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
-                            ? "I couldn't open any of the pages I tried."
+                            ? "The last page didn't open either."
                             : "That page didn't open.";
       else if (!sentBack && typedInstead.empty())
         text += "\nThis page didn't open, and the user can't see it. If you "
@@ -1565,7 +1565,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     if (turn.chat->denied)
       turn.terminalReply = turn.unanswered
                                ? "There was no answer, so Skink didn't open it."
-                               : "Okay, I didn't open it.";
+                               : "Skink didn't open it.";
     else if (failed)
       turn.terminalReply = "That page didn't open.";
     else if (opened != kNothingToAdd)

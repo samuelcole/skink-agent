@@ -286,7 +286,7 @@ def what_matters_never_shares_a_yes():
             c.answers = ["allow", "deny"][-len(questions):]
             assert len(c.act(*batch)) == 2 and shown(c) == questions, (questions, c.said)
             assert c.said[0][1].startswith("Denied.") and "2. Done" in c.said[0][1] and "3." not in c.said[0][1], c.said
-            assert c.reply == "Okay. Skink did the first part and left the rest.", c.reply
+            assert c.reply == "Skink did the first part and left the rest.", c.reply
             # First in line, nothing comes before its question.
             c.answers = ["deny"]
             assert c.act(pay, NEXT) == [] and shown(c) == [1], c.said
@@ -360,9 +360,27 @@ def never_types_a_password_or_a_card():
                 assert "password or card" in c.said[0][1], c.said
             c.window.during = None
             # Keys that change what's in it count as typing. Others don't.
-            for key in ("Space", "Backspace", "Delete"):
+            for key in ("Space", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"):
                 assert c.act(dict(ref="card", do="press", key=key, **WHY)) == [] and c.asked == [], (key, c.said)
             assert len(c.act(dict(ref="card", do="press", key="Tab", **WHY))) == 1, c.said
+            # An arrow moves a list, such as the month a card runs out.
+            month = dict(PLAIN, role="combobox", name="Expiry month")
+            down = dict(ref="month", do="press", key="ArrowDown", why="To set it", effect="unsure")
+            c.window.targets["month"] = dict(month, secret=True)
+            for batch in ([down], [NEXT, down]):
+                assert c.act(*batch) == [] and c.asked == [], c.said
+                assert c.reply.endswith("so “Expiry month” is yours to fill in."), c.reply
+            c.window.targets["month"] = month
+            assert len(c.act(down)) == 1 and len(c.asked) == 1, "any other list still moves"
+            # It becomes a card's while the question is up, or after the step before it.
+            late = lambda: c.window.targets.update(month=dict(month, secret=True))
+            assert c.act(down, on_ask=late) == [] and len(c.asked) == 1, c.said
+            c.window.targets["month"] = month
+            c.window.during = late
+            assert c.act(NEXT, down) == [SENT_NEXT], c.said
+            assert all(step["do"] != "press" for a in c.asked for step in a["_meta"]["skink"]["ask"]["steps"]), c.asked
+            assert "password or card" in c.said[0][1], c.said
+            c.window.during = None
             # The person filled it in. Pressing the button beside it still asks alone.
             assert len(c.act(dict(ref="card", do="click", **WHY))) == 1 and len(c.asked) == 1, c.said
 
@@ -539,7 +557,7 @@ def stops_when_something_changes():
     # After a no, it says so, and the next message starts afresh.
     with chat() as c:
         c.act(NEXT, answer="deny")
-        assert c.reply == "Okay, Skink didn't do that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
+        assert c.reply == "Skink didn't do that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
         assert c.act(NEXT) == [SENT_NEXT] and c.reply == "OK", c.reply
     # A window that doesn't say it worked hasn't said it worked.
     with chat(OWN) as c:
@@ -746,7 +764,7 @@ def a_press_nobody_is_asked_about_gets_a_second_look():
             if questions:
                 assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["agent"]["effect"] == "unsure", c.asked
         c.window.targets["e1"] = named("Remove")
-        assert c.act(NEXT, answer="deny") == [] and c.reply == "Okay, Skink didn't do that.", c.reply
+        assert c.act(NEXT, answer="deny") == [] and c.reply == "Skink didn't do that.", c.reply
         # In the middle of a list, what came before is done, and it gets its own question.
         c.window.targets["e3"] = named("Next")
         assert c.act(dict(ref="e3", do="click", **WHY), typing, NEXT, answer="deny") == [dict(ref="e3", do="click"), dict(ref="e2", do="type", text="made-up words")], c.said

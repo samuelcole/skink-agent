@@ -262,8 +262,10 @@ bool alwaysAsks(const PageStep &step) {
 }
 
 bool neverTypes(const PageStep &step) {
+  // An arrow moves a list, such as the month a card runs out.
   const bool edits = step.act == "type" || step.key == "Space" ||
-                     step.key == "Backspace" || step.key == "Delete";
+                     step.key == "Backspace" || step.key == "Delete" ||
+                     step.key.starts_with("Arrow");
   // A field the window doesn't vouch for counts as one.
   const auto it = step.target.find("secret");
   return edits && (it == step.target.end() || *it != false);

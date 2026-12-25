@@ -20,7 +20,7 @@ common_chat_msg chatCompletion(const Generation &step,
                                const std::string &key, Inference *local,
                                bool background = false);
 
-inline constexpr const char *kNothingToAdd = "I don't have anything to add.";
+inline constexpr const char *kNothingToAdd = "Nothing to add.";
 inline constexpr const char *kNoAnswerReply =
     "There was no answer, so Skink stopped there.";
 // Stands in for an empty local reply after a tool result. Names the site when
