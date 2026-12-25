@@ -20,17 +20,24 @@ size_t characters(const string &text) {
   return count_if(text.begin(), text.end(),
                   [](unsigned char c) { return (c & 0xc0) != 0x80; });
 }
-string timestamp() {
-  auto now = time(nullptr);
+// UTC, to the millisecond.
+string timestamp(chrono::milliseconds at) {
+  const auto seconds = static_cast<time_t>(at.count() / 1000);
   tm utc{};
 #ifdef _WIN32
-  gmtime_s(&utc, &now);
+  gmtime_s(&utc, &seconds);
 #else
-  gmtime_r(&now, &utc);
+  gmtime_r(&seconds, &utc);
 #endif
-  char stamp[32];
-  strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
-  return stamp;
+  char stamp[32], full[40];
+  strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &utc);
+  snprintf(full, sizeof full, "%s.%03dZ", stamp,
+           static_cast<int>(at.count() % 1000));
+  return full;
+}
+chrono::milliseconds sinceEpoch() {
+  return chrono::duration_cast<chrono::milliseconds>(
+      chrono::system_clock::now().time_since_epoch());
 }
 // Whether a call of the window's, answered so, changed what Skink remembers.
 bool changedSomething(const string &tool, const json &answer) {
@@ -195,6 +202,7 @@ void Session::closeMemory() {
   guard.lock();
   memoryWork.clear();
   unjudged.clear();
+  leftOver.clear();
   memoryStopped = false;
 }
 
@@ -293,6 +301,9 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   if (action == "enable") {
     require(!busy);
+    // It was off. An agent that was running then can have kept its own list.
+    if (!memoryEnabled)
+      waiting.clear(nativePath(storeRoot));
     saveStore(flag, "1\n");
     memoryEnabled = true;
     result(id, json::object());
@@ -311,6 +322,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
         removed = false;
       }
       closeMemory();
+      waiting.clear(nativePath(storeRoot));
       busy = false;
       if (removed)
         result(id, json::object());
@@ -358,6 +370,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
                            [](const auto &other) { return !other.guide; })
                  : memoryWork.end();
   work.order = ++memoryOrder;
+  work.at = nextTime();
   memoryWork.insert(place, std::move(work));
   memoryChanged.notify_all();
   beginMemory(guard);
@@ -409,27 +422,106 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
     const auto answer =
         service.call(provider, memoryStopped, tool, arguments, meta);
     if (changes && changedSomething(tool, answer))
-      changedMemories(work.order);
+      changedMemories(work);
     return answer;
   } catch (const CallUnsent &) {
     throw;
   } catch (...) {
     if (changes) // perhaps
-      changedMemories(work.order);
+      changedMemories(work);
     throw;
   }
 }
 
-void Session::changedMemories(unsigned long order) {
+void Session::changedMemories(const MemoryWork &work) {
   lock_guard guard(memoryGuard);
-  newestMemory = max(newestMemory, order);
+  if (work.order <= newestMemory)
+    return;
+  newestMemory = work.order;
+  WaitingList::setNewest(nativePath(storeRoot), work.at,
+                         timestamp(sinceEpoch()));
+}
+
+// When something was typed or changed. No two are the same, and none is before
+// an earlier one, also when the clock is set back. With memoryGuard.
+string Session::nextTime() {
+  lastTime = max(lastTime + 1ms, sinceEpoch());
+  return timestamp(lastTime);
+}
+
+void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
+                          const json &logged) {
+  if (text.empty() || characters(text) > 4000)
+    return;
+  turn.waitingSeq = logged.at("seq");
+  waiting.add({{turn.sid, turn.waitingSeq, logged.at("at"), turn.typedAt,
+                judge.who()}});
+}
+
+void Session::letGo(Turn &turn) {
+  if (const int seq = exchange(turn.waitingSeq, 0); seq && !closing)
+    waiting.remove(turn.sid, seq);
+}
+
+void Session::settled(const MemoryWork &work) {
+  if (!work.seq)
+    return;
+  waiting.remove(work.provenance.at("chat_id"), work.seq);
+  if (leftOver.erase(work.order))
+    memoryChanged.notify_all();
+}
+
+// What was still to be saved when Skink was last closed, in the order it was
+// typed. The AI on this computer also takes what waits for an online one that
+// isn't in use: nothing leaves the computer. An online one only takes its own.
+void Session::takeUpWaiting(Provider &provider) {
+  const auto fits = [&](const Waiting &entry) {
+    return provider.id == "native" || entry.ai == provider.who();
+  };
+  const fs::path root = nativePath(storeRoot);
+  waiting.gather(root, fits, timestamp(sinceEpoch() - 24h * 7));
+  auto entries = waiting.all();
+  erase_if(entries, [&](const auto &entry) { return !fits(entry); });
+  sort(entries.begin(), entries.end(),
+       [](const auto &a, const auto &b) { return a.at < b.at; });
+  lock_guard guard(memoryGuard);
+  const auto newest = WaitingList::newest(root), now = timestamp(sinceEpoch());
+  for (const auto &entry : entries) {
+    optional<string> text;
+    try {
+      text = WaitingList::words(storeRoot, entry);
+    } catch (const exception &) {
+      continue; // it stays listed, for the next start
+    }
+    if (!text) { // its task was deleted
+      waiting.remove(entry.task, entry.seq);
+      continue;
+    }
+    // The session's own provider outlives every use of it.
+    MemoryWork save{shared_ptr<Provider>(shared_ptr<void>(), &provider), *text,
+                    {{"source", "user_turn"},
+                     {"chat_id", entry.task},
+                     {"at", entry.at},
+                     {"site", nullptr},
+                     {"fragment", nullptr}}};
+    save.order = ++memoryOrder;
+    // A time after now is from a clock that was wrong. It still tells what was
+    // typed with that clock apart, but makes nothing else late.
+    save.late = entry.late || (entry.at <= newest &&
+                               (newest <= now || entry.at > now));
+    save.failed = entry.failed;
+    save.at = entry.at;
+    save.seq = entry.seq;
+    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai};
+    memoryWork.push_back(std::move(save));
+  }
 }
 
 // Call as its message comes, on the thread that reads requests.
 void Session::takePlace(Turn &turn) {
   lock_guard guard(memoryGuard);
   turn.order = ++memoryOrder;
-  turn.typedAt = timestamp();
+  turn.typedAt = nextTime();
 }
 
 // What the user said in the chat this site's record comes from.
@@ -484,15 +576,18 @@ bool Session::remembers(const Provider &provider) const {
          (onlineMemory && provider.id != "codex");
 }
 
-void Session::openMemory(const Provider &provider) {
+void Session::openMemory(Provider &provider) {
   if (!remembers(provider))
     return;
+  waiting.open(nativePath(provider.store));
   auto flag = nativePath(storeRoot) / "memory-enabled";
   if (fs::is_regular_file(fs::symlink_status(flag)) &&
       fs::file_size(flag) == 2) {
     ifstream input(flag, ios::binary);
     memoryEnabled = input.get() == '1' && input.get() == '\n';
   }
+  if (memoryEnabled)
+    takeUpWaiting(provider);
 }
 
 // The moment a memory's date names. Compared as text, 14:00+02:00 would follow
@@ -557,14 +652,29 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     return {};
   const auto deadline = chrono::steady_clock::now() + 2s;
   bool late = false;
+  vector<LeftOver> unsaved;
   currentMemory(); // one that has ended is started again
   {
     unique_lock guard(memoryGuard);
     beginMemory(guard);
-    while (memoryStarting && !turn.stopped &&
+    while ((memoryStarting || (memoryBusy && !leftOver.empty())) &&
+           !turn.stopped &&
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
     late = memoryStarting;
+    if (!memoryTools.is_null()) {
+      size_t total = 0;
+      for (const auto &[order, entry] : leftOver) {
+        total += characters(entry.words);
+        // Only the AI it was typed to may see it. Too much to give: as if
+        // memory were still starting.
+        late = late || entry.ai != provider.who() || total > 2000 ||
+               unsaved.size() == 5;
+        if (late)
+          break;
+        unsaved.push_back(entry);
+      }
+    }
   }
   require(!turn.stopped);
   if (late) {
@@ -579,7 +689,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   if (!service)
     return {};
   try {
-    return recalled(turn, *service, provider, text);
+    return recalled(turn, *service, provider, text, unsaved);
   } catch (const CallLate &) {
     note = "Skink's memory of earlier chats didn't answer in time, so nothing "
            "from it is here. Never say that you don't remember, that you "
@@ -595,7 +705,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
 }
 
 string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
-                         const string &text) {
+                         const string &text,
+                         const vector<LeftOver> &unsaved) {
   auto result = service.call(provider, turn.stopped, "recall",
                              {{"query", text}, {"top_k", 10}});
   vector<pair<string, json>> records;
@@ -605,8 +716,23 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
                           "2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})");
   static const set<string> sources{"user_turn", "observed", "inferred",
                                    "import", "conversation"};
+  // No memories yet, so the window gets no receipt for them.
+  set<string> noReceipt;
+  for (const auto &entry : unsaved) {
+    const string content = "The user said: " + entry.words;
+    noReceipt.insert(content);
+    records.emplace_back(entry.at, json{{"content", content},
+                                        {"provenance",
+                                         {{"source", "user_turn"},
+                                          {"at", entry.at},
+                                          {"chat_id", entry.task},
+                                          {"site", nullptr},
+                                          {"fragment", nullptr}}}});
+    contents.push_back(entry.task);
+    contents.push_back(entry.words);
+  }
   for (auto &item : result.at("memories")) {
-    if (records.size() == 5)
+    if (records.size() == 5 + unsaved.size())
       break;
     const auto &p = item.at("provenance");
     string source = p.at("source"), chat = p.at("chat_id"), at = p.at("at"),
@@ -667,7 +793,8 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   json receipts = json::array();
   for (const auto &record : records) {
     context += record.second.dump() + "\n";
-    receipts.push_back(record.second);
+    if (!noReceipt.contains(record.second.at("content")))
+      receipts.push_back(record.second);
   }
   if (browserClient)
     registerRecall(turn, contents, receipts);
@@ -729,12 +856,16 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
                    {"site", nullptr},
                    {"fragment", nullptr}}};
   save.order = turn.order;
+  save.at = turn.typedAt;
+  save.seq = exchange(turn.waitingSeq, 0);
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
     // Turned off: it mustn't be saved when it's turned on again.
-    if (!memoryEnabled)
+    if (!memoryEnabled) {
+      settled(save);
       return;
+    }
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     // Nor does it wait for earlier messages to be asked about again.
@@ -776,14 +907,21 @@ Session::nextUnjudged(const Provider &judge) {
 // other AI is sent it.
 void Session::leaveUnjudged(MemoryWork &&work) {
   lock_guard guard(memoryGuard);
-  if (!memoryEnabled || memoryStopped || work.failed >= 2)
+  if (!memoryEnabled || work.failed >= 2)
+    return settled(work);
+  if (work.seq)
+    waiting.update(work.provenance.at("chat_id"), work.seq, work.late,
+                   work.failed);
+  if (memoryStopped)
     return;
   const auto place =
       find_if(unjudged.begin(), unjudged.end(),
               [&](const auto &other) { return other.order > work.order; });
   unjudged.insert(place, std::move(work));
-  if (unjudged.size() > 100)
+  if (unjudged.size() > 100) {
+    settled(unjudged.front());
     unjudged.pop_front();
+  }
 }
 
 // Saves one message, or leaves it for later. Returns false if its AI gave no
@@ -805,8 +943,11 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
                 });
   }
   if (save.late) {
-    if (!takesLate(service))
+    if (!takesLate(service)) {
+      lock_guard guard(memoryGuard);
+      settled(save);
       return true;
+    }
     words["late"] = true;
   }
   json result;
@@ -817,24 +958,27 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     throw;
   } catch (const CallStopped &stopped) {
     if (stopped.judged) { // it may still be saved
-      changedMemories(save.order);
+      changedMemories(save);
       save.late = true;
     }
     leaveUnjudged(std::move(save));
     throw;
   } catch (...) {
     // It may be this message's doing, so it gets only one more try.
-    changedMemories(save.order);
+    changedMemories(save);
     save.late = true;
     ++save.failed;
     leaveUnjudged(std::move(save));
     throw;
   }
   if (changedSomething("retain", result))
-    changedMemories(save.order);
+    changedMemories(save);
   if (result.value("stored", true) ||
-      !result.value("reason", "").starts_with("Not judged yet"))
+      !result.value("reason", "").starts_with("Not judged yet")) {
+    lock_guard guard(memoryGuard);
+    settled(save);
     return true;
+  }
   leaveUnjudged(std::move(save));
   return false;
 }
@@ -878,6 +1022,15 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     return;
   lock_guard guard(memoryGuard);
   erase_if(unjudged, [&](auto &work) {
-    return work.order == unanswered && ++work.failed >= 2;
+    if (work.order != unanswered)
+      return false;
+    if (++work.failed >= 2) {
+      settled(work);
+      return true;
+    }
+    if (work.seq)
+      waiting.update(work.provenance.at("chat_id"), work.seq, work.late,
+                     work.failed);
+    return false;
   });
 }

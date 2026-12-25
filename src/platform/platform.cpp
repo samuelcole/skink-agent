@@ -131,14 +131,46 @@ void lockStore(const std::filesystem::path &directory) {
   int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0)
     throw std::runtime_error("Cannot open chat store lock");
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+  // Another agent can have it for a moment, in withStoreLock.
+  for (int tries = 0; flock(fd, LOCK_EX | LOCK_NB) != 0; ++tries) {
     const bool taken = errno == EWOULDBLOCK;
+    if (taken && tries < 10) {
+      usleep(50'000);
+      continue;
+    }
     close(fd);
     if (taken)
       throw StoreInUse();
     throw std::runtime_error("Cannot lock chat store");
   }
 #endif
+}
+
+void withStoreLock(const std::filesystem::path &directory,
+                   const std::function<void()> &critical) {
+  const auto path = directory / "chats.json.lock";
+#ifdef _WIN32
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                            nullptr);
+  if (file == INVALID_HANDLE_VALUE)
+    throw StoreInUse();
+  struct Close {
+    HANDLE file;
+    ~Close() { CloseHandle(file); }
+  } closing{file};
+#else
+  int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0)
+    throw StoreInUse();
+  struct Close {
+    int fd;
+    ~Close() { close(fd); }
+  } closing{fd};
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0)
+    throw StoreInUse();
+#endif
+  critical();
 }
 
 // A stale temporary file can remain after a forced exit. Never follow it or

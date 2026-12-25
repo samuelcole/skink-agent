@@ -1,0 +1,212 @@
+#include "memory/waiting.h"
+#include "platform/platform.h"
+#include "storage/tasks.h"
+#include <algorithm>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <regex>
+#include <stdexcept>
+
+using namespace std;
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+namespace {
+const char *const kName = "memory-waiting.json";
+
+bool isTime(const string &at) {
+  static const regex time(
+      "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z");
+  return regex_match(at, time);
+}
+
+bool same(const Waiting &entry, const string &task, int seq) {
+  return entry.task == task && entry.seq == seq;
+}
+
+// What can be read of it. A damaged one never keeps Skink from starting.
+vector<Waiting> read(const fs::path &file) {
+  vector<Waiting> found;
+  try {
+    ifstream in(file, ios::binary);
+    if (!in)
+      return found;
+    const auto saved = json::parse(in);
+    for (const auto &item : saved.at("waiting"))
+      try {
+        Waiting entry{item.at("task"), item.at("seq"),  item.at("logged"),
+                      item.at("at"),   item.at("ai"),   item.at("late"),
+                      item.at("failed")};
+        if (entry.seq > 0 && isTime(entry.at) &&
+            none_of(found.begin(), found.end(), [&](const auto &other) {
+              return same(other, entry.task, entry.seq);
+            }))
+          found.push_back(std::move(entry));
+      } catch (const json::exception &) {
+      }
+  } catch (const json::exception &) {
+  }
+  return found;
+}
+
+void save(const fs::path &file, const vector<Waiting> &entries) {
+  if (entries.empty())
+    return removeFile(file);
+  auto items = json::array();
+  for (const auto &entry : entries)
+    items.push_back({{"task", entry.task},
+                     {"seq", entry.seq},
+                     {"logged", entry.logged},
+                     {"at", entry.at},
+                     {"ai", entry.ai},
+                     {"late", entry.late},
+                     {"failed", entry.failed}});
+  saveStore(file, json{{"waiting", std::move(items)}}.dump());
+}
+
+// The stores in this root that have a list, but for this one.
+vector<fs::path> others(const fs::path &root, const fs::path &own) {
+  vector<fs::path> stores{root, root / "codex"};
+  error_code error;
+  for (fs::directory_iterator each(root / "gateways", error), end;
+       !error && each != end; each.increment(error))
+    stores.push_back(each->path());
+  erase_if(stores, [&](const auto &store) {
+    error_code ignored;
+    return !fs::is_regular_file(fs::symlink_status(store / kName, ignored)) ||
+           fs::equivalent(store / kName, own, ignored);
+  });
+  return stores;
+}
+} // namespace
+
+void WaitingList::write() {
+  if (file.empty())
+    return;
+  try {
+    save(file, entries);
+  } catch (const exception &) {
+  }
+}
+
+void WaitingList::open(const fs::path &store) {
+  lock_guard lock(guard);
+  file = store / kName;
+  entries = read(file);
+}
+
+void WaitingList::gather(const fs::path &root,
+                         const function<bool(const Waiting &)> &fits,
+                         const string &since) {
+  const auto leaves = [&](const Waiting &entry) {
+    return fits(entry) || entry.at < since;
+  };
+  for (const auto &store : others(root, file)) {
+    const auto path = store / kName;
+    // Without the lock first: most of the time there's nothing to take.
+    const auto seen = read(path);
+    if (none_of(seen.begin(), seen.end(), leaves))
+      continue;
+    try {
+      withStoreLock(store, [&] {
+        auto left = read(path);
+        vector<Waiting> taken;
+        copy_if(left.begin(), left.end(), back_inserter(taken), fits);
+        // Here first. Ended in between, it's in both, and saved twice at worst.
+        add(std::move(taken));
+        erase_if(left, leaves);
+        save(path, left);
+      });
+    } catch (const exception &) {
+      // Its own AI is at work on it, or it can't be written.
+    }
+  }
+  lock_guard lock(guard);
+  if (erase_if(entries, [&](const auto &entry) {
+        return !fits(entry) && entry.at < since;
+      }))
+    write();
+}
+
+vector<Waiting> WaitingList::all() {
+  lock_guard lock(guard);
+  return entries;
+}
+
+void WaitingList::add(vector<Waiting> more) {
+  lock_guard lock(guard);
+  erase_if(more, [&](const auto &entry) {
+    return any_of(entries.begin(), entries.end(), [&](const auto &other) {
+      return same(other, entry.task, entry.seq);
+    });
+  });
+  if (more.empty())
+    return;
+  move(more.begin(), more.end(), back_inserter(entries));
+  write();
+}
+
+void WaitingList::update(const string &task, int seq, bool late, int failed) {
+  lock_guard lock(guard);
+  for (auto &entry : entries)
+    if (same(entry, task, seq) &&
+        (entry.late != late || entry.failed != failed)) {
+      entry.late = late;
+      entry.failed = failed;
+      write();
+    }
+}
+
+void WaitingList::remove(const string &task, int seq) {
+  lock_guard lock(guard);
+  if (erase_if(entries,
+               [&](const auto &entry) { return same(entry, task, seq); }))
+    write();
+}
+
+void WaitingList::clear(const fs::path &root) {
+  for (const auto &store : others(root, file))
+    try {
+      withStoreLock(store, [&] { removeFile(store / kName); });
+    } catch (const exception &) {
+    }
+  lock_guard lock(guard);
+  entries.clear();
+  write();
+}
+
+optional<string> WaitingList::words(const string &root, const Waiting &entry) {
+  fs::path log;
+  try {
+    log = TaskLog::logPath(root, entry.task);
+  } catch (const exception &) {
+    return nullopt; // no task is called that
+  }
+  if (!fs::exists(log))
+    return nullopt;
+  if (!ifstream(log))
+    throw runtime_error("Cannot read a task log");
+  for (const auto &event : TaskLog::readEventsFor(root, entry.task))
+    if (eventField(event, "seq", 0) == entry.seq &&
+        eventField<string>(event, "type", "") == "turn_start" &&
+        eventField<string>(event, "at", "") == entry.logged)
+      if (auto said = eventField<string>(event, "question", ""); !said.empty())
+        return said;
+  return nullopt;
+}
+
+string WaitingList::newest(const fs::path &root) {
+  ifstream in(root / "memory-newest");
+  string at;
+  getline(in, at);
+  return isTime(at) ? at : "";
+}
+
+void WaitingList::setNewest(const fs::path &root, const string &at,
+                            const string &now) {
+  try {
+    if (const auto was = newest(root); at > was || was > now)
+      saveStore(root / "memory-newest", at + "\n");
+  } catch (const exception &) {
+  }
+}
