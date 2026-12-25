@@ -28,7 +28,7 @@ import json, queue, sys, threading, time
 from pathlib import Path
 home = Path(sys.argv[sys.argv.index("--storage") + 1])
 if (home / "slow").exists():
-    time.sleep(60)
+    time.sleep(float((home / "slow").read_text()))
 records = home / "records"
 facts = json.loads(records.read_text()) if records.exists() else []
 out, writes, answers = threading.Lock(), threading.Lock(), {}
@@ -120,10 +120,10 @@ class Skink:
     @contextmanager
     def run(self, online="first", slow=False, kill=False):
         """Opens Skink with that AI, or the local one, and closes it. slow: the
-        memory service doesn't get ready while it's open."""
+        memory service doesn't get ready while it's open, or for that long."""
         (self.home / "slow").unlink(missing_ok=True)
         if slow:
-            (self.home / "slow").touch()
+            (self.home / "slow").write_text("60" if slow is True else str(slow))
         env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(self.runtime), SKINK_ONLINE_MEMORY="1")
         command = [agent, "gecko", "--gateway"] if online else [scripted, "gecko", "unused"]
         with subprocess.Popen([*command, str(self.root)], stdin=-1, stdout=-1,
@@ -322,6 +322,20 @@ def an_older_message_after_a_forget(skink):
         assert "I like Julie." not in skink.asked("first", False)
 
 
+def its_task_is_deleted_while_open(skink):
+    # Deleting a task keeps its memories, and what it asked to forget.
+    with skink.run() as rpc:
+        skink.say(rpc, "I like Julie.")
+        skink.saved("I like Julie.")
+    with skink.run(slow=5) as rpc:
+        for text in ("I like rye bread.", "Forget Julie."):
+            sid = skink.say(rpc, text)
+            assert "result" in rpc("session/delete", sessionId=sid)[0]
+        assert len(skink.facts()) == 1, "memory was ready too soon to show anything"
+        assert skink.saved("Forget Julie.")[1:] == [("I like rye bread.", False), ("Forget Julie.", False)]
+        skink.none_wait()
+
+
 def its_task_was_deleted(skink):
     with skink.run(slow=True) as rpc:
         skink.say(rpc, "I like plum jam.")
@@ -432,7 +446,8 @@ def check(case):
 
 CASES = [closed_before_memory_started, forgotten_before_the_next_lookup, only_a_pointer_waits,
          only_its_own_ai_judges_it, the_local_ais_words_stay_here,
-         the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget, its_task_was_deleted,
+         the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget,
+         its_task_is_deleted_while_open, its_task_was_deleted,
          nobody_judged_it_for_a_week, killed_while_saving, a_damaged_list, turned_off]
 wanted = sys.argv[3:]
 with ThreadPoolExecutor(5) as pool:
