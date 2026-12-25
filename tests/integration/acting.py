@@ -853,6 +853,7 @@ def the_next_one_is_the_row_after_and_always_asks():
             for answer, words in ((items(-1, 0), "the last one"),
                                   (dict(isError=True, content=[], structuredContent=dict(reason="gone")), "has changed"),
                                   (dict(isError=True, content=[], structuredContent=dict(reason="moved")), "moved on"),
+                                  (dict(isError=True, content=[], structuredContent=dict(reason="nolist")), "can't find a list"),
                                   (dict(isError=True, content=[], structuredContent=dict(reason="form")), "form again"),
                                   (dict(isError=True, content=[], structuredContent=dict(reason="unconfirmed")), "couldn't get back"),
                                   (dict(isError=True, content=[], structuredContent=dict(skink="page_in_use")), "left it to you"),

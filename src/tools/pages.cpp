@@ -236,7 +236,8 @@ string Session::findNext(Turn &turn) {
                               "its form again. Go back to it yourself, and ask again."
            : why == "gone"  ? "The list has changed, and the one you had open isn't "
                               "in it any more. Skink can't tell which one is next."
-           : why == "moved" || why == "nolist"
+           : why == "nolist" ? "Skink can't find a list to go on from."
+           : why == "moved"
                ? "You've moved on since, so Skink can't tell which one is next."
                : "Skink couldn't get back to the list.";
   for (const auto &item : items)
@@ -251,7 +252,7 @@ string Session::findNext(Turn &turn) {
                                        {"happens", "Opens the next one in the list"}}})}};
       return "";
     }
-  return "That was the last one in the list on this page.";
+  return "That was the last one in the list.";
 }
 // An ID shaped like the ones the site gave, but not one of them: from a list
 // with chapter-1-7 in it, the model asked for chapter-7-1.
