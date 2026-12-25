@@ -688,7 +688,8 @@ void Session::start(const string &source, const string &root, bool gecko) {
       gecko && provider ? environmentVariable("SKINK_SHARE_SOCKET") : "";
   // Each AI's chats have a lock of their own, but there's one list and one
   // socket. So only one shared agent runs here, whichever AI it starts with.
-  if (!share.empty())
+  // The local AI's chats are in root itself, which store.open() locks.
+  if (!share.empty() && provider->store != root)
     lockStore(nativePath(root));
   // Opt-in, gecko mode with the local provider only; everything else
   // loads exactly as before.

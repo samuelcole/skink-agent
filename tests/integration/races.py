@@ -9,15 +9,18 @@ import sys
 import tempfile
 from pathlib import Path
 
-binary = sys.argv[1]
+binary, scripted = sys.argv[1:]
 signal.alarm(100)
 KEY = "test-only-" + "k" * 32
 READY, TAKEN = "skink-agent 0.2.0\n", "skink-agent in use\n"
 
 
 def start(root, ai, *source):
+    # Every other one is the local AI, whose chats are in the store itself.
+    if not source and ai % 2:
+        source = ["local"]
     env = {**os.environ, "SKINK_SHARE_SOCKET": str(root / "run/agent")}
-    proc = subprocess.Popen([binary, "gecko", *(source or ["--gateway"]), root / "store"], env=env, text=True,
+    proc = subprocess.Popen([scripted if source == ["local"] else binary, "gecko", *(source or ["--gateway"]), root / "store"], env=env, text=True,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if not source:
         # Nothing asks it anything, so nothing has to answer there. Each AI
@@ -73,13 +76,12 @@ with tempfile.TemporaryDirectory(prefix="skink-", dir="/tmp") as folder:
         first.kill()
         first.wait()
     # The system lets go of a dead one's lock, so there's no wait and no cleaning up.
-    last = start(root, 3)
-    assert last.stdout.readline() == READY
-    answers(root, last)
-    leaves(last)
-    assert not (root / "run/agent").exists()
-    # And one that ended by itself leaves nothing in the way.
-    again = start(root, 4)
-    assert again.stdout.readline() == READY
-    leaves(again)
+    # One that ends by itself leaves nothing in the way either.
+    for ai in (2, 3, 4, 5):
+        last = start(root, ai)
+        assert last.stdout.readline() == READY, ai
+        answers(root, last)
+        refused(start(root, ai + 1))
+        leaves(last)
+        assert not (root / "run/agent").exists()
 print("ok")
