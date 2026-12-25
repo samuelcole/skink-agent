@@ -790,8 +790,11 @@ common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
     return got;
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
   if (!turn.before.read || !usable ||
-      !givesIt(turn, provider, asked, got.content))
+      !givesIt(turn, provider, asked, got.content)) {
     got.content = turn.before.answer;
+    // "It doesn't say" beside a highlighted passage would contradict itself.
+    turn.before.missed.clear();
+  }
   return got;
 }
 // The page is there to be read, so the one the answer came from comes back.

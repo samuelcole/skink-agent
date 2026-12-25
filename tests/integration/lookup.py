@@ -660,6 +660,8 @@ def _():
     unsure = {"text": "It isn't clear when it closes."}
     r = run([*script[:-1], unsure, NOT_GIVEN], results=TWO, page=pages)
     assert opened(r) == [first, second, first] and r["said"] == NOT_THERE["text"], (r["said"], r["calls"])
+    # The page comes back with nothing highlighted: the answer says it isn't there.
+    assert r["calls"][-1][0] == "webpane_open", r["calls"]
     # The other page shows it, or neither does: the last one stays.
     for last in (dict(pages, **{second: pages[first]}), dict(pages, **{first: "Library news"})):
         r = run(script, results=TWO, page=last)
