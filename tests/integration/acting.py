@@ -1164,6 +1164,15 @@ def a_page_handed_back():
             if not restart:
                 note = c.reply.split("[You left this step", 1)[1].split("]", 1)[0]
                 assert "Search" in note and "Place hold" in note and "Next" not in note and "made-up words" not in note, note
+    # Nor which entry in a list was still to be chosen.
+    with chat() as c:
+        c.window.choices["PT"] = dict(option="Portugal", list="l1")
+        c.window.results = [taken]
+        assert len(c.act(dict(ref="country", do="choose", option="PT", **WHY))) == 1, c.said
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
+        note = c.reply.split("[You left this step", 1)[1].split("]", 1)[0]
+        assert "an entry in" in note and "Country" in note and "Portugal" not in note, note
     # Handing it back is no yes to the click that was left: that asks again, or
     # not, by the site's own limit, as any other call does. So does typing it.
     for limits, answer, questions, steps, typed in [(*case, typed) for typed in (False, True) for case in (

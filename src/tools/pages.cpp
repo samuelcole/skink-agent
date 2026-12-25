@@ -942,7 +942,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         // Only what didn't happen, or it could be done twice.
         out.leftOn = page->origin;
         for (size_t j = i; j < steps.size(); ++j)
-          out.leftSteps += (j == i ? "" : ", then ") + steps[j].words();
+          out.leftSteps += (j == i ? "" : ", then ") + steps[j].words(false);
       } else {
         tell(step, StepEnd::Unknown);
       }

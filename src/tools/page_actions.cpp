@@ -105,12 +105,13 @@ json PageStep::request() const {
     out["option"] = option;
   return out;
 }
-string PageStep::words() const {
+string PageStep::words(bool entries) const {
   const string on = name.empty() ? role : role + " " + json(name).dump();
   return act == "click"   ? "click " + on
          : act == "press" ? "press " + key + " on " + on
          : act == "choose"
-             ? "choose " + json(entry.empty() ? option : entry).dump() + " in " + on
+             ? "choose " + (entries ? json(entry.empty() ? option : entry).dump()
+                                    : "an entry") + " in " + on
                           : "type into " + on;
 }
 

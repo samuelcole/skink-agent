@@ -37,7 +37,8 @@ struct PageStep {
 
   // What the page is sent: nothing that's only for the person.
   nlohmann::json request() const;
-  std::string words() const;
+  // entries: with the name of an entry to choose. Never for later messages.
+  std::string words(bool entries = true) const;
 };
 
 // Returns what's wrong with the model's arguments, or nothing.
