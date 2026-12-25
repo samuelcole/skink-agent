@@ -1776,6 +1776,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     chunk(reply.content);
                   }
                 }
+                if (!reply.tool_calls.empty() && !silent(reply.content))
+                  spoke = true;
               }
             }
             if (verifyControl) {
@@ -1828,6 +1830,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       pointAtAnswer(turn, provider, next);
       next.erase(next.begin());
+      // Below, Skink adds a paragraph of its own to what they've read.
+      // A reply to a question is kept for the AI alone, and never shown.
+      spoke = spoke || (!turn.replied && next.back().content.find_first_not_of(
+                                             " \t\r\n") != string::npos);
       // After a no, or at a bot check, the answer says so itself, and there's
       // nothing to go on with.
       if (chat.denied) {
@@ -1849,8 +1855,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
       if (!shown.empty() && !chat.denied && !chat.leftUndone.is_object()) {
         auto &said = next.back().content;
-        const string note = (said.empty() ? "" : "\n\n") + shown;
-        said += note;
+        said += (said.empty() ? "" : "\n\n") + shown;
+        const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;
         lock_guard<mutex> stream(taskStream);
         chat.task.text(note);
         update(turn.sid, "agent_message_chunk",
@@ -1861,9 +1867,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // window offer to hand the page back.
       if (chat.leftUndone.is_object() && (!turn.looks || stillLeft)) {
         auto &said = next.back().content;
-        const string note =
-            (said.empty() || turn.leftNote.empty() ? "" : "\n\n") + turn.leftNote;
-        said += note;
+        const string gap = turn.leftNote.empty() ? "" : "\n\n";
+        said += (said.empty() ? "" : gap) + turn.leftNote;
+        const string note = (spoke ? gap : "") + turn.leftNote;
         offerHandBack(turn, note);
       }
       break;
