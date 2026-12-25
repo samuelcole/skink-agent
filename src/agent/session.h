@@ -24,6 +24,7 @@
 #include <set>
 #include <thread>
 #include <utility>
+#include <vector>
 
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
@@ -290,6 +291,7 @@ private:
     bool guide = false;
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
+    bool ahead = false;      // something newer waits for it: see saveAhead
     int failed = 0;          // how often it came to nothing by itself
   };
   std::mutex memoryGuard;
@@ -318,17 +320,26 @@ private:
   void leaveUnjudged(MemoryWork &&work);
   // With several tasks: what was typed in turns that are still at work, in
   // order. It's saved when its turn ends, or just before anything typed later
-  // is, so that nothing is late: the service would keep only what it asks to
+  // is, so that it isn't late: the service would keep only what it asks to
   // forget. Until its words have gone to the AI, a turn can be stopped without
-  // anyone having them, so what was typed later waits for that. Under
-  // memoryGuard.
-  enum class Said { Waits, Sent, Done };
-  std::deque<std::pair<Said, MemoryWork>> saying;
+  // anyone having them, so nothing is saved of it. Under memoryGuard.
+  // What goes ahead of something newer has this long in all, so that an AI that
+  // gives no answer can't keep a "Forget ..." waiting.
+  static constexpr auto aheadTime = std::chrono::seconds(10);
+  bool saveAhead(MemoryService &service, MemoryWork &older,
+                 const std::atomic_bool &stop, bool inTurn,
+                 std::chrono::steady_clock::time_point until);
+  struct Saying {
+    MemoryWork save;
+    bool sent;
+  };
+  std::deque<Saying> saying;
   void startSaying(Turn &turn, const std::shared_ptr<Provider> &judge,
                    const std::string &text);
   void sendsWords(Turn &turn);
   void stopSaying(Turn &turn);
-  void saveInOrder(std::unique_lock<std::mutex> &guard);
+  std::optional<std::vector<MemoryWork>>
+  typedBefore(Turn &turn, std::unique_lock<std::mutex> &guard);
   MemoryWork saveFor(const Turn &turn, std::shared_ptr<Provider> judge,
                      const std::string &text) const;
   void beginMemory(std::unique_lock<std::mutex> &guard);

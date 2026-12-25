@@ -237,6 +237,8 @@ bool Session::doMemoryWork() {
     return !judged(work) &&
            !work.call.value("name", "").starts_with("memory_");
   };
+  optional<chrono::steady_clock::time_point> until; // for what goes ahead
+  bool inTime = true;
   for (;;) {
     MemoryWork next;
     {
@@ -318,8 +320,19 @@ bool Session::doMemoryWork() {
     try {
       if (!next.id.is_null())
         answerMemoryCall(*service, next);
-      else
-        retain(*service, next, memoryStopped, false);
+      else if (next.ahead) {
+        if (!until)
+          until = chrono::steady_clock::now() + aheadTime;
+        inTime = saveAhead(*service, next, memoryStopped, false, *until) &&
+                 inTime;
+      } else {
+        const bool first = exchange(inTime, true);
+        until.reset();
+        if (first)
+          retain(*service, next, memoryStopped, false);
+        else // its AI may just have given no answer about an older one
+          saveMessage(*service, next, memoryStopped, false);
+      }
     } catch (const CallUnsent &) {
       dropMemory(service);
       lock_guard guard(memoryGuard);
@@ -800,12 +813,12 @@ void Session::startSaying(Turn &turn, const shared_ptr<Provider> &judge,
   if (text.empty() || characters(text) > 4000)
     return;
   lock_guard guard(memoryGuard);
-  const auto place = find_if(
-      saying.begin(), saying.end(),
-      [&](const auto &other) { return other.second.order > turn.order; });
+  const auto place =
+      find_if(saying.begin(), saying.end(), [&](const auto &other) {
+        return other.save.order > turn.order;
+      });
   // The Mac's own AI is no one else.
-  saying.emplace(place, turn.localTurn ? Said::Sent : Said::Waits,
-                 saveFor(turn, judge, text));
+  saying.insert(place, {saveFor(turn, judge, text), turn.localTurn});
   turn.saying = true;
 }
 
@@ -813,36 +826,116 @@ void Session::startSaying(Turn &turn, const shared_ptr<Provider> &judge,
 void Session::sendsWords(Turn &turn) {
   if (!turn.saying || exchange(turn.sent, true))
     return;
-  unique_lock guard(memoryGuard);
-  for (auto &[said, save] : saying)
-    if (save.order == turn.order && said == Said::Waits)
-      said = Said::Sent;
-  saveInOrder(guard);
+  lock_guard guard(memoryGuard);
+  for (auto &other : saying)
+    if (other.save.order == turn.order)
+      other.sent = true;
+  memoryChanged.notify_all();
 }
 
 // The turn ended without being remembered. What was saved already stays.
 void Session::stopSaying(Turn &turn) {
   if (!exchange(turn.saying, false))
     return;
-  unique_lock guard(memoryGuard);
-  erase_if(saying, [&](const auto &entry) {
-    return entry.first != Said::Done && entry.second.order == turn.order;
+  lock_guard guard(memoryGuard);
+  erase_if(saying, [&](const auto &other) {
+    return other.save.order == turn.order;
   });
-  saveInOrder(guard);
+  memoryChanged.notify_all();
 }
 
-// Hands over what's done, and first what was typed before it.
-void Session::saveInOrder(unique_lock<mutex> &guard) {
-  const auto done = [](const auto &entry) { return entry.first == Said::Done; };
-  bool any = false;
-  while (any_of(saying.begin(), saying.end(), done) &&
-         saying.front().first != Said::Waits) {
-    memoryWork.push_back(std::move(saying.front().second));
-    saying.pop_front();
-    any = true;
+// Takes out what was typed before this turn's words, for it to save first, and
+// its own. Nothing if a newer turn has taken those. What was typed now can be a
+// "Forget ...", so it never waits long: older words that haven't reached their
+// AI in time, or need the Mac's own while another task has it, are left behind.
+// They're late then, and can't undo it.
+optional<vector<Session::MemoryWork>>
+Session::typedBefore(Turn &turn, unique_lock<mutex> &guard) {
+  const auto older = [&](const auto &other) {
+    return other.save.order < turn.order;
+  };
+  if (any_of(saying.begin(), saying.end(), [&](const auto &other) {
+        return older(other) && !other.sent;
+      })) {
+    if (!turn.localTurn) {
+      guard.unlock();
+      leaveLine(turn); // they may be waiting for this very place
+      guard.lock();
+    }
+    memoryChanged.wait_for(guard, 2s, [&] {
+      return turn.stopped || none_of(saying.begin(), saying.end(),
+                                     [&](const auto &other) {
+                                       return older(other) && !other.sent;
+                                     });
+    });
   }
-  if (any)
-    beginMemory(guard);
+  if (none_of(saying.begin(), saying.end(), [&](const auto &other) {
+        return other.save.order == turn.order;
+      })) {
+    // Not before it's saved: the next question may depend on it.
+    memoryChanged.wait_for(guard, 5s, [&] {
+      return turn.stopped || (!memoryBusy && memoryWork.empty());
+    });
+    return nullopt;
+  }
+  vector<MemoryWork> first;
+  erase_if(saying, [&](auto &other) {
+    if (other.save.order == turn.order)
+      return true;
+    if (!older(other) || !other.sent ||
+        (other.save.judge->id == "native" && !(turn.localTurn && turn.place)))
+      return false;
+    other.save.ahead = true;
+    first.push_back(std::move(other.save));
+    return true;
+  });
+  return first;
+}
+
+// Saves a message that something newer waits for. Returns false once the time
+// is up: then it's left for later, when it can't undo what's newer. Throws
+// CallUnsent if the service never got it, and what stops the newer one too.
+bool Session::saveAhead(MemoryService &service, MemoryWork &older,
+                        const atomic_bool &stop, bool inTurn,
+                        chrono::steady_clock::time_point until) {
+  if (chrono::steady_clock::now() >= until) {
+    leaveUnjudged(std::move(older));
+    return false;
+  }
+  atomic_bool enough = false;
+  mutex guard;
+  condition_variable ended;
+  bool done = false;
+  thread clock([&] {
+    unique_lock lock(guard);
+    while (!done && !stop && chrono::steady_clock::now() < until)
+      ended.wait_for(lock, 50ms);
+    enough = true;
+  });
+  const auto finish = [&] {
+    {
+      lock_guard lock(guard);
+      done = true;
+    }
+    ended.notify_all();
+    clock.join();
+  };
+  try {
+    saveMessage(service, older, enough, inTurn);
+  } catch (const CallUnsent &) {
+    finish();
+    throw;
+  } catch (const CallStopped &) {
+    finish();
+    if (stop)
+      throw;
+    return false;
+  } catch (...) { // left for later, as after any other failure
+    finish();
+    return true;
+  }
+  finish();
+  return true;
 }
 
 // Saves what was said now, or once the service has started or is done with
@@ -853,27 +946,18 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   if (characters(text) > 4000)
     return;
   auto save = saveFor(turn, std::move(provider), text);
+  vector<MemoryWork> first;
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
     // Turned off: it mustn't be saved when it's turned on again.
     if (!memoryEnabled)
       return;
-    // One step with what follows, so that two turns that end together still
-    // save in the order they were typed.
     if (turn.saying) {
-      const auto own =
-          find_if(saying.begin(), saying.end(), [&](const auto &entry) {
-            return entry.second.order == save.order;
-          });
-      if (own == saying.end())
-        return; // saved already, before something newer
-      if (own != saying.begin()) {
-        own->first = Said::Done;
-        saveInOrder(guard);
+      auto older = typedBefore(turn, guard);
+      if (!older || !memoryEnabled)
         return;
-      }
-      saying.erase(own);
+      first = std::move(*older);
     }
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
@@ -883,15 +967,37 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     if (!service || noPlace || memoryStarting || memoryBusy ||
         memoryTools.is_null() || service->isJudging() ||
         nextUnjudged(*save.judge) != unjudged.end()) {
+      for (auto &older : first)
+        memoryWork.push_back(std::move(older));
       memoryWork.push_back(std::move(save));
       beginMemory(guard);
       return;
     }
     memoryBusy = true;
   }
-  bool unsent = false;
+  bool unsent = false, inTime = true;
+  size_t next = 0; // the first of the older ones that isn't dealt with
+  const auto until = chrono::steady_clock::now() + aheadTime;
   try {
-    retain(*service, save, turn.stopped, true);
+    for (; next < first.size(); ++next) {
+      try {
+        inTime = saveAhead(*service, first[next], turn.stopped, true, until) &&
+                 inTime;
+      } catch (const CallStopped &) {
+        ++next; // left for later already
+        leaveUnjudged(std::move(save)); // stopped during its own save, as ever
+        throw;
+      }
+      if (service->hasEnded()) {
+        ++next;
+        throw CallUnsent(); // the service never got the rest
+      }
+    }
+    // Its AI may just have given no answer about an older one: not again first.
+    if (inTime)
+      retain(*service, save, turn.stopped, true);
+    else
+      saveMessage(*service, save, turn.stopped, true);
   } catch (const CallUnsent &) {
     unsent = true;
     dropMemory(service);
@@ -901,8 +1007,13 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   // Only this one is part of the turn, so a cancel ends nothing else.
   unique_lock guard(memoryGuard);
   memoryBusy = false;
+  memoryChanged.notify_all();
   if (unsent && memoryEnabled)
     putBack(std::move(save));
+  // Other tasks' words: this turn being stopped is nothing to them.
+  if (memoryEnabled)
+    for (; first.size() > next; first.pop_back())
+      putBack(std::move(first.back()));
   if (!memoryWork.empty() || !memoryWaiting.empty())
     beginMemory(guard);
 }
