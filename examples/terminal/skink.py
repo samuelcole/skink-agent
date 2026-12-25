@@ -29,7 +29,7 @@ class Agent:
             [AGENT, "acp", model, STORE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=self.log, text=True, encoding="utf-8", start_new_session=True)
         self.last_id = 0
-        self.speaker = None
+        self.speaker, self.reopening = None, False
         try:
             self.call("initialize", protocolVersion=1)
         except KeyboardInterrupt:
@@ -63,6 +63,8 @@ class Agent:
     def show(self, update):
         names = {"user_message_chunk": "You", "agent_message_chunk": "Skink"}
         name = names.get(update["sessionUpdate"])
+        if name == "You" and not self.reopening:
+            return  # They've just typed it.
         if name and name != self.speaker:
             print(f"\n{name}: ", end="")
             self.speaker = name
@@ -76,7 +78,7 @@ class Agent:
 
         before = signal.signal(signal.SIGINT, cancel)
         try:
-            self.speaker = None
+            self.speaker, self.reopening = None, False
             reply = self.call("session/prompt", sessionId=session,
                               prompt=[{"type": "text", "text": text}])
             print("\n[Stopped.]" if reply["stopReason"] == "cancelled" else "")
@@ -89,7 +91,7 @@ class Agent:
 def open_task(agent, task):
     session = task.get("sessionId")
     if session:  # The agent sends the whole conversation again.
-        agent.speaker = None
+        agent.speaker, agent.reopening = None, True
         agent.call("session/load", sessionId=session, cwd=STORE, mcpServers=[])
         print()
     else:

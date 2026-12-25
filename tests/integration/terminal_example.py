@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory() as root:
     assert first.returncode == 0 and not first.stderr, first
     assert "Your tasks\n  + New task" in first.stdout, first.stdout
     assert first.stdout.count("Skink: OK") == 2, first.stdout
+    assert "You:" not in first.stdout, first.stdout  # They've just typed it.
     print("PASS a new task is sent, answered and followed up")
 
     again = run(store, "1\n", "scripted")

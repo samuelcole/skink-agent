@@ -1,6 +1,6 @@
 # A terminal client
 
-[`skink.py`](skink.py) is a to-do list and chat in less than 150 lines of Python. It uses only the standard library. Read it to see what a client has to do, or change it into your own.
+[`skink.py`](skink.py) is a to-do list and chat in less than 150 lines of Python. It uses only the standard library. Read it to see what a client has to do, or start from it: give it a look of your own, put your tasks on a different screen, or add them from a script.
 
 It keeps no tasks or messages itself. The agent does, so you can delete this program, write another, and go on with the same work.
 
@@ -37,22 +37,18 @@ Loading the model. Your messages stay on this computer.
 Your tasks
   + New task
 > +
-What do you want to do? Plan a weekend in Montreal, in three short lines
+What do you want to do? I have three days in Montreal with only a small backpack. It rains on Saturday, I walk a lot, and Sunday is a nice dinner. What five things should I pack?
 
-You: Plan a weekend in Montreal, in three short lines
-Skink: Explore Old Montreal's historic streets.
-Visit Mount Royal for scenic views.
-Enjoy local cuisine and nightlife.
-
-Message (Enter to go back): What about taking the train instead?
-
-You: What about taking the train instead?
-Skink: I do not have information about taking the train in Montreal.
+Skink: 1. Waterproof jacket
+2. Comfortable walking shoes
+3. Layers of clothing
+4. Umbrella
+5. Smart-casual outfit for Sunday dinner
 
 Message (Enter to go back): 
 
 Your tasks
-  1. Plan a weekend in Montreal, in three short lines
+  1. I have three days in Montreal with only a small backpack. It rains on Saturday, I walk a lot, and Sunday is a nice dinner. What five things should I pack?
   + New task
 > 
 
@@ -60,21 +56,25 @@ $ python3 examples/terminal/skink.py Nemotron-3.5-Bolt-E4B.gguf
 Loading the model. Your messages stay on this computer.
 
 Your tasks
-  1. Plan a weekend in Montreal, in three short lines
+  1. I have three days in Montreal with only a small backpack. It rains on Saturday, I walk a lot, and Sunday is a nice dinner. What five things should I pack?
   + New task
 > 1
 
-You: Plan a weekend in Montreal, in three short lines
-Skink: Explore Old Montreal's historic streets.
-Visit Mount Royal for scenic views.
-Enjoy local cuisine and nightlife.
-You: What about taking the train instead?
-Skink: I do not have information about taking the train in Montreal.
+You: I have three days in Montreal with only a small backpack. It rains on Saturday, I walk a lot, and Sunday is a nice dinner. What five things should I pack?
+Skink: 1. Waterproof jacket
+2. Comfortable walking shoes
+3. Layers of clothing
+4. Umbrella
+5. Smart-casual outfit for Sunday dinner
+
+Message (Enter to go back): I can only take one pair of shoes. Which pair, and why?
+
+Skink: You should pack comfortable walking shoes because you walk a lot during your trip.
 
 Message (Enter to go back): 
 
 Your tasks
-  1. Plan a weekend in Montreal, in three short lines
+  1. I have three days in Montreal with only a small backpack. It rains on Saturday, I walk a lot, and Sunday is a nice dinner. What five things should I pack?
   + New task
 > 
 ```
