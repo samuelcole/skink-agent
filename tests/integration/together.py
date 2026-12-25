@@ -520,6 +520,23 @@ def one_ai_for_all():
         assert order == [d, b], order
 
 
+def replies_keep_their_order():
+    """Two typed replies go ahead of a new task, the first one first."""
+    with agent(["ann", "bob", "cat", "dan"], native=True) as (client, server):
+        running = {"ann": client.prompt("wait-please", "ann")}
+        client.reaches("ann", "running")
+        for task, reply in (("cat", False), ("bob", True), ("dan", True)):
+            running[task] = client.prompt("wait-please", task, **({"skinkReply": True} if reply else {}))
+            client.reaches(task, "queued")
+        for done, following in (("ann", "bob"), ("bob", "dan"), ("dan", "cat")):
+            client.stop(done)
+            client.ended(running[done], "cancelled")
+            until(lambda: "running" in client.listed().values(), "the next one")
+            assert client.listed()[following] == "running", client.listed()
+        client.stop("cat")
+        client.ended(running["cat"], "cancelled")
+
+
 # Asks the client's AI about each save, and logs what it's asked for.
 SERVICE = """
 import json, os, queue, sys, threading, time
@@ -777,6 +794,7 @@ if __name__ == "__main__":
         ("a crash", lambda: quitting(True)),
         ("too many requests", too_many_requests),
         ("one AI for all", one_ai_for_all),
+        ("replies keep their order", replies_keep_their_order),
         ("looking things up", looking_things_up),
         ("memory turned off", memory_turned_off),
         ("saves wait in line", saves_wait_in_line),

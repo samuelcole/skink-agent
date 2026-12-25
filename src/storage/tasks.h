@@ -106,9 +106,10 @@ public:
 
   // handedBack: the person pressed a button, so question is only for the model
   // and the log. The window is never sent it.
+  // looked: they pressed it on a page, with no question at all.
   // elsewhere: they typed it on another device, not in the window
   void turnStart(const std::string &question, bool handedBack = false,
-                 bool elsewhere = false);
+                 bool looked = false, bool elsewhere = false);
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).

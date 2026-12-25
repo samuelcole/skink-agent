@@ -192,6 +192,10 @@ private:
     std::string excerptQuestion;
     ReaderOutcome reader;
     std::string quickControl;
+    // They pressed Skink's button on a page, with nothing typed. The message is
+    // the page's text, and Skink says something about it: no tool is offered,
+    // and none runs.
+    bool looks = false;
     bool onlyOpening = false; // the turn asked to open an address, and no more
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
@@ -360,7 +364,7 @@ private:
   bool browserApprovals = false;
   // Whether this window offers "Do it for me". Until it says so, a level saved
   // by another one goes no further than asking first.
-  bool offersOnOwn = false;
+  std::atomic_bool offersOnOwn = false;
   Permissions::Acting acting(const std::string &origin) const;
   std::string openPageNote(const Turn &turn) const;
   std::string onlineHint(const Turn &turn) const;
