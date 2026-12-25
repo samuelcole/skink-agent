@@ -357,6 +357,9 @@ string Session::approve(Turn &turn, json tool) {
       }
     }
   }
+  // Another task can use the AI meanwhile. What's allowed is done at once, and
+  // only the next question to the AI waits for a place again.
+  leaveLine(turn);
   changed.wait_for(lock, permissionTimeout(),
                    [&] { return turn.stopped || turn.decision.has_value(); });
   // Test-only: widens the real gap between wait_for giving up just above

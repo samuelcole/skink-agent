@@ -1,11 +1,15 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
 
+// Tasks run side by side and share it, so it locks itself. A change is on disk
+// before it returns.
 class ChatStore {
   using json = nlohmann::json;
+  mutable std::recursive_mutex guard;
   std::filesystem::path storePath;
   json sessions = json::object();
   std::uint64_t sequence = 0;
@@ -34,11 +38,14 @@ public:
   void insert(const std::string &key, const std::string &providerId,
              const std::string &cwd);
   std::string create(const std::string &providerId, const std::string &cwd);
-  const json &turns(const std::string &key, const std::string &cwd) const;
+  json turns(const std::string &key, const std::string &cwd) const;
   static std::string receipt(std::string action);
   void importControls(const std::string &key, const json &items);
   void rename(const std::string &key, const std::string &title);
-  bool contains(const std::string &key) const { return sessions.contains(key); }
+  bool contains(const std::string &key) const {
+    std::lock_guard lock(guard);
+    return sessions.contains(key);
+  }
   void erase(const std::string &key);
   void commit(const std::string &sid, const std::string &question,
               const std::string &answer, bool recalled = false);

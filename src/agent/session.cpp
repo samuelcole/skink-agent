@@ -441,7 +441,8 @@ void Session::peekTask(const string &key) {
   // "running" for a turn that has already ended.
   if (const auto turn = turns.find(key);
       turn != turns.end() && turn->second.running)
-    sendTask(key, live.at(key).task, "running");
+    sendTask(key, live.at(key).task,
+             turn->second.queued ? "queued" : "running");
   else {
     auto [status, stopReason] = idleTaskStatus(key);
     sendTask(key, live.at(key).task, status, stopReason);
@@ -455,7 +456,9 @@ pair<string, string> Session::taskState(const string &key) {
         turn != turns.end() && turn->second.running) {
       lock_guard<mutex> guard(pendingPermissionGuard);
       const auto &asked = turn->second.pendingPermission;
-      status = asked && asked->stillPending() ? "waiting" : "running";
+      status = asked && asked->stillPending() ? "waiting"
+               : turn->second.queued           ? "queued"
+                                               : "running";
     }
     auto header = TaskLog::readHeaderFor(storeRoot, key);
     if (!header.is_null() && header.contains("identifier")) {
@@ -550,8 +553,6 @@ ChatStore &Session::storeFor(const string &key) {
   auto id = startedWith(key);
   if (id == homeId)
     return store;
-  if (auto found = otherStores.find(id); found != otherStores.end())
-    return found->second;
   static const regex gateway("gateway-([0-9a-f]{64})");
   smatch match;
   string directory = storeRoot;
@@ -561,9 +562,16 @@ ChatStore &Session::storeFor(const string &key) {
     directory += "/codex";
   else
     require(id == "native");
-  ChatStore other;
-  other.open(directory.c_str());
-  return otherStores.emplace(id, std::move(other)).first->second;
+  lock_guard<mutex> guard(otherStoresGuard);
+  const auto [entry, added] = otherStores.try_emplace(id);
+  if (added)
+    try {
+      entry->second.open(directory.c_str());
+    } catch (...) {
+      otherStores.erase(entry);
+      throw;
+    }
+  return entry->second;
 }
 
 void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
@@ -571,14 +579,14 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   string cwd = p.at("cwd");
 
   if (peek) {
-    require(load && live.contains(sid) && live.at(sid).cwd == cwd &&
-            p.value("sessionId", "") == sid);
+    const string key = p.at("sessionId");
+    require(load && live.contains(key) && live.at(key).cwd == cwd);
     // nothing here imports offline receipts. A client that means to
     // both catch up on a busy session and hand over queued receipts must
     // do the latter once the turn is free; silently dropping them here
     // would lose them without telling anyone.
     require(!(p.contains("_meta") && p.at("_meta").contains("skinkOffline")));
-    peekTask(sid);
+    peekTask(key);
     result(id, {{"_meta", {{"workingDir", cwd}, {"extensionResults", json::array()}}}});
     return;
   }

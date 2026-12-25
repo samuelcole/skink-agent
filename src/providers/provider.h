@@ -19,6 +19,9 @@ struct Generation {
   // Ends this step instead of the provider's own flag, for work that outlives
   // the turn it came from.
   const std::atomic_bool *stop = nullptr;
+  // Told true when the server has too much to do and the step waits to ask it
+  // again, and false when it does. Without this, such a step fails at once.
+  const std::function<void(bool)> *held = nullptr;
 };
 
 struct Truncated {};

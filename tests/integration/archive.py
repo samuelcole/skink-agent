@@ -446,13 +446,108 @@ def only_in_the_new_ui():
                 assert a.ask("Marrow?", (SEARCH, dict(query="marrow"))) == [], (mode, a.results)
 
 
+class Together:
+    """Turns of several chats at once. What each was asked, was told and ended with."""
+    def __init__(self, a, *turns):
+        self.a, self.asks, self.told, self.ends = a, {}, {}, {}
+        for sid, words, *calls in turns:
+            script = [dict(name=name, arguments=args) for name, args in calls]
+            a.send(id="turn " + sid, method="session/prompt", params=dict(
+                sessionId=sid, _meta=dict(skinkTyped=True), prompt=[
+                    dict(type="text", text=words),
+                    dict(type="text", text=" CALL " + json.dumps(script), annotations=dict(audience=["assistant"]))]))
+
+    def until(self, done):
+        while not done():
+            msg = json.loads(self.a.proc.stdout.readline())
+            params, id_ = msg.get("params", {}), msg.get("id")
+            sid, update = params.get("sessionId"), params.get("update", {})
+            if msg.get("method") == "_skink/recalled":
+                self.answer(id_, "allow")
+            elif msg.get("method") == "session/request_permission":
+                assert sid not in self.asks, "asked twice"
+                self.asks[sid] = id_
+            elif update.get("sessionUpdate") == "tool_call_update" and "content" in update:
+                self.told.setdefault(sid, []).append(update["content"][0]["content"]["text"])
+            elif str(id_).startswith("turn "):
+                self.ends[id_.removeprefix("turn ")] = msg["result"]["stopReason"]
+
+    def answer(self, id_, choice):
+        self.a.send(id=id_, result=dict(outcome=dict(outcome="selected", optionId=choice)))
+
+
+@contextmanager
+def two_chats():
+    """Two chats of an online AI, with tasks of its own and of another's completed."""
+    with store() as (root, server):
+        with agent(root, server) as a:
+            fill(a)
+        with agent(root, server, ai="codex") as a:
+            assert "result" in a.rpc("initialize", protocolVersion=1, _meta=dict(skink=dict(severalTasks=True)))
+            a.complete("Leeks and marrow", ("Leeks are in season. SHOW",))
+            a.open()
+            first = a.sid
+            a.open()
+            yield a, first, a.sid
+
+
+OTHERS = (SEARCH, dict(query="marrow", others=True))
+
+
+def a_yes_is_for_one_task():
+    """A yes in one while another waits for its own answer gives that other nothing."""
+    with two_chats() as (a, first, second):
+        both = Together(a, (first, "What about marrow FROM BEFORE?", OTHERS), (second, "And the marrow FROM BEFORE?", OTHERS))
+        both.until(lambda: len(both.asks) == 2)
+        both.answer(both.asks[first], "allow")
+        both.until(lambda: first in both.ends)
+        assert "stuffed" in both.told[first][0] and second not in both.told, both.told
+        both.answer(both.asks[second], "deny")
+        both.until(lambda: second in both.ends)
+        assert "stuffed" not in both.told[second][0] and "chose not to share" in both.told[second][0], both.told
+
+
+def each_is_judged_on_its_own_words():
+    """Both chats have seen what a page may have said, so the AI is asked
+    whether the person wants an earlier task. Only one of them does."""
+    look = (SEARCH, dict(query="marrow"))
+    with two_chats() as (a, first, second):
+        for sid in (first, second):
+            a.sid = sid
+            assert a.ask("Marrow FROM BEFORE?", look)[0][0] == "completed"
+        for asks, other in ((first, second), (second, first)):
+            for sid in (first, second):
+                a.sid = sid
+                a.ask("Thank you.")  # what was typed just before counts too
+            both = Together(a, (other, "Hello there, what's new?", look), (asks, "Is it FROM BEFORE?", look))
+            both.until(lambda: len(both.ends) == 2)
+            assert "Leeks and marrow" in both.told[asks][0], both.told
+            assert "don't ask about an earlier task" in both.told[other][0], both.told
+
+
+def stopping_one_leaves_the_others_question():
+    with two_chats() as (a, first, second):
+        both = Together(a, (first, "What about marrow FROM BEFORE?", OTHERS), (second, "Leeks, then marrow, FROM BEFORE?", OTHERS))
+        both.until(lambda: len(both.asks) == 2)
+        a.send(method="session/cancel", params=dict(sessionId=first))
+        both.until(lambda: first in both.ends)
+        assert both.ends == {first: "cancelled"} and "stuffed" not in str(both.told), (both.ends, both.told)
+        both.answer(both.asks[first], "allow")  # too late, and no one else's
+        a.item(action="add", text="Meanwhile")
+        assert second not in both.told, both.told
+        both.answer(both.asks[second], "allow")
+        both.until(lambda: second in both.ends)
+        assert both.ends[second] == "end_turn" and "stuffed" in both.told[second][0], both.told
+
+
 def a_prompt(a):
     a.ask("What did we find? REPORT_PROMPT")
     return a.answer
 
 
 for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
-              a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
+              a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, a_yes_is_for_one_task,
+              each_is_judged_on_its_own_words, stopping_one_leaves_the_others_question, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, only_in_the_new_ui):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)
