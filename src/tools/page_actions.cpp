@@ -262,8 +262,10 @@ bool alwaysAsks(const PageStep &step) {
 }
 
 bool neverTypes(const PageStep &step) {
+  // An arrow moves a list, such as the month a card runs out.
   const bool edits = step.act == "type" || step.key == "Space" ||
-                     step.key == "Backspace" || step.key == "Delete";
+                     step.key == "Backspace" || step.key == "Delete" ||
+                     step.key.starts_with("Arrow");
   // A field the window doesn't vouch for counts as one.
   const auto it = step.target.find("secret");
   return edits && (it == step.target.end() || *it != false);
@@ -335,13 +337,6 @@ string skipped(const string &reason) {
 // The page's words on one line, with nothing that could close the quotes
 // around them or turn the text after them around.
 static string quoted(const PageStep &step) {
-  if (step.name.empty()) {
-    // The page can say this too, so only one plain word of it is repeated.
-    static const regex plain("[a-z]{1,20}");
-    const string role = regex_match(step.role, plain) ? step.role : "control";
-    return (string_view("aeiou").find(role[0]) == string::npos ? "a " : "an ") +
-           role + " with no name";
-  }
   static const array<string_view, 22> out = {
       "\u0085", "\u00ad", "\u200b", "\u2060", "\ufeff",
       "\"",     "\u201c", "\u201d", "\u201e", "\u201f", "\u200e",
@@ -358,8 +353,19 @@ static string quoted(const PageStep &step) {
   for (const char c : name)
     if (c != ' ' || (!clean.empty() && clean.back() != ' '))
       clean += c;
+  // Letters nobody can see, which a model reads all the same: each is four
+  // bytes, and these are the first two.
+  for (size_t at; (at = clean.find("\xf3\xa0")) != string::npos;)
+    clean.erase(at, 4);
   while (!clean.empty() && clean.back() == ' ')
     clean.pop_back();
+  if (clean.empty()) {
+    // The page can say this too, so only one plain word of it is repeated.
+    static const regex plain("[a-z]{1,20}");
+    const string role = regex_match(step.role, plain) ? step.role : "control";
+    return (string_view("aeiou").find(role[0]) == string::npos ? "a " : "an ") +
+           role + " with no name";
+  }
   return "\u201c" + shorten(clean, 120) + "\u201d";
 }
 
