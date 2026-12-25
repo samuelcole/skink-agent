@@ -362,7 +362,7 @@ private:
   bool browserApprovals = false;
   // Whether this window offers "Do it for me". Until it says so, a level saved
   // by another one goes no further than asking first.
-  bool offersOnOwn = false;
+  std::atomic_bool offersOnOwn = false;
   Permissions::Acting acting(const std::string &origin) const;
   std::string openPageNote(const Turn &turn) const;
   std::string onlineHint(const Turn &turn) const;

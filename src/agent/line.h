@@ -14,23 +14,25 @@ class Line {
   mutable std::mutex guard;
   std::condition_variable moved;
   std::uint64_t serial = 0;
-  std::deque<std::uint64_t> waiting;
+  std::deque<std::uint64_t> ahead, waiting;
   std::set<std::uint64_t> having;
   void advance() {
-    while (having.size() < places && !waiting.empty()) {
-      having.insert(waiting.front());
-      waiting.pop_front();
+    while (having.size() < places && !(ahead.empty() && waiting.empty())) {
+      auto &next = ahead.empty() ? waiting : ahead;
+      having.insert(next.front());
+      next.pop_front();
     }
     moved.notify_all();
   }
 
 public:
   explicit Line(std::size_t places) : places(places) {}
-  // Never 0. first: ahead of everyone who waits, but of nobody who has a place.
+  // Never 0. first: ahead of everyone who waits, except those who came first
+  // the same way, and of nobody who has a place.
   std::uint64_t join(bool first = false) {
     std::lock_guard lock(guard);
     const auto ticket = ++serial;
-    first ? waiting.push_front(ticket) : waiting.push_back(ticket);
+    (first ? ahead : waiting).push_back(ticket);
     advance();
     return ticket;
   }
@@ -50,11 +52,12 @@ public:
   void leave(std::uint64_t ticket) {
     std::lock_guard lock(guard);
     having.erase(ticket);
+    std::erase(ahead, ticket);
     std::erase(waiting, ticket);
     advance();
   }
   bool empty() const {
     std::lock_guard lock(guard);
-    return having.empty() && waiting.empty();
+    return having.empty() && ahead.empty() && waiting.empty();
   }
 };

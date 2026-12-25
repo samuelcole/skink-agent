@@ -77,7 +77,7 @@ A page is the person's once they use it while Skink is answering. The browser de
 
 ## Verification
 
-`python3 tests/tsan.py build/cpu` runs `tests/integration/together.py`, the test of several tasks at once, with Clang's thread checker. It needs a finished build and Ninja, and CTest doesn't run it.
+`python3 tests/tsan.py build/cpu` runs `tests/integration/together.py`, the test of several tasks at once, with Clang's thread checker. It needs a finished build and Ninja. CTest runs the same test without the checker.
 
 CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local, lifecycle, memory-fit and tasks suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
 
@@ -136,7 +136,7 @@ A client that can show several tasks at work says so in `initialize`: `_meta: {s
 - A prompt is refused only while its own chat has a turn. `session/new`, and loading, closing, deleting or removing any other chat, work while tasks run. Turning memory off stops every task, and new prompts are refused until it's off, a moment later.
 - Up to four tasks use an online AI at a time. The AI on this computer, and Codex, take one at a time. The rest wait in line (`src/agent/line.h`). A task keeps its place until its turn ends or it asks the person something. Then the next one goes on. What the person allows is done at once, and only the next question to the AI waits for a place again, behind those already waiting.
 - A task that waits has the status `queued`, in `_skink/task`, `session/list` and the to-do list. What was asked is already in its task record, so after a crash it's still there, as `failed`.
-- `_meta: {skinkReply: true}` on a prompt puts it ahead of everyone who waits, for a reply the person typed to a task's question.
+- `_meta: {skinkReply: true}` on a prompt puts it ahead of everyone who waits, for a reply the person typed to a task's question. Several of them keep their order.
 - When a server answers 429 (too many requests), the step is asked again after the server's own `Retry-After`, or after 1, 2, 4 and 8 seconds if it gives none. The task is `queued` meanwhile and can be stopped. After five tries, or if the server wants more than a minute, the turn fails.
 - On the computer's own AI, a memory that has to be judged waits in the same line. Requests to memory that need no AI don't.
 
