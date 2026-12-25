@@ -54,7 +54,7 @@ def pages():
     with ThreadingHTTPServer(("127.0.0.1", 0), Pages) as it:
         it.daemon_threads = True
         it.calls, it.described, it.results, it.during, it.looking = [], [], [], None, None
-        it.page, it.empty, it.around, it.holds = dict(origin=ORIGIN, document="doc-1"), {}, "", ""
+        it.page, it.empty, it.around, it.holds, it.shows = dict(origin=ORIGIN, document="doc-1"), {}, "", "", None
         it.targets = dict(e1=PLAIN)
         threading.Thread(target=it.serve_forever, args=(0.02,), daemon=True).start()
         it.close = lambda: (it.shutdown(), it.server_close())
