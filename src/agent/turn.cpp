@@ -1123,7 +1123,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false;
     string draft; // a long text dropped before a tool call: maybe the answer
-    string unanswered; // the first page's answer, while another is tried
+    string firstAnswer; // the first page's answer, while another is tried
     while (true) {
       vector<unique_ptr<Tool>> pages;
       turn.shown = turn.catalog;
@@ -1399,7 +1399,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         }) &&
                         // Asked last: they may have used the page meanwhile.
                         !pageUsed(turn)) {
-                      unanswered = got.content;
+                      firstAnswer = got.content;
                       got = std::move(next);
                       got.content.clear();
                       // The next answer won't come from this page.
@@ -1542,7 +1542,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // Written while pointing at the page just read, it may be the
                 // answer. Before any other tool it's a plan, or out of date.
                 if (got.tool_calls.front().name != "pages__webpane_point")
-                  draft = unanswered;
+                  draft = firstAnswer;
                 else if (got.content.size() > kOpening) {
                   draft = got.content;
                   if (endsOnPromise(draft))
