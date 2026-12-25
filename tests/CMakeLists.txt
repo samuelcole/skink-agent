@@ -80,6 +80,7 @@ if(NOT WIN32)
     "${CMAKE_CURRENT_SOURCE_DIR}/integration/sharing.py" "$<TARGET_FILE:skink-agent>"
     "$<TARGET_FILE:tasks-agent>")
   set_tests_properties(sharing PROPERTIES TIMEOUT 120)
+  agent_test(races races)
 endif()
 
 add_test(NAME items COMMAND Python3::Interpreter

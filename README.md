@@ -142,6 +142,16 @@ A client that can show several tasks at work says so in `initialize`: `_meta: {s
 
 One process does all of it, so a crash ends every running task. Each is still in the list, and says so.
 
+### Several clients of one agent
+
+With `SKINK_SHARE_SOCKET` set to an absolute path (`gecko` mode, macOS and Linux), other programs of the same user can join the one that started the agent, which is called the window here. It's off without the variable. Nothing listens on the network: it's a Unix socket, in a folder only that user can open. The agent makes the folder if there is none, and doesn't start in one that others can open.
+
+- The window chooses a secret of 32 characters or more and sends it in `initialize` (`_meta.skink.shareKey`). A client sends it back in its own `initialize` (`_meta.skink.key`), and until then nothing else it says counts.
+- A client can list sessions and tasks, load a session, read its replay and what follows, write a message, stop a turn, close what it loaded, and answer a question about steps on a page that are all known to be ordinary. What pays, posts, sends or deletes, or can't be told, is for the window. So are settings, permissions, memories, deleting, and changing the list. Anything else gets error -32601.
+- A client's message goes to the window first, as a `_skink/words` request with the `sessionId` and `prompt`. The window sends it with `session/prompt` and `_meta.skinkWords` set to the request's `id`, so that its rules about which AI gets what still hold. An error in reply means no, and the client is told `{"reason": "not_sent"}`. The task log marks a turn whose words came from a client.
+- Only one shared agent runs for a store, whichever AI it starts with. Any other gets `skink-agent in use` (see Transport). The system lets go of the lock when the process ends, however it ends, and the next one clears away the socket it left.
+- The agent ends when the window closes its stdin.
+
 ### Local browser controls and history
 
 The native provider also accepts browser_control and browser_choose from the chat's pages server. The browser checks the active document and acting settings. WebMCP uses the site permissions below. Online providers never get these two controls. They get a page's own tools only in the new UI (see Looking things up).

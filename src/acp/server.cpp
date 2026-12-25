@@ -684,6 +684,12 @@ void Session::start(const string &source, const string &root, bool gecko) {
   browserApprovals = gecko && gate && string(gate) == "1";
   onlineMemory = gecko && environmentVariable("SKINK_ONLINE_MEMORY") == "1";
   auto provider = selectProvider(source, root, stopped);
+  const auto share =
+      gecko && provider ? environmentVariable("SKINK_SHARE_SOCKET") : "";
+  // Each AI's chats have a lock of their own, but there's one list and one
+  // socket. So only one shared agent runs here, whichever AI it starts with.
+  if (!share.empty())
+    lockStore(nativePath(root));
   // Opt-in, gecko mode with the local provider only; everything else
   // loads exactly as before.
   backgroundLoadActive = gecko && provider && provider->id == "native" &&
@@ -703,9 +709,8 @@ void Session::start(const string &source, const string &root, bool gecko) {
     }
   }
   // Only now that no other process has the store.
-  if (const auto path = environmentVariable("SKINK_SHARE_SOCKET");
-      gecko && provider && !path.empty())
-    clients = make_unique<Clients>(path);
+  if (!share.empty())
+    clients = make_unique<Clients>(share);
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
   // Strictly after the ready line: nothing the background load's own
