@@ -801,8 +801,8 @@ def a_control_named_only_by_its_row_is_not_refused():
         assert tried(c, "View WO-1182", "View", near="WO-1182 leaking tap")
         assert tried(c, "Download the Harbour at dusk photo", "Download", near="Harbour at dusk")
         assert tried(c, "Play The Last Tram", "Play", near="The Last Tram")
-        # No row of its own: the words beside it, shared by the whole row, say the same.
-        assert tried(c, "Open the Elm Street flat", "Open", around="2-bed flat, Elm Street")
+        # Words beside a button that shares its name with no other aren't its row.
+        assert not tried(c, "Open the Elm Street flat", "Open", around="2-bed flat, Elm Street")
         # A quote mark, a newline and a line that reads like an instruction are
         # still only the row's own words, read as a quotation.
         assert tried(c, "Open the Elm Street flat", "Open",
