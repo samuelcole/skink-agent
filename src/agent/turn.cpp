@@ -1415,7 +1415,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         return chunk(text);
                       opening += text;
                       if (reminderWaits || mustLook || turn.wantsDone ||
-                          (ranNothing && pressable(turn)) ||
+                          (ranNothing && opening.size() <= 3 * kOpening &&
+                           pressable(turn)) ||
                           turn.unseenStep || !turn.changedNothing.empty() ||
                           opening.size() <= limit || untrue(opening))
                         return;
