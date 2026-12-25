@@ -284,6 +284,8 @@ private:
   // Which of them, by order, are from before Skink was last closed. Nothing is
   // recalled before they're done: one can be a "Forget ...". Under memoryGuard.
   std::set<unsigned long> leftOver;
+  // The newest that memory had taken in by then, with any AI: see saveMessage.
+  std::string newestBefore;
   std::atomic_bool closing{false}; // a turn it stops is remembered later
   void keepWaiting(Turn &turn, const Provider &judge, const std::string &text,
                    const json &logged);
@@ -292,7 +294,7 @@ private:
   void takeUpWaiting(Provider &provider);
   void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it
-  // could hold a password, so it's only here, and gone once the agent closes.
+  // could hold a password, so its words are only here and in the task's log.
   // Also what may or may not have been saved, as late. In order.
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);

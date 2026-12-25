@@ -480,8 +480,8 @@ void Session::takeUpWaiting(Provider &provider) {
   erase_if(entries, [&](const auto &entry) { return !fits(entry); });
   sort(entries.begin(), entries.end(),
        [](const auto &a, const auto &b) { return a.at < b.at; });
-  const string newest = WaitingList::newest(root);
   lock_guard guard(memoryGuard);
+  newestBefore = WaitingList::newest(root);
   for (const auto &entry : entries) {
     const auto text = WaitingList::words(storeRoot, entry);
     if (!text) { // its task was deleted
@@ -496,7 +496,7 @@ void Session::takeUpWaiting(Provider &provider) {
                      {"site", nullptr},
                      {"fragment", nullptr}}};
     save.order = ++memoryOrder;
-    save.late = entry.late || entry.at <= newest;
+    save.late = entry.late;
     save.failed = entry.failed;
     save.at = entry.at;
     save.seq = entry.seq;
@@ -894,6 +894,8 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     lock_guard guard(memoryGuard);
     // Another AI's later message may be a "Forget ..." that's still waiting.
     save.late = save.late || save.order < newestMemory ||
+                // Not for what's typed now: the clock may have been set back.
+                (leftOver.contains(save.order) && save.at <= newestBefore) ||
                 any_of(unjudged.begin(), unjudged.end(), [&](const auto &other) {
                   return other.order > save.order &&
                          other.judge->id != save.judge->id;

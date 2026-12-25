@@ -21,8 +21,8 @@ CONTROL = "_skink/memory"
 JUDGE = "Is this a memory?"
 
 # Asks its client's model about each message, as skink-memory does. "Forget X."
-# hides what mentions X from lookups. A late message only does what it asks to
-# forget.
+# hides what mentions X from lookups, but nothing typed after it. A late message
+# only does what it asks to forget.
 SERVICE = '''
 import json, queue, sys, threading, time
 from pathlib import Path
@@ -56,12 +56,13 @@ def call(req):
             fresh = records.with_name("records.new")
             fresh.write_text(json.dumps(facts))
             fresh.replace(records)
-            if "linger" in text and not late:
+            if "linger" in text and sum(f["content"] == text for f in facts) == 1:
                 time.sleep(8)
-    gone = [f["content"][7:].rstrip(".") for f in facts if f["content"].startswith("Forget ")]
+    typed = lambda f: f["provenance"]["at"]
+    gone = [(f["content"][7:].rstrip("."), typed(f)) for f in facts if f["content"].startswith("Forget ")]
     send(id=req["id"], result={"structuredContent": {"memories": [
         dict(content=f["content"], provenance=f["provenance"]) for f in reversed(facts)
-        if not any(g in f["content"] for g in gone)]}})
+        if not any(who in f["content"] and typed(f) < at for who, at in gone)]}})
 for line in sys.stdin:
     req = json.loads(line)
     if "id" not in req:
@@ -326,6 +327,41 @@ def an_older_message_after_a_forget(skink):
         assert "I like Julie." not in skink.asked("first", False)
 
 
+def a_late_forget_never_wins(skink):
+    """What was typed since stands, however late the "Forget ..." is saved."""
+    with skink.run() as rpc:
+        skink.say(rpc, "I like Julie.")
+        skink.saved("I like Julie.")
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "Forget Julie.")
+    typed = skink.waiting()[0]["at"]
+    with skink.run("second") as rpc:
+        skink.say(rpc, "Julie and I are back together.")
+        skink.saved("Julie and I are back together.")
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert ("Forget Julie.", True) in skink.saved("Forget Julie.")
+        # Saved with the time it was typed, not the time it was saved.
+        at = {f["content"]: f["provenance"]["at"] for f in json.loads((skink.home / "records").read_text())}
+        assert at["Forget Julie."] == typed < at["Julie and I are back together."]
+        skink.server.requests.clear()
+        skink.say(rpc, "How are things with Julie?")
+        given = skink.asked("first", False)
+        assert 0 < given.find("back together") < given.find("Forget Julie."), given
+        # And nothing it says is taken as newer from now on.
+        skink.say(rpc, "Julie moved in.")
+        assert ("Julie moved in.", False) in skink.saved("Julie moved in.")
+
+
+def a_clock_that_was_ahead(skink):
+    """What's typed now is new, whatever memory's newest time says."""
+    (skink.root / "memory-newest").write_text("2199-01-01T00:00:00.000Z\n")
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "I like sundials.")
+        assert skink.saved("I like sundials.") == [("I like sundials.", False)]
+
+
 def its_task_is_deleted_while_open(skink):
     # Deleting a task keeps its memories, and what it asked to forget.
     with skink.run() as rpc:
@@ -502,7 +538,7 @@ def check(case):
 
 CASES = [closed_before_memory_started, forgotten_before_the_next_lookup, only_a_pointer_waits,
          only_its_own_ai_judges_it, the_local_ais_words_stay_here,
-         the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget,
+         the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget, a_late_forget_never_wins, a_clock_that_was_ahead,
          its_task_is_deleted_while_open, its_task_was_deleted,
          nobody_judged_it_for_a_week, killed_while_saving,
          killed_while_answering, closed_while_answering, its_line_was_lost, a_damaged_list, turned_off]

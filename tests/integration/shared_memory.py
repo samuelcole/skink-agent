@@ -652,8 +652,9 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         until(lambda: "I like onyx pins." in facts(), "what came after it was lost")
         assert "I like jade rings." in facts() and "This will crash it." not in facts()
 
-    # It ends after it saved one, and before it says so: that isn't sent again,
-    # nor is anything from before the agent itself was started again.
+    # It ends after it saved one, and before it says so: that isn't sent again.
+    # What no AI had judged is, once the agent itself is started again: see
+    # kept_memory.py.
     with start("first") as rpc:
         sent = lambda text: called().count(["retain", {"content": text}])
         say(rpc, "The line went quiet.")
@@ -670,7 +671,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert "result" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like pearls.")
         until(lambda: "I like pearls." in facts(), "it was never saved")
-        assert sent("I like amber.") == 1 and "I like amber." not in facts()
+        assert list(facts())[-2:] == ["I like amber.", "I like pearls."] and sent("I like amber.") == 2
 
     # A service that doesn't know of late messages isn't sent any.
     # What is isn't sent at all then.
