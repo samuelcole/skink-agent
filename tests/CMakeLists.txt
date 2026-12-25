@@ -43,24 +43,28 @@ agent_test(codex-reuse codex_reuse)
 agent_test(gateway gateway)
 agent_test(turn-failures turn_failures)
 agent_test(frames frames)
-if(SKINK_TEST_MODEL)
-  if(NOT EXISTS "${SKINK_TEST_MODEL}")
-    message(FATAL_ERROR "Missing SKINK_TEST_MODEL: ${SKINK_TEST_MODEL}")
-  endif()
-  agent_test(local compat "${SKINK_TEST_MODEL}")
-  agent_test(memory memory "${SKINK_TEST_MODEL}")
-  agent_test(controls controls "${SKINK_TEST_MODEL}")
-  agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
-  agent_test(memory-fit memory_fit "${SKINK_TEST_MODEL}")
-  # The shipped model takes minutes on a busy CPU.
-  set_tests_properties(memory-fit PROPERTIES TIMEOUT 900)
-  agent_test(startup startup "${SKINK_TEST_MODEL}")
-  add_test(NAME tasks COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/integration/tasks.py"
-    "$<TARGET_FILE:tasks-agent>" "${SKINK_TEST_MODEL}")
-  set_tests_properties(tasks PROPERTIES TIMEOUT 300)
-else()
-  message(STATUS "Set SKINK_TEST_MODEL to enable local and lifecycle tests")
+if(SKINK_TEST_MODEL AND NOT EXISTS "${SKINK_TEST_MODEL}")
+  message(FATAL_ERROR "Missing SKINK_TEST_MODEL: ${SKINK_TEST_MODEL}")
+endif()
+agent_test(local compat "${SKINK_TEST_MODEL}")
+agent_test(memory memory "${SKINK_TEST_MODEL}")
+agent_test(controls controls "${SKINK_TEST_MODEL}")
+agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
+agent_test(memory-fit memory_fit "${SKINK_TEST_MODEL}")
+# The shipped model takes minutes on a busy CPU.
+set_tests_properties(memory-fit PROPERTIES TIMEOUT 900)
+agent_test(startup startup "${SKINK_TEST_MODEL}")
+add_test(NAME tasks COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/tasks.py"
+  "$<TARGET_FILE:tasks-agent>" "${SKINK_TEST_MODEL}")
+set_tests_properties(tasks PROPERTIES TIMEOUT 300)
+if(NOT SKINK_TEST_MODEL)
+  # Still registered, so that ctest ends by naming them as not run. Left out,
+  # the rest would look like a full pass.
+  set(needs_model local memory controls lifecycle memory-fit startup tasks)
+  set_tests_properties(${needs_model} PROPERTIES DISABLED TRUE)
+  list(JOIN needs_model ", " needs_model)
+  message(WARNING "SKINK_TEST_MODEL isn't set, so these tests won't run: ${needs_model}")
 endif()
 
 add_test(NAME items COMMAND Python3::Interpreter
