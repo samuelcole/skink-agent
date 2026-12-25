@@ -60,6 +60,13 @@ public:
                           .dump();
       return reply;
     }
+    // See wantsNext(). "MOVE ON" in the message means the next one, and
+    // "UNCLEAR" gets no answer.
+    if (words.ends_with("Answer with the number only.")) {
+      reply.content = words.find("MOVE ON") != string::npos ? "3"
+                      : words.find("UNCLEAR") != string::npos ? "" : "1";
+      return reply;
+    }
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");

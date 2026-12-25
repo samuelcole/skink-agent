@@ -210,6 +210,49 @@ Session::Turn::PageState Session::pageState(Turn &turn) {
   }
   return state;
 }
+// Has the window go back to the list, and takes the item after the one that was
+// pressed. A small model took the right row no more often than the wrong one.
+string Session::findNext(Turn &turn) {
+  json facts;
+  try {
+    const json r = mcp(turn, "tools/call",
+                       {{"name", "webpane_snapshot"},
+                        {"arguments", json::object()},
+                        {"_meta", {{"skink", {{"back", true}}}}}});
+    facts = r.value("structuredContent", json());
+  } catch (...) {
+    require(!turn.stopped);
+  }
+  turn.chat->look = {}; // it was of the item's page
+  const auto word = [&](const char *key) -> string {
+    const json value = facts.is_object() ? facts.value(key, json()) : json();
+    return value.is_string() ? value.get<string>() : "";
+  };
+  const json items = facts.is_object() ? facts.value("items", json()) : json();
+  if (word("skink") == "page_in_use")
+    return "You're using the page, so Skink left it to you.";
+  if (const string why = word("reason"); !items.is_array() || !why.empty())
+    return why == "form"    ? "Skink can't go back to that list without sending "
+                              "its form again. Go back to it yourself, and ask again."
+           : why == "gone"  ? "The list has changed, and the one you had open isn't "
+                              "in it any more. Skink can't tell which one is next."
+           : why == "moved" || why == "nolist"
+               ? "You've moved on since, so Skink can't tell which one is next."
+               : "Skink couldn't get back to the list.";
+  for (const auto &item : items)
+    if (item.is_object() && item.value("at", json()) == 1 &&
+        item.value("ref", json()).is_string()) {
+      turn.nextRef = item.at("ref").get<string>();
+      turn.nextPress = {{"actions",
+                         json::array({{{"ref", turn.nextRef},
+                                       {"do", "click"},
+                                       {"why", "You asked for the next one"},
+                                       {"effect", "unsure"},
+                                       {"happens", "Opens the next one in the list"}}})}};
+      return "";
+    }
+  return "That was the last one in the list on this page.";
+}
 // An ID shaped like the ones the site gave, but not one of them: from a list
 // with chapter-1-7 in it, the model asked for chapter-7-1.
 // Dates, times and sizes have no letters, and any of those can be meant.
@@ -256,6 +299,8 @@ json Session::tools(Turn &turn) {
   turn.openPageHost.clear();
   turn.openPagePath.clear();
   turn.openPageTitle.clear();
+  turn.listItem.clear();
+  turn.listTitle.clear();
   if (turn.chat->endpoint.first.empty())
     return list;
   auto reply = mcp(turn, "tools/list", json::object());
@@ -290,6 +335,9 @@ json Session::tools(Turn &turn) {
                    kOpenPagePathLimit);
     turn.openPageTitle =
         siteText(asString(openPage, "title"), kOpenPageTitleLimit);
+    const json from = asObject(openPage, "from");
+    turn.listItem = siteText(asString(from, "item"), 200);
+    turn.listTitle = siteText(asString(from, "title"), kOpenPageTitleLimit);
     // The model is told this address, so it's no miscopy of a typed one.
     noteSites("https://" + turn.openPageHost + turn.openPagePath,
               turn.chat->seenSites, 2);
@@ -719,9 +767,18 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
+  // What Skink worked out itself is always asked about, whatever the site's
+  // level: "ok thanks" was once taken for "the next one".
+  const auto workedOut = [&](const PageStep &step) {
+    return !turn.nextRef.empty() && step.ref == turn.nextRef;
+  };
+  for (auto &step : steps)
+    if (workedOut(step))
+      step.effect = effectAsks(step.effect) ? step.effect : "unsure";
   for (const auto &step : steps)
     if (const string which = step.role + "\n" + step.name + "\n" + step.under;
-        !turn.misfitTold.contains(which) && notAskedFor(turn, *page, step)) {
+        !workedOut(step) && !turn.misfitTold.contains(which) &&
+        notAskedFor(turn, *page, step)) {
       turn.misfitTold.insert(which);
       return unmade("They didn't ask for " + step.words() + ". " +
                     (turn.chat->inParts

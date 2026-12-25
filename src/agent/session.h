@@ -127,6 +127,13 @@ private:
     // before openPageNote() reads it: never treated as instructions. Empty
     // host means no page is open.
     std::string openPageHost, openPagePath, openPageTitle;
+    // The item Skink pressed last, if it's one of a list, and that list's
+    // page. The site's words too.
+    std::string listItem, listTitle;
+    // The item after it, once the person asks to move on: the press to make,
+    // and its ref. Skink worked it out, so the person is always asked.
+    json nextPress;
+    std::string nextRef;
     std::string terminalReply;
     // What became of each step of the call under way, for the chat.
     json stepLines = json::array();
@@ -513,6 +520,8 @@ private:
   // replays.
   void replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
+  // The model's words to a short question asked alone, or empty.
+  std::string answerTo(Turn &turn, Provider &provider, std::string question);
   std::string yesOrNo(Turn &turn, Provider &provider,
                       const std::string &question, bool plain = false);
   std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,
@@ -610,6 +619,10 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  // If they want the next item of the list, finds it and sets nextPress.
+  // Returns what to tell them instead if it can't be found.
+  bool wantsNext(Turn &turn, const std::string &asked);
+  std::string findNext(Turn &turn);
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);

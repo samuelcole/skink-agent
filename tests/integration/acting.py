@@ -44,6 +44,9 @@ class Window(BaseHTTPRequestHandler):
                 else:
                     reply = dict(result=dict(content=[], structuredContent=dict(s.page, targets=[
                         s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), holds=[s.holds] * len(p["arguments"]["refs"]), **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
+            elif (p.get("_meta", {}).get("skink") or {}).get("back"):  # the same, to go back to a list
+                s.backs += 1
+                reply = dict(result=s.list)
             elif (p.get("_meta", {}).get("skink") or {}).get("peek"):  # for Skink itself, and no step of the script's
                 s.peeks += 1
                 reply = dict(result=dict(content=[dict(type="text", text="A page")], isError=False, structuredContent=dict(sound=s.sound)))
@@ -158,7 +161,7 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
-        window.empty, window.shows, window.sound, window.peeks = {}, None, None, 0
+        window.empty, window.shows, window.sound, window.peeks, window.backs, window.list = {}, None, None, 0, 0, {}
         window.around, window.holds = "Your list. Blue tent Remove", ""
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
@@ -816,6 +819,56 @@ def a_control_named_only_by_its_row_is_not_refused():
         assert tried(c, "Go to the next page", "Next", near="unrelated words")
 
 
+def the_next_one_is_the_row_after_and_always_asks():
+    """After Skink opened something from a list, "the next one" goes back and
+    takes the row after it. Skink works that out, so the person is always asked."""
+    def say(c, text, answer="allow"):
+        c.window.calls.clear()
+        c.window.backs, c.asked, c.said, c.updates, c.reply, c.answer, c.lines = 0, [], [], [], "", answer, []
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text)])
+        return [args["actions"][0] for name, args, _ in c.window.calls if name == "webpane_act"]
+
+    def items(*at):
+        return dict(content=[dict(type="text", text="A list")], structuredContent=dict(items=[
+            dict(at=n, ref=f"r{n}", role="link", name="View", words=f"Row {n}") for n in at]))
+
+    # Flats, photos, a repair job and a recording, at every level. A name that
+    # says nothing ("View") isn't refused either.
+    for acting in (None, OWN):
+        with chat(acting) as c:
+            for item, title in (("2-bed flat, Elm Street", "Flats"), ("Harbour at dusk", "Photos"), ("WO-1182 leaking tap", "Work orders"), ("The Last Tram", "Recordings")):
+                c.window.shows = dict(host="library.example", path="/item", title="It", **{"from": dict(item=item, title=title)})
+                c.window.targets = {"r1": dict(PLAIN, role="link", name="View", alike=5, nth=3, near="The one after")}
+                c.window.list = items(-1, 0, 1, 2)
+                assert say(c, "MOVE ON please. CALL []") == [dict(ref="r1", do="click")] and c.window.backs == 1, (c.window.calls, c.said, c.reply)
+                assert len(c.asked) == 1, (acting, c.asked)
+                shown = c.asked[0]["_meta"]["skink"]["ask"]["steps"]
+                assert len(shown) == 1 and shown[0]["page"]["near"] == "The one after" and shown[0]["agent"]["effect"] == "unsure", shown
+                # A no presses nothing.
+                assert say(c, "MOVE ON please. CALL []", answer="deny") == [] and len(c.asked) == 1 and c.reply == "Skink didn't do that.", c.reply
+            # A question about it, or no clear answer, leaves the page alone.
+            for text in ("What does this cost? CALL []", "UNCLEAR CALL []"):
+                assert say(c, text) == [] and c.window.backs == 0 and c.asked == [], c.window.calls
+            # The last one, and every reason the window gives: said, and nothing is pressed.
+            for answer, words in ((items(-1, 0), "the last one"),
+                                  (dict(isError=True, content=[], structuredContent=dict(reason="gone")), "has changed"),
+                                  (dict(isError=True, content=[], structuredContent=dict(reason="moved")), "moved on"),
+                                  (dict(isError=True, content=[], structuredContent=dict(reason="form")), "form again"),
+                                  (dict(isError=True, content=[], structuredContent=dict(reason="unconfirmed")), "couldn't get back"),
+                                  (dict(isError=True, content=[], structuredContent=dict(skink="page_in_use")), "left it to you"),
+                                  (dict(content=[]), "couldn't get back")):
+                c.window.list = answer
+                assert say(c, "MOVE ON please. CALL []") == [] and c.asked == [] and words in c.reply, (words, c.reply)
+            # Nothing was opened from a list: it's an ordinary message.
+            c.window.shows = dict(host="library.example", path="/item", title="It")
+            assert say(c, "MOVE ON please. CALL []") == [] and c.window.backs == 0, c.window.calls
+    # Where the person allows no pressing, nothing is pressed or asked.
+    with chat(dict(ceiling=1)) as c:
+        c.window.shows = dict(host="library.example", path="/item", title="It", **{"from": dict(item="WO-1182", title="Work orders")})
+        c.window.list = items(0, 1)
+        assert say(c, "MOVE ON please. CALL []") == [] and c.asked == [], c.said
+
+
 def asked_to_do_something_it_looks_at_the_buttons_first():
     """Every time a small model missed a button that was there, it had answered
     without looking for one. And it said "Successfully pressed" of nothing."""
@@ -1464,7 +1517,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, a_control_named_only_by_its_row_is_not_refused, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_long_page_is_never_said_to_be_unchanged, a_long_page_is_compared_by_what_the_window_says, nothing_plays_only_because_the_answer_says_so, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, a_control_named_only_by_its_row_is_not_refused, the_next_one_is_the_row_after_and_always_asks, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_long_page_is_never_said_to_be_unchanged, a_long_page_is_compared_by_what_the_window_says, nothing_plays_only_because_the_answer_says_so, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
