@@ -361,8 +361,9 @@ private:
   // Counts restores, so that a look begun before one can't call the memory
   // gone after it. Under memoryGuard, with the marks themselves.
   unsigned long restores = 0;
-  // Something was saved since corrections last looked for forgotten ones.
-  std::atomic_bool savedSince{false};
+  // Something was saved since corrections last looked for forgotten ones, or may
+  // have been before this start.
+  std::atomic_bool savedSince{true};
   void draftRequest(const json &id, const json &p);
   Suggestions suggestions;
   void suggestionRequest(const json &id, const json &p);

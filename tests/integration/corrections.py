@@ -57,8 +57,11 @@ for line in sys.stdin:
             placed = []
             for f in found:
                 newer = [n for n in facts if f["id"] in n.get("news", []) and shown(n) and n["provenance"]["at"] > f["provenance"]["at"]]
-                placed += [g for g in newer[-1:] + [f] if g not in placed]
-            answer = {"memories": [{k: v for k, v in view(f).items() if k != "id"} for f in placed]}
+                score = 1.0 if f["content"] == args["query"] else 0.5
+                placed += [dict(view(g), score=score) for g in newer[-1:] + [f] if all(g["id"] != one["id"] for one in placed)]
+            if (outranked := store.with_name("outranked")).exists():
+                placed.insert(0, dict(json.loads(outranked.read_text()), id="", score=1.5))
+            answer = {"memories": [{k: v for k, v in f.items() if k != "id"} for f in placed]}
         elif name == "memory_list":
             log("list")
             if (slow := store.with_name("slow")).exists():
@@ -268,6 +271,14 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         call(rpc, "retain", content="The user asked to forget their diet.", at="2034-01-01T00:00:00Z")
         assert not note(ask(rpc, told, diet)[0])
         call(rpc, "memory_forget", id=find("asked to forget"))
+        # Something newer that only resembles it is never told as the fact.
+        stranger = dict(content="The boat is vegan.", checked=True, provenance=dict(
+            source="user_turn", chat_id="native-9", at="2034-02-01T00:00:00Z", site=None, fragment=None))
+        for other in (stranger, dict(stranger, provenance=None)):
+            (root / "memory/outranked").write_text(json.dumps(other))
+            assert not note(ask(rpc, told, diet)[0])
+        (root / "memory/outranked").unlink()
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
         # Forgotten, and typed again in the same words: it's back.
         call(rpc, "memory_forget", id=vegan)
         assert not note(ask(rpc, told, diet)[0])
@@ -299,6 +310,16 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         call(rpc, "memory_edit", id=find("flute"), content="The user has an unchecked flute.")
         said, _ = ask(rpc, sid, diet)
         assert not note(said) and "unchecked" not in said, said
+
+    # Back in the list since, though Skink quit before it could look.
+    saved = root / "memory-corrections.json"
+    items = json.loads(saved.read_text())
+    for item in items["items"]:
+        item["gone"] = True
+    saved.write_text(json.dumps(items))
+    with start(root, runtime) as rpc:
+        rpc("session/load", sessionId=told, cwd="/", mcpServers=[])
+        assert note(ask(rpc, told, diet)[0]) == ["The user is unchecked."]
 
     # A deleted task leaves nothing behind.
     with start(root, runtime) as rpc:
