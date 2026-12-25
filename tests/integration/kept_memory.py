@@ -251,15 +251,18 @@ def forgotten_before_the_next_lookup(skink):
         # A page can't be told either, and only what's saved has a receipt.
         told = rpc.guarded[-1]
         assert "Forget Julie." in told["contents"], told
-        assert [r["content"] for r in told["receipts"]] == ["I like Julie."], told
+        receipts = [r["content"] for r in told["receipts"]]
+        assert "I like Julie." in receipts and not any("Forget" in r for r in receipts), told
         # Another AI hears nothing of it, so it isn't given what's older either.
         skink.say(rpc, "Who does the user like?", to="second")
         assert skink.waiting(), "it was judged too soon to tell"
         assert skink.asked("second", False) and "Julie" not in skink.asked("second", False) + skink.asked("second", True)
         skink.server.judge_waits = 0
         skink.saved("Forget Julie.")
+        skink.server.requests.clear()
         skink.say(rpc, "And who do I like now?")
-        assert "I like Julie." not in skink.asked("first", False)
+        given = skink.asked("first", False)
+        assert "And who do I like now?" in given and "I like Julie." not in given, given
 
 
 def only_a_pointer_waits(skink):
@@ -390,6 +393,19 @@ def a_clock_that_was_ahead(skink):
         rpc(CONTROL, action="connect")
         assert skink.saved("I like hourglasses.")[1:] == [("I like hourglasses.", False)]
     assert (skink.root / "memory-newest").read_text() < "2199"
+    # Of two things typed while it was wrong, the newer one still stands.
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like spinets.")
+    path, = skink.lists()
+    entry, = skink.waiting()
+    path.write_text(json.dumps(dict(waiting=[dict(entry, at="2199-01-01T00:00:00.000Z")])))
+    (skink.root / "memory-newest").write_text("2199-01-02T00:00:00.000Z\n")
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.none_wait()
+        assert "I like spinets." not in dict(skink.facts()), "it won over what came later"
+        skink.say(rpc, "I like metronomes.")
+        assert ("I like metronomes.", False) in skink.saved("I like metronomes.")
 
 
 def its_task_is_deleted_while_open(skink):

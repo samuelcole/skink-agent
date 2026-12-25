@@ -46,10 +46,9 @@ public:
   static std::optional<std::string> words(const std::string &root,
                                           const Waiting &entry);
   // When the newest message or change that memory has taken in was typed, for
-  // every AI. What was typed before is late. A time after now is from a clock
-  // that was wrong, and counts for nothing.
-  static std::string newest(const std::filesystem::path &root,
-                            const std::string &now);
+  // every AI. What was typed before is late. One after now, from a clock that
+  // was wrong, is replaced by the next.
+  static std::string newest(const std::filesystem::path &root);
   static void setNewest(const std::filesystem::path &root,
                         const std::string &at, const std::string &now);
 };

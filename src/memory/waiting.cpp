@@ -195,17 +195,17 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
   return nullopt;
 }
 
-string WaitingList::newest(const fs::path &root, const string &now) {
+string WaitingList::newest(const fs::path &root) {
   ifstream in(root / "memory-newest");
   string at;
   getline(in, at);
-  return isTime(at) && at <= now ? at : "";
+  return isTime(at) ? at : "";
 }
 
 void WaitingList::setNewest(const fs::path &root, const string &at,
                             const string &now) {
   try {
-    if (at > newest(root, now))
+    if (const auto was = newest(root); at > was || was > now)
       saveStore(root / "memory-newest", at + "\n");
   } catch (const exception &) {
   }

@@ -292,8 +292,6 @@ private:
     std::string words, at, task, ai;
   };
   std::map<unsigned long, LeftOver> leftOver;
-  // The newest that memory had taken in by then, with any AI: see saveMessage.
-  std::string newestBefore;
   std::atomic_bool closing{false}; // a turn it stops is remembered later
   void keepWaiting(Turn &turn, const Provider &judge, const std::string &text,
                    const json &logged);

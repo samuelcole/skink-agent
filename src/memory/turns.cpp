@@ -485,7 +485,7 @@ void Session::takeUpWaiting(Provider &provider) {
   sort(entries.begin(), entries.end(),
        [](const auto &a, const auto &b) { return a.at < b.at; });
   lock_guard guard(memoryGuard);
-  newestBefore = WaitingList::newest(root, timestamp(sinceEpoch()));
+  const auto newest = WaitingList::newest(root), now = timestamp(sinceEpoch());
   for (const auto &entry : entries) {
     optional<string> text;
     try {
@@ -505,7 +505,10 @@ void Session::takeUpWaiting(Provider &provider) {
                      {"site", nullptr},
                      {"fragment", nullptr}}};
     save.order = ++memoryOrder;
-    save.late = entry.late;
+    // A time after now is from a clock that was wrong. It still tells what was
+    // typed with that clock apart, but makes nothing else late.
+    save.late = entry.late || (entry.at <= newest &&
+                               (newest <= now || entry.at > now));
     save.failed = entry.failed;
     save.at = entry.at;
     save.seq = entry.seq;
@@ -934,8 +937,6 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     lock_guard guard(memoryGuard);
     // Another AI's later message may be a "Forget ..." that's still waiting.
     save.late = save.late || save.order < newestMemory ||
-                // Not for what's typed now: the clock may have been set back.
-                (leftOver.contains(save.order) && save.at <= newestBefore) ||
                 any_of(unjudged.begin(), unjudged.end(), [&](const auto &other) {
                   return other.order > save.order &&
                          other.judge->id != save.judge->id;
