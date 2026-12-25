@@ -142,6 +142,9 @@ private:
     std::set<std::string> emptyTold;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
+    std::string said; // everything this turn has shown so far
+    // What this turn has done on pages, or may have: see alreadyDone().
+    std::vector<std::string> done;
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
@@ -182,6 +185,13 @@ private:
     // and none runs.
     bool looks = false;
     bool onlyOpening = false; // the turn asked to open an address, and no more
+    // The completed tasks this turn's last search found, as the model was given
+    // them, and whether the person's own words ask for one: see archive.cpp.
+    json foundTasks = json::array();
+    std::optional<bool> archiveWanted;
+    // What they said, this turn, to sharing tasks done with another AI.
+    std::optional<bool> othersShared;
+    bool othersUnanswered = false; // asked, and nobody said yes or no
     std::string guidedSite; // the last site this turn's model saw a guide for
   };
   std::map<std::string, Turn> turns;
@@ -325,6 +335,10 @@ private:
   bool offersOnOwn = false;
   Permissions::Acting acting(const std::string &origin) const;
   std::string openPageNote(const Turn &turn) const;
+  json completedTasks(const Turn &turn) const;
+  bool offersArchive(const Turn &turn) const;
+  bool wantsArchive(Turn &turn, Provider &provider);
+  std::string readArchive(Turn &turn, const std::string &name, const json &args);
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
@@ -410,6 +424,8 @@ private:
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
+    // Whether a site's words may be in what the model is given.
+    bool sawSite = false;
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
@@ -500,9 +516,18 @@ private:
   std::pair<std::string, std::string> taskState(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
   // The note saved in chats.json, and shown on replay, for a turn that
-  // didn't finish; empty for end_turn. tool must already be sanitized.
+  // didn't finish; empty for end_turn. tool must already be sanitized. spoke:
+  // part of an answer is above it.
   static std::string noteForStopReason(const std::string &stopReason,
-                                       const std::string &tool = "");
+                                       const std::string &tool = "",
+                                       bool spoke = false);
+  // The note as an update. For an answer that was cut short it also lets the
+  // window offer to go on.
+  static json noteUpdate(const std::string &stopReason, const std::string &note,
+                         bool spoke);
+  // What the turn that's ending did on pages, for the AI: its history keeps
+  // nothing else of a turn that didn't finish, and it could do it all again.
+  static std::string alreadyDone(const Turn &turn);
   // A task log loaded fresh (never the live, busy session in this process)
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any

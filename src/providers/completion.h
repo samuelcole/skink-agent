@@ -6,13 +6,21 @@ class Inference;
 struct EmptyReply : std::runtime_error {
   EmptyReply() : runtime_error("Invalid or interrupted response") {}
 };
+// An online service that answered and said no: a model it doesn't have, a key it
+// doesn't take, a request it can't use. The same request won't work again, as it
+// may when the service is busy or can't be reached.
+struct Refused : std::runtime_error {
+  const bool key; // it's the key that wasn't accepted
+  explicit Refused(bool key)
+      : runtime_error("The service refused the request"), key(key) {}
+};
 common_chat_msg chatCompletion(const Generation &step,
                                const std::atomic_bool &stopped,
                                const std::string &url, const std::string &model,
                                const std::string &key, Inference *local,
                                bool background = false);
 
-inline constexpr const char *kNothingToAdd = "I don't have anything to add.";
+inline constexpr const char *kNothingToAdd = "Nothing to add.";
 inline constexpr const char *kNoAnswerReply =
     "There was no answer, so Skink stopped there.";
 // Stands in for an empty local reply after a tool result. Names the site when
