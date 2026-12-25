@@ -41,7 +41,11 @@ for line in sys.stdin:
         name, args, meta = req["params"]["name"], req["params"]["arguments"], req["params"].get("_meta", {})
         fact = next((f for f in facts if f["id"] == args.get("id")), None)
         if name == "retain":
-            add(args["content"], meta["skink/provenance"])
+            # In the same words, it's the same memory, said again.
+            if (same := next((f for f in facts if shown(f) and f["content"] == args["content"]), None)):
+                same["provenance"] = meta["skink/provenance"]
+            else:
+                add(args["content"], meta["skink/provenance"])
             answer = {}
         elif name == "recall":
             answer = {"memories": [view(f) for f in facts if shown(f) and words(f["content"]) & words(args["query"])
@@ -54,7 +58,7 @@ for line in sys.stdin:
             if (each := store.with_name("each")).exists():
                 time.sleep(float(each.read_text()))
             newest = sorted(facts, key=lambda f: ((f["provenance"] or {"at": ""})["at"], facts.index(f)), reverse=True)
-            start = next(i + 1 for i, f in enumerate(newest) if f["id"] == args["after"]) if "after" in args else 0
+            start = next((i + 1 for i, f in enumerate(newest) if f["id"] == args["after"]), len(newest)) if "after" in args else 0
             rest = [view(f) for f in newest[start:] if shown(f)]
             answer = {"memories": rest[:args["limit"]], "total": len(rest), "more": len(rest) > args["limit"]}
         elif name == "memory_edit":
@@ -120,8 +124,8 @@ def ask(rpc, sid, text, show=True):
     return said, given
 
 
-def call(rpc, name, **arguments):
-    meta = {"skink/provenance": dict(source="user_turn", chat_id="settings", at=f"2030-01-01T00:00:{next(clock):02}Z", site=None, fragment=None)}
+def call(rpc, name, at=None, **arguments):
+    meta = {"skink/provenance": dict(source="user_turn", chat_id="settings", at=at or f"2030-01-01T00:00:{next(clock):02}Z", site=None, fragment=None)}
     return rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
 
 
@@ -230,6 +234,18 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         lists = log("list")
         assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
         assert log("list") == lists + 1, "it looks from the top again"
+        # Dated anew, it's above its place now. One message goes without.
+        call(rpc, "retain", content="The user is a vegan.", at="2032-01-01T00:00:00Z")
+        notes = [note(ask(rpc, told, diet)[0]) for _ in range(3)]
+        assert notes[1:] == [["The user is a vegan."]] * 2, notes
+        # So it is when its place is unknown here, as in a restored store.
+        saved = root / "memory-corrections.json"
+        places = json.loads(saved.read_text())
+        for item in places["items"]:
+            item["below"] = "elsewhere"
+        saved.write_text(json.dumps(places))
+        notes = [note(ask(rpc, told, diet)[0]) for _ in range(3)]
+        assert notes[1:] == [["The user is a vegan."]] * 2, notes
 
         # What nobody looked for passwords in is for the AI on this computer.
         call(rpc, "memory_edit", id=vegan, content="The user is unchecked.")

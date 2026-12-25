@@ -27,8 +27,11 @@ public:
   };
   std::vector<Corrected> of(const std::string &task) const;
   void place(const std::string &memory, const std::string &below) const;
-  // Whether the memory is out of the list: nobody is told of it until it's back.
-  void gone(const std::string &memory, bool is) const;
+  // It wasn't found below its place. It may have moved up, so the next look is
+  // from the top, and only a second miss counts: it's out of the list then, and
+  // nobody is told of it until it's back.
+  void missed(const std::string &memory) const;
+  void back(const std::string &memory) const;
   // For a deleted task. Never throws.
   void forget(const std::string &task) const;
 };

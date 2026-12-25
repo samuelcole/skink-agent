@@ -450,7 +450,7 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
       try {
         lock_guard guard(memoryGuard);
         ++restores;
-        corrections.gone(arguments.at("id"), false);
+        corrections.back(arguments.at("id"));
       } catch (...) { // it's back all the same
       }
     }
@@ -710,11 +710,9 @@ void Session::noteCorrection(const string &old, const json &before,
 
 string Session::correctedSince(Turn &turn, Provider &provider) {
   require(remembers(provider));
-  auto corrected = corrections.of(turn.sid);
+  const auto corrected = corrections.of(turn.sid);
   if (corrected.empty())
     return {};
-  if (corrected.size() > 5)
-    corrected.resize(5);
   const auto service = currentMemory();
   if (!service)
     return {};
@@ -722,6 +720,8 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
   const auto deadline = chrono::steady_clock::now() + 2500ms;
   vector<json> memories;
   for (const auto &wanted : corrected) {
+    if (memories.size() == 5)
+      break;
     unsigned long before;
     {
       lock_guard guard(memoryGuard);
@@ -730,10 +730,9 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
     const auto look =
         inList(*service, provider, turn.stopped, wanted, deadline);
     if (look.memory.is_null() && look.complete) {
-      // Forgotten or replaced since, it isn't looked for again.
       lock_guard guard(memoryGuard);
       if (restores == before)
-        corrections.gone(wanted.memory, true);
+        corrections.missed(wanted.memory);
       continue;
     }
     // Once there's something above it, that stays above it.
@@ -741,11 +740,13 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
       corrections.place(wanted.memory, look.below);
     if (look.memory.is_null())
       continue;
+    corrections.back(wanted.memory);
     const auto &memory = look.memory;
     const auto &p = memory.at("provenance");
     const string content = memory.at("content");
-    if (p.at("source") != "user_turn" || p.at("chat_id") != "settings" ||
-        content.empty() || characters(content) > 1000 ||
+    // Typed again since, it's from a chat, and as true as before.
+    if (p.at("source") != "user_turn" || content.empty() ||
+        characters(content) > 1000 ||
         (provider.id != "native" && !memory.value("checked", false)))
       continue;
     memories.push_back({{"content", content}, {"provenance", p}});

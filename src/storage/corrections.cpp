@@ -19,7 +19,8 @@ json Corrections::load() const {
     require(doc.at("version") == 1);
     for (const auto &item : doc.at("items")) {
       require(item.at("memory").is_string() && item.at("at").is_string() &&
-              item.at("below").is_string() && item.at("gone").is_boolean() && item.at("tasks").is_array());
+              item.at("below").is_string() && item.at("missed").is_boolean() &&
+              item.at("gone").is_boolean() && item.at("tasks").is_array());
       for (const auto &task : item.at("tasks"))
         require(task.is_string());
     }
@@ -47,7 +48,7 @@ void Corrections::move(const string &before, const string &after,
     }
     if (!all.empty())
       items.push_back(
-          {{"memory", after}, {"at", at}, {"below", ""}, {"gone", false}, {"tasks", all}});
+          {{"memory", after}, {"at", at}, {"below", ""}, {"missed", false}, {"gone", false}, {"tasks", all}});
     if (items.size() > most)
       items.erase(items.begin());
     saveStore(file, doc.dump());
@@ -78,17 +79,30 @@ void Corrections::place(const string &memory, const string &below) const {
   });
 }
 
-void Corrections::gone(const string &memory, bool is) const {
+void Corrections::missed(const string &memory) const {
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
-    bool changed = false;
     for (auto &item : doc.at("items"))
-      if (item.at("memory") == memory && item.at("gone") != is) {
-        item["gone"] = is;
-        changed = true;
+      if (item.at("memory") == memory) {
+        item["gone"] = item.at("missed").get<bool>() || item.at("below") == "";
+        item["missed"] = true;
+        item["below"] = "";
+        saveStore(file, doc.dump());
+        return;
       }
-    if (changed)
-      saveStore(file, doc.dump());
+  });
+}
+
+void Corrections::back(const string &memory) const {
+  withFileLock(file.parent_path(), [&] {
+    auto doc = load();
+    for (auto &item : doc.at("items"))
+      if (item.at("memory") == memory &&
+          (item.at("gone").get<bool>() || item.at("missed").get<bool>())) {
+        item["gone"] = item["missed"] = false;
+        saveStore(file, doc.dump());
+        return;
+      }
   });
 }
 
