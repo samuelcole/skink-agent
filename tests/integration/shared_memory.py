@@ -49,6 +49,8 @@ def call(req):
         did.update(memory={} if p["arguments"].get("id") == "m1" else None, forgotten=p["arguments"].get("id") == "m1")
         if p["name"] == "memory_edit":
             did["checked"] = "result" in ask(req, p["arguments"]["content"])
+        if p["arguments"].get("reason"):
+            did["checked"] = "result" in ask(req, p["arguments"]["reason"])
         send(id=req["id"], result={"structuredContent": did})
         return
     if p["name"] == "retain":
@@ -777,11 +779,11 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
     # The person's own list of what Skink remembers. Only the window can see it
     # or change it: no AI is offered these or told of them. The AI in use is asked
-    # about the new words of an edit, and nothing else.
+    # about the new words of an edit and the reason for a forget, and nothing else.
     slow.unlink(missing_ok=True)
     now = dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)
     listing = [("memory_list", dict(query="hats", limit=2)), ("memory_edit", dict(id="m1", content="I like straw hats.")),
-               ("memory_forget", dict(id="m1")), ("memory_restore", dict(id="m1"))]
+               ("memory_forget", dict(id="m1")), ("memory_forget", dict(id="m1", reason="I lost them.")), ("memory_restore", dict(id="m1"))]
     for online in ("first", None):
         with start(online) as rpc:
             assert "result" in rpc(CONTROL, action="connect")[0]
@@ -790,11 +792,14 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             for name, arguments in listing:
                 meta = {"skink/provenance": now} if name == "memory_edit" else {}
                 reply = rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
-                looked = dict(checked=True) if name == "memory_edit" else {}
+                looked = dict(checked=True) if name == "memory_edit" or "reason" in arguments else {}
                 assert {k: v for k, v in reply.get("result", {}).items() if k not in ("memory", "forgotten")} == dict(did=name, given=arguments, meta=meta, **looked), (online, reply)
             asked = [r["messages"][-1]["content"] for r in received("first", judging=True)]
-            assert len(server.requests) == len(asked) and asked == (["I like straw hats."] if online else []), asked
-            assert ("memory_edit", bool(online)) in checked_only()
+            assert len(server.requests) == len(asked) and asked == (["I like straw hats.", "I lost them."] if online else []), asked
+            told = checked_only()
+            assert ("memory_edit", bool(online)) in told
+            # An older service refuses what it doesn't know, so only with a reason.
+            assert {only for name, only in told if name == "memory_forget"} == {False, bool(online)}
             if online:
                 # Without an answer it's saved all the same, and a slow one
                 # doesn't end the service.
