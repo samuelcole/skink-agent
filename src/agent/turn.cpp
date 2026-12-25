@@ -1425,7 +1425,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   turn.triedAnother = true;
                   try {
                     json list = json::array();
-                    for (auto other : others) {
+                    for (json other : others) {
                       // Its words go inside Skink's own note.
                       for (auto &[key, value] : other.items())
                         if (key != "url" && value.is_string())
