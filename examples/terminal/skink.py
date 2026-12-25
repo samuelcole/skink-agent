@@ -22,16 +22,19 @@ class Agent:
 
     def __init__(self, model):
         os.makedirs(STORE, mode=0o700, exist_ok=True)
+        self.log = LOG.open("a+", encoding="utf-8", errors="replace")
+        self.log_start = self.log.tell()
         # In a session of its own, so Ctrl-C reaches this program and not the agent.
         self.process = subprocess.Popen(
             [AGENT, "acp", model, STORE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=LOG.open("a"), text=True, encoding="utf-8", start_new_session=True)
+            stderr=self.log, text=True, encoding="utf-8", start_new_session=True)
         self.last_id = 0
         self.speaker = None
         try:
             self.call("initialize", protocolVersion=1)
         except KeyboardInterrupt:
             self.process.kill()  # It would go on loading the model.
+            self.process.wait()
             raise
 
     def send(self, method, params, **extra):
@@ -53,7 +56,8 @@ class Agent:
                 if "error" in message:
                     raise RuntimeError(message["error"].get("data", message["error"]))
                 return message["result"]
-        why = LOG.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        self.log.seek(self.log_start)
+        why = self.log.read().strip().splitlines()
         sys.exit(f"skink-agent stopped: {why[-1] if why else 'no reason given'} (see {LOG})")
 
     def show(self, update):

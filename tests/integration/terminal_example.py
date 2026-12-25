@@ -102,6 +102,8 @@ if os.name == "posix":
 
     with tempfile.TemporaryDirectory() as root:
         store = Path(root) / "store"
+        store.mkdir()
+        (store / "agent.log").write_text("a reason from an earlier run\n")
         example = start(store)
         for line in example.stdout:
             if "+ New task" in line:
@@ -110,7 +112,7 @@ if os.name == "posix":
         os.kill(agent, signal.SIGKILL)
         time.sleep(0.5)  # so that its end of the pipe has closed
         out, errors = example.communicate("+\nhello\n", timeout=30)
-        assert example.returncode and errors.startswith("skink-agent stopped"), (out, errors)
+        assert example.returncode and errors.startswith("skink-agent stopped: no reason given"), errors
         assert "Traceback" not in errors, errors
     print("PASS an agent that dies is reported, not a crash")
 
