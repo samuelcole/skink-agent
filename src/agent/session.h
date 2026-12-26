@@ -194,6 +194,7 @@ private:
     // the page's text, and Skink says something about it: no tool is offered,
     // and none runs.
     bool looks = false;
+    bool onSelection = false; // and part of the page was selected
     bool onlyOpening = false; // the turn asked to open an address, and no more
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
@@ -439,8 +440,8 @@ private:
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
-    // The turn that offered it was stopped or failed, so its last words are no
-    // answer.
+    // The turn that offered it was stopped, failed or reached the limit, so its
+    // last words are no answer.
     bool leftCut = false;
     bool leftTyped = false; // leftAsked is the person's own words
     // Addresses the person typed in this task, oldest first, and sites that

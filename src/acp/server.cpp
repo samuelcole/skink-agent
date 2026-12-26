@@ -357,6 +357,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.chat = &chat;
         stopped = turn.stopped = false;
         turn.looks = looks;
+        turn.onSelection =
+            looks &&
+            p.value("_meta", json::object()).value("skinkSelection", false);
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);

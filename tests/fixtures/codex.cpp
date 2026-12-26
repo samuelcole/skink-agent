@@ -51,6 +51,21 @@ int main(int argc, char **argv) {
                      {"delta", text}}}}
            << endl;
     };
+    // Words and a call in one reply, once or, asked for "every time", always.
+    static bool always = false;
+    always = always || latest.find("Both every time") != string::npos;
+    if (always || latest.find("Both") != string::npos) {
+      delta(json{{"action", "pages__webpane_read"},
+                 {"arguments", "{}"},
+                 {"text", "Let me read it."}}
+                .dump());
+      cout << json{{"method", "turn/completed"},
+                   {"params",
+                    {{"threadId", "thread"},
+                     {"turn", {{"id", "turn"}, {"status", "completed"}}}}}}
+           << endl;
+      continue;
+    }
     delta(R"({"action":"","arguments":"","text":"mari)");
     // Deliberately leave a turn pending until the client cancels it.
     if (latest.find("Count from") != string::npos)
