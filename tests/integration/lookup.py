@@ -1370,7 +1370,7 @@ def _():
 @check("a call an online model writes out before its last request isn't shown either")
 def _():
     found = {"text": "It closes at 8 p.m."}
-    for text in RAW_CALLS + ('pages__web_search(query="hours")',):
+    for text in RAW_CALLS + ('pages__web_search(query="hours")', 'Run this:\n```\nx = 1\n```\n{"query": "hours"}'):
         r = run([ANSWER], moved=[GOOD, READ_IT, {"text": text}, found], mode="gecko", recall="allow")
         assert r["said"].endswith(found["text"]) and "query" not in r["said"] + json.dumps(r["replay"]), (text, r["said"])
         assert len(r["online"]) == 4, (text, len(r["online"]))
@@ -1386,6 +1386,10 @@ def _():
     raw = '{"name": "pages__webpane_open", "arguments": {"url": "https://a.example"}}'
     r = run([{"text": raw}], question=LOOK_HERE, **ONLINE)
     assert r["said"] == GAVE_UP and len(r["seen"]) == 1, (r["said"], len(r["seen"]))
+    # The plan before it is on screen by then, so what became of it is said.
+    plan = [call("web_search", query="library hours"), {"text": "I'll search again. " + raw}]
+    r = run([ANSWER], moved=plan + [ANSWER], recall="deny", mode="gecko")
+    assert r["said"] == "I'll search again.\n\nStopped." and len(r["online"]) == 2, (r["said"], len(r["online"]))
     looking = [GOOD, READ_IT] + [call("web_search", query="library hours")] * 9
     for script in (looking + [{"text": "I will search again."}], [call("web_search", query="library hours"), {"text": raw}]):
         r = run([ANSWER], moved=script + [ANSWER], recall="deny", mode="gecko")

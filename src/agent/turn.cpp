@@ -298,10 +298,17 @@ struct Shown {
         });
     // In a code block, what a tool takes may be in data they asked for. A
     // tool's own name isn't, offered now or not.
-    const bool keys = rest.find("```") == string::npos &&
-                      said.substr(0, shown).find("```") == string::npos;
+    string outside;
+    bool fenced = false;
+    for (size_t at = 0; at < said.size(); fenced = !fenced) {
+      const auto fence = min(said.size(), said.find("```", at));
+      if (!fenced && fence > shown)
+        outside += said.substr(max(at, shown), fence - max(at, shown));
+      at = fence + 3;
+    }
     if (writesCommand(rest) ||
-        (marked && (namesTool(rest, tools, keys) ||
+        (marked && (namesTool(rest, tools, false) ||
+                    namesTool(outside, tools, true) ||
                     rest.find("\"pages__") != string::npos ||
                     rest.find("\"tasks__") != string::npos))) {
       said.erase(shown);
@@ -2037,9 +2044,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   const string before = reply.content;
                   spoke = spoke || !silent(before);
                   if (turn.chat->denied) { // not asked again after a no
-                    reply.content = silent(before) ? "Stopped." : before;
-                    if (silent(before))
-                      chunk(reply.content);
+                    chunk("Stopped.");
+                    reply.content =
+                        silent(before) ? "Stopped." : before + "\n\nStopped.";
                   } else {
                     sent.back().content += kLastStep;
                     reply = lastReply(sent);
