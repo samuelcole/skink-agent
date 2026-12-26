@@ -1111,7 +1111,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
-    if (!turn.keepPageFor.empty() && address == turn.keepPageFor)
+    if (turn.keepPage && address == turn.requestedAddress)
       return "Skink already opened that address before this retry. The current "
              "page may have changed. It was left in place.";
     guidedSearch = guided && address == wanted;
@@ -1360,7 +1360,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             args.value("url", json()) == turn.requestedAddress) {
           // A closed page may be needed after all, but only once.
           if (turn.retry && turn.openedRequest)
-            turn.keepPageFor = turn.requestedAddress;
+            turn.keepPage = true;
           turn.openedRequest = true;
         }
         if (turn.takingUp.is_object() && turn.takingUp.at("name") == name &&

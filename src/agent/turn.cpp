@@ -1101,7 +1101,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   turn.done.clear();
   turn.openedRequest = false;
   turn.requestedAddress.clear();
-  turn.keepPageFor.clear();
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared busy) must never fall into a catch below and close it again.
@@ -1241,8 +1240,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.othersUnanswered = false;
     // A look has no tools, so nothing a page says can set one off.
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
-    if (turn.openedRequest && !turn.openPageHost.empty())
-      turn.keepPageFor = requested.url;
+    turn.keepPage = turn.openedRequest &&
+                    (turn.keepPage || !turn.openPageHost.empty());
     turn.heldReminder.clear();
     // A message for the model alone isn't theirs, so what was left stays. So
     // does a look, which may be at another page than the one it was left on.
@@ -1359,9 +1358,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       user.content +=
           "[Skink's note: this is a retry. The requested address was opened "
           "before the failure. Do not repeat completed steps. " +
-          string(turn.keepPageFor.empty()
-                     ? "No page is showing. Open it only if needed."
-                     : "Leave the current page in place; it may have changed.") +
+          string(turn.keepPage
+                     ? "Leave the current page in place; it may have changed."
+                     : "No page is showing. Open it only if needed.") +
           "]\n";
     if (turn.looks) {
       user.content =
