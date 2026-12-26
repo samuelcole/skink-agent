@@ -292,6 +292,14 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                     assert data == {"reason": reason}, reply
                 assert live == "" and "raw words" not in json.dumps([reply, again])
 
+            # The live subtype and service text don't belong in saved history.
+            logs = list(Path(store).rglob("tasks/*.jsonl"))
+            chats = list(Path(store).rglob("chats.json"))
+            assert logs and chats
+            for path in logs + chats:
+                saved = path.read_bytes()
+                assert b"raw words" not in saved and b"otari_credit" not in saved, path.name
+
             # A genuine failure (a tool's transport breaking) is recorded,
             # but still replies with a tagged protocol error: the client's
             # chat UI already finishes a reply with data.reason ==
