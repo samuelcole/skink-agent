@@ -234,7 +234,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 (402, "model_refused", "The AI service turned this down."),
                 (404, "model_refused", "The AI service turned this down."),
                 (401, "key_refused", "The AI service didn't accept your key."),
-                (429, "limit_reached", "The AI service isn't taking any more requests right now."),
+                (429, "limit_reached", "The AI service turned this down because of a request limit."),
                 *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 500, 503)),
             ):
                 reply, live, again, _ = ended(f"status {status}")

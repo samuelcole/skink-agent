@@ -88,7 +88,7 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
   if (stopReason == "key_refused")
     return "The AI service didn't accept your key.";
   if (stopReason == "limit_reached")
-    return "The AI service isn't taking any more requests right now.";
+    return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
   // treated as if nothing went wrong.
