@@ -22,7 +22,8 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        request = json.loads(raw)
         auth = self.headers.get("Authorization")
         if self.path == "/mcp":
             assert auth == "Bearer " + PAGE
@@ -65,7 +66,10 @@ class Fixture(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         assert PAGE not in str(request) and KEY not in str(request)
-        if self.path == "/other/chat/completions":
+        if self.path == "/independent/chat/completions":
+            assert request["model"] == "another-model"
+            self.server.bodies.append(raw)
+        elif self.path == "/other/chat/completions":
             assert request["model"] == "other-model"
             assert "freesia" not in str(request) and "tool_call_id" not in str(request)
             assert "hello approved" in str(request)
@@ -74,6 +78,15 @@ class Fixture(BaseHTTPRequestHandler):
         assert request["stream"]
         prompt = request["messages"][-1]
         text = prompt["content"]
+        if self.path == "/sampling/chat/completions":
+            self.server.bodies.append(raw)
+            if self.server.errors:
+                status, body, *length = self.server.errors.pop(0)
+                self.send_response(status)
+                self.send_header("Content-Length", str(length[0] if length else len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
         if text == "check-history":
             assert [m["content"] for m in request["messages"][-3:]] == [
                 "erase-me", "hello erase-me", "check-history"
@@ -289,6 +302,60 @@ def opens_an_address(server, store):
     server.paths.clear()
 
 
+def temperature(server, store):
+    reason = "This model doesn't support the temperature field. Remove temperature and try again."
+    message = "No model accepted the request (2 attempts): " + reason
+    rejected = json.dumps({"error": {"code": "all_candidates_rejected", "message": message}}).encode()
+    with agent(f"http://127.0.0.1:{server.server_port}/sampling", store) as p:
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": []})[0]["result"]["sessionId"]
+
+        def ask(*errors):
+            server.bodies = []
+            server.errors = list(errors)
+            return rpc(p, "session/prompt", {
+                "sessionId": sid, "prompt": [{"type": "text", "text": "sample"}],
+            })
+
+        for failure in [
+            (400, rejected.replace(b"all_candidates_rejected", b"other")),
+            (400, rejected.replace(b"temperature field", b"tools field")),
+            (400, rejected[:-1]),
+            (400, rejected + b"\x00garbage"),
+            (400, rejected, len(rejected) + 1),  # valid JSON but interrupted transfer
+            (400, rejected + b" " * 4096),
+            (503, rejected),
+        ]:
+            reply, chunks = ask(failure)
+            assert "error" in reply and not chunks and len(server.bodies) == 1
+            assert json.loads(server.bodies[0])["temperature"] == 0
+
+        refusal = (400, rejected)
+        # Only retry the temperature refusal. The second status ends the turn.
+        for status, reason in [(401, "key_refused"), (429, "limit_reached")]:
+            reply, chunks = ask(refusal, (status, b"{}"))
+            assert not chunks and len(server.bodies) == 2, (status, len(server.bodies))
+            first, retry = server.bodies
+            assert json.loads(first)["temperature"] == 0
+            assert "temperature" not in json.loads(retry)
+            assert reply["error"]["data"] == {"reason": reason}, (status, reply)
+        reply, chunks = ask(refusal, refusal)
+        assert "error" in reply and not chunks and len(server.bodies) == 2, len(server.bodies)
+        assert ask(refusal)[1] == "hello sample"
+        first, retry = server.bodies
+        assert b',"temperature":0' in first
+        assert retry == first.replace(b',"temperature":0', b'', 1)
+        assert ask()[1] == "hello sample"
+        assert len(server.bodies) == 1 and "temperature" not in json.loads(server.bodies[0])
+
+        route = {"api": f"http://127.0.0.1:{server.server_port}/independent",
+                 "model": "another-model", "key": KEY}
+        server.bodies.clear()
+        assert rpc(p, "_skink/prompt", {
+            "sessionId": sid, "prompt": [{"type": "text", "text": "next"}], "route": route,
+        })[1] == "hello next"
+        assert len(server.bodies) == 1 and json.loads(server.bodies[0])["temperature"] == 0
+
+
 def exercise(server, store):
     base = f"http://127.0.0.1:{server.server_port}"
     mcp = {
@@ -464,6 +531,8 @@ with (
         with tempfile.TemporaryDirectory() as other:
             server.paths.clear()
             opens_an_address(server, other)
+        with tempfile.TemporaryDirectory() as other:
+            temperature(server, other)
         print(
             "PASS streaming, cancellation, recovery, tool approvals, isolation and invalid destinations"
         )

@@ -13,6 +13,7 @@ struct Body {
   CURL *handle;
   const LineHandler &line;
   const atomic_bool *stop;
+  bool readBadRequest;
   string data;
   size_t received = 0;
   static size_t write(char *bytes, size_t size, size_t count,
@@ -21,8 +22,14 @@ struct Body {
     try {
       long status = 0;
       if (curl_easy_getinfo(b.handle, CURLINFO_RESPONSE_CODE, &status) !=
-              CURLE_OK ||
-          status < 200 || status >= 300)
+          CURLE_OK)
+        return 0;
+      if (status == 400 && b.readBadRequest) {
+        require(b.data.size() + size * count <= 4096);
+        b.data.append(bytes, size * count);
+        return size * count;
+      }
+      if (status < 200 || status >= 300)
         return 0;
       b.received += size * count;
       require(b.received < 8 * 1024 * 1024);
@@ -69,7 +76,7 @@ string postJson(const string &url, const string &auth,
   auto h = c.get();
   require(h);
   string body = payload.dump();
-  Body b{h, line, stop, {}};
+  Body b{h, line, stop, options.badRequest != nullptr, {}};
   unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, "Content-Type: application/json"),
       curl_slist_free_all);
@@ -107,6 +114,8 @@ string postJson(const string &url, const string &auth,
   if (code != CURLE_OK && !sending.started && out == 0)
     throw NotSent();
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
+  if (status == 400 && options.badRequest && code == CURLE_OK)
+    *options.badRequest = std::move(b.data);
   if (status && (status < 200 || status >= 300))
     throw HttpStatus(status);
   require(code == CURLE_OK && status);

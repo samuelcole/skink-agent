@@ -53,7 +53,7 @@ string Session::taskStatusForStopReason(const string &stopReason) {
     return "cancelled";
   if (stopReason == "failed" || stopReason == "memory" ||
       stopReason == "model_missing" || stopReason == "model_refused" ||
-      stopReason == "key_refused")
+      stopReason == "key_refused" || stopReason == "limit_reached")
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens" ||
       stopReason == "max_turn_requests")
@@ -87,6 +87,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return "The AI service turned this down.";
   if (stopReason == "key_refused")
     return "The AI service didn't accept your key.";
+  if (stopReason == "limit_reached")
+    return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
   // treated as if nothing went wrong.
