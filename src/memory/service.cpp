@@ -196,8 +196,10 @@ json MemoryService::sample(Provider &judge, const json &params,
     append(role, item.at("content").at("text"));
   }
   require(!messages.empty());
+  // An online model may think for well over 1,000 tokens before it answers,
+  // and one that runs out has judged nothing: the message isn't saved.
   auto reply = judge.generate({inTurn ? "memory-turn" : "memory-behind",
-                               messages, {}, {}, false, &stop});
+                               messages, {}, {}, false, &stop, 4096});
   return {{"role", "assistant"},
           {"model", judge.id},
           {"stopReason", "endTurn"},
