@@ -1498,6 +1498,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             const auto tools = lastRequest && turn.localTurn
                                    ? decay_t<decltype(offered)>{}
                                    : offered;
+            const auto offers = [&](const string &name) {
+              return any_of(tools.begin(), tools.end(),
+                            [&](const auto &t) { return t.name == name; });
+            };
             // Everything said after an earlier text starts a new paragraph.
             const ResponseCallback chunk = [&](const string &text) {
               if (!out || text.empty())
@@ -1728,10 +1732,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 return any_of(sent.begin(), sent.end(), [&](const auto &m) {
                   return m.role == "tool" && m.tool_name == tool;
                 });
-              };
-              const auto offers = [&](const char *tool) {
-                return any_of(tools.begin(), tools.end(),
-                              [&](const auto &t) { return t.name == tool; });
               };
               const auto lookFirst = [&](const char *id) {
                 common_chat_tool_call look;
@@ -2086,11 +2086,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (!reply.tool_calls.empty()) {
                   // An answer may span several highlights. Before a lookup,
                   // or when promising more, the words are only a plan.
-                  if (any_of(reply.tool_calls.begin(), reply.tool_calls.end(),
-                             [](const auto &call) {
-                               return call.name != "pages__webpane_point" &&
-                                      call.name != "pages__webpane_act";
-                             }) || endsOnPromise(reply.content, true))
+                  const auto alongside = [&](const auto &call) {
+                    return (call.name == "pages__webpane_point" ||
+                            call.name == "pages__webpane_act") &&
+                           offers(call.name);
+                  };
+                  if (!all_of(reply.tool_calls.begin(), reply.tool_calls.end(),
+                              alongside) || endsOnPromise(reply.content, true))
                     turn.answerAt.reset();
                   else if (!turn.answerAt && !silent(reply.content))
                     turn.answerAt = next.size();

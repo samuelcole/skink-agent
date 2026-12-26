@@ -380,6 +380,7 @@ def empty_followup(server, store):
     point = {"text": "freesia"}
     press = {"actions": [{"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]}
     answer = ("The flower is a freesia.", "webpane_point", point)
+    unavailable = [("Submitted.", "webpane_act", press)]
     for steps, finished in [
         ([], False),
         ([("Opening the page.", "webpane_open", {"url": "https://example.org/"})], False),
@@ -387,11 +388,14 @@ def empty_followup(server, store):
         ([answer, ("I'll look again.", "webpane_open", {"url": "https://example.org/"})], False),
         ([("I'll click Next to check.", "webpane_act", press)], False),
         ([("Submitted.", "webpane_act", {"actions": []})], False),
+        (unavailable, False),
         ([answer], True),
         ([("The next page lists freesias.", "webpane_act", press)], True),
         ([answer, ("It is yellow.", "webpane_point", point), ("", "webpane_point", point)], True),
     ]:
         server.steps = steps.copy()
+        # An unlisted call returns a tool result without reaching the page.
+        servers = dict(params, mcpServers=[]) if steps is unavailable else params
         words = "\n\n".join(text for text, _, _ in steps if text)
 
         def ask(text):
@@ -399,10 +403,10 @@ def empty_followup(server, store):
                        "prompt": [{"type": "text", "text": text}]}, allow=True)
 
         with agent(base + "/v1", store, mode="acp") as p:
-            sid = rpc(p, "session/new", params)[0]["result"]["sessionId"]
+            sid = rpc(p, "session/new", servers)[0]["result"]["sessionId"]
             before = server.calls
             result, shown = ask("before silence")
-            assert server.calls == before + len(steps), (steps, result, shown)
+            assert server.calls == before + (0 if steps is unavailable else len(steps)), steps
             assert shown == words, (steps, shown)
             if finished:
                 assert result.get("result", {}).get("stopReason") == "end_turn", (steps, result)
@@ -419,7 +423,7 @@ def empty_followup(server, store):
                 assert saved.startswith(expected), saved
         with agent(base + "/v1", store, mode="acp") as p:
             replay = words if finished else "\n\n".join(filter(None, (words, expected)))
-            assert rpc(p, "session/load", dict(params, sessionId=sid))[1] == replay + "ok"
+            assert rpc(p, "session/load", dict(servers, sessionId=sid))[1] == replay + "ok"
             assert ask("check answer")[1] == "ok"
             assert server.history[-4]["role"] == "assistant"
             assert server.history[-4]["content"] == saved, server.history[-4]
