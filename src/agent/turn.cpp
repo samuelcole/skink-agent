@@ -1857,6 +1857,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           // and the live send below, while still holding taskStream - a
           // peek must block for the whole section, never interleave.
           testGate("SKINK_TEST_GATE_TEXT");
+          fprintf(stderr, "TRACE emit %lld bytes=%zu\n", (long long)chrono::steady_clock::now().time_since_epoch().count(), text.size());
           update(turn.sid, "agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", text}}}});
         });
@@ -1961,6 +1962,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       lock.lock();
     }
     const string ending = stopsHere ? "max_turn_requests" : "end_turn";
+    fprintf(stderr, "TRACE closing %lld\n", (long long)chrono::steady_clock::now().time_since_epoch().count());
     closeTurn(ending);
     busy = false;
     json response = {{"stopReason", ending}};

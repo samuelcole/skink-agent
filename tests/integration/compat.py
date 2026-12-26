@@ -133,6 +133,7 @@ with tempfile.TemporaryDirectory() as store:
                             {"type": "text", "text": "Count from 1 to 500 in words."}
                         ],
                     )
+                    print('TRACE', result, chunks, file=sys.stderr)
                     assert chunks and result["stopReason"] == "cancelled"
                     result, chunks = rpc(
                         4,

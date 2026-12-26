@@ -371,6 +371,7 @@ void Inference::complete(const std::string &body, const std::atomic_bool &stop,
     for (std::string part; std::getline(lines, part);)
       line(std::move(part));
   }
+  fprintf(stderr, "TRACE stream ended %lld stopped=%d\n", (long long)std::chrono::steady_clock::now().time_since_epoch().count(), (int)stop.load());
   response->on_complete();
   if (gaveWay && !stop.load())
     throw Yielded();

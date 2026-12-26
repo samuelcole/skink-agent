@@ -110,6 +110,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           discardPreview();
       }
       if (m == "session/cancel") {
+        fprintf(stderr, "TRACE cancel read %lld\n", (long long)chrono::steady_clock::now().time_since_epoch().count());
         const auto &named = p["sessionId"];
         const auto turn =
             named.is_string() ? turns.find(named.get<string>()) : turns.end();
