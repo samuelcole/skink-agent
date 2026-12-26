@@ -119,6 +119,8 @@ class Fixture(BaseHTTPRequestHandler):
         if text in ("steady", "silent"):
             event({"content": "hello "})
             if text == "silent":
+                time.sleep(10)
+                event({"content": "still here "})
                 self.server.release.wait(140)
                 return
             for _ in range(5):
@@ -378,10 +380,12 @@ def idle(server, store):
             elapsed = time.monotonic() - start
             print(text, round(elapsed, 1), reply, chunks, flush=True)
             if text == "steady":
+                assert reply["result"]["stopReason"] == "end_turn"
                 assert chunks.endswith("finished") and elapsed >= 125
             elif text == "silent":
                 server.release.set()
-                assert "error" in reply and 119 <= elapsed < 135
+                # The last chunk arrived ten seconds after the first.
+                assert "error" in reply and 129 <= elapsed < 145
                 server.release.clear()
             else:
                 server.release.set()
