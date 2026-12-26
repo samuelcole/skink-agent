@@ -23,7 +23,7 @@ json Drafts::load() const {
       require(text.is_string());
     return doc;
   } catch (const exception &) {
-    throw DraftsUnreadable("Cannot read the unsent words: " + file.string());
+    throw DraftsUnreadable("Cannot read the unsent words: " + utf8Path(file));
   }
 }
 
