@@ -57,6 +57,8 @@ class Fixture(BaseHTTPRequestHandler):
                 if request["params"]["name"] == "webpane_open":
                     text = json.dumps({"url": request["params"]["arguments"]["url"], "title": "A page"})
                 result = {"content": [{"type": "text", "text": text}]}
+                if request["params"]["arguments"].get("actions") == []:
+                    result["isError"] = True
             self.send_response(200)
             self.end_headers()
             self.wfile.write(
@@ -116,13 +118,15 @@ class Fixture(BaseHTTPRequestHandler):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
-        if text == "before silence":
-            words, tool, args = self.server.step
-            event({"content": words})
-            event({"tool_calls": [{"id": "call1", "index": 0, "function": {
-                "name": "pages__" + tool, "arguments": json.dumps(args)}}]}, "tool_calls")
-        elif text == "silence" or (prompt["role"] == "tool" and hasattr(self.server, "step")):
-            event({"content": ""}, "stop")
+        if text == "before silence" or (prompt["role"] == "tool" and hasattr(self.server, "steps")):
+            if self.server.steps:
+                words, tool, args = self.server.steps.pop(0)
+                event({"content": words})
+                event({"tool_calls": [{"id": f"call{len(self.server.steps)}", "index": 0,
+                       "function": {"name": "pages__" + tool, "arguments": json.dumps(args)}}]},
+                      "tool_calls")
+            else:
+                event({"content": ""}, "stop")
         elif text == "check answer":
             self.server.history = request["messages"]
             event({"content": "ok"}, "stop")
@@ -375,14 +379,20 @@ def empty_followup(server, store):
     params = {"cwd": store, "mcpServers": [pages]}
     point = {"text": "freesia"}
     press = {"actions": [{"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]}
-    for words, tool, args, finished in [
-        ("", "", {}, False),
-        ("Opening the page.", "webpane_open", {"url": "https://example.org/"}, False),
-        ("I'll check.", "webpane_point", point, False),
-        ("The flower is a freesia.", "webpane_point", point, True),
-        ("The next page lists freesias.", "webpane_act", press, True),
+    answer = ("The flower is a freesia.", "webpane_point", point)
+    for steps, finished in [
+        ([], False),
+        ([("Opening the page.", "webpane_open", {"url": "https://example.org/"})], False),
+        ([("I'll check.", "webpane_point", point)], False),
+        ([answer, ("I'll look again.", "webpane_open", {"url": "https://example.org/"})], False),
+        ([("I'll click Next to check.", "webpane_act", press)], False),
+        ([("Submitted.", "webpane_act", {"actions": []})], False),
+        ([answer], True),
+        ([("The next page lists freesias.", "webpane_act", press)], True),
+        ([answer, ("It is yellow.", "webpane_point", point), ("", "webpane_point", point)], True),
     ]:
-        server.step = words, tool, args
+        server.steps = steps.copy()
+        words = "\n\n".join(text for text, _, _ in steps if text)
 
         def ask(text):
             return rpc(p, "session/prompt", {"sessionId": sid,
@@ -391,25 +401,29 @@ def empty_followup(server, store):
         with agent(base + "/v1", store, mode="acp") as p:
             sid = rpc(p, "session/new", params)[0]["result"]["sessionId"]
             before = server.calls
-            result, shown = ask("before silence" if tool else "silence")
-            assert server.calls == before + bool(tool), (tool, result, shown)
-            assert shown == words, (tool, shown)
+            result, shown = ask("before silence")
+            assert server.calls == before + len(steps), (steps, result, shown)
+            assert shown == words, (steps, shown)
             if finished:
-                assert result.get("result", {}).get("stopReason") == "end_turn", (tool, result)
+                assert result.get("result", {}).get("stopReason") == "end_turn", (steps, result)
             else:
                 assert result["error"]["data"]["reason"] == "turn_failed", result
             expected = words if finished else "Something went wrong, so this turn didn't finish."
             assert ask("check answer")[1] == "ok"
-            assert server.history[-2]["content"] == expected, server.history[-2]
+            saved = server.history[-2]["content"]
             if finished:
-                assert sum(m["content"] == words for m in server.history) == 1
+                assert [m["content"] for m in server.history if m["role"] == "assistant"
+                        and m["content"]] == [words], server.history[-2]
+            else:
+                # A press may also leave a note for the AI about what was tried.
+                assert saved.startswith(expected), saved
         with agent(base + "/v1", store, mode="acp") as p:
             replay = words if finished else "\n\n".join(filter(None, (words, expected)))
             assert rpc(p, "session/load", dict(params, sessionId=sid))[1] == replay + "ok"
             assert ask("check answer")[1] == "ok"
             assert server.history[-4]["role"] == "assistant"
-            assert server.history[-4]["content"] == expected, server.history[-4]
-    del server.step
+            assert server.history[-4]["content"] == saved, server.history[-4]
+    del server.steps
 
 
 def exercise(server, store):
