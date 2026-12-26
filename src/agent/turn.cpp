@@ -2032,6 +2032,26 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 try {
                   reply = generate(turn, provider, sent, tools,
                                    [&](const string &text) { words.add(text); });
+                } catch (const EmptyReply &) {
+                  // The previous reply may have answered while pointing or
+                  // pressing. Before a lookup its words are only a plan.
+                  auto previous = find_if(next.rbegin(), next.rend(),
+                                          [](const auto &m) {
+                                            return m.role != "tool";
+                                          });
+                  if (!spoke || turn.chat->denied || previous == next.rend() ||
+                      previous->tool_calls.empty() || silent(previous->content) ||
+                      endsOnPromise(previous->content) ||
+                      !all_of(previous->tool_calls.begin(),
+                              previous->tool_calls.end(), [](const auto &call) {
+                                return call.name == "pages__webpane_point" ||
+                                       call.name == "pages__webpane_act";
+                              }))
+                    throw;
+                  // Already streamed. Move it to the final message so a reload
+                  // keeps it and the next request sees it just once.
+                  reply.role = "assistant";
+                  reply.content = exchange(previous->content, string{});
                 } catch (const Truncated &) {
                   words.finish();
                   throw;

@@ -398,13 +398,17 @@ def empty_followup(server, store):
                 assert result.get("result", {}).get("stopReason") == "end_turn", (tool, result)
             else:
                 assert result["error"]["data"]["reason"] == "turn_failed", result
-        with agent(base + "/v1", store, mode="acp") as p:
             expected = words if finished else "Something went wrong, so this turn didn't finish."
-            replay = words if finished else "\n\n".join(filter(None, (words, expected)))
-            assert rpc(p, "session/load", dict(params, sessionId=sid))[1] == replay
             assert ask("check answer")[1] == "ok"
-            assert server.history[-2]["role"] == "assistant"
             assert server.history[-2]["content"] == expected, server.history[-2]
+            if finished:
+                assert sum(m["content"] == words for m in server.history) == 1
+        with agent(base + "/v1", store, mode="acp") as p:
+            replay = words if finished else "\n\n".join(filter(None, (words, expected)))
+            assert rpc(p, "session/load", dict(params, sessionId=sid))[1] == replay + "ok"
+            assert ask("check answer")[1] == "ok"
+            assert server.history[-4]["role"] == "assistant"
+            assert server.history[-4]["content"] == expected, server.history[-4]
     del server.step
 
 
