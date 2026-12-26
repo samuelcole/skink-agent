@@ -37,8 +37,11 @@ struct Stream {
   string pending;
   string reason;
   bool done = false;
+  long refusal = 0;
   common_chat_msg msg;
   void line(string s) {
+    if (refusal)
+      return;
     if (!s.empty() && s.back() == '\r')
       s.pop_back();
     if (!s.starts_with("data:"))
@@ -51,7 +54,17 @@ struct Stream {
       return;
     }
     auto frame = json::parse(s);
-    require(!frame.contains("error"));
+    // The browser may have sent keepalives before ChatGPT refused. In
+    // that case the HTTP status is already 200. Keep the refusal until
+    // postJson returns: curl's write callback can't propagate exceptions.
+    if (frame.contains("error")) {
+      require(frame["error"] == "ChatGPT unavailable" &&
+              frame["status"].is_number_integer() && frame["status"] >= 400 &&
+              frame["status"] < 500 && msg.content.empty() &&
+              msg.tool_calls.empty() && !done);
+      refusal = frame["status"].get<long>();
+      return;
+    }
     if (!frame.contains("choices") && frame.contains("usage"))
       return;
     auto choices = frame.at("choices");
@@ -174,6 +187,8 @@ common_chat_msg chatCompletion(const Generation &step,
   else
     try {
       postJson(url, "Bearer " + key, request, &stopped, line);
+      if (stream.refusal)
+        throw HttpStatus(stream.refusal);
     } catch (const HttpStatus &error) {
       if (refuses(error.status))
         throw Refused(error.status == 401   ? Refused::Reason::key

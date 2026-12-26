@@ -84,6 +84,12 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if prompt.startswith("bridge "):
+            frame = {"error": "ChatGPT unavailable"}
+            if prompt != "bridge old":
+                frame["status"] = json.loads(prompt.split()[1])
+            self.wfile.write(b':\n\ndata: ' + json.dumps(frame).encode() + b'\n\n')
+            return
         if prompt == "cutoff":
             # Avoid a trailing character that matches the fake bearer key's
             # first letter: Stream holds back a possible credential prefix.
@@ -214,6 +220,15 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             # The service said no, so the same thing won't work again - or,
             # for a rate limit, won't work again yet. Out of reach, it may.
             # Its own words are never shown.
+            # The browser can already be sending keepalives before the
+            # service answers. Older versions sent the error without a status.
+            for status, reason in ((401, "key_refused"), (429, "limit_reached"),
+                                   (403, "model_refused"), (408, "turn_failed"),
+                                   (500, "turn_failed"), ('"401"', "turn_failed"),
+                                   ("old", "turn_failed")):
+                reply, live, again, _ = ended(f"bridge {status}")
+                assert reply["error"]["data"] == {"reason": reason}, (status, reply)
+                assert live == "" and "ChatGPT unavailable" not in again
             for status, reason, note in (
                 (400, "model_refused", "The AI service turned this down."),
                 (402, "model_refused", "The AI service turned this down."),
