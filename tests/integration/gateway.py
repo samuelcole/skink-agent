@@ -66,7 +66,10 @@ class Fixture(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         assert PAGE not in str(request) and KEY not in str(request)
-        if self.path == "/other/chat/completions":
+        if self.path == "/independent/chat/completions":
+            assert request["model"] == "another-model"
+            self.server.bodies.append(raw)
+        elif self.path == "/other/chat/completions":
             assert request["model"] == "other-model"
             assert "freesia" not in str(request) and "tool_call_id" not in str(request)
             assert "hello approved" in str(request)
@@ -317,6 +320,7 @@ def temperature(server, store):
             (400, rejected.replace(b"all_candidates_rejected", b"other")),
             (400, rejected.replace(b"temperature field", b"tools field")),
             (400, rejected[:-1]),
+            (400, rejected + b"\x00garbage"),
             (400, rejected, len(rejected) + 1),  # valid JSON but interrupted transfer
             (400, rejected + b" " * 4096),
             (503, rejected),
@@ -334,6 +338,14 @@ def temperature(server, store):
         assert retry == first.replace(b',"temperature":0', b'', 1)
         assert ask()[1] == "hello sample"
         assert len(server.bodies) == 1 and "temperature" not in json.loads(server.bodies[0])
+
+        route = {"api": f"http://127.0.0.1:{server.server_port}/independent",
+                 "model": "another-model", "key": KEY}
+        server.bodies.clear()
+        assert rpc(p, "_skink/prompt", {
+            "sessionId": sid, "prompt": [{"type": "text", "text": "next"}], "route": route,
+        })[1] == "hello next"
+        assert len(server.bodies) == 1 and json.loads(server.bodies[0])["temperature"] == 0
 
 
 def exercise(server, store):

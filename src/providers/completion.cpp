@@ -35,6 +35,9 @@ void require(bool ok) {
 // Only replay a request the gateway says no candidate ran. A mention of
 // temperature in some other validation error isn't enough.
 bool rejectsTemperature(const string &body) {
+  // The JSON reader treats a raw NUL as EOF, hiding any trailing bytes.
+  if (body.find('\0') != string::npos)
+    return false;
   auto reply = json::parse(body, nullptr, false);
   if (!reply.contains("error"))
     return false;
