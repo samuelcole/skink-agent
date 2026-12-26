@@ -52,6 +52,9 @@ static void disclosure() {
   require(!opens("https://trips.example/a-long-path-to-the-lisbon-photos"));
   require(opens("https://evil.example/trips.example/a-long-path-to-the-lisbon-photos"));
   require(opens("https://trips.example/a-long-path-to-the-lisbon-photos/more"));
+  // Choosing an entry tells the page its name, as typing does.
+  for (const char *part : {"text", "option"})
+    require(leaks("pages__webpane_act", {{"actions", json::array({{{part, memory}}})}}));
   // Any depth, and names as well as values.
   require(leaks("pages__linked__x", {{"a", json::array({1, memory})}}));
   require(leaks("pages__x_page__y", {{memory, true}}));

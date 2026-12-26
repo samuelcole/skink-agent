@@ -4,8 +4,9 @@
 #include <string>
 #include <vector>
 
-// Clicking, typing and pressing keys on a page: what a model may ask for, and
-// when the person is asked first. The model's words never decide that alone.
+// Clicking, typing, pressing keys and choosing in lists on a page: what a model
+// may ask for, and when the person is asked first. The model's words never
+// decide that alone.
 // The window says what each element is, from the live page.
 
 // How far Skink may go on a site. The numbers are the ones saved in
@@ -17,10 +18,18 @@ std::optional<ActingLevel> levelFromName(const nlohmann::json &name);
 
 struct PageStep {
   std::string ref, act, text, key, why, effect;
+  // The entry to choose in a list, as the model named it, and as the page does.
+  std::string option, entry;
+  // The entry's own optgroup, by the page's words for it. Empty with none.
+  std::string group;
   // What the model thinks doing it will do. Shown only when it isn't sure.
   std::string guess;
   // From the window, never the model. Empty until describeSteps().
   std::string role, name, under;
+  // Whether role came from a real <select>, never from a page's own role on
+  // something else: a div with role="listbox" reads that role too, but isn't
+  // one and can't be chosen in by name.
+  bool select = false;
   std::vector<std::string> alwaysAsks;
   // The boxes beside a button that have nothing in them, by name.
   std::vector<std::string> empty;
@@ -34,7 +43,8 @@ struct PageStep {
 
   // What the page is sent: nothing that's only for the person.
   nlohmann::json request() const;
-  std::string words() const;
+  // entries: with the name of an entry to choose. Never for later messages.
+  std::string words(bool entries = true) const;
 };
 
 // Returns what's wrong with the model's arguments, or nothing.
@@ -57,6 +67,9 @@ bool alwaysAsks(const PageStep &step);
 // That's for now: signing in and paying as someone isn't designed yet. This is
 // the only place that decides it.
 bool neverTypes(const PageStep &step);
+// An entry's name too long for the question to show in full, which is left to
+// the person rather than cut. The same limit typed text already has.
+bool tooLongEntry(const PageStep &step);
 
 // What the person is asked. The page's words, the agent's and the browser's
 // are kept apart, so the window can say whose each is.
