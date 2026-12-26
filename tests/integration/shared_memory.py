@@ -261,6 +261,30 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert len(facts()) == 1 and "birch" not in json.dumps(received("first"))
         assert not received("first", judging=True)
 
+    # Two accounts at one server are two AIs: what one gave no answer about
+    # is never sent to the other.
+    with start("first") as rpc:
+        ann, bob = (dict(route("second"), account=name) for name in ("ann", "bob"))
+        def judged(text):
+            deadline = time.monotonic() + 10
+            while text not in facts():
+                assert time.monotonic() < deadline, f"never saved: {text}"
+                time.sleep(.1)
+            return [r["messages"][1]["content"] for r in received("second", judging=True)]
+
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        server.judge_fails = True
+        say(rpc, "Forget the stew.", route=ann)
+        server.judge_fails = False
+        server.requests.clear()
+        say(rpc, "I like tin trays.", route=bob)
+        assert judged("I like tin trays.") == ["I like tin trays."]
+        # Its own account is still asked again. It's late by then.
+        server.requests.clear()
+        say(rpc, "I like oat cakes.", route=ann)
+        assert judged("I like oat cakes.") == ["Forget the stew.", "I like oat cakes."]
+        assert [f["late"] for f in json.loads(records.read_text())] == [False, False, True, False]
+
     # After a restart, in another task.
     with start("first") as rpc:
         assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
