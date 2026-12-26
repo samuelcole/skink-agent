@@ -230,6 +230,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         requests.touch()  # some turns never ask the model
         env = dict(os.environ, SKINK_TEST_SCRIPT=str(script_file), SKINK_TEST_REQUESTS=str(requests),
                    SKINK_TEST_SEARCH_URL=base + "/search")
+        if stop_then == "before send":
+            env["SKINK_TEST_GATE_ACT"] = str(Path(root, "gate"))
         if recall == "nothing":
             env["SKINK_TEST_PERMISSION_SECONDS"] = "1"
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
@@ -269,7 +271,14 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             for line in proc.stdout:
                 m = json.loads(line)
                 if m.get("method") == "session/update":
-                    updates.append(m["params"]["update"])
+                    update = m["params"]["update"]
+                    updates.append(update)
+                    if (stop_then == "before send" and Path(root, "gate").exists() and
+                            update.get("_meta", {}).get("skink", {}).get("step", "").startswith("Clicking")):
+                        print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
+                        time.sleep(0.5)
+                        Path(root, "gate").write_text("go")
+                        Path(root, "gate").unlink()
                 elif m.get("method") == "_skink/recalled":
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
                         outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
@@ -336,7 +345,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if then:
             if then_free:
                 server.taken = taken_again
-            if stop_then:
+            if stop_then == "before send":
+                os.mkfifo(Path(root, "gate"))
+            elif stop_then:
                 lines = lambda: len(requests.read_text(encoding="utf-8").splitlines())
                 before = lines()
 
@@ -2489,6 +2500,26 @@ def _():
         r = returned_without_pressing(click("e1"), taken=0, **how)
         assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot"], r["calls"]
         assert ("Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False)) != restart, r["replay"][-3:]
+
+
+@check("a later reply can ask for a site tool after a read, even if an earlier highlight was refused")
+def _():
+    for online in (False, True):
+        buy = call("shop_example_page__buy")
+        r = run([FOUND, dict(READ_IT, also=buy), ANSWER], online=online, mode="gecko", taken=0,
+                freed_by="shop_example_page__buy", recall="allow", tools=(OPEN, READ, POINT, tool("shop_example_page__buy")))
+        assert r["asked"] == [buy["tool"]] and r["calls"][-1][0] == "shop_example_page__buy", (online, r["asked"], r["calls"])
+
+
+@check("cancelling before dispatch keeps the notice for another hand-back")
+def _():
+    if not hasattr(os, "mkfifo"):
+        return
+    r = run([click("e1"), click("e1"), ANSWER], online=True, mode="gecko", question="Press Next", recall="allow",
+            tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+            taken=0, then=HANDED, then_free=True, stop_then="before send", again=HANDED)
+    assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_snapshot"], r["calls"]
+    assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), r["replay"][-3:]
 
 
 @check("a queued archive search cannot start after takeover")

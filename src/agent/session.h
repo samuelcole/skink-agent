@@ -162,7 +162,8 @@ private:
     int failedOpens = 0;
     // The person used the page while this turn ran, so the browser refused to
     // open, point at or act on one. leftNote is what they're told at the end.
-    bool pageTaken = false;
+    bool pageTaken = false, takenThisReply = false;
+    void takePage() { pageTaken = takenThisReply = true; }
     std::string leftNote;
     std::string searchText; // what this turn's searches returned
     // The step that was left, while this turn takes it up. Once it's been tried

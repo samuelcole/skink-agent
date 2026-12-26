@@ -403,6 +403,11 @@ string Session::approve(Turn &turn, json tool) {
     chat.task.permissionClose(requestId, outcome);
     sendTask(turn.sid, turn.chat->task, "running");
   }
+  // Gecko may return the page on any approval, including sharing a task.
+  // Never hold the permission lock while asking the window.
+  lock.unlock();
+  if (allowed)
+    pageReturned(turn);
   return outcome;
 }
 // "shop.example:8080" as the window writes it at the start of a site tool's name.
@@ -446,12 +451,14 @@ void Session::pageReturned(Turn &turn) {
   // while the question was up. Only the window can confirm the handover.
   if (turn.pageTaken) {
     try {
-      if (mcp(turn, "skink/page_used", json::object()).value("used", true))
-        return;
+      turn.pageTaken = mcp(turn, "skink/page_used", json::object()).value("used", true);
     } catch (const exception &) {
+      // Without confirmation the page is still theirs.
+    }
+    if (turn.pageTaken) {
+      turn.takePage();
       return;
     }
-    turn.pageTaken = false;
   }
   // A page that was to be opened still hasn't been.
   auto &undone = turn.chat->leftUndone;
@@ -682,8 +689,6 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         throw;
       permission = "expired"; // the steps before it still have to be told
     }
-    if (permission == "allowed")
-      pageReturned(turn);
     return permission == "allowed";
   };
   // Says in the chat what became of a step, at once: a crash or a stop right
@@ -903,11 +908,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     for (json *undone : {&turn.takingUp, &turn.chat->leftUndone})
       if (undone->is_object() && undone->at("name") == "pages__webpane_act")
         *undone = nullptr;
-    turn.chat->leftNotice.clear();
-    turn.triedStep = true;
     tell(step, StepEnd::Doing);
     testGate("SKINK_TEST_GATE_ACT");
     json r;
+    bool sent = true;
     try {
       r = mcp(
         turn, "tools/call",
@@ -923,11 +927,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
              {"expect", step.target}}}}}});
       require(r.is_object());
     } catch (const NotSent &) {
+      sent = false;
       r = {{"structuredContent", {{"ok", false}, {"reason", "unsent"}}}};
     } catch (...) {
       // No answer, or stopped while waiting for one: it may or may not have
       // happened, and the steps before it did.
       r = json::object();
+    }
+    if (sent) {
+      turn.chat->leftNotice.clear();
+      turn.triedStep = true;
     }
     string said;
     const json content = r.value("content", json::array());
@@ -947,7 +956,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         tellLeft(i);
         if (turn.localTurn)
           out.text = kLeftToThem;
-        turn.pageTaken = true;
+        turn.takePage();
         remaining();
       } else {
         tell(step, StepEnd::Unknown);
@@ -1189,10 +1198,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       const auto ask = [&] {
         permissionOutcome = approve(turn, call);
         turn.stoppedAsking = permissionOutcome == "cancelled";
-        if (permissionOutcome != "allowed")
-          return false;
-        pageReturned(turn);
-        return true;
+        return permissionOutcome == "allowed";
       };
       if (browserApprovals || !siteTool(name))
         return disclosure && !ask();
@@ -1304,7 +1310,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           // In memory only: the hand_back record keeps no control names.
           chat.leftNotice = result.leftNotice;
         }
-        turn.pageTaken = turn.leftOnly = true;
+        turn.takePage();
+        turn.leftOnly = true;
         turn.unpointedRead = false;
         turn.terminalReply = result.reply;
         if (!left && result.reply.empty())
@@ -1412,7 +1419,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (left) {
         if (does)
           turn.done.pop_back(); // the window never sent it
-        turn.pageTaken = true;
+        turn.takePage();
         if (name != "pages__webpane_point") {
           // A site tool's name only has a mangled form of its site.
           const json from = r.at("structuredContent").value("site", json());

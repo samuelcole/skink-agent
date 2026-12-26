@@ -23,28 +23,31 @@ struct Limit : Callback {
   bool &moved;
   const json &catalog;
   const atomic_bool &stopped;
-  const bool &leftOnly, &pageTaken;
+  const bool &leftOnly;
+  bool &takenThisReply;
   bool (*onPage)(const string &);
-  bool held = false;
   static constexpr auto unavailable =
       "Not done: this tool isn't available now. Use another one you're offered, "
       "or answer from what you have.";
   json initial = catalog;
   Limit(int &n, int &asked, bool &moved, const json &catalog,
         const atomic_bool &stopped, const bool &leftOnly,
-        const bool &pageTaken, bool (*onPage)(const string &))
+        bool &takenThisReply, bool (*onPage)(const string &))
       : left(n), asked(asked), moved(moved), catalog(catalog),
-        stopped(stopped), leftOnly(leftOnly), pageTaken(pageTaken), onPage(onPage) {}
+        stopped(stopped), leftOnly(leftOnly), takenThisReply(takenThisReply),
+        onPage(onPage) {}
   // The engine finishes a reply's calls before it refreshes the catalog.
   // A lookup can still answer, but not act on the page the person took.
   void before_tool_execution(string &name, string &) override {
     if (leftOnly)
       throw ToolExecutionSkipped("Not done.");
-    if (held && onPage(name))
+    if (takenThisReply && onPage(name))
       throw ToolExecutionSkipped(unavailable);
   }
   void before_llm_call(vector<common_chat_msg> &) override {
-    held = false;
+    // Even a yes returning the page can't release calls queued before it.
+    // Only the next response gets a fresh chance to ask.
+    takenThisReply = false;
     require(!stopped);
     if (initial != catalog)
       throw Refresh{};
@@ -56,8 +59,6 @@ struct Limit : Callback {
   // A step can take away what the model was about to use next: the person took
   // the page, or it changed. Calling it anyway once failed the whole answer.
   void after_tool_execution(string &name, ToolResult &result) override {
-    // Even a yes returning the page can't release calls queued before it.
-    held = held || pageTaken;
     if (result.has_error() && !stopped &&
         none_of(initial.begin(), initial.end(),
                 [&](const auto &t) { return t.at("name") == name; }))
@@ -1556,7 +1557,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(
           left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly,
-          turn.pageTaken, [](const string &name) {
+          turn.takenThisReply, [](const string &name) {
             return needsPage(name) || siteTool(name);
           }));
       auto agent = Agent::with_generator(

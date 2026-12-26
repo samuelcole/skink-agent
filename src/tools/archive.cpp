@@ -223,10 +223,13 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
               all_of(fitting.begin(), fitting.end(), [&](const json &item) {
                 return with(item) == SaidTo::Another;
               });
+          const bool held = turn.pageTaken;
           asked = approve(turn, question);
           turn.stoppedAsking = asked == "cancelled";
           require(!turn.stopped);
           turn.othersShared = asked == "allowed";
+          if (held && !turn.pageTaken)
+            turn.catalog = tools(turn);
           // The turn goes on without them, so this isn't how it ended.
           turn.othersUnanswered = exchange(turn.unanswered, false);
         }
