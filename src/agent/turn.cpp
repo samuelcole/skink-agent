@@ -23,11 +23,18 @@ struct Limit : Callback {
   bool &moved;
   const json &catalog;
   const atomic_bool &stopped;
+  const bool &leftOnly;
   json initial = catalog;
   Limit(int &n, int &asked, bool &moved, const json &catalog,
-        const atomic_bool &stopped)
+        const atomic_bool &stopped, const bool &leftOnly)
       : left(n), asked(asked), moved(moved), catalog(catalog),
-        stopped(stopped) {}
+        stopped(stopped), leftOnly(leftOnly) {}
+  // A reply can contain several calls. Once the person has taken over,
+  // skip the rest before the engine parses arguments or dispatches a tool.
+  void before_tool_execution(string &, string &) override {
+    if (leftOnly)
+      throw ToolExecutionSkipped("Not done.");
+  }
   void before_llm_call(vector<common_chat_msg> &) override {
     require(!stopped);
     if (initial != catalog)
@@ -1442,7 +1449,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneShown.clear();
     turn.emptyTold.clear();
     turn.misfitTold.clear();
-    turn.wantsDone = turn.unseenStep = turn.didStep = false;
+    turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     // Pressed for an earlier message and never looked at: this answer isn't
     // about that.
     if (!chat.pressedSince.empty()) {
@@ -1491,7 +1498,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         pages.push_back(page(turn, t));
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(
-          left, requests, turn.movedOn, turn.catalog, turn.stopped));
+          left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
@@ -1526,12 +1533,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               reply.content = turn.askedFirst;
               return reply;
             }
-            if (turn.leftOnly) {
-              common_chat_msg reply;
-              reply.role = "assistant";
-              return reply;
-            }
-            if (!turn.terminalReply.empty()) {
+            if (turn.leftOnly || !turn.terminalReply.empty()) {
               common_chat_msg reply;
               reply.role = "assistant";
               reply.content = turn.terminalReply;
@@ -2210,7 +2212,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       string shown = turn.undoneShown;
       // A read can show the person finished the step themselves. Say only
       // what Skink didn't do. An attempted action consumes takingUp.
-      if (handedBack && turn.takingUp.is_object() && turn.done.empty() &&
+      if (handedBack && turn.takingUp.is_object() && !turn.triedStep &&
+          turn.done.empty() &&
           !turn.replied && turn.terminalReply.empty() && shown.empty())
         shown = turn.takingUp.value("notice", "");
       if (!turn.yours.empty())

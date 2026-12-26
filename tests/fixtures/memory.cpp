@@ -90,7 +90,28 @@ public:
         auto &call = reply.tool_calls.emplace_back();
         call.id = "scripted-" + to_string(done);
         call.name = script[done].at("name");
-        call.arguments = script[done].at("arguments").dump();
+        auto args = script[done].at("arguments");
+        // REDO: in the browser tests means the same button, not the same
+        // ref. Don't let a script replay an old ref without a fresh read.
+        const auto &last = step.messages.back();
+        if (words.find("REDO:") != string::npos &&
+            words.find("[You left this step") != string::npos &&
+            call.name == "pages__webpane_act" && args.at("actions").size() == 1) {
+          if (last.tool_call_id != "look-on-return")
+            throw runtime_error("missing fresh snapshot on hand-back");
+          smatch button;
+          const regex row(R"re(button "([^"]+)"[^\n]*\[ref=(e[0-9]+)\])re");
+          for (sregex_iterator it(last.content.begin(), last.content.end(), row), end;
+               it != end; ++it)
+            if (words.find("click button " + (*it)[1].str() + ". Any words") != string::npos) {
+              button = *it;
+              break;
+            }
+          if (button.empty())
+            throw runtime_error("the button to redo isn't on the returned page");
+          args["actions"][0]["ref"] = button[2].str();
+        }
+        call.arguments = args.dump();
       } else {
         // TELL: what the last tool gave the model, with Skink's own notes.
         reply.content = words.find("TELL") != string::npos

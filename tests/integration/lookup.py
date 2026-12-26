@@ -118,7 +118,7 @@ class Server(BaseHTTPRequestHandler):
         if name == "webpane_targets":  # the browser's word on what's there, for the agent only
             plain = {"role": "button", "name": "Next", "clickAlwaysAsks": False, "enterAlwaysAsks": False, "secret": False}
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
-                "origin": "https://library.example", "document": "1", "targets": [{**plain, "name": EVIL} if ref == "evil" else plain for ref in args["refs"]]}}})
+                "origin": "https://library.example", "document": "1", "targets": [None if ref == "gone" else {**plain, "name": EVIL} if ref == "evil" else plain for ref in args["refs"]]}}})
         s.calls.append((name, args))
         s.metas.append(m["params"].get("_meta"))
         if s.after_call is not None:
@@ -151,6 +151,8 @@ class Server(BaseHTTPRequestHandler):
             text, failed = "Something went wrong.", True
         elif "_page__" in name and args.get("id") == "long":
             text = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 200_000
+        elif name == "webpane_act" and '"covered"' in json.dumps(args):
+            text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "covered"}}
         elif name == "webpane_act" and '"e9"' in json.dumps(args):
             text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "not_text"}}
         # The browser's own words once the person has used the page.
@@ -168,7 +170,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
-        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False, late=False):
+        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False, late=False, archived=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -290,6 +292,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
+        if archived:
+            item = rpc("skink/items", action="add", text="Library hours")[0]["item"]
+            rpc("skink/items", action="update", id=item["identifier"], state="archived")
         told = [rpc("skink/site-guides", **what)[0] for what in tell]
         prompt = [part(question)]
         meta = {**meta, **handed(question, bool(memories))}
@@ -2000,7 +2005,9 @@ def _():
         assert r["said"].endswith(line) and "\n\n\n" not in r["said"] and r["said"] == r["said"].strip(), (step, r["said"])
         told = next(asked_with(m) for m in r["seen"] if "the user was using the page" in asked_with(m) and asked_with(m).endswith(asked))
         assert GOES_ON in told or "do anything else they asked" in told, (step, told[-700:])
-        assert r["calls"][-4:-2] == [("webpane_snapshot", {}), ("webpane_open", OAK["args"])], (step, r["calls"])
+        returned = r["calls"][taken:]
+        assert any(a == ("webpane_snapshot", {}) and b == ("webpane_open", OAK["args"])
+                   for a, b in zip(returned, returned[1:])), (step, r["calls"])
     # Not used, or used only before the message: nothing was cut short.
     r = run([GOOD, READ_IT, FOUND, ANSWER], question=asked, open_page=open_page)
     assert offers(r["updates"]) == [], offers(r["updates"])
@@ -2324,14 +2331,20 @@ def _():
     assert not any("You left this step" in asked_with(m) for m in r["seen"][5:]), asked_with(r["seen"][5])[-600:]
 
 
-def interrupted_click(online, hand_back, current="Selected: $24", queued=None):
-    press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
+def click(ref):
+    return call("webpane_act", actions=[dict(ref=ref, do="click", why="To go on", effect="none")])
+
+
+def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
+    press = click("e1")
     if queued:
         press["also"] = queued
     # Only the local model is asked whether the button fits the request.
     script = [call("webpane_snapshot"), press] + ([] if online else [YES])
     answer = current if hand_back and current else "The total is $24."
-    return run(script + [{"text": answer}, ANSWER], fails=current is None,
+    if retry:
+        script.append(retry)
+    return run(script + [{"text": answer}, ANSWER], fails=current is None, archived=archived,
                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
                mode="gecko", online=online, question="Press Next and read the total.",
                recall="allow", taken=1, then_free=True, then=HANDED if hand_back else None,
@@ -2352,6 +2365,37 @@ def _():
         r = interrupted_click(True, False, queued=queued)
         assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act"], r["calls"]
         assert "$24" not in r["said"] and '"tool":"pages__webpane_act"' in r["log"], r["said"]
+
+
+@check("a redraw before the first target check ends generation only if the person took over")
+def _():
+    for online in (False, True):
+        how = dict(mode="gecko", online=online, tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        script = [call("webpane_snapshot"), click("gone"), call("webpane_snapshot"), ANSWER]
+        r = run(script, taken=1, **how)
+        assert offers(r["updates"]) and len(r["seen"]) == 2, (online, r["calls"], r["said"])
+        r = run(script, **how)
+        assert [name for name, _ in r["calls"]] == ["webpane_snapshot"] * 2, r["calls"]
+
+
+@check("a queued archive search cannot start after takeover")
+def _():
+    r = interrupted_click(True, False, queued=dict(tool="tasks__search", args={"query": "hours"}), archived=True)
+    assert "tasks__search" in r["seen"][1]["tools"], r["seen"][1]["tools"]
+    assert offers(r["updates"]) and '"title":"tasks__search"' not in r["log"], r["log"]
+
+
+@check("a queued null argument cannot lose the hand-back offer")
+def _():
+    r = interrupted_click(True, False, queued=dict(tool="pages__webpane_point", args=None))
+    assert offers(r["updates"]) and r["stop"] == "end_turn", r["stop"]
+
+
+@check("a covered click was attempted so it gets no hand-back notice")
+def _():
+    r = interrupted_click(True, True, retry=click("covered"))
+    assert r["calls"][-1][1]["actions"][0]["ref"] == "covered", r["calls"]
+    assert "Skink didn't press “Next”." not in json.dumps(r["replay"], ensure_ascii=False), r["log"]
 
 
 @check("an unnamed hand-back reads the changed page before judging the previous answer")

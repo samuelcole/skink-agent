@@ -886,6 +886,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     for (json *undone : {&turn.takingUp, &turn.chat->leftUndone})
       if (undone->is_object() && undone->at("name") == "pages__webpane_act")
         *undone = nullptr;
+    turn.triedStep = true;
     tell(step, StepEnd::Doing);
     testGate("SKINK_TEST_GATE_ACT");
     json r;
@@ -1093,10 +1094,6 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
-  // A single reply can contain several calls. None after the interrupted
-  // action may replace it or use the page the person just took over.
-  if (turn.leftOnly)
-    return "Not done.";
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
   if (name == "pages__webpane_open" && args.contains("url") &&
@@ -1268,9 +1265,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       text = result.text;
       failed = result.failed;
       unmade = result.unmade;
-      // If the control was replaced under the question, the last target
-      // check can stop the action before the browser reports page_in_use.
-      if (turn.localTurn || (!result.reply.empty() && pageUsed(turn)))
+      if (turn.localTurn)
         turn.terminalReply = result.reply;
       if (!permissionOutcome.empty() && permissionOutcome != "allowed")
         chat.denied = true;
@@ -1285,6 +1280,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                   toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
         // In memory only: the hand_back record keeps no control names.
         chat.leftUndone["notice"] = result.leftNotice;
+      }
+      // A redraw can invalidate a target even before the first check, so
+      // there may be no page_in_use result from the action itself.
+      if (name == "pages__webpane_act" && !chat.denied && pageUsed(turn)) {
+        turn.pageTaken = turn.leftOnly = true;
+        turn.unpointedRead = false;
+        turn.terminalReply = result.reply;
+        if (!left && result.reply.empty())
+          turn.leftNote = "Skink left " +
+              (openSite(turn).empty() ? "this page" : openSite(turn)) + " to you.";
       }
       noteCheck(result.seen);
     } else if (const string why = chat.denied ? "" : changedSince();
@@ -1473,9 +1478,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // The reply is already set, or the model may look at the page again.
   } else if (left) {
     // Nothing failed, so there's nothing to try another way.
-    // A snapshot from before the person took over no longer describes the
-    // controls they changed. End with the hand-back offer, not a guess.
-    turn.leftOnly = turn.onlyOpening || name == "pages__webpane_act";
+    turn.leftOnly = turn.leftOnly || turn.onlyOpening;
     turn.onlyOpening = false;
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.

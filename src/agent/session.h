@@ -150,7 +150,7 @@ private:
     bool wantsDone = false;
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
-    bool unseenStep = false, didStep = false;
+    bool unseenStep = false, didStep = false, triedStep = false;
     std::string changedNothing;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
