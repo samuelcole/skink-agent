@@ -76,6 +76,19 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(503)
             self.end_headers()
             return
+        if prompt.startswith("billing "):
+            _, status, header, code, nested = prompt.split()
+            self.send_response(int(status))
+            if header != "absent":
+                self.send_header("Otari-Error-Code", header)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            body = {"detail": "raw words from the service: insufficient_funds",
+                    "error": {"code": nested, "message": "raw words"}}
+            if code != "absent":
+                body["code"] = code
+            self.wfile.write(json.dumps(body).encode())
+            return
         if prompt.startswith("status "):
             self.send_response(int(prompt.split()[1]))
             self.end_headers()
@@ -241,6 +254,34 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert reply["error"]["data"] == {"reason": reason}, (status, reply)
                 assert live == "" and again == note, (status, live, again)
                 assert "raw words" not in json.dumps(reply), reply
+
+            # Otari uses 402 for a missing price too. Neither prose nor a
+            # contradictory code should send someone looking for credit.
+            funds, price = "insufficient_funds", "pricing_required"
+            for status, header, code, nested, reason in (
+                (402, funds, funds, funds, "otari_credit"),
+                (402, price, price, price, "model_refused"),
+                (402, price, funds, funds, "model_refused"),
+                (402, funds, price, funds, "model_refused"),
+                (402, funds, funds, price, "model_refused"),
+                (402, "absent", "absent", funds, "model_refused"),
+                (402, "absent", funds, funds, "model_refused"),
+                (402, funds, "absent", funds, "model_refused"),
+                (403, funds, funds, funds, "model_refused"),
+                (401, funds, funds, funds, "key_refused"),
+                (429, funds, funds, funds, "limit_reached"),
+            ):
+                before = len(requests)
+                reply, live, again, _ = ended(f"billing {status} {header} {code} {nested}")
+                assert len(requests) == before + 1, "retried a refusal"
+                data = reply["error"]["data"]
+                if reason == "otari_credit":
+                    # Older windows check only reason. Keep their recovery action.
+                    assert data == {"reason": "model_refused", "refusal": reason}, reply
+                    assert again == "Otari says there isn’t enough credit for this request.", again
+                else:
+                    assert data == {"reason": reason}, reply
+                assert live == "" and "raw words" not in json.dumps([reply, again])
 
             # A genuine failure (a tool's transport breaking) is recorded,
             # but still replies with a tagged protocol error: the client's
