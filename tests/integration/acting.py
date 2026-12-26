@@ -1118,7 +1118,7 @@ def a_page_handed_back():
             if back is not None:
                 c.offers.append(back)
         c.see = see
-    for restart in (False, True):
+    for rebind in (False, True):
         with chat(OWN) as c:
             offers(c)
             c.window.results = [dict(structuredContent=dict(ok=True)), taken]
@@ -1127,19 +1127,17 @@ def a_page_handed_back():
             assert c.updates[-1]["_meta"]["skink"]["left"] is True, c.updates
             log = "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
             assert not any("made-up words" in line for line in log.splitlines() if '"turn_start"' not in line and '"hand_back"' not in line), log
-            if restart:
+            if rebind:
                 c.open(c.sid)
             c.reply, c.asked = "", []
             assert c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
                          _meta=dict(skinkHandBack=True))["result"]["stopReason"] == "end_turn"
             # Only what didn't happen, and a fresh look first.
             assert "Read the page first" in c.reply, c.reply
-            if not restart:
+            if not rebind:
                 note = c.reply.split("[You left this step", 1)[1].split("]", 1)[0]
                 assert "Search" in note and "Place hold" in note and "Next" not in note and "made-up words" not in note, note
-                assert c.reply.endswith("\n\nSkink didn't type in “Search” or press “Place hold”."), c.reply
-            else:
-                assert "Skink didn't" not in c.reply, c.reply
+            assert c.reply.endswith("\n\nSkink didn't type in “Search” or press “Place hold”."), c.reply
     # Handing it back is no yes to the click that was left: that asks again, or
     # not, by the site's own limit, as any other call does. So does typing it.
     for limits, answer, questions, steps, typed in [(*case, typed) for typed in (False, True) for case in (

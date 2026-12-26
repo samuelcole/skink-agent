@@ -156,13 +156,13 @@ class Server(BaseHTTPRequestHandler):
             text, failed = "Something went wrong.", True
         elif "_page__" in name and args.get("id") == "long":
             text = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 200_000
+        elif name == "webpane_act" and '"stale"' in json.dumps(args):
+            text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "stale"}}
         elif name == "webpane_act" and '"covered"' in json.dumps(args):
             text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "covered"}}
         elif name == "webpane_act" and '"e9"' in json.dumps(args):
             text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "not_text"}}
         # The browser's own words once the person has used the page.
-        if name == s.freed_by:
-            s.taken = None
         if s.taken is not None and name != "webpane_read" and len(s.calls) > s.taken:
             text, failed, more = "Not done: the user is using the page.", True, {"structuredContent": {"skink": "page_in_use", **({"site": "https://www.shop.example"} if "_page__" in name else {})}}
         self.reply(200, {"jsonrpc": "2.0", "id": m["id"],
@@ -175,7 +175,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
-        taken=None, then_free=False, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False, late=False, archived=False):
+        taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False, late=False, archived=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -199,7 +199,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     learns has it keep and use site guides. tell is what the window tells it about
     sites before the first question.
     taken is how many tool calls ran before the person used the page. It's
-    free again for the then question with then_free, or once the tool freed_by runs.
+    free again for the then question with then_free, or on approval of freed_by.
     again is one more message after then. restart is the script of a new agent
     process, started and given the chat before then. answers is recall's answers
     alone, with nothing remembered. "stop second" says yes, but presses Stop at the
@@ -213,7 +213,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.calls, server.searches, server.metas = [], [], []
     server.new_window = learns  # guides are only in the new window
     server.later, server.after_call = later, after_call
-    server.taken, server.freed_by = taken, freed_by
+    server.taken = taken
     # Free after press 59, free as the answer starts, taken while it is written.
     server.late = iter((False, False, True) if late else ())
     server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
@@ -281,8 +281,11 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     if answers == "stop second" and len(asked) == 2:
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
+                    choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall
+                    if choice == "allow" and asked[-1].removeprefix("pages__") == freed_by:
+                        server.taken = None
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
-                        outcome="selected", optionId=recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall)))), file=proc.stdin, flush=True)
+                        outcome="selected", optionId=choice)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
                     if "error" in m and fails and method == "session/prompt" and m["error"].get("data") == dict(reason="turn_failed"):
                         return dict(stopReason="failed"), updates
@@ -332,7 +335,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 type="text", text=nudge, annotations=dict(audience=["assistant"]))])
         if then:
             if then_free:
-                server.taken = None
+                server.taken = taken_again
             if stop_then:
                 lines = lambda: len(requests.read_text(encoding="utf-8").splitlines())
                 before = lines()
@@ -2424,6 +2427,68 @@ def _():
                    {**tool(status), "annotations": {"readOnlyHint": True, "destructiveHint": False}}))
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", status], r["calls"]
     assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), r["replay"][-3:]
+
+
+@check("a search yes cannot release page actions queued before the takeover")
+def _():
+    leaked = []
+    for queued in (click("e1"), call("set_site_level", level="act_on_own", reason="To go on")):
+        reply = dict(FOUND, also=[call("web_search", query="library hours"), queued])
+        r = run([ANSWER], moved=[reply, ANSWER], mode="gecko", taken=0, recall="allow",
+                tools=(OPEN, READ, POINT, tool("webpane_act", id=STR), tool("set_site_level")))
+        assert r["asked"][:1] == ["pages__web_search"], r["asked"]
+        if (len(r["asked"]) != 1 or len(r["calls"]) != 1 or not offers(r["updates"]) or
+                "isn't available now" not in json.dumps(r["online"][-1])):
+            leaked.append((queued["tool"], r["asked"], r["calls"]))
+    assert not leaked, leaked
+
+
+@check("a site yes while the person still holds the page runs neither the tool nor a queued action")
+def _():
+    buy = dict(call("shop_example_page__buy"), also=click("e1"))
+    r = run([FOUND, buy, ANSWER], mode="gecko", taken=0, recall="allow",
+            tools=(OPEN, READ, POINT, tool("webpane_act", id=STR), tool("shop_example_page__buy")))
+    assert r["asked"] == ["pages__shop_example_page__buy"], r["asked"]
+    assert [name for name, _ in r["calls"]] == ["webpane_point"] and offers(r["updates"]), r["calls"]
+
+
+@check("even a search yes that returns the page cannot approve an earlier queued action")
+def _():
+    reply = dict(FOUND, also=[call("web_search", query="library hours"), click("e1")])
+    r = run([ANSWER], moved=[reply, ANSWER], mode="gecko", taken=0, freed_by="web_search", recall="allow",
+            tools=(OPEN, READ, POINT, tool("webpane_act", id=STR)))
+    assert r["asked"] == ["pages__web_search"] and len(r["calls"]) == 1, (r["asked"], r["calls"])
+    assert "isn't available now" in json.dumps(r["online"][-1]), r["calls"]
+
+
+def returned_without_pressing(press, **how):
+    return run([press, ANSWER, ANSWER], online=True, mode="gecko", question="Press Next", recall="allow",
+               tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+               then=HANDED, then_free=True, **how)
+
+
+@check("a button redrawn during the browser's final check is still named")
+def _():
+    r = returned_without_pressing(click("stale"), taken=1)
+    assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot"], r["calls"]
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't press “Next”."), chunks
+
+
+@check("using the page while the resumed answer is written keeps the notice")
+def _():
+    r = returned_without_pressing(click("e1"), taken=0, taken_again=2)
+    assert len(offers(r["replay"])) == 2, offers(r["replay"])
+    assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), r["replay"][-3:]
+
+
+@check("switching tasks keeps the notice but restarting the agent loses it")
+def _():
+    for restart in (False, True):
+        how = dict(restart=[ANSWER]) if restart else dict(other="What time is it?")
+        r = returned_without_pressing(click("e1"), taken=0, **how)
+        assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot"], r["calls"]
+        assert ("Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False)) != restart, r["replay"][-3:]
 
 
 @check("a queued archive search cannot start after takeover")

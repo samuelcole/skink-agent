@@ -23,28 +23,28 @@ struct Limit : Callback {
   bool &moved;
   const json &catalog;
   const atomic_bool &stopped;
-  const bool &leftOnly;
-  function<bool(const string &)> withheld;
-  bool first = true;
+  const bool &leftOnly, &pageTaken;
+  bool (*onPage)(const string &);
+  bool held = false;
   static constexpr auto unavailable =
       "Not done: this tool isn't available now. Use another one you're offered, "
       "or answer from what you have.";
   json initial = catalog;
   Limit(int &n, int &asked, bool &moved, const json &catalog,
         const atomic_bool &stopped, const bool &leftOnly,
-        function<bool(const string &)> withheld)
+        const bool &pageTaken, bool (*onPage)(const string &))
       : left(n), asked(asked), moved(moved), catalog(catalog),
-        stopped(stopped), leftOnly(leftOnly), withheld(std::move(withheld)) {}
+        stopped(stopped), leftOnly(leftOnly), pageTaken(pageTaken), onPage(onPage) {}
   // The engine finishes a reply's calls before it refreshes the catalog.
   // A lookup can still answer, but not act on the page the person took.
   void before_tool_execution(string &name, string &) override {
     if (leftOnly)
       throw ToolExecutionSkipped("Not done.");
-    if (!exchange(first, false) && withheld(name))
+    if (held && onPage(name))
       throw ToolExecutionSkipped(unavailable);
   }
   void before_llm_call(vector<common_chat_msg> &) override {
-    first = true;
+    held = false;
     require(!stopped);
     if (initial != catalog)
       throw Refresh{};
@@ -56,6 +56,8 @@ struct Limit : Callback {
   // A step can take away what the model was about to use next: the person took
   // the page, or it changed. Calling it anyway once failed the whole answer.
   void after_tool_execution(string &name, ToolResult &result) override {
+    // Even a yes returning the page can't release calls queued before it.
+    held = held || pageTaken;
     if (result.has_error() && !stopped &&
         none_of(initial.begin(), initial.end(),
                 [&](const auto &t) { return t.at("name") == name; }))
@@ -1469,6 +1471,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         offerHandBack(turn, "");
       };
     }
+    if (!visible.empty() && !handedBack && !goesOn && !means.empty())
+      chat.leftNotice.clear();
     // The window goes by the last answer, so a look says it again, however it
     // ends.
     const bool stillLeft =
@@ -1552,8 +1556,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(
           left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly,
-          [&](const string &name) {
-            return turn.pageTaken && (needsPage(name) || siteTool(name));
+          turn.pageTaken, [](const string &name) {
+            return needsPage(name) || siteTool(name);
           }));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
@@ -2254,6 +2258,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (chat.denied) {
         turn.leftNote.clear();
         chat.leftUndone = nullptr;
+        chat.leftNotice.clear();
       } else if (!turn.looks && !chat.leftUndone.is_object() && pageUsed(turn)) {
         // Reading isn't refused, and nothing says a refused highlight or words
         // still being written were the last thing to do. So whenever they used
@@ -2267,13 +2272,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // said already.
       string shown = turn.undoneShown;
       // A read can show the person finished the step themselves. Say only
-      // what Skink didn't do. An attempted action consumes takingUp.
-      if (handedBack && turn.takingUp.is_object() && !turn.triedStep &&
-          !turn.replied && turn.terminalReply.empty() && shown.empty())
-        shown = turn.takingUp.value("notice", "");
+      // what Skink didn't do, even if they took the page again meanwhile.
+      const bool notice = handedBack && turn.takingUp.is_object() &&
+                          !turn.triedStep && !turn.replied &&
+                          turn.terminalReply.empty() && shown.empty() &&
+                          !chat.leftNotice.empty();
+      if (notice)
+        shown = chat.leftNotice;
       if (!turn.yours.empty())
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
-      if (!shown.empty() && !chat.denied && !chat.leftUndone.is_object()) {
+      if (!shown.empty() && !chat.denied &&
+          (notice || !chat.leftUndone.is_object())) {
         auto &said = next.back().content;
         said += (said.empty() ? "" : "\n\n") + shown;
         const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;

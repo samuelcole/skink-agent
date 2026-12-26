@@ -663,15 +663,18 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   // A reload is the same chat: what the person agreed to in it still holds.
   decltype(LiveChat::levels) levels;
   decltype(LiveChat::raisesDenied) raisesDenied;
+  string leftNotice;
   if (const auto open = live.find(key); open != live.end()) {
     levels = std::move(open->second.levels);
     raisesDenied = std::move(open->second.raisesDenied);
+    leftNotice = std::move(open->second.leftNotice);
   }
   live[key] = {std::move(fresh),  std::move(restored), false,
               recalled,          std::move(guard),     cwd,
               provider.id,       std::move(task)};
   live[key].levels = std::move(levels);
   live[key].raisesDenied = std::move(raisesDenied);
+  live[key].leftNotice = std::move(leftNotice);
   sid = key;
   for (const auto &addresses : typedBefore)
     live.at(key).noteTyped(addresses);

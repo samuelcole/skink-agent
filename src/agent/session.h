@@ -437,6 +437,8 @@ private:
     // both again, since its history keeps no calls. The task log keeps what a
     // restart needs: see TaskLog::handBack.
     json leftUndone;
+    // Kept across task switches, never reconstructed from the task log.
+    std::string leftNotice;
     std::string leftAsked;
     // The last look at the whole page, without its refs, and what was pressed
     // since. If it looks the same, the press did nothing to see. Its size and

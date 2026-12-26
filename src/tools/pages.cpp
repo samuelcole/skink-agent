@@ -441,7 +441,18 @@ void Session::leavePage(Turn &turn, const string &name, const json &args,
       {"shown", siteText(shown.size() > 600 ? name : shown, 600)}};
 }
 void Session::pageReturned(Turn &turn) {
-  turn.pageTaken = turn.hasRead = turn.searchedWhileTaken = false;
+  turn.hasRead = turn.searchedWhileTaken = false;
+  // A yes need not return the page: the person may have used it again
+  // while the question was up. Only the window can confirm the handover.
+  if (turn.pageTaken) {
+    try {
+      if (mcp(turn, "skink/page_used", json::object()).value("used", true))
+        return;
+    } catch (const exception &) {
+      return;
+    }
+    turn.pageTaken = false;
+  }
   // A page that was to be opened still hasn't been.
   auto &undone = turn.chat->leftUndone;
   if (undone.is_object() && undone.at("name") != "pages__webpane_open") {
@@ -892,6 +903,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     for (json *undone : {&turn.takingUp, &turn.chat->leftUndone})
       if (undone->is_object() && undone->at("name") == "pages__webpane_act")
         *undone = nullptr;
+    turn.chat->leftNotice.clear();
     turn.triedStep = true;
     tell(step, StepEnd::Doing);
     testGate("SKINK_TEST_GATE_ACT");
@@ -974,6 +986,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     tell(step, end);
     if (end == StepEnd::Not)
       tie(turn.takingUp, turn.chat->leftUndone) = before;
+    if (reason == "stale" || reason == "changed")
+      remaining();
     if (reason == "private")
       leaveToThem(step);
     if (i > 0)
@@ -1288,7 +1302,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                     result.leftSteps,
                     toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
           // In memory only: the hand_back record keeps no control names.
-          chat.leftUndone["notice"] = result.leftNotice;
+          chat.leftNotice = result.leftNotice;
         }
         turn.pageTaken = turn.leftOnly = true;
         turn.unpointedRead = false;
@@ -1306,6 +1320,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.chat->denied = true;
       text = turn.replied ? repliedInstead(turn, "use " + name.substr(7))
                           : notAllowed(turn.unanswered);
+    } else if (turn.pageTaken && siteTool(name) && permissionOutcome == "allowed") {
+      left = true;
+      text = kLeftToThem;
+      leavePage(turn, name, args, openSite(turn), name + " with " + args.dump());
     } else {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
