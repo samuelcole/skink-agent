@@ -196,7 +196,7 @@ common_chat_msg chatCompletion(const Generation &step,
                   {"messages", std::move(payload.messages)},
                   {"temperature", 0},
                   {"stream", true},
-                  {"max_tokens", 1024}};
+                  {"max_tokens", local ? 1024 : step.maxTokens}};
   if (!payload.tools.empty()) {
     request["tools"] = std::move(payload.tools);
     if (step.speakOnly)
