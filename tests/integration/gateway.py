@@ -41,6 +41,7 @@ class Fixture(BaseHTTPRequestHandler):
                         for name in (
                             TOOL,
                             "webpane_snapshot",
+                            "webpane_point",
                             "webpane_act",
                             "set_site_level",
                             "webpane_execute",
@@ -115,7 +116,17 @@ class Fixture(BaseHTTPRequestHandler):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
-        if text == "echo":
+        if text == "before silence":
+            words, tool, args = self.server.step
+            event({"content": words})
+            event({"tool_calls": [{"id": "call1", "index": 0, "function": {
+                "name": "pages__" + tool, "arguments": json.dumps(args)}}]}, "tool_calls")
+        elif text == "silence" or (prompt["role"] == "tool" and hasattr(self.server, "step")):
+            event({"content": ""}, "stop")
+        elif text == "check answer":
+            self.server.history = request["messages"]
+            event({"content": "ok"}, "stop")
+        elif text == "echo":
             event({"content": KEY[:6]})
             event({"content": KEY[6:]}, "stop")
         elif text == "oversize":
@@ -134,6 +145,7 @@ class Fixture(BaseHTTPRequestHandler):
             assert {t["function"]["name"] for t in request["tools"]} == {
                 "pages__" + TOOL,
                 "pages__webpane_snapshot",
+                "pages__webpane_point",
                 "pages__webpane_act",
                 "pages__set_site_level",
                 "pages__webpane_open",
@@ -356,6 +368,46 @@ def temperature(server, store):
         assert len(server.bodies) == 1 and json.loads(server.bodies[0])["temperature"] == 0
 
 
+def empty_followup(server, store):
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    params = {"cwd": store, "mcpServers": [pages]}
+    point = {"text": "freesia"}
+    press = {"actions": [{"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]}
+    for words, tool, args, finished in [
+        ("", "", {}, False),
+        ("Opening the page.", "webpane_open", {"url": "https://example.org/"}, False),
+        ("I'll check.", "webpane_point", point, False),
+        ("The flower is a freesia.", "webpane_point", point, True),
+        ("The next page lists freesias.", "webpane_act", press, True),
+    ]:
+        server.step = words, tool, args
+
+        def ask(text):
+            return rpc(p, "session/prompt", {"sessionId": sid,
+                       "prompt": [{"type": "text", "text": text}]}, allow=True)
+
+        with agent(base + "/v1", store, mode="acp") as p:
+            sid = rpc(p, "session/new", params)[0]["result"]["sessionId"]
+            before = server.calls
+            result, shown = ask("before silence" if tool else "silence")
+            assert server.calls == before + bool(tool), (tool, result, shown)
+            assert shown == words, (tool, shown)
+            if finished:
+                assert result.get("result", {}).get("stopReason") == "end_turn", (tool, result)
+            else:
+                assert result["error"]["data"]["reason"] == "turn_failed", result
+        with agent(base + "/v1", store, mode="acp") as p:
+            expected = words if finished else "Something went wrong, so this turn didn't finish."
+            replay = words if finished else "\n\n".join(filter(None, (words, expected)))
+            assert rpc(p, "session/load", dict(params, sessionId=sid))[1] == replay
+            assert ask("check answer")[1] == "ok"
+            assert server.history[-2]["role"] == "assistant"
+            assert server.history[-2]["content"] == expected, server.history[-2]
+    del server.step
+
+
 def exercise(server, store):
     base = f"http://127.0.0.1:{server.server_port}"
     mcp = {
@@ -533,6 +585,8 @@ with (
             opens_an_address(server, other)
         with tempfile.TemporaryDirectory() as other:
             temperature(server, other)
+        with tempfile.TemporaryDirectory() as other:
+            empty_followup(server, other)
         print(
             "PASS streaming, cancellation, recovery, tool approvals, isolation and invalid destinations"
         )
