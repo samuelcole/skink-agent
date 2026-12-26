@@ -293,7 +293,7 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
     }
     step.target = target;
     step.role = shorten(stringAt(target, "role"), 64);
-    step.name = shorten(stringAt(target, "name"), 256);
+    step.name = shorten(stringAt(target, "name"), step.act == "choose" ? kMostEntry : 256);
     step.under = shorten(stringAt(target, "under"), 160);
     step.select = target.value("select", false) == true;
     const auto count = [&](const char *key) {
@@ -372,11 +372,11 @@ bool neverTypes(const PageStep &step) {
 }
 
 bool tooLongEntry(const PageStep &step) {
-  // The group is shown right beside the entry, so it's cut no more silently
-  // than the entry itself.
+  // The list and group are shown beside the entry. None may be cut.
   return step.act == "choose" &&
-         ((!step.entry.empty() && characters(step.entry) > kMostEntryShown) ||
-          (!step.group.empty() && characters(step.group) > kMostEntryShown));
+         (characters(step.name) > kMostEntryShown ||
+          characters(step.entry) > kMostEntryShown ||
+          characters(step.group) > kMostEntryShown);
 }
 
 json question(const LivePage &page, const vector<PageStep> &steps) {

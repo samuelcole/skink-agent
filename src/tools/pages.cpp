@@ -644,8 +644,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                   "action out, and ask the user to fill in the field "
                   "themselves.");
   if (any_of(steps.begin(), steps.end(), tooLongEntry))
-    return unmade("That entry's name, or its group, is too long to show in a "
-                  "question in full, and neither is ever cut. Leave that "
+    return unmade("The name of the list, entry or group is too long to show "
+                  "in a question in full. Leave that "
                   "action out, and ask the user to choose it themselves.");
   for (const auto &step : steps)
     if (const string which = step.role + "\n" + step.name + "\n" + step.under;
@@ -669,7 +669,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       return nullopt;
     vector<PageStep> one = {step};
     one[0].alwaysAsks.clear();
-    if (!describeSteps(now, one).empty())
+    if (!describeSteps(now, one).empty() || tooLongEntry(one[0]))
       return nullopt;
     return one[0];
   };
