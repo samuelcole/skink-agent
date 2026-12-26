@@ -7,12 +7,13 @@ struct EmptyReply : std::runtime_error {
   EmptyReply() : runtime_error("Invalid or interrupted response") {}
 };
 // An online service that answered and said no: a model it doesn't have, a key it
-// doesn't take, a request it can't use. The same request won't work again, as it
-// may when the service is busy or can't be reached.
+// doesn't take, a request it can't use, or one more than its limit. The same
+// request won't work again now, as it may when the service can't be reached.
 struct Refused : std::runtime_error {
-  const bool key; // it's the key that wasn't accepted
-  explicit Refused(bool key)
-      : runtime_error("The service refused the request"), key(key) {}
+  enum class Reason { model, key, limit };
+  const Reason reason;
+  explicit Refused(Reason reason)
+      : runtime_error("The service refused the request"), reason(reason) {}
 };
 common_chat_msg chatCompletion(const Generation &step,
                                const std::atomic_bool &stopped,

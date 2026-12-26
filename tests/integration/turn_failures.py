@@ -211,14 +211,16 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert reply["result"]["stopReason"] == "max_tokens" and not tool_calls, (reply, tool_calls)
                 assert live == again == "Opening it\n\nThis answer was cut short." and offered == [True], (live, again)
 
-            # The service said no, so the same thing won't work again. Busy or
-            # out of reach, it may. Its own words are never shown.
+            # The service said no, so the same thing won't work again - or,
+            # for a rate limit, won't work again yet. Out of reach, it may.
+            # Its own words are never shown.
             for status, reason, note in (
                 (400, "model_refused", "The AI service turned this down."),
                 (402, "model_refused", "The AI service turned this down."),
                 (404, "model_refused", "The AI service turned this down."),
                 (401, "key_refused", "The AI service didn't accept your key."),
-                *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 429, 500, 503)),
+                (429, "limit_reached", "The AI service isn't taking any more requests right now."),
+                *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 500, 503)),
             ):
                 reply, live, again, _ = ended(f"status {status}")
                 assert reply["error"]["data"] == {"reason": reason}, (status, reply)

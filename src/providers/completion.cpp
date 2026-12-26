@@ -129,10 +129,10 @@ string plainHost(const string &url) {
 
 } // namespace
 
-// 408, 425 and 429 mean later, and 409 that something else was in the way.
+// 408 and 425 mean later, and 409 that something else was in the way.
 static bool refuses(long status) {
   return status >= 400 && status < 500 && status != 408 && status != 409 &&
-         status != 425 && status != 429;
+         status != 425;
 }
 
 std::string noToolSummaryReply(const common_chat_msg &lastTool) {
@@ -176,7 +176,9 @@ common_chat_msg chatCompletion(const Generation &step,
       postJson(url, "Bearer " + key, request, &stopped, line);
     } catch (const HttpStatus &error) {
       if (refuses(error.status))
-        throw Refused(error.status == 401);
+        throw Refused(error.status == 401   ? Refused::Reason::key
+                      : error.status == 429 ? Refused::Reason::limit
+                                             : Refused::Reason::model);
       throw;
     }
   require(stream.done);

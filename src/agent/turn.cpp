@@ -2023,7 +2023,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     try {
       throw;
     } catch (const Refused &error) {
-      failure = error.key ? "key_refused" : "model_refused";
+      failure = error.reason == Refused::Reason::key    ? "key_refused"
+                : error.reason == Refused::Reason::limit ? "limit_reached"
+                                                          : "model_refused";
     } catch (...) {
     }
     const bool refused = failure != "failed";
