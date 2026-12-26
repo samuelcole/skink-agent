@@ -690,6 +690,7 @@ def chooses_an_entry_by_name():
         c.window.choices["Long"] = dict(option=long, list="l6")
         assert c.act(choose("Long")) == [] and c.asked == [] and c.said[0][0] == "failed", c.said
         assert "too long" in c.said[0][1], c.said
+        assert "password" not in c.reply and "card number" not in c.reply, c.reply
         # A too-long group is left to the person too, shown beside the entry.
         c.window.choices["Short"] = dict(option="Short", group="G" * 81, list="l10")
         assert c.act(choose("Short")) == [] and c.asked == [] and c.said[0][0] == "failed", c.said

@@ -637,7 +637,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       turn.yours.push_back(name);
   };
   for (const auto &step : steps)
-    if (neverTypes(step) || tooLongEntry(step))
+    if (neverTypes(step))
       leaveToThem(step);
   if (any_of(steps.begin(), steps.end(), neverTypes))
     return unmade("You never type into password or card fields. Leave that "
