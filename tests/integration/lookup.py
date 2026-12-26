@@ -77,7 +77,7 @@ class Server(BaseHTTPRequestHandler):
         if "tool" in turn:
             delta["tool_calls"] = [{"id": f"call-{len(s.online_seen)}-{i}", "index": i, "function": {
                 "name": t["tool"], "arguments": json.dumps(t["args"])}} for i, t in enumerate([turn, *turn.get("also", [])])]
-        body = json.dumps({"choices": [{"delta": delta, "finish_reason": "tool_calls" if "tool" in turn else "stop"}]})
+        body = json.dumps({"choices": [{"delta": delta, "finish_reason": "length" if turn.get("cut") else "tool_calls" if "tool" in turn else "stop"}]})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -1251,8 +1251,8 @@ def _():
     for last in (call("webpane_act", id="3"), {"text": "Let me look once more.", **GOOD}, {"text": "I will search again."},
                  {"text": ""}, {"text": 'pages__web_search{"query": "hours"}'}):
         r = run(looking + [last, GOOD], tools=(OPEN, READ, POINT, act), **ONLINE)
-        # A call is asked about once more. The next one in the script is a call too.
-        assert r["said"] == GAVE_UP and len(r["seen"]) == (13 if "tool" in last else 12), (last, r["said"], len(r["seen"]))
+        # Anything but silence is asked about once more. The next one in the script is a call.
+        assert r["said"] == GAVE_UP and len(r["seen"]) == (12 if last == {"text": ""} else 13), (last, r["said"], len(r["seen"]))
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["calls"])
     # After an action it doesn't suggest asking again, which could do it twice.
     click = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
@@ -1318,6 +1318,110 @@ def _():
     # The local model's words before such a call aren't its answer either.
     r = run(looking + [plan, found])
     assert r["said"] == found["text"] and len(r["seen"]) == 13, (r["said"], len(r["seen"]))
+
+
+# What Mistral Large 4 wrote on its last request, word for word but shortened.
+RAW_CALLS = (
+    'Let me try a couple more searches with different phrasing.{"pages__web_search_no_metadata_check_disabled_placeholder": true, "query": "Wexford Wildlands zoo Ireland ticket prices"}',
+    'Let me try a couple more search phrasings to surface the other two titles. {"type": "tool_calls", "tool_calls": [{"arguments": {"query": "Eastbrook Public Library \\"Station Nine\\""}, {"arguments": {"query": "Eastbrook library catalog"}]}',
+)
+RAMBLE = "Let me try a few more search phrasings. I couldn't reach the catalog directly. I'll try the library's search page. "
+NO_ROOM = "The AI ran out of room before it could answer. Try asking for something shorter."
+
+
+@check("whatever shape a call is written in, an online model's last words never show it")
+def _():
+    looking = [GOOD, READ_IT, FOUND] + [call("web_search", query="library hours")] * 8
+    found = {"text": "I couldn't find out. The site lists other days only."}
+
+    def ask(*last, before=looking):
+        r = run([ANSWER], moved=before + list(last), mode="gecko", recall="allow")
+        r["kept"] = json.dumps(r["replay"]) + r["log"]
+        return r
+
+    shapes = RAW_CALLS + (
+        '<tool_call>{"name": "web_search", "arguments": {"query": "hours"}}</tool_call>',
+        '<function=web_search><parameter=query>hours</parameter></function>',
+        '<|tool_calls_begin|>web_search<|tool_sep|>hours<|tool_calls_end|>',
+        '[TOOL_CALLS]web_search{"query": "hours"}',
+        '```json\n{"query": "library hours"}\n```',
+        'web_search(query="library hours")',
+        'web_search library hours',
+    )
+    for text in shapes:
+        # Asked once more, and that's the answer.
+        r = ask({"text": text}, found, ANSWER)
+        assert r["said"] == found["text"] and len(r["online"]) == 13 and r["stop"] == "end_turn", (text, r["said"], len(r["online"]))
+        assert "tools" not in r["online"][12], text
+        # The same again is no answer, and never a third request.
+        r = ask({"text": text}, {"text": text}, ANSWER)
+        assert r["said"] == GAVE_UP and len(r["online"]) == 13, (text, r["said"])
+        assert "query" not in r["said"] and "Let me try" not in r["kept"], (text, r["kept"])
+    # What it did find out stays when asking again brings nothing.
+    r = ask({"text": "The site lists Tuesday only. " + RAW_CALLS[0]}, {"text": ""})
+    assert r["said"].strip() == "The site lists Tuesday only.", r["said"]
+    # Ordinary answers with odd marks in them are answers, and asked for once.
+    for text in ("It costs < 5 euros [1], or $4 (see https://a.example/x_y?q={z}).", "Email *info@a_b.example* - \"Hours\": 9-5; 50% off.",
+                 "Run this:\n```c\nint main() { return 0; }\n```"):
+        r = ask({"text": text}, found)
+        assert r["said"] == text and len(r["online"]) == 12, (text, r["said"])
+
+
+@check("a call an online model writes out before its last request isn't shown either")
+def _():
+    found = {"text": "It closes at 8 p.m."}
+    for text in RAW_CALLS + ('pages__web_search(query="hours")', 'Run this:\n```\nx = 1\n```\n{"query": "hours"}'):
+        r = run([ANSWER], moved=[GOOD, READ_IT, {"text": text}, found], mode="gecko", recall="allow")
+        assert r["said"].endswith(found["text"]) and "query" not in r["said"] + json.dumps(r["replay"]), (text, r["said"])
+        assert len(r["online"]) == 4, (text, len(r["online"]))
+    # Data the person asked for is theirs.
+    for text in ('Here it is: {"color": "red", "size": 3} as you asked.', "In CSS, write p { color: red; }.", "Use <b>bold</b> there.",
+                 'Send this:\n```json\n{"url": "https://a.example", "query": "x"}\n```\nThat is all.'):
+        r = run([ANSWER], moved=[{"text": text}], mode="gecko", recall="allow")
+        assert r["said"] == text and len(r["online"]) == 1, (text, r["said"])
+
+
+@check("a written-out call isn't shown where no tool is offered, and after a no nothing is asked again")
+def _():
+    raw = '{"name": "pages__webpane_open", "arguments": {"url": "https://a.example"}}'
+    r = run([{"text": raw}], question=LOOK_HERE, **ONLINE)
+    assert r["said"] == GAVE_UP and len(r["seen"]) == 1, (r["said"], len(r["seen"]))
+    # The plan before it is on screen by then, so what became of it is said.
+    plan = [call("web_search", query="library hours"), {"text": "I'll search again. " + raw}]
+    r = run([ANSWER], moved=plan + [ANSWER], recall="deny", mode="gecko")
+    assert r["said"] == "I'll search again.\n\nStopped." and len(r["online"]) == 2, (r["said"], len(r["online"]))
+    looking = [GOOD, READ_IT] + [call("web_search", query="library hours")] * 9
+    for script in (looking + [{"text": "I will search again."}], [call("web_search", query="library hours"), {"text": raw}]):
+        r = run([ANSWER], moved=script + [ANSWER], recall="deny", mode="gecko")
+        assert r["said"] == "Stopped." and len(r["online"]) == len(script), (r["said"], len(r["online"]))
+
+
+@check("a last reply that's cut off shows an answer or says so, never a plan or Skink's note")
+def _():
+    looking = [GOOD, READ_IT, FOUND] + [call("web_search", query="library hours")] * 8
+    found = {"text": "I couldn't find out."}
+    note = " [Skink's note, not the page's. This was the last step. Don't call a tool or say you will. Answer the user now"
+
+    def ask(*last, first=GOOD):
+        return run([ANSWER], moved=[first] + looking[1:] + list(last), mode="gecko", recall="allow")
+
+    for text in (RAMBLE, RAMBLE + note, ""):
+        cut = {"text": text, "cut": True}
+        r = ask(cut, found)
+        assert r["said"] == found["text"] and len(r["online"]) == 13, (text, r["said"])
+        r = ask(cut, cut, found)
+        assert r["said"] == NO_ROOM and len(r["online"]) == 13, (text, r["said"])
+    # A plan said out loud earlier isn't an answer that was cut short.
+    cut = {"text": RAMBLE, "cut": True}
+    r = ask(cut, cut, first={"text": "I'll look that up.", **GOOD})
+    assert r["said"] == "I'll look that up.\n\n" + NO_ROOM, r["said"]
+    # An answer that broke off is shown, and said to be cut short.
+    r = ask({"text": "The library closes at 8 p.m. on Tuesday, and on", "cut": True}, found)
+    assert r["stop"] == "max_tokens" and len(r["online"]) == 12, (r["stop"], len(r["online"]))
+    assert r["said"] == "The library closes at 8 p.m. on Tuesday, and on\n\nThis answer was cut short.", r["said"]
+    # The note goes, and the answer around it stays.
+    r = ask({"text": "It closes at 8 p.m." + note + ".]"}, found)
+    assert r["said"].strip() == "It closes at 8 p.m." and len(r["online"]) == 12, r["said"]
 
 
 PARTY = {"host": "party.example", "title": "Upcoming events"}
