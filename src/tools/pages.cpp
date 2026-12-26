@@ -1090,6 +1090,20 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   turn.guidedSite = site;
   return siteGuides.shown(site);
 }
+// The browser supplies a slash for an empty HTTP path, including before a
+// query or fragment. Keep every other path, query and fragment byte intact.
+static string withRootPath(string url) {
+  const auto scheme = url.find("://");
+  if (scheme != string::npos) {
+    const auto path = url.find_first_of("/?#", scheme + 3);
+    if (path == string::npos)
+      url += '/';
+    else if (url[path] != '/')
+      url.insert(path, "/");
+  }
+  return url;
+}
+
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
   json args = given;
@@ -1111,7 +1125,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
-    if (turn.keepPage && address == turn.requestedAddress)
+    if (turn.keepPage && withRootPath(address) == withRootPath(turn.requestedAddress))
       return "Skink already opened that address before this retry. The current "
              "page may have changed. It was left in place.";
     guidedSearch = guided && address == wanted;
