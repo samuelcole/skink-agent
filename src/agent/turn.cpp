@@ -1487,6 +1487,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.typedNow = addressesIn(visible);
     turn.asked = asked;
     turn.typedOpened.clear();
+    // asTyped must see the original spelling just as if we had opened it now.
+    if (turn.openedRequest)
+      turn.typedOpened.push_back(requested.url);
     turn.chat->noteTyped(turn.typedNow);
     notePlaces(visible, turn.chat->typedPlaces);
     turn.unpointedRead = false;
