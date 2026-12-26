@@ -287,7 +287,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 if reason == "otari_credit":
                     # Older windows check only reason. Keep their recovery action.
                     assert data == {"reason": "model_refused", "refusal": reason}, reply
-                    assert again == "Otari says there isn't enough credit for this request.", again
+                    assert again == "The AI service turned this down.", again
                 else:
                     assert data == {"reason": reason}, reply
                 assert live == "" and "raw words" not in json.dumps([reply, again])
