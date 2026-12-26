@@ -513,6 +513,11 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                     assert "error" in ask(question + " briefly", True)
                     assert "error" in ask(question, True)  # different question
                     assert len(opens()) == 4, tool_calls
+                    # A retry with the missing local model fails before run().
+                    failed_start, _ = rpc(p, "_skink/prompt", {
+                        "sessionId": sid, "route": "local", "_meta": {"skinkRetry": True},
+                        "prompt": [{"type": "text", "text": question}]})
+                    assert failed_start["error"]["data"]["reason"] == "turn_failed"
                 else:
                     assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
                     assert "result" in ask(question, True)

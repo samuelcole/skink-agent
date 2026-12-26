@@ -1046,27 +1046,6 @@ void Session::sayQuestion(const string &key, const string &text, bool typed) {
   update(key, "user_message_chunk", std::move(chunk));
 }
 
-void Session::recordUnstarted(Turn &turn, const string &visible,
-                              const string &stopReason, bool userTyped) {
-  // As in run(): what another program sends isn't known to be a person's.
-  const bool marked = userTyped && browserClient;
-  try {
-    record(turn, visible, noteForStopReason(stopReason));
-  } catch (...) {
-    // Best-effort, as in run(): the reply must still go out.
-  }
-  try {
-    lock_guard<mutex> stream(taskStream);
-    auto &chat = *turn.chat;
-    chat.task.turnStart(visible, false, turn.looks, "", marked);
-    if (!visible.empty() || turn.looks)
-      sayQuestion(turn.sid, visible, marked);
-    chat.task.turnEnd(stopReason);
-    sendTask(turn.sid, turn.chat->task, taskStatusForStopReason(stopReason), stopReason);
-  } catch (...) {
-  }
-}
-
 // Only the immediately preceding failed turn counts. A second failed retry
 // carries the same fact forward, so this also works after a normal restart.
 static bool openedBeforeFailure(const vector<json> &events, const string &asked) {
@@ -1082,6 +1061,29 @@ static bool openedBeforeFailure(const vector<json> &events, const string &asked)
       return eventField<string>(*it, "question", "") == asked;
   }
   return false;
+}
+
+void Session::recordUnstarted(Turn &turn, const string &visible,
+                              const string &stopReason, bool userTyped) {
+  // As in run(): what another program sends isn't known to be a person's.
+  const bool marked = userTyped && browserClient;
+  try {
+    record(turn, visible, noteForStopReason(stopReason));
+  } catch (...) {
+    // Best-effort, as in run(): the reply must still go out.
+  }
+  try {
+    lock_guard<mutex> stream(taskStream);
+    auto &chat = *turn.chat;
+    const bool alreadyOpened = turn.retry && openedBeforeFailure(
+        TaskLog::readEventsFor(storeRoot, turn.sid), visible);
+    chat.task.turnStart(visible, false, turn.looks, "", marked);
+    if (!visible.empty() || turn.looks)
+      sayQuestion(turn.sid, visible, marked);
+    chat.task.turnEnd(stopReason, "", alreadyOpened);
+    sendTask(turn.sid, turn.chat->task, taskStatusForStopReason(stopReason), stopReason);
+  } catch (...) {
+  }
 }
 
 void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
