@@ -303,7 +303,7 @@ struct Shown {
     for (size_t at = 0; at < said.size(); fenced = !fenced) {
       const auto fence = min(said.size(), said.find("```", at));
       if (!fenced && fence > shown)
-        outside += said.substr(max(at, shown), fence - max(at, shown));
+        outside += said.substr(max(at, shown), fence - max(at, shown)) + "\n```";
       at = fence + 3;
     }
     if (writesCommand(rest) ||

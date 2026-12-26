@@ -89,6 +89,9 @@ int main() {
           "```c\nint main() { return 0; }\n```\nThat's all."})
       require(shown(answer, step) == answer);
   }
+  // A key isn't made of what stands on either side of a code block.
+  const string split = "Use {x} and \"query\"```\nx\n```: that's it.";
+  require(shown(split, 1000) == split);
   // Nothing waits for a space, which not every language has.
   for (const string answer : {"mari", "\u56f3\u66f8\u9928\u306f\u516b\u6642\u306b"}) {
     string out;
