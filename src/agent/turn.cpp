@@ -60,7 +60,7 @@ size_t lastSentence(const string &text, size_t end) {
 // "I will summarize…" and nothing follows. An offer that waits for the person
 // ("I'll look again if you like") is a fine place to stop. It may call itself
 // Skink, as the agent's own replies do.
-bool endsOnPromise(const string &text) {
+bool endsOnPromise(const string &text, bool includePress = false) {
   const auto end = text.find_last_not_of(" \t\r\n.!:*");
   if (end == string::npos)
     return false;
@@ -79,12 +79,17 @@ bool endsOnPromise(const string &text) {
       lower.find(" going to ") == string::npos &&
       lower.find("let me ") == string::npos)
     return false;
+  static const string opening =
+      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me|skink will|skink('|’)ll|skink( is|('|’)s) going to) (now |then |first |also |just |go ahead and )?)";
   static const regex promise(
-      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me|skink will|skink('|’)ll|skink( is|('|’)s) going to) (now |then |first |also |just |go ahead and )?(search|try|keep (looking|searching|trying)|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
+      opening + R"((search|try|keep (looking|searching|trying)|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
       regex::icase);
   static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
                            regex::icase);
-  return regex_match(last, promise) && !regex_match(last, waits);
+  static const regex press(opening + R"((click|press)\b.*)", regex::icase);
+  return (regex_match(last, promise) ||
+          (includePress && regex_match(last, press))) &&
+         !regex_match(last, waits);
 }
 // A tool call written out as text instead of made: "pages__webpane_open(url='…')",
 // "pages__webpane_point{…}", or a tool's name with nothing after it. Nothing
@@ -1493,6 +1498,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             const auto tools = lastRequest && turn.localTurn
                                    ? decay_t<decltype(offered)>{}
                                    : offered;
+            const auto offers = [&](const string &name) {
+              return any_of(tools.begin(), tools.end(),
+                            [&](const auto &t) { return t.name == name; });
+            };
             // Everything said after an earlier text starts a new paragraph.
             const ResponseCallback chunk = [&](const string &text) {
               if (!out || text.empty())
@@ -1723,10 +1732,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 return any_of(sent.begin(), sent.end(), [&](const auto &m) {
                   return m.role == "tool" && m.tool_name == tool;
                 });
-              };
-              const auto offers = [&](const char *tool) {
-                return any_of(tools.begin(), tools.end(),
-                              [&](const auto &t) { return t.name == tool; });
               };
               const auto lookFirst = [&](const char *id) {
                 common_chat_tool_call look;
@@ -2032,6 +2037,22 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 try {
                   reply = generate(turn, provider, sent, tools,
                                    [&](const string &text) { words.add(text); });
+                } catch (const EmptyReply &) {
+                  if (!turn.answerAt || turn.chat->denied)
+                    throw;
+                  // Already streamed. Move the paragraphs to the final message
+                  // so a reload keeps them and the next request sees them once.
+                  reply.role = "assistant";
+                  for (size_t i = *turn.answerAt; i < next.size(); ++i) {
+                    auto &part = next[i];
+                    if (part.role != "assistant" || silent(part.content))
+                      continue;
+                    if (!reply.content.empty())
+                      reply.content += "\n\n";
+                    reply.content += exchange(part.content, string{});
+                  }
+                  if (reply.content.empty())
+                    throw;
                 } catch (const Truncated &) {
                   words.finish();
                   throw;
@@ -2062,8 +2083,21 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     chunk(reply.content);
                   }
                 }
-                if (!reply.tool_calls.empty() && !silent(reply.content))
-                  spoke = true;
+                if (!reply.tool_calls.empty()) {
+                  // An answer may span several highlights. Before a lookup,
+                  // or when promising more, the words are only a plan.
+                  const auto alongside = [&](const auto &call) {
+                    return (call.name == "pages__webpane_point" ||
+                            call.name == "pages__webpane_act") &&
+                           offers(call.name);
+                  };
+                  if (!all_of(reply.tool_calls.begin(), reply.tool_calls.end(),
+                              alongside) || endsOnPromise(reply.content, true))
+                    turn.answerAt.reset();
+                  else if (!turn.answerAt && !silent(reply.content))
+                    turn.answerAt = next.size();
+                  spoke = spoke || !silent(reply.content);
+                }
               }
             }
             if (verifyControl) {
