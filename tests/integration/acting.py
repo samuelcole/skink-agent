@@ -1141,10 +1141,13 @@ def a_page_handed_back():
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
         assert len(c.offers) == 1, c.offers
         c.window.calls.clear()
-        c.window.during = lambda: c.send(method="session/cancel", params=dict(sessionId=c.sid))
+        def stop_after_click():
+            if c.window.calls[-1][0] == "webpane_act":
+                c.send(method="session/cancel", params=dict(sessionId=c.sid))
+        c.window.during = stop_after_click
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
         c.window.during = None
-        assert len(c.window.calls) == 1, c.window.calls
+        assert [name for name, *_ in c.window.calls] == ["webpane_snapshot", "webpane_act"], c.window.calls
         c.window.calls.clear()
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
         assert not [n for n, *_ in c.window.calls if n == "webpane_act"], "the click was done twice"
@@ -1325,7 +1328,8 @@ def a_stop_just_before_a_step_sends_nothing():
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
             assert len(c.offers) == 1 and len(c.window.calls) == 1, c.offers
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
-            assert len(c.window.calls) == 1 and len(c.offers) == 2, (c.window.calls, c.offers)
+            assert [name for name, *_ in c.window.calls] == ["webpane_act", "webpane_snapshot"], c.window.calls
+            assert len(c.offers) == 2, c.offers
 
 
 def says_it_was_not_done_only_when_nothing_was_sent():

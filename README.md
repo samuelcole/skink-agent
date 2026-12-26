@@ -196,7 +196,7 @@ What the agent knows, it says itself instead of leaving it to the model:
 
 A person can write instead of answering. The window sends `deny` with `_meta.skink.replied: true`: nothing is done, the turn ends without a word, and their message comes next. It's never a yes, and never remembered as a no.
 
-If the person uses the page partway, the steps that haven't happened are left to them. Handing the page back takes up only those, and each goes by the site's limit again.
+If the person uses the page partway through a `webpane_act` call, the agent leaves the remaining steps to them without answering from the old snapshot. When they press Hand back, the agent takes a new snapshot before asking the model what to do. If that read fails, the turn stops. Only the unfinished steps are taken up again, and each goes by the site's limit again.
 
 ### Task records
 

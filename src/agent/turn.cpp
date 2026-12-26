@@ -1470,6 +1470,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (!asked.empty())
       priorVisible = asked;
     turn.reader = {};
+    bool readOnReturn = handedBack && undone.is_object() &&
+                        undone.at("name") == "pages__webpane_act";
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
@@ -1531,6 +1533,22 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               return reply;
             }
             common_chat_msg reply;
+            // A model can answer from the old selection even when told to
+            // read first. Use the ordinary tool path before either model sees
+            // the question. Never replay the action or reuse its approval.
+            if (readOnReturn && messages.back().role == "user") {
+              require(offers("pages__webpane_snapshot"));
+              reply.role = "assistant";
+              auto &call = reply.tool_calls.emplace_back();
+              call.id = "look-on-return";
+              call.name = "pages__webpane_snapshot";
+              call.arguments = "{}";
+              return reply;
+            }
+            // A missing or failed snapshot leaves the step available for
+            // another hand-back, just like any other interrupted turn.
+            if (exchange(readOnReturn, false))
+              require(turn.unpointedRead);
             // The person has the page and there's nothing left to look with.
             // Asked to go on from its own calls, a small model wrote another
             // one, twice. So it's asked afresh, with only what it read.

@@ -83,7 +83,9 @@ public:
       const auto script = nlohmann::json::parse(words.substr(at + 5));
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
-        done += step.messages[i].role == "tool";
+        // The agent's own read on hand-back isn't a scripted step.
+        done += step.messages[i].role == "tool" &&
+                step.messages[i].tool_call_id != "look-on-return";
       if (done < script.size()) {
         auto &call = reply.tool_calls.emplace_back();
         call.id = "scripted-" + to_string(done);

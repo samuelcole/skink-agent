@@ -139,7 +139,9 @@ class Server(BaseHTTPRequestHandler):
             # The new window calls a site's error a failure, and still says which. The old one doesn't call it that.
             failed = failed or (s.new_window and "status" in shown)
         elif name in ("webpane_read", "webpane_snapshot"):
-            text = s.page
+            text = s.page.pop(0) if isinstance(s.page, list) else s.page
+            if text is None:
+                text, failed = "Page unavailable.", True
         elif name == "webpane_point":
             failed = "8 p.m." not in args["text"]
             text = "That passage isn't on the page." if failed else "Highlighted."
@@ -2319,6 +2321,44 @@ def _():
     r = run([buy, {"text": "I haven't bought it yet."}, {"text": "Hard to say."}, buy, {"text": "Bought", "slow": True}, READ_IT, {"text": "It's bought."}], recall="allow", stop_then=3, **ask)
     assert [offer for offer, _ in offers(r["replay"])] == [named, {"doing": "Back to shop.example"}], offers(r["replay"])
     assert not any("You left this step" in asked_with(m) for m in r["seen"][5:]), asked_with(r["seen"][5])[-600:]
+
+
+def interrupted_click(online, hand_back, current="Selected: $24"):
+    press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
+    # Only the local model is asked whether the button fits the request.
+    script = [call("webpane_snapshot"), press] + ([] if online else [YES])
+    answer = current if hand_back and current else "The total is $24."
+    return run(script + [{"text": answer}, ANSWER], fails=current is None,
+               tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+               mode="gecko", online=online, question="Press Next and read the total.",
+               recall="allow", taken=1, then_free=True, then=HANDED if hand_back else None,
+               page=["Selected: $24", current], open_page={"host": "library.example"})
+
+
+@check("leaving a click to the person ends the answer without asking about the old snapshot")
+def _():
+    for online in (False, True):
+        r = interrupted_click(online, False)
+        assert offers(r["updates"]) and "$24" not in r["said"], (online, r["said"])
+        assert len(r["seen"]) == (2 if online else 3), r["said"]
+
+
+@check("handing back a click reads the page before the first model request, even if nothing changed")
+def _():
+    for online in (False, True):
+        for current in ("Selected: $24", "Selected: $28"):
+            r = interrupted_click(online, True, current)
+            assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act", "webpane_snapshot"], (online, r["calls"])
+            last = r["seen"][2 if online else 3]["messages"][-1]
+            assert last["role"] == "tool" and current in last["content"], last
+
+
+@check("a failed read on hand-back never asks the model to answer from the last snapshot")
+def _():
+    for online in (False, True):
+        r = interrupted_click(online, True, None)
+        assert len(r["seen"]) == (2 if online else 3), (online, len(r["seen"]))
+        assert '"stopReason":"failed"' in r["log"], r["log"]
 
 
 @check("typed words never have an action done again by themselves")

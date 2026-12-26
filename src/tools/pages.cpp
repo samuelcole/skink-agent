@@ -1464,7 +1464,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // The reply is already set, or the model may look at the page again.
   } else if (left) {
     // Nothing failed, so there's nothing to try another way.
-    turn.leftOnly = turn.onlyOpening; // nothing else was asked, so leftNote says it all
+    // A snapshot from before the person took over no longer describes the
+    // controls they changed. End with the hand-back offer, not a guess.
+    turn.leftOnly = turn.onlyOpening || name == "pages__webpane_act";
     turn.onlyOpening = false;
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
