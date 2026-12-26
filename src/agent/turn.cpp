@@ -6,6 +6,7 @@
 #include "tools/page_actions.h"
 #include "tools/tool_context.h"
 #include <algorithm>
+#include <cstdlib>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -1849,7 +1850,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           // flush-snapshot-replay can never land between the two, so it
           // either already includes this chunk or hasn't yet and still
           // receives it live, never both or neither.
-          lock_guard<mutex> stream(taskStream);
+          unique_lock stream(taskStream);
           chat.task.text(text);
           turn.said += text;
           // Test-only: widens this exact window on demand so a test
@@ -1859,6 +1860,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           testGate("SKINK_TEST_GATE_TEXT");
           update(turn.sid, "agent_message_chunk",
                  {{"content", {{"type", "text"}, {"text", text}}}});
+#ifdef SKINK_TESTING
+          // The first chunk can be the entire answer. Give compat.py a
+          // chance to stop this turn before it commits, but not the next.
+          static atomic_bool waitForCancel{
+              getenv("SKINK_TEST_WAIT_FOR_CANCEL") != nullptr};
+          if (waitForCancel.exchange(false)) {
+            stream.unlock(); // approval comes before taskStream
+            unique_lock lock(approval);
+            require(changed.wait_for(lock, chrono::seconds(10),
+                                     [&] { return turn.stopped.load(); }));
+          }
+#endif
         });
       } catch (Refresh &) {
         // The engine prepends its system message. Rebuild it for the new
