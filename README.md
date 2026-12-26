@@ -96,7 +96,7 @@ The signed-in Codex CLI was exercised on macOS for streaming, cancellation, reco
 
 ## Chat Completions gateways
 
-A refused request ends the turn with `key_refused` (401), `limit_reached` (429), or `model_refused` (other 4xx except 408, 409 and 425). The browser’s ChatGPT adapter starts sending keepalives before it knows the status, so it can supply the same number in a `data: {"error":"ChatGPT unavailable","status":401}` event instead. Without a status, the failure stays generic.
+A refused request ends the turn with `key_refused` (401), `limit_reached` (429), or `model_refused` (other 4xx except 408, 409 and 425). An Otari 402 with `insufficient_funds` in both `Otari-Error-Code` and the JSON `code` keeps `error.data.reason` as `model_refused` for older clients and adds `error.data.refusal: "otari_credit"`. The recorded stop reason is `otari_credit`. Missing or conflicting codes stay generic. The browser’s ChatGPT adapter starts sending keepalives before it knows the status, so it can supply the same number in a `data: {"error":"ChatGPT unavailable","status":401}` event instead. Without a status, the failure stays generic.
 
 Launch with `--gateway` in place of MODEL. Before waiting for readiness, the trusted launcher must write one JSON line to private stdin with `api` (for example `https://gateway.example/v1`), `model` (the selected tool-capable model ID) and `key` (the bearer credential). Keep this line out of logs and shell arguments. The launcher owns sign-in, model discovery, user consent and termination on revocation.
 

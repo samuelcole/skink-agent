@@ -2,6 +2,7 @@
 #include <curl/curl.h>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 
 using namespace std;
 namespace {
@@ -16,6 +17,26 @@ struct Body {
   bool readBadRequest;
   string data;
   size_t received = 0;
+  bool sawCode = false, insufficientFunds = false;
+  static size_t header(char *bytes, size_t size, size_t count,
+                       void *ctx) noexcept {
+    auto &b = *static_cast<Body *>(ctx);
+    string_view line(bytes, size * count);
+    constexpr string_view field = "Otari-Error-Code:";
+    if (line.starts_with("HTTP/")) { // discard any interim response
+      b.sawCode = b.insufficientFunds = false;
+    } else if (line.size() >= field.size() &&
+               curl_strnequal(bytes, field.data(), field.size())) {
+      line.remove_prefix(field.size());
+      while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+        line.remove_prefix(1);
+      while (!line.empty() && string_view(" \t\r\n").find(line.back()) != string_view::npos)
+        line.remove_suffix(1);
+      b.insufficientFunds = !b.sawCode && line == "insufficient_funds";
+      b.sawCode = true;
+    }
+    return size * count;
+  }
   static size_t write(char *bytes, size_t size, size_t count,
                       void *ctx) noexcept {
     auto &b = *static_cast<Body *>(ctx);
@@ -24,7 +45,8 @@ struct Body {
       if (curl_easy_getinfo(b.handle, CURLINFO_RESPONSE_CODE, &status) !=
           CURLE_OK)
         return 0;
-      if (status == 400 && b.readBadRequest) {
+      if ((status == 400 && b.readBadRequest) ||
+          (status == 402 && b.insufficientFunds)) {
         require(b.data.size() + size * count <= 4096);
         b.data.append(bytes, size * count);
         return size * count;
@@ -97,6 +119,10 @@ string postJson(const string &url, const string &auth,
   curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.c_str());
   curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, Body::write);
   curl_easy_setopt(h, CURLOPT_WRITEDATA, &b);
+  if (options.insufficientFunds) {
+    require(curl_easy_setopt(h, CURLOPT_HEADERDATA, &b) == CURLE_OK &&
+            curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, Body::header) == CURLE_OK);
+  }
   if (stop) {
     require(curl_easy_setopt(h, CURLOPT_XFERINFODATA, stop) == CURLE_OK);
     curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
@@ -116,6 +142,9 @@ string postJson(const string &url, const string &auth,
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
   if (status == 400 && options.badRequest && code == CURLE_OK)
     *options.badRequest = std::move(b.data);
+  if (status == 402 && options.insufficientFunds && b.insufficientFunds &&
+      code == CURLE_OK)
+    *options.insufficientFunds = std::move(b.data);
   if (status && (status < 200 || status >= 300))
     throw HttpStatus(status);
   require(code == CURLE_OK && status);

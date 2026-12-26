@@ -2285,6 +2285,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (const Refused &error) {
       failure = error.reason == Refused::Reason::key    ? "key_refused"
                 : error.reason == Refused::Reason::limit ? "limit_reached"
+                : error.reason == Refused::Reason::credit ? "otari_credit"
                                                           : "model_refused";
     } catch (...) {
     }
@@ -2338,7 +2339,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // actually already succeeded (turnEnded, above), the client still
       // gets an error here only because its real reply never reached it -
       // chats.json itself already has the right, successful note.
-      errorReply(id, -32603, {{"reason", refused ? failure : "turn_failed"}});
+      // Older windows still offer another AI for a model refusal.
+      if (failure == "otari_credit")
+        errorReply(id, -32603, {{"reason", "model_refused"}, {"refusal", failure}});
+      else
+        errorReply(id, -32603, {{"reason", refused ? failure : "turn_failed"}});
     }
   }
 }

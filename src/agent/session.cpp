@@ -53,7 +53,8 @@ string Session::taskStatusForStopReason(const string &stopReason) {
     return "cancelled";
   if (stopReason == "failed" || stopReason == "memory" ||
       stopReason == "model_missing" || stopReason == "model_refused" ||
-      stopReason == "key_refused" || stopReason == "limit_reached")
+      stopReason == "key_refused" || stopReason == "limit_reached" ||
+      stopReason == "otari_credit")
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens" ||
       stopReason == "max_turn_requests")
@@ -83,6 +84,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return "There wasn't enough memory to run the model for this turn.";
   if (stopReason == "model_missing")
     return "The local model file is missing, so this turn didn't finish.";
+  if (stopReason == "otari_credit")
+    return "Otari says there isn't enough credit for this request.";
   if (stopReason == "model_refused")
     return "The AI service turned this down.";
   if (stopReason == "key_refused")

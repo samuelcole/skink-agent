@@ -80,14 +80,20 @@ class Fixture(BaseHTTPRequestHandler):
             _, status, header, code, nested = prompt.split()
             self.send_response(int(status))
             if header != "absent":
-                self.send_header("Otari-Error-Code", header)
+                for value in header.split(","):
+                    self.send_header("otari-error-code", value)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             body = {"detail": "raw words from the service: insufficient_funds",
                     "error": {"code": nested, "message": "raw words"}}
             if code != "absent":
                 body["code"] = code
-            self.wfile.write(json.dumps(body).encode())
+            raw = json.dumps(body).encode()
+            if nested == "large":
+                raw = json.dumps({"code": code}).encode() + b" " * 4096
+            elif nested == "duplicate":
+                raw = b'{"code":"pricing_required","code":"insufficient_funds"}'
+            self.wfile.write(raw)
             return
         if prompt.startswith("status "):
             self.send_response(int(prompt.split()[1]))
@@ -264,6 +270,9 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 (402, price, funds, funds, "model_refused"),
                 (402, funds, price, funds, "model_refused"),
                 (402, funds, funds, price, "model_refused"),
+                (402, funds, funds, "large", "model_refused"),
+                (402, funds, funds, "duplicate", "model_refused"),
+                (402, funds + "," + price, funds, funds, "model_refused"),
                 (402, "absent", "absent", funds, "model_refused"),
                 (402, "absent", funds, funds, "model_refused"),
                 (402, funds, "absent", funds, "model_refused"),
@@ -278,7 +287,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 if reason == "otari_credit":
                     # Older windows check only reason. Keep their recovery action.
                     assert data == {"reason": "model_refused", "refusal": reason}, reply
-                    assert again == "Otari says there isn’t enough credit for this request.", again
+                    assert again == "Otari says there isn't enough credit for this request.", again
                 else:
                     assert data == {"reason": reason}, reply
                 assert live == "" and "raw words" not in json.dumps([reply, again])

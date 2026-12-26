@@ -10,7 +10,7 @@ struct EmptyReply : std::runtime_error {
 // doesn't take, a request it can't use, or one more than its limit. The same
 // request won't work again now, as it may when the service can't be reached.
 struct Refused : std::runtime_error {
-  enum class Reason { model, key, limit };
+  enum class Reason { model, key, limit, credit };
   const Reason reason;
   explicit Refused(Reason reason)
       : runtime_error("The service refused the request"), reason(reason) {}
