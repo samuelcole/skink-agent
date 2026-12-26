@@ -101,7 +101,9 @@ The agent sends streamed requests to `api` plus `/chat/completions`. Use HTTPS, 
 
 In Gecko mode the trusted launcher may send `_skink/prompt` on private stdin with the ordinary prompt fields and a `route` containing the same gateway configuration or the string `local` for the installed Nemotron model. The launcher verifies the model and confirms sharing before switching destinations. The original store owns the conversation. A change of destination replays only committed visible messages from this chat. Tool payloads, voice receipts and private recall context stay behind. Ordinary `session/prompt` ignores route fields.
 
-Run `python3 tests/integration/gateway.py ./build/cpu/skink-agent` for two simulated gateways and a page tool on loopback.
+Chat Completions requests start with `temperature: 0`. If a gateway returns HTTP 400 with `all_candidates_rejected` and explicitly says the model doesn't support the temperature field, the agent retries once without that field. After a successful reply, that gateway instance omits the field on later requests. A new instance starts with zero again. Local requests always keep zero.
+
+Run `python3 tests/integration/gateway.py ./build/cpu/skink-agent` for simulated gateways and a page tool on loopback.
 
 ## Adding a provider
 
