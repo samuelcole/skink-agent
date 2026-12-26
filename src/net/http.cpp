@@ -1,4 +1,5 @@
 #include "net/http.h"
+#include <chrono>
 #include <curl/curl.h>
 #include <memory>
 #include <stdexcept>
@@ -9,12 +10,15 @@ void require(bool ok) {
   if (!ok)
     throw runtime_error("Invalid or interrupted response");
 }
+constexpr long streamIdleSeconds = 120;
 struct Body {
   CURL *handle;
   const LineHandler &line;
   const atomic_bool *stop;
   bool readBadRequest;
+  bool watchIdle;
   string data;
+  chrono::steady_clock::time_point lastData = chrono::steady_clock::now();
   size_t received = 0;
   static size_t write(char *bytes, size_t size, size_t count,
                       void *ctx) noexcept {
@@ -31,6 +35,8 @@ struct Body {
       }
       if (status < 200 || status >= 300)
         return 0;
+      if (b.watchIdle && size && count)
+        b.lastData = chrono::steady_clock::now();
       b.received += size * count;
       require(b.received < 8 * 1024 * 1024);
       b.data.append(bytes, size * count);
@@ -61,7 +67,11 @@ int beforeSending(void *ctx, char *, char *, int, int) {
   return CURL_PREREQFUNC_OK;
 }
 int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-  return *static_cast<const atomic_bool *>(ctx) ? 1 : 0;
+  const auto &b = *static_cast<const Body *>(ctx);
+  if (*b.stop)
+    return 1;
+  return b.watchIdle && chrono::steady_clock::now() - b.lastData >=
+                            chrono::seconds(streamIdleSeconds);
 }
 
 } // namespace
@@ -76,7 +86,9 @@ string postJson(const string &url, const string &auth,
   auto h = c.get();
   require(h);
   string body = payload.dump();
-  Body b{h, line, stop, options.badRequest != nullptr, {}};
+  // Explicit deadlines (including memory work) always bound the whole call.
+  Body b{h, line, stop, options.badRequest != nullptr,
+         stop && line && !options.timeoutSeconds, {}};
   unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, "Content-Type: application/json"),
       curl_slist_free_all);
@@ -89,18 +101,21 @@ string postJson(const string &url, const string &auth,
   curl_easy_setopt(h, CURLOPT_URL, url.c_str());
   curl_easy_setopt(h, CURLOPT_PROXY, "");
   curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(h, CURLOPT_TIMEOUT,
-                   options.timeoutSeconds ? options.timeoutSeconds
-                   : stop                 ? 120L
-                                          : 3L);
+  if (b.watchIdle)
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, streamIdleSeconds);
+  else
+    curl_easy_setopt(h, CURLOPT_TIMEOUT,
+                     options.timeoutSeconds ? options.timeoutSeconds
+                     : stop                 ? 120L
+                                            : 3L);
   curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers.get());
   curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.c_str());
   curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, Body::write);
   curl_easy_setopt(h, CURLOPT_WRITEDATA, &b);
   if (stop) {
-    require(curl_easy_setopt(h, CURLOPT_XFERINFODATA, stop) == CURLE_OK);
-    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progress);
+    require(curl_easy_setopt(h, CURLOPT_XFERINFODATA, &b) == CURLE_OK);
+    require(curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L) == CURLE_OK);
+    require(curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progress) == CURLE_OK);
   }
   Sending sending{stop};
   // Without it nobody could tell what was sent, so nothing is.
