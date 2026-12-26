@@ -516,7 +516,11 @@ private:
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
-  bool pageUsed(Turn &turn);
+  bool pageUsed(Turn &turn, bool reporting = false);
+  static bool needsPage(const std::string &name) {
+    return name == "pages__webpane_open" || name == "pages__webpane_point" ||
+           name == "pages__webpane_act" || name == "pages__set_site_level";
+  }
   std::string openSite(const Turn &turn) const;
   // page: which page the offer is about, in the form the window gives its tools.
   static json handBackMeta(const std::string &tool, const std::string &site,

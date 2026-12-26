@@ -284,10 +284,7 @@ json Session::tools(Turn &turn) {
     return list;
   json rest = json::array();
   for (auto &t : list)
-    if (t.at("name") != "pages__webpane_open" &&
-        t.at("name") != "pages__webpane_point" &&
-        t.at("name") != "pages__webpane_act" &&
-        t.at("name") != "pages__set_site_level" &&
+    if (!needsPage(t.at("name")) &&
         // Once is enough: a small model read the same page seven times, or
         // searched six, looking for what's on another one. With nothing left
         // to use, it's asked for its answer: see turn.cpp.
@@ -771,7 +768,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         out.reply = i > 0 ? partly : didNot(step, false);
       return !ended.empty();
     };
+    // A redraw can remove the target before the browser gets a click.
+    // Keep the remaining controls only if the person took the page.
+    const auto remaining = [&] {
+      out.leftOn = page->origin;
+      out.leftNotice = didNotTry(steps, i);
+      for (size_t j = i; j < steps.size(); ++j)
+        out.leftSteps += (j == i ? "" : ", then ") + steps[j].words();
+    };
     const auto changed = [&] {
+      remaining();
       report += n + "Skipped: " + step.words() + ". Why: " + skipped("stale") +
                 ".";
       tell(step, StepEnd::Not);
@@ -929,11 +935,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         tellLeft(i);
         if (turn.localTurn)
           out.text = kLeftToThem;
-        // Only what didn't happen, or it could be done twice.
-        out.leftOn = page->origin;
-        out.leftNotice = didNotTry(steps, i);
-        for (size_t j = i; j < steps.size(); ++j)
-          out.leftSteps += (j == i ? "" : ", then ") + steps[j].words();
+        turn.pageTaken = true;
+        remaining();
       } else {
         tell(step, StepEnd::Unknown);
       }
@@ -1276,17 +1279,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         done["_meta"]["skink"]["level"] = {
             {"origin", result.level->first},
             {"level", levelName(result.level->second)}};
-      if (!result.leftOn.empty()) {
-        left = turn.pageTaken = true;
-        leavePage(turn, name, json::object(), siteOf(result.leftOn),
-                  result.leftSteps,
-                  toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
-        // In memory only: the hand_back record keeps no control names.
-        chat.leftUndone["notice"] = result.leftNotice;
-      }
-      // A redraw can invalidate a target even before the first check, so
-      // there may be no page_in_use result from the action itself.
-      if (name == "pages__webpane_act" && !chat.denied && pageUsed(turn)) {
+      // The person can take the page before even the first target check.
+      if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
+          pageUsed(turn, /* reporting */ true)) {
+        if (!result.leftOn.empty()) {
+          left = true;
+          leavePage(turn, name, json::object(), siteOf(result.leftOn),
+                    result.leftSteps,
+                    toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+          // In memory only: the hand_back record keeps no control names.
+          chat.leftUndone["notice"] = result.leftNotice;
+        }
         turn.pageTaken = turn.leftOnly = true;
         turn.unpointedRead = false;
         turn.terminalReply = result.reply;

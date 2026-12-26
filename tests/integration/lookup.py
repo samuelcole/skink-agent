@@ -111,12 +111,17 @@ class Server(BaseHTTPRequestHandler):
                     result["_meta"] = {"skink": {"openPage": page}}
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         if m["method"] == "skink/page_used":
-            s.used_asked += 1
-            used = s.used_asked > 1 if s.late else s.taken is not None and len(s.calls) >= s.taken
+            used = s.taken is not None and len(s.calls) >= s.taken
+            if len(s.calls) == 59:
+                used = next(s.late, used)
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"used": used}})
         name, args = m["params"]["name"], m["params"]["arguments"]
         if name == "webpane_targets":  # the browser's word on what's there, for the agent only
             plain = {"role": "button", "name": "Next", "clickAlwaysAsks": False, "enterAlwaysAsks": False, "secret": False}
+            if "redraw" in args["refs"]:
+                if getattr(s, "redrawn", False):
+                    plain = None
+                s.redrawn = True
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
                 "origin": "https://library.example", "document": "1", "targets": [None if ref == "gone" else {**plain, "name": EVIL} if ref == "evil" else plain for ref in args["refs"]]}}})
         s.calls.append((name, args))
@@ -209,7 +214,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.new_window = learns  # guides are only in the new window
     server.later, server.after_call = later, after_call
     server.taken, server.freed_by = taken, freed_by
-    server.late, server.used_asked = late, 0
+    # Free after press 59, free as the answer starts, taken while it is written.
+    server.late = iter((False, False, True) if late else ())
     server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
@@ -2376,6 +2382,48 @@ def _():
         assert offers(r["updates"]) and len(r["seen"]) == 2, (online, r["calls"], r["said"])
         r = run(script, **how)
         assert [name for name, _ in r["calls"]] == ["webpane_snapshot"] * 2, r["calls"]
+
+
+@check("a queued page action after a blocked lookup cannot run or ask, but the answer still stands")
+def _():
+    for first in (FOUND, OAK):
+        for queued in (click("e1"), FOUND, OAK, call("set_site_level", level="act_on_own")):
+            r = run([dict(first, also=queued), ANSWER], online=True, mode="gecko", taken=0,
+                    tools=(OPEN, READ, POINT, tool("webpane_act", id=STR), tool("set_site_level")), recall="allow")
+            assert len(r["calls"]) == 1 and not r["asked"], (first, queued, r["calls"], r["asked"])
+            assert "isn't available now" in json.dumps(r["seen"][-1]) and ANSWER["text"] in r["said"], (queued, r["said"])
+
+
+@check("a queued site action cannot ask after a refused highlight")
+def _():
+    buy = call("shop_example_page__buy")
+    r = run([dict(FOUND, also=buy), ANSWER], mode="gecko", taken=0,
+            tools=(OPEN, READ, POINT, tool("shop_example_page__buy")), recall="allow")
+    assert len(r["calls"]) == 1 and not r["asked"] and ANSWER["text"] in r["said"], (r["calls"], r["asked"], r["said"])
+
+
+@check("a redrawn button and the rest of its batch are named when not attempted on return")
+def _():
+    for batch in (False, True):
+        press = click("redraw")
+        if batch:
+            press["args"]["actions"] += click("e2")["args"]["actions"]
+        r = run([press, ANSWER], mode="gecko", online=True, taken=0, then_free=True, then=HANDED,
+                question="Press Next", recall="allow", tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        assert [name for name, _ in r["calls"]] == ["webpane_snapshot"], r["calls"]
+        notice = "Skink didn't press “Next”" + (" or press “Next”" if batch else "") + "."
+        assert notice in json.dumps(r["replay"], ensure_ascii=False), r["replay"][-3:]
+
+
+@check("a site lookup isn't an attempt to press the skipped button")
+def _():
+    status = "shop_example_page__status"
+    r = run([click("e1"), YES, call(status), ANSWER], mode="gecko", taken=0, then_free=True, then=HANDED,
+            question="Press Next and check the status", recall="allow",
+            tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR),
+                   {**tool(status), "annotations": {"readOnlyHint": True, "destructiveHint": False}}))
+    assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", status], r["calls"]
+    assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), r["replay"][-3:]
 
 
 @check("a queued archive search cannot start after takeover")

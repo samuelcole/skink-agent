@@ -24,18 +24,27 @@ struct Limit : Callback {
   const json &catalog;
   const atomic_bool &stopped;
   const bool &leftOnly;
+  function<bool(const string &)> withheld;
+  bool first = true;
+  static constexpr auto unavailable =
+      "Not done: this tool isn't available now. Use another one you're offered, "
+      "or answer from what you have.";
   json initial = catalog;
   Limit(int &n, int &asked, bool &moved, const json &catalog,
-        const atomic_bool &stopped, const bool &leftOnly)
+        const atomic_bool &stopped, const bool &leftOnly,
+        function<bool(const string &)> withheld)
       : left(n), asked(asked), moved(moved), catalog(catalog),
-        stopped(stopped), leftOnly(leftOnly) {}
-  // A reply can contain several calls. Once the person has taken over,
-  // skip the rest before the engine parses arguments or dispatches a tool.
-  void before_tool_execution(string &, string &) override {
+        stopped(stopped), leftOnly(leftOnly), withheld(std::move(withheld)) {}
+  // The engine finishes a reply's calls before it refreshes the catalog.
+  // A lookup can still answer, but not act on the page the person took.
+  void before_tool_execution(string &name, string &) override {
     if (leftOnly)
       throw ToolExecutionSkipped("Not done.");
+    if (!exchange(first, false) && withheld(name))
+      throw ToolExecutionSkipped(unavailable);
   }
   void before_llm_call(vector<common_chat_msg> &) override {
+    first = true;
     require(!stopped);
     if (initial != catalog)
       throw Refresh{};
@@ -50,8 +59,7 @@ struct Limit : Callback {
     if (result.has_error() && !stopped &&
         none_of(initial.begin(), initial.end(),
                 [&](const auto &t) { return t.at("name") == name; }))
-      result = ToolResult("Not done: this tool isn't available now. Use another "
-                          "one you're offered, or answer from what you have.");
+      result = ToolResult(unavailable);
   }
 };
 
@@ -919,7 +927,7 @@ string Session::openSite(const Turn &turn) const {
   return siteOf("https://" + turn.openPageHost);
 }
 // Whether the person has used the page since their message, or their last yes.
-bool Session::pageUsed(Turn &turn) {
+bool Session::pageUsed(Turn &turn, bool reporting) {
   if (turn.pageTaken)
     return true;
   if (browserApprovals || turn.chat->endpoint.first.empty())
@@ -927,7 +935,8 @@ bool Session::pageUsed(Turn &turn) {
   try {
     return mcp(turn, "skink/page_used", json::object()).value("used", false);
   } catch (const exception &) {
-    require(!turn.stopped);
+    // A stop during the poll must not discard the partial action report.
+    require(reporting || !turn.stopped);
     return false; // a browser that can't say
   }
 }
@@ -1542,7 +1551,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         pages.push_back(page(turn, t));
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(
-          left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly));
+          left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly,
+          [&](const string &name) {
+            return turn.pageTaken && (needsPage(name) || siteTool(name));
+          }));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
@@ -2257,7 +2269,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // A read can show the person finished the step themselves. Say only
       // what Skink didn't do. An attempted action consumes takingUp.
       if (handedBack && turn.takingUp.is_object() && !turn.triedStep &&
-          turn.done.empty() &&
           !turn.replied && turn.terminalReply.empty() && shown.empty())
         shown = turn.takingUp.value("notice", "");
       if (!turn.yours.empty())
