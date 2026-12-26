@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,7 +15,7 @@ KEY = "test-only-bearer"
 PAGE = "test-only-page-token"
 TOOL = "tale_fyi_page__search_tales"
 if hasattr(signal, "alarm"):
-    signal.alarm(60)
+    signal.alarm(300 if "--idle" in sys.argv else 60)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -115,7 +116,18 @@ class Fixture(BaseHTTPRequestHandler):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
-        if text == "echo":
+        if text in ("steady", "silent"):
+            event({"content": "hello "})
+            if text == "silent":
+                time.sleep(10)
+                event({"content": "still here "})
+                self.server.release.wait(140)
+                return
+            for _ in range(5):
+                time.sleep(25)
+                event({"content": "more "})
+            event({"content": "finished"}, "stop")
+        elif text == "echo":
             event({"content": KEY[:6]})
             event({"content": KEY[6:]}, "stop")
         elif text == "oversize":
@@ -356,6 +368,30 @@ def temperature(server, store):
         assert len(server.bodies) == 1 and json.loads(server.bodies[0])["temperature"] == 0
 
 
+# Run gateway.py <agent> --idle separately: use the real production clocks.
+def idle(server, store):
+    with agent(f"http://127.0.0.1:{server.server_port}/v1", store) as p:
+        for text in ("steady", "silent", "wait"):
+            sid = rpc(p, "session/new", {"cwd": store, "mcpServers": []})[0]["result"]["sessionId"]
+            start = time.monotonic()
+            reply, chunks = rpc(p, "session/prompt", {
+                "sessionId": sid, "prompt": [{"type": "text", "text": text}],
+            }, cancel=text == "wait")
+            elapsed = time.monotonic() - start
+            print(text, round(elapsed, 1), reply, chunks, flush=True)
+            if text == "steady":
+                assert reply["result"]["stopReason"] == "end_turn"
+                assert chunks.endswith("finished") and elapsed >= 125
+            elif text == "silent":
+                server.release.set()
+                # The last chunk arrived ten seconds after the first.
+                assert "error" in reply and 129 <= elapsed < 145
+                server.release.clear()
+            else:
+                server.release.set()
+                assert reply["result"]["stopReason"] == "cancelled" and elapsed < 5
+
+
 def exercise(server, store):
     base = f"http://127.0.0.1:{server.server_port}"
     mcp = {
@@ -525,6 +561,9 @@ with (
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         server.new_ui = True
+        if "--idle" in sys.argv:
+            idle(server, store)
+            sys.exit(0)
         exercise(server, store)
         server.new_ui = False  # a plain ACP client
         shared_permissions(server, store)
