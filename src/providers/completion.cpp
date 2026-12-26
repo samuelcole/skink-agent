@@ -212,6 +212,10 @@ common_chat_msg chatCompletion(const Generation &step,
       string refusal;
       try {
         HttpOptions options;
+        // A slow memory judgement must not keep a task waiting indefinitely.
+        if (step.session == "memory" || step.session == "memory-turn" ||
+            step.session == "memory-behind")
+          options.timeoutSeconds = 120;
         if (request.contains("temperature"))
           options.badRequest = &refusal;
         postJson(url, "Bearer " + key, request, &stopped, line, options);
