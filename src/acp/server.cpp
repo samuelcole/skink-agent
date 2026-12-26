@@ -404,6 +404,10 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Set by the window's own button, never by words: see handBackMeta.
         const bool handedBack =
             p.value("_meta", json::object()).value("skinkHandBack", false);
+        turn.retry = browserClient && !looks && !handedBack &&
+                     p.value("/_meta/skinkRetry"_json_pointer, json()) == true;
+        turn.keepPage = turn.retry &&
+                        p.value("/_meta/skinkHasPage"_json_pointer, json()) == true;
         // Only browser chrome writes this private method. Public prompts
         // ignore route fields, even in a Gecko process.
         // The session's own providers outlive every use of them.

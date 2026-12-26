@@ -144,7 +144,10 @@ public:
   void permissionClose(const std::string &requestId,
                        const std::string &outcome);
   // tool: the sanitized name of the tool that failed the turn, if known.
-  void turnEnd(const std::string &stopReason, const std::string &tool = "");
+  // A failed request may already have opened the address in its question.
+  // Keep that fact, never another copy of the address or tool arguments.
+  void turnEnd(const std::string &stopReason, const std::string &tool = "",
+               bool openedRequest = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact

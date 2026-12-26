@@ -135,6 +135,8 @@ private:
     // there. A small one said a message was sent when it had only been typed.
     std::string undoneSteps, undoneShown;
     bool movedOn = false; // something was done on a page since the last request
+    // First message of an online answer streamed alongside page actions.
+    std::optional<size_t> answerAt;
     // Password, code and card fields the AI wanted to type in, by name.
     std::vector<std::string> yours;
     // Presses the AI has heard have an empty box beside them. Once is enough:
@@ -195,6 +197,10 @@ private:
     // and none runs.
     bool looks = false;
     bool onSelection = false; // and part of the page was selected
+    bool retry = false; // window hint, checked against this chat's task log
+    bool openedRequest = false;
+    bool keepPage = false; // a retry must not replace even a hidden page
+    std::string requestedAddress;
     bool onlyOpening = false; // the turn asked to open an address, and no more
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
