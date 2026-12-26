@@ -1066,6 +1066,24 @@ void Session::recordUnstarted(Turn &turn, const string &visible,
   } catch (...) {
   }
 }
+
+// Only the immediately preceding failed turn counts. A second failed retry
+// carries the same fact forward, so this also works after a normal restart.
+static bool openedBeforeFailure(const vector<json> &events, const string &asked) {
+  if (events.empty() ||
+      eventField<string>(events.back(), "type", "") != "turn_end" ||
+      !eventField<bool>(events.back(), "openedRequest", false))
+    return false;
+  for (auto it = events.rbegin() + 1; it != events.rend(); ++it) {
+    const auto type = eventField<string>(*it, "type", "");
+    if (type == "turn_end")
+      return false;
+    if (type == "turn_start")
+      return eventField<string>(*it, "question", "") == asked;
+  }
+  return false;
+}
+
 void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   string question, string visible, string recall, bool typed,
                   bool userTyped, bool handedBack) {
@@ -1079,6 +1097,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   turn.lastToolName.clear();
   turn.said.clear();
   turn.done.clear();
+  turn.openedRequest = false;
+  turn.requestedAddress.clear();
+  turn.keepPageFor.clear();
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared busy) must never fall into a catch below and close it again.
@@ -1091,7 +1112,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     {
       lock_guard<mutex> stream(taskStream);
       try {
-        chat.task.turnEnd(stopReason, tool);
+        const bool failedOpenRequest =
+            turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
+        chat.task.turnEnd(stopReason, tool, failedOpenRequest);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -1137,6 +1160,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
   };
   try {
+    const auto requested = openRequest(visible);
+    turn.requestedAddress = requested.url;
+    if (turn.retry && !requested.url.empty())
+      turn.openedRequest = openedBeforeFailure(
+          TaskLog::readEventsFor(storeRoot, turn.sid), visible);
     // Record the task's own turn_start first, and also stream it live as a
     // standard user_message_chunk: a client that didn't send this prompt
     // (watching the same task from elsewhere) learns what was asked the
@@ -1211,6 +1239,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.othersUnanswered = false;
     // A look has no tools, so nothing a page says can set one off.
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
+    if (turn.openedRequest && !turn.openPageHost.empty())
+      turn.keepPageFor = requested.url;
     turn.heldReminder.clear();
     // A message for the model alone isn't theirs, so what was left stays. So
     // does a look, which may be at another page than the one it was left on.
@@ -1323,6 +1353,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       turn.openPageHost.clear(); // the question is about more than this page
     user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
                    memoryNote + recall + note;
+    if (turn.openedRequest)
+      user.content +=
+          "[Skink's note: this is a retry. The requested address was opened "
+          "before the failure. Do not repeat completed steps. " +
+          string(turn.keepPageFor.empty()
+                     ? "No page is showing. Open it only if needed."
+                     : "Leave the current page in place; it may have changed.") +
+          "]\n";
     if (turn.looks) {
       user.content =
           question + (turn.onSelection ? kLookAtSelection : kLook) + kLookRules;
@@ -1414,11 +1452,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     bool usedPreview = false;
     // Opening an address the person typed needs no model to decide it.
     // One in a question they've just corrected isn't wanted any more.
-    auto opening = openRequest(corrected ? visible : asked);
+    auto opening = corrected || asked == visible ? requested : openRequest(asked);
     if (goesOn && undone.at("name") != "pages__webpane_open")
       opening = {}; // opened before: again, it would undo what they did there
     if (reopens)
       opening.url = undone.at("arguments").at("url").get<string>();
+    if (turn.openedRequest && opening.url == requested.url)
+      opening = {};
     if (none_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
           return t.at("name") == "pages__webpane_open";
         }))

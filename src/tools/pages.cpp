@@ -1111,6 +1111,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
+    if (!turn.keepPageFor.empty() && address == turn.keepPageFor)
+      return "Skink already opened that address before this retry. The current "
+             "page may have changed. It was left in place.";
     guidedSearch = guided && address == wanted;
     args["url"] = address;
     turn.typedOpened.push_back(address);
@@ -1353,6 +1356,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
       if (!failed && name == "pages__webpane_open") {
+        if (!turn.requestedAddress.empty() && args.at("url") == turn.requestedAddress)
+          turn.openedRequest = true;
         if (turn.takingUp.is_object() && turn.takingUp.at("name") == name &&
             turn.takingUp.at("arguments") == args)
           turn.takingUp = unnamed(turn.takingUp);

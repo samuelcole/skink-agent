@@ -197,6 +197,9 @@ private:
     // and none runs.
     bool looks = false;
     bool onSelection = false; // and part of the page was selected
+    bool retry = false; // window hint, checked against this chat's task log
+    bool openedRequest = false;
+    std::string requestedAddress, keepPageFor;
     bool onlyOpening = false; // the turn asked to open an address, and no more
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
