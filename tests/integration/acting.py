@@ -548,7 +548,7 @@ def stops_when_something_changes():
             assert len(c.act(*three)) == 2, c.said
             assert c.said[0][0] == "failed" and "1. Done" in c.said[0][1], (broken, c.said)
             assert c.said[0][1].startswith("Not done: the user is using" if broken else "Stopped partway."), c.said
-            assert c.reply == ("OK\n\nSkink left library.example to you." if broken
+            assert c.reply == ("Skink left library.example to you." if broken
                                else "Skink did part of that, then stopped. Look at the page before going on.\n\nNot done yet: “Next”."), c.reply
     # A bot check partway still hands the page to the person.
     with chat(OWN) as c:

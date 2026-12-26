@@ -2323,8 +2323,10 @@ def _():
     assert not any("You left this step" in asked_with(m) for m in r["seen"][5:]), asked_with(r["seen"][5])[-600:]
 
 
-def interrupted_click(online, hand_back, current="Selected: $24"):
+def interrupted_click(online, hand_back, current="Selected: $24", queued=None):
     press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
+    if queued:
+        press["also"] = queued
     # Only the local model is asked whether the button fits the request.
     script = [call("webpane_snapshot"), press] + ([] if online else [YES])
     answer = current if hand_back and current else "The total is $24."
@@ -2343,6 +2345,29 @@ def _():
         assert len(r["seen"]) == (2 if online else 3), r["said"]
 
 
+@check("a queued highlight or opening cannot replace a click left to the person")
+def _():
+    for queued in (FOUND, OAK):
+        r = interrupted_click(True, False, queued=queued)
+        assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act"], r["calls"]
+        assert "$24" not in r["said"] and '"tool":"pages__webpane_act"' in r["log"], r["said"]
+
+
+@check("an unnamed hand-back reads the changed page before judging the previous answer")
+def _():
+    for online in (False, True):
+        for highlight in (False, True):
+            script = [call("webpane_snapshot")] + ([FOUND] if highlight else []) + [ANSWER]
+            if not online and not highlight:
+                script.append(NO)  # asked for a passage to highlight
+            r = run(script + [{"text": "It closes at 9 p.m."}, NO], mode="gecko", online=online,
+                    tools=(OPEN, READ, POINT, tool("webpane_snapshot")),
+                    page=["It closes at 8 p.m.", "It closes at 9 p.m."],
+                    open_page={"host": "library.example"}, taken=1, then_free=True, then=HANDED)
+            last = r["seen"][len(script)]["messages"][-1]
+            assert last["role"] == "tool" and "9 p.m." in last["content"], last
+
+
 @check("handing back a click reads the page before the first model request, even if nothing changed")
 def _():
     for online in (False, True):
@@ -2351,6 +2376,21 @@ def _():
             assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act", "webpane_snapshot"], (online, r["calls"])
             last = r["seen"][2 if online else 3]["messages"][-1]
             assert last["role"] == "tool" and current in last["content"], last
+
+
+@check("a second request survives both Hand back and a typed go on, with fresh approval")
+def _():
+    question = "Press Next and tell me the opening hours."
+    press = call("webpane_act", actions=[dict(ref="e1", do="click", why="Go on", effect="none")])
+    for words, judges in ((HANDED, []), ("go on", [YES, NO, NO])):
+        r = run([press, YES] + judges + [press, YES, call("webpane_snapshot"), ANSWER, NO],
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                mode="gecko", question=question, recall="allow", taken=0, then_free=True, then=words,
+                page=["Next", "The library closes at 8 p.m."], open_page={"host": "library.example"})
+        assert question in asked_with(r["seen"][2 + len(judges)]), words
+        assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_act", "webpane_snapshot"], r["calls"]
+        assert r["asked"] == ["pages__webpane_act"] * 2, r["asked"]
+        assert ANSWER["text"] in json.dumps(r["replay"]), words
 
 
 @check("a failed read on hand-back never asks the model to answer from the last snapshot")

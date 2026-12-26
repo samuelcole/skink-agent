@@ -1092,6 +1092,10 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
+  // A single reply can contain several calls. None after the interrupted
+  // action may replace it or use the page the person just took over.
+  if (turn.leftOnly)
+    return "Not done.";
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
   if (name == "pages__webpane_open" && args.contains("url") &&
@@ -1263,7 +1267,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       text = result.text;
       failed = result.failed;
       unmade = result.unmade;
-      if (turn.localTurn)
+      // If the control was replaced under the question, the last target
+      // check can stop the action before the browser reports page_in_use.
+      if (turn.localTurn || (!result.reply.empty() && pageUsed(turn)))
         turn.terminalReply = result.reply;
       if (!permissionOutcome.empty() && permissionOutcome != "allowed")
         chat.denied = true;

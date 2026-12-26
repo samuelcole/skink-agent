@@ -1271,10 +1271,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         corrected || more ? chat.leftAsked + "\n" + visible
         : goesOn          ? chat.leftAsked
                           : visible;
-    // Nothing was refused by name, so the answer may have been whole.
+    // The previous answer says nothing about what the person changed.
+    // Older clients without snapshots can still resume a lookup.
+    const bool returningAction = undone.is_object() &&
+                                 undone.at("name") == "pages__webpane_act" &&
+                                 (handedBack || goesOn);
+    bool readOnReturn = returningAction ||
+        (handedBack && undone.is_object() &&
+         any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+           return t.at("name") == "pages__webpane_snapshot";
+         }));
     const bool nothingLeft =
-        goesOn && !wasCut && undone.at("name") == "" && !next.empty() &&
-        next.back().role == "assistant" &&
+        !readOnReturn && goesOn && !wasCut && undone.at("name") == "" &&
+        !next.empty() && next.back().role == "assistant" &&
         answeredAll(turn, provider, asked, next.back().content);
     // Not known what they meant, what was left stays for them to hand back.
     if (means.empty())
@@ -1470,8 +1479,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (!asked.empty())
       priorVisible = asked;
     turn.reader = {};
-    bool readOnReturn = handedBack && undone.is_object() &&
-                        undone.at("name") == "pages__webpane_act";
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
