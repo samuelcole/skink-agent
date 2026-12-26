@@ -621,7 +621,7 @@ private:
     bool unmade = false; // sent back before anything was done or asked
     std::string seen; // the window's own words, if they ended it
     // The person took the page: where, and the steps that didn't happen.
-    std::string leftOn, leftSteps;
+    std::string leftOn, leftSteps, leftNotice;
     // What a small model is spared from putting in its own words.
     std::string reply;
     std::optional<std::pair<std::string, ActingLevel>> level;

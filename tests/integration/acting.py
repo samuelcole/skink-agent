@@ -1086,7 +1086,28 @@ def nothing_more_after_a_no():
         assert c.act(NEXT) == [SENT_NEXT], "a new message starts afresh"
 
 
+def left_steps(count):
+    steps = [NEXT, dict(ref="e2", do="type", text="private words", **WHY),
+             dict(ref="e2", do="press", key="ArrowDown", **WHY), NEXT, NEXT]
+    with chat(OWN) as c:
+        c.window.targets["e1"] = dict(PLAIN, name="Review")
+        c.window.results = [dict(isError=True, content=[dict(type="text", text="They are using it.")],
+                                 structuredContent=dict(skink="page_in_use", site=ORIGIN))]
+        c.act(*steps[:count])
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
+              _meta=dict(skinkHandBack=True))
+        return c.reply.split("\n\n")[-1]
+
+
 def a_page_handed_back():
+    three = "press “Review”, type in “Search”, "
+    for count, words in enumerate(("press “Review”", "press “Review” or type in “Search”",
+                                   three + "or press the down arrow in “Search”",
+                                   three + "press the down arrow in “Search”, or do the other step",
+                                   three + "press the down arrow in “Search”, or do the other 2 steps"), 1):
+        notice = left_steps(count)
+        assert notice == "Skink didn't " + words + ".", (count, notice)
     taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
                  structuredContent=dict(skink="page_in_use", site=ORIGIN))
     typing = dict(ref="e2", do="type", text="made-up words", **WHY)
@@ -1116,6 +1137,9 @@ def a_page_handed_back():
             if not restart:
                 note = c.reply.split("[You left this step", 1)[1].split("]", 1)[0]
                 assert "Search" in note and "Place hold" in note and "Next" not in note and "made-up words" not in note, note
+                assert c.reply.endswith("\n\nSkink didn't type in “Search” or press “Place hold”."), c.reply
+            else:
+                assert "Skink didn't" not in c.reply, c.reply
     # Handing it back is no yes to the click that was left: that asks again, or
     # not, by the site's own limit, as any other call does. So does typing it.
     for limits, answer, questions, steps, typed in [(*case, typed) for typed in (False, True) for case in (
@@ -1132,6 +1156,7 @@ def a_page_handed_back():
                   _meta={} if typed else dict(skinkHandBack=True))
             sent = [args["actions"][0] for name, args, _ in c.window.calls if name == "webpane_act"]
             assert (len(c.asked), sent) == (questions, steps), (limits, answer, c.asked, sent, c.reply)
+            assert "Skink didn't press “Next”." not in c.reply, c.reply
     # Stopped just after the click that was left has been done, it's never
     # offered again: it would be done twice.
     with chat(OWN) as c:

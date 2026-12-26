@@ -196,7 +196,7 @@ What the agent knows, it says itself instead of leaving it to the model:
 
 A person can write instead of answering. The window sends `deny` with `_meta.skink.replied: true`: nothing is done, the turn ends without a word, and their message comes next. It's never a yes, and never remembered as a no.
 
-If the person uses the page partway through a `webpane_act` call, the agent leaves the remaining steps to them without answering from the old snapshot. Hand back, or a typed request the local model recognizes as continuing that action, requires a new snapshot. If that read fails, the turn stops. The agent doesn't replay the action: the model proposes the next step, which goes by the site's limit again.
+If the person uses the page partway through a `webpane_act` call, the agent leaves the remaining steps to them without answering from the old snapshot. Hand back, or a typed request the local model recognizes as continuing that action, requires a new snapshot. If that read fails, the turn stops. The agent doesn't replay the action: the model proposes the next step, which goes by the site's limit again. If the model answers after Hand back without trying a step, the agent says what it didn't do. It names up to three controls and counts the rest, without quoting what it was going to type. That notice needs the original control names, so it isn't added after a restart.
 
 ### Task records
 

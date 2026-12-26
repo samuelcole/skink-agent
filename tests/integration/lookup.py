@@ -1991,15 +1991,16 @@ def _():
         "a search": ([call("web_search", query="hours"), part], 0, ""),
     }
     for step, (script, taken, line) in cut.items():
-        # Without a step to name, the model is asked if any part is still open.
-        r = run(script + ([] if line else [YES]) + [OAK, READ_IT, FOUND, ANSWER], tools=(OPEN, READ, POINT, snapshot, act), taken=taken, then_free=True, recall="allow",
+        # Read the returned page even when there's no step to name. The
+        # model can then take up the other half of the original question.
+        r = run(script + [OAK, READ_IT, FOUND, ANSWER], tools=(OPEN, READ, POINT, snapshot, act), taken=taken, then_free=True, recall="allow",
                 question=asked, then=HANDED, open_page=open_page)
         assert [text for _, text in offers(r["updates"])] == [line], (step, offers(r["updates"]))
         assert offers(r["updates"]) == offers(r["replay"])[:1], (step, offers(r["replay"]))
         assert r["said"].endswith(line) and "\n\n\n" not in r["said"] and r["said"] == r["said"].strip(), (step, r["said"])
         told = next(asked_with(m) for m in r["seen"] if "the user was using the page" in asked_with(m) and asked_with(m).endswith(asked))
         assert GOES_ON in told or "do anything else they asked" in told, (step, told[-700:])
-        assert ("webpane_open", OAK["args"]) in r["calls"][taken:], (step, r["calls"])
+        assert r["calls"][-4:-2] == [("webpane_snapshot", {}), ("webpane_open", OAK["args"])], (step, r["calls"])
     # Not used, or used only before the message: nothing was cut short.
     r = run([GOOD, READ_IT, FOUND, ANSWER], question=asked, open_page=open_page)
     assert offers(r["updates"]) == [], offers(r["updates"])
@@ -2376,6 +2377,7 @@ def _():
             assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act", "webpane_snapshot"], (online, r["calls"])
             last = r["seen"][2 if online else 3]["messages"][-1]
             assert last["role"] == "tool" and current in last["content"], last
+            assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), online
 
 
 @check("a second request survives both Hand back and a typed go on, with fresh approval")

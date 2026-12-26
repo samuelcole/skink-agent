@@ -81,6 +81,8 @@ std::string stepLine(const PageStep &step, StepEnd end);
 // A step that Skink knows wasn't done: "The page changed, so Skink didn't press
 // “Next”." or, for another reason, "Skink couldn't press “Next”. …"
 std::string didNot(const PageStep &step, bool pageChanged);
+// Only the controls left to the person, never the words to type.
+std::string didNotTry(const std::vector<PageStep> &steps, size_t from);
 // "… so “Password” is yours to fill in."
 std::string yoursToFill(const std::vector<std::string> &names);
 std::string quotedName(const PageStep &step);

@@ -2208,6 +2208,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.
       string shown = turn.undoneShown;
+      // A read can show the person finished the step themselves. Say only
+      // what Skink didn't do. An attempted action consumes takingUp.
+      if (handedBack && turn.takingUp.is_object() && turn.done.empty() &&
+          !turn.replied && turn.terminalReply.empty() && shown.empty())
+        shown = turn.takingUp.value("notice", "");
       if (!turn.yours.empty())
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
       if (!shown.empty() && !chat.denied && !chat.leftUndone.is_object()) {

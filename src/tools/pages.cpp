@@ -930,6 +930,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           out.text = kLeftToThem;
         // Only what didn't happen, or it could be done twice.
         out.leftOn = page->origin;
+        out.leftNotice = didNotTry(steps, i);
         for (size_t j = i; j < steps.size(); ++j)
           out.leftSteps += (j == i ? "" : ", then ") + steps[j].words();
       } else {
@@ -1282,6 +1283,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         leavePage(turn, name, json::object(), siteOf(result.leftOn),
                   result.leftSteps,
                   toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+        // In memory only: the hand_back record keeps no control names.
+        chat.leftUndone["notice"] = result.leftNotice;
       }
       noteCheck(result.seen);
     } else if (const string why = chat.denied ? "" : changedSince();

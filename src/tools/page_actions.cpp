@@ -405,10 +405,28 @@ string notDoneYet(const vector<PageStep> &steps, size_t from) {
 
 string quotedName(const PageStep &step) { return quoted(step); }
 
-string didNot(const PageStep &step, bool pageChanged) {
-  string what = stepLine(step, StepEnd::Not).substr(string("Couldn't ").size());
+static string actionWords(const PageStep &step) {
   if (step.act == "click")
-    what = "press " + quoted(step);
+    return "press " + quoted(step);
+  return stepLine(step, StepEnd::Not).substr(string("Couldn't ").size());
+}
+
+string didNotTry(const vector<PageStep> &steps, size_t from) {
+  string out = "Skink didn't ";
+  const size_t count = steps.size() - from;
+  for (size_t i = 0; i < count && i < 3; ++i) {
+    if (i)
+      out += count == 2 ? " or " : i + 1 == count ? ", or " : ", ";
+    out += actionWords(steps[from + i]);
+  }
+  if (count > 3)
+    out += count == 4 ? ", or do the other step"
+                     : ", or do the other " + to_string(count - 3) + " steps";
+  return out + ".";
+}
+
+string didNot(const PageStep &step, bool pageChanged) {
+  const string what = actionWords(step);
   return pageChanged ? "The page changed, so Skink didn't " + what + "."
                      : "Skink couldn't " + what + ". Nothing was done.";
 }
