@@ -19,6 +19,8 @@ struct Generation {
   // Ends this step instead of the provider's own flag, for work that outlives
   // the turn it came from.
   const std::atomic_bool *stop = nullptr;
+  // The longest reply asked of an online model, its thinking included.
+  int maxTokens = 1024;
 };
 
 struct Truncated {};
