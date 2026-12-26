@@ -274,6 +274,9 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         judged, = received("first", judging=True)
         assert [m["content"] for m in judged["messages"]] == [JUDGE, "I like birch spoons."]
         assert not judged.get("tools")
+        # Some online models think at length first, which counts as their reply.
+        chat, = received("first")
+        assert (chat["max_tokens"], judged["max_tokens"]) == (1024, 4096)
         # Words nobody typed are neither saved nor looked up.
         server.requests.clear()
         say(rpc, "A page said this.", typed=False)
