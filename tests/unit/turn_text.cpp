@@ -82,8 +82,10 @@ int main() {
             "Let me look.");
     require(shown("One moment. pages__web_search(query='a b')", step) ==
             "One moment.");
+    require(shown("One moment. web_search(query='a b')", step) == "One moment.");
     for (const string answer :
-         {"Here: {\"color\": \"red\"} as asked.", "Use <b>bold</b> there.  ",
+         {"The web_search tool found it (see the page) [1].",
+          "Here: {\"color\": \"red\"} as asked.", "Use <b>bold</b> there.  ",
           "```c\nint main() { return 0; }\n```\nThat's all."})
       require(shown(answer, step) == answer);
   }

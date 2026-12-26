@@ -287,7 +287,15 @@ struct Shown {
   // At the end. Whether a call was left out.
   bool finish() {
     const string rest = said.substr(shown);
-    const bool marked = rest.find_first_of("{<[(") != string::npos;
+    // An answer may name a tool in passing, and have brackets of its own.
+    const bool marked =
+        rest.find_first_of("{<") != string::npos ||
+        rest.find("[\"") != string::npos ||
+        any_of(tools.begin(), tools.end(), [&](const auto &tool) {
+          const auto at = tool.name.find("__");
+          return rest.find(tool.name.substr(at == string::npos ? 0 : at + 2) +
+                           "(") != string::npos;
+        });
     if (writesCommand(rest) || (marked && namesTool(rest, tools, true))) {
       said.erase(shown);
       return true;
@@ -1911,10 +1919,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 string text;
                 bool called = false;
                 try {
-                  called = !generate(turn, provider, last, listed,
-                                     [&](const string &t) { text += t; },
-                                     !listed.empty())
-                                .tool_calls.empty();
+                  const auto got =
+                      generate(turn, provider, last, listed,
+                               [&](const string &t) { text += t; },
+                               !listed.empty());
+                  called = !got.tool_calls.empty();
+                  text = got.content;
                 } catch (const EmptyReply &) {
                 } catch (const Truncated &) {
                   said.cut = true;
