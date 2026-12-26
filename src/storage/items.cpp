@@ -127,7 +127,7 @@ json Items::load() const {
     }
     return doc;
   } catch (const exception &) {
-    throw ItemsUnreadable("Cannot read the item list: " + file.string());
+    throw ItemsUnreadable("Cannot read the item list: " + utf8Path(file));
   }
 }
 

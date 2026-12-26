@@ -256,6 +256,20 @@ with tempfile.TemporaryDirectory() as root:
     assert json.loads(path.read_text(encoding="utf-8"))["items"][0]["later"] == {"a": 1}
 print("PASS (e) an unreadable list is reported and left alone")
 
+# A folder name outside the Windows code page must not mask the list error.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "木🧺"
+    with Agent(store) as agent:
+        agent.item(action="add", text="precious")
+        assert texts(agent.items()) == ["precious"]
+    path = store / "items" / "items.json"
+    path.write_bytes(b"torn")
+    with Agent(store) as agent:
+        error = agent.refuse("skink/items")
+        assert error.get("data") == {"reason": "items_unreadable"}, error
+    assert path.read_bytes() == b"torn"
+print("PASS (e) the unreadable list error survives a non-ASCII path")
+
 # (f) A chat started with another provider stays readable and removable here,
 # and goes on here only once the client says the person agreed to share it.
 def hand_over(store, sid, foreign="codex-1", home="codex"):
