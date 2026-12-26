@@ -448,7 +448,7 @@ string skipped(const string &reason) {
 
 // The page's words on one line, with nothing that could close the quotes
 // around them or turn the text after them around. Empty if nothing shows.
-static string quoted(const string &words) {
+static string quoted(const string &words, size_t limit = 120) {
   static const array<string_view, 22> out = {
       "\u0085", "\u00ad", "\u200b", "\u2060", "\ufeff",
       "\"",     "\u201c", "\u201d", "\u201e", "\u201f", "\u200e",
@@ -471,7 +471,7 @@ static string quoted(const string &words) {
     clean.erase(at, 4);
   while (!clean.empty() && clean.back() == ' ')
     clean.pop_back();
-  return clean.empty() ? "" : "\u201c" + shorten(clean, 120) + "\u201d";
+  return clean.empty() ? "" : "\u201c" + shorten(clean, limit) + "\u201d";
 }
 static string quoted(const PageStep &step) {
   const string name = quoted(step.name);
@@ -496,8 +496,9 @@ string stepLine(const PageStep &step, StepEnd end) {
                      : step.key == "ArrowLeft"  ? "the left arrow"
                      : step.key == "ArrowRight" ? "the right arrow"
                                                 : step.key;
-  const string entry = chose ? quoted(step.entry) : "";
-  const string shown = entry.empty() ? "something" : withGroup(entry, quoted(step.group));
+  // Already limited to 80 characters, which may take more than 120 bytes.
+  const string entry = chose ? quoted(step.entry, kMostEntry) : "";
+  const string shown = entry.empty() ? "something" : withGroup(entry, quoted(step.group, kMostEntry));
   const string what = typed ? " in " + on : chose ? " " + shown + " in " + on : pressed ? " " + key + " in " + on : " " + on;
   if (end == StepEnd::Doing)
     return (typed ? "Typing" : chose ? "Choosing" : pressed ? "Pressing" : "Clicking") + what;

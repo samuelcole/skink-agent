@@ -699,6 +699,7 @@ def chooses_an_entry_by_name():
         for mark in ("é", "😀"):
             c.window.choices["Eighty"] = dict(option=mark * 80, list="l11")
             assert c.act(choose("Eighty")) == [dict(ref="country", do="choose", option="Eighty")], (mark, c.said)
+            assert mark * 80 in c.lines[0]["text"], c.lines
             c.window.choices["TooMany"] = dict(option=mark * 81, list="l12")
             assert c.act(choose("TooMany")) == [] and c.said[0][0] == "failed" and "too long" in c.said[0][1], (mark, c.said)
         # Beside a password or card field, the window's own word asks here too,
@@ -1361,6 +1362,11 @@ def a_reply_closes_the_question():
         assert "ferns" not in shown, shown
         assert "isn't a yes" not in next_prompt(c, "SHOW")
         assert c.window.calls == [], c.window.calls
+        # A reply needs the list, not the proposed entry or its group.
+        c.window.choices["PT"] = dict(option="Portugal", group="Europe", list="l1")
+        assert c.act(dict(ref="country", do="choose", option="PT", **WHY), answer="reply") == []
+        shown = next_prompt(c, "wait SHOW")
+        assert "Country" in shown and "Portugal" not in shown and "Europe" not in shown, shown
         # Skink's button pressed on the page in between leaves that for their message.
         assert c.act(NEXT, answer="reply") == []
         page = [dict(type="text", text="Page text: Next", annotations=dict(audience=["assistant"]))]

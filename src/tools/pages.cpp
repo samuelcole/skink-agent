@@ -873,7 +873,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           if (permission == "replied") {
             string rest;
             for (size_t j = i; j < min(steps.size(), i + 10); ++j)
-              rest += (rest.empty() ? "" : ", then ") + steps[j].words();
+              rest += (rest.empty() ? "" : ", then ") + steps[j].words(false);
             out.text = repliedInstead(turn, rest + " on " + page->origin, report);
             return out;
           }
