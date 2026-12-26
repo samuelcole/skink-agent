@@ -1162,7 +1162,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   };
   try {
     const auto requested = openRequest(visible);
-    turn.requestedAddress = requested.url;
+    turn.requestedAddress = withRootPath(requested.url);
     if (turn.retry && !requested.url.empty())
       turn.openedRequest = openedBeforeFailure(
           TaskLog::readEventsFor(storeRoot, turn.sid), visible);
@@ -1458,7 +1458,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       opening = {}; // opened before: again, it would undo what they did there
     if (reopens)
       opening.url = undone.at("arguments").at("url").get<string>();
-    if (turn.openedRequest && opening.url == requested.url)
+    if (turn.openedRequest && withRootPath(opening.url) == turn.requestedAddress)
       opening = {};
     if (none_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
           return t.at("name") == "pages__webpane_open";

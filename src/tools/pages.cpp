@@ -1090,20 +1090,6 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   turn.guidedSite = site;
   return siteGuides.shown(site);
 }
-// The browser supplies a slash for an empty HTTP path, including before a
-// query or fragment. Keep every other path, query and fragment byte intact.
-static string withRootPath(string url) {
-  const auto scheme = url.find("://");
-  if (scheme != string::npos) {
-    const auto path = url.find_first_of("/?#", scheme + 3);
-    if (path == string::npos)
-      url += '/';
-    else if (url[path] != '/')
-      url.insert(path, "/");
-  }
-  return url;
-}
-
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
   json args = given;
@@ -1125,7 +1111,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
-    if (turn.keepPage && withRootPath(address) == withRootPath(turn.requestedAddress))
+    if (turn.keepPage && withRootPath(address) == turn.requestedAddress)
       return "Skink already opened that address before this retry. The current "
              "page may have changed. It was left in place.";
     guidedSearch = guided && address == wanted;
@@ -1370,8 +1356,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
       if (!failed && name == "pages__webpane_open") {
-        if (!turn.requestedAddress.empty() &&
-            args.value("url", json()) == turn.requestedAddress) {
+        if (!turn.requestedAddress.empty() && args.contains("url") &&
+            args.at("url").is_string() &&
+            withRootPath(args.at("url")) == turn.requestedAddress) {
           // A closed page may be needed after all, but only once.
           if (turn.retry && turn.openedRequest)
             turn.keepPage = true;
