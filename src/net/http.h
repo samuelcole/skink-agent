@@ -21,6 +21,8 @@ struct NotSent : std::runtime_error {
 struct HttpOptions {
   std::vector<std::string> headers;
   long timeoutSeconds = 0; // 0 keeps postJson's own limit
+  // Opt in to a small, complete HTTP 400 body. Never sent to the line handler.
+  std::string *badRequest = nullptr;
 };
 std::string postJson(const std::string &url, const std::string &auth,
                      const nlohmann::json &payload,

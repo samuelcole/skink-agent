@@ -3,6 +3,7 @@
 #include "local/inference.h"
 #include "net/http.h"
 #include "providers/provider.h"
+#include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
@@ -31,6 +32,22 @@ void require(bool ok) {
   if (!ok)
     throw runtime_error("Invalid or interrupted response");
 }
+// Only replay a request the gateway says no candidate ran. A mention of
+// temperature in some other validation error isn't enough.
+bool rejectsTemperature(const string &body) {
+  auto reply = json::parse(body, nullptr, false);
+  if (!reply.contains("error"))
+    return false;
+  const auto &error = reply.at("error");
+  if (!error.contains("code") || error.at("code") != "all_candidates_rejected" ||
+      !error.contains("message") || !error.at("message").is_string())
+    return false;
+  static const regex refusal(
+      R"((No model accepted the request \([1-9][0-9]{0,3} attempts?\): )?)"
+      R"(This model doesn't support the temperature field\. Remove temperature and try again\.)");
+  return regex_match(error.at("message").get_ref<const string &>(), refusal);
+}
+
 struct Stream {
   ResponseCallback on_chunk;
   string_view key;
@@ -152,7 +169,8 @@ std::string noToolSummaryReply(const common_chat_msg &lastTool) {
 common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
-                               Inference *local, bool background) {
+                               Inference *local, bool background,
+                               atomic_bool *omitTemperature) {
   ChatPayload payload(step);
   Stream stream;
   stream.on_chunk = step.chunk;
@@ -171,14 +189,27 @@ common_chat_msg chatCompletion(const Generation &step,
   auto line = [&](string part) { stream.line(std::move(part)); };
   if (local)
     local->complete(request.dump(), stopped, line, background);
-  else
-    try {
-      postJson(url, "Bearer " + key, request, &stopped, line);
-    } catch (const HttpStatus &error) {
-      if (refuses(error.status))
-        throw Refused(error.status == 401);
-      throw;
+  else {
+    if (omitTemperature && *omitTemperature)
+      request.erase("temperature");
+    for (;;) {
+      string refusal;
+      try {
+        HttpOptions options;
+        if (request.contains("temperature"))
+          options.badRequest = &refusal;
+        postJson(url, "Bearer " + key, request, &stopped, line, options);
+        break;
+      } catch (const HttpStatus &error) {
+        if (error.status == 400 && !stopped && rejectsTemperature(refusal) &&
+            request.erase("temperature"))
+          continue;
+        if (refuses(error.status))
+          throw Refused(error.status == 401);
+        throw;
+      }
     }
+  }
   require(stream.done);
   if (stream.reason == "length") {
     if (step.chunk && !stream.pending.empty())
@@ -205,5 +236,7 @@ common_chat_msg chatCompletion(const Generation &step,
     if (step.chunk && !stream.pending.empty())
       step.chunk(stream.pending);
   }
+  if (omitTemperature && !request.contains("temperature"))
+    *omitTemperature = true;
   return stream.msg;
 }
