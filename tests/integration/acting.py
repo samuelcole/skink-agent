@@ -715,13 +715,33 @@ def chooses_an_entry_by_name():
         assert len(c.act(choose())) == 1 and len(c.asked) == 1, (c.asked, c.said)
 
 
+def raising_the_level_does_not_skip_a_choice_question():
+    if not hasattr(os, "mkfifo"):
+        return print("skipped on Windows: ", end="")
+    with tempfile.TemporaryDirectory() as folder:
+        gate = os.path.join(folder, "gate")
+        os.mkfifo(gate)
+        with chat(SKINK_TEST_GATE_AFTER_LOOK=gate) as c:
+            # Switch levels after classifying the step, before asking about it.
+            def raise_limit():
+                with open(gate, "wb") as ready:
+                    c.limit(OWN)
+                    ready.write(b"1")
+            worker = threading.Thread(target=raise_limit, daemon=True)
+            worker.start()
+            sent = c.act(dict(ref="country", do="choose", option="Portugal", **WHY), answer="deny")
+            worker.join(timeout=5)
+            assert not worker.is_alive() and len(c.asked) == 1 and not sent, (c.asked, sent)
+
+
 def what_was_chosen_stays_out_of_later_chats():
     """The chat keeps the entry's name for the person. No AI finds it there later."""
     with chat() as c:
         c.window.choices["PT"] = dict(option="Portugal", list="l1")
         assert len(c.act(dict(ref="country", do="choose", option="PT", **WHY))) == 1, c.said
         assert c.lines == [dict(text="Chose “Portugal” in “Country”", status="completed")], c.lines
-        assert "Portugal" in (c.root / "tasks" / f"{c.sid}.jsonl").read_text(encoding="utf-8"), "the line wasn't saved"
+        saved = (c.root / "tasks" / f"{c.sid}.jsonl").read_text(encoding="utf-8")
+        assert "Portugal" not in saved and "Chose something in “Country”" in saved, "the saved line should name only the list"
         item = lambda **params: c.rpc("skink/items", **params)["result"]["item"]
         task = item(action="add", text="Fill in a form")["identifier"]
         item(action="update", id=task, sessionId=c.sid)
@@ -1560,7 +1580,7 @@ failures = 0
 for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
-              never_types_a_password_or_a_card, chooses_an_entry_by_name, what_was_chosen_stays_out_of_later_chats, only_the_person_can_allow_more,
+              never_types_a_password_or_a_card, chooses_an_entry_by_name, raising_the_level_does_not_skip_a_choice_question, what_was_chosen_stays_out_of_later_chats, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
               a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:

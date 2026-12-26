@@ -708,7 +708,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       }
       try {
         if (auto &task = turn.chat->task; task.isOpen())
-          task.toolStep(key, line, status);
+          task.toolStep(key, noted.empty() ? line : noted, status);
       } catch (...) {
         // The step has happened. Not being able to save a line about it, on a
         // full disk, must not end the turn as if it hadn't.
@@ -719,7 +719,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     update(turn.sid, "tool_call_update", shown);
   };
   const auto tell = [&](const PageStep &step, StepEnd end) {
-    // Later messages are told what was done, but not which entry or group was chosen.
+    // Only the live step names the entry and group, not the saved task or later messages.
     PageStep noted = step;
     noted.entry.clear();
     noted.group.clear();
@@ -752,30 +752,29 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   // Nobody would be asked about this press by itself: it goes ahead, or shares
   // one yes with others. So only the model's word says it's harmless, given
   // beside everything else it had to think about.
-  const auto secondLook = [&](PageStep &step) {
+  const auto secondLook = [&](PageStep &step, bool onOwn) {
     // At "Do it for me" plain words that send nothing just go in, also when
     // the AI isn't sure what typing them does.
     if (step.act == "type" && step.effect == "unsure" &&
-        step.alwaysAsks.empty() && levelNow() == ActingLevel::OnOwn)
+        step.alwaysAsks.empty() && onOwn)
       step.effect = "none";
     // Some lists send their form as soon as something is chosen, and nothing
     // on the page says so. The window says whether this is a list from the
     // element itself, in role, never from what a page calls it.
-    if (step.act == "choose" && !alwaysAsks(step) &&
-        levelNow() == ActingLevel::OnOwn)
+    if (step.act == "choose" && !alwaysAsks(step) && onOwn)
       step.effect = "unsure";
     // An arrow moves a closed list's own choice, and a click in one whose
     // entries all show chooses the one under it: the same reason choose
     // always asks. Unlike a click elsewhere, nothing here waits on the
     // model's own word that it's harmless.
-    if (!alwaysAsks(step) && levelNow() == ActingLevel::OnOwn &&
+    if (!alwaysAsks(step) && onOwn &&
         ((step.act == "press" && step.key.starts_with("Arrow") &&
           step.role == "combobox") ||
          (step.act == "click" && step.role == "option")))
       step.effect = "unsure";
     if (!alwaysAsks(step) &&
         (step.act == "click" || step.key == "Enter" || step.key == "Space") &&
-        (steps.size() > 1 || levelNow() == ActingLevel::OnOwn) &&
+        (steps.size() > 1 || onOwn) &&
         !surelyHarmless(turn, *page, step))
       step.effect = "unsure";
   };
@@ -783,8 +782,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   for (size_t i = 0; i < steps.size(); ++i) {
     auto &step = steps[i];
     const string n = "\n" + to_string(i + 1) + ". ";
+    // Use one level for both decisions: a raise between them must not skip
+    // both the individual question and the list question. Still check for a
+    // lower level before asking and before acting.
+    const bool onOwn = i < listEnd ? !listAsked
+                                   : ended.empty() && levelNow() == ActingLevel::OnOwn;
     if (ended.empty() && !(listAsked && i < listEnd))
-      secondLook(step);
+      secondLook(step, onOwn);
+    testGate("SKINK_TEST_GATE_AFTER_LOOK");
     const bool alone = alwaysAsks(step);
     // The person can change their mind between steps, or while a question is up.
     const auto lowered = [&](bool asked) {
@@ -812,7 +817,6 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       const bool starts = alone || i >= listEnd;
       if (starts)
         listStart = i;
-      const auto level = levelNow();
       if (starts && !lowered(true)) {
         vector<PageStep> shown;
         if (alone) {
@@ -859,10 +863,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           }
           shown = {step};
         } else {
-          listAsked = !level || *level < ActingLevel::OnOwn;
+          listAsked = !onOwn;
           for (listEnd = i; listEnd < steps.size(); ++listEnd) {
             if (listAsked && listEnd > i)
-              secondLook(steps[listEnd]);
+              secondLook(steps[listEnd], onOwn);
             if (alwaysAsks(steps[listEnd]))
               break;
             shown.push_back(steps[listEnd]);
