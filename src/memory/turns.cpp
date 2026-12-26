@@ -349,11 +349,12 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(action == "call");
   const string tool = p.at("name");
-  // The memory_ ones are the person's own list of what Skink remembers. Only
-  // memory_edit asks the model anything: whether the new words tell a password.
-  // It saves them without an answer too. None goes ahead of an earlier save,
-  // which could undo them. Only when the computer is short of memory do they
-  // go first, as every request does: such a save can wait a long time.
+  // The memory_ ones are the person's own list of what Skink remembers. They
+  // ask the model one thing: whether an edit's new words, or the reason for a
+  // forget, tell a password. Without an answer the words are saved unchecked,
+  // and the reason isn't. None goes ahead of an earlier save, which could undo
+  // them. Only when the computer is short of memory do they go first, as every
+  // request does: such a save can wait a long time.
   static const set<string> allowed{
       "recall",        "retain",           "delete",      "map_get",
       "map_list",      "map_put",          "map_delete",  "site_tool_get",

@@ -205,8 +205,9 @@ json MemoryService::sample(Provider &judge, const json &params,
 }
 
 // During these the service may ask the AI in use to judge.
-static bool asksModel(const string &tool) {
-  return tool == "retain" || tool == "delete" || tool == "memory_edit";
+static bool asksModel(const string &tool, const json &args) {
+  return tool == "retain" || tool == "delete" || tool == "memory_edit" ||
+         (tool == "memory_forget" && args.contains("reason"));
 }
 
 json MemoryService::request(const string &method, json params,
@@ -215,7 +216,8 @@ json MemoryService::request(const string &method, json params,
                             bool inTurn) {
   const string tool = params.value("name", "");
   const auto call = make_shared<Call>();
-  call->judges = judge && asksModel(tool);
+  call->judges =
+      judge && asksModel(tool, params.value("arguments", json::object()));
   unique_lock lock(guard);
   // In short steps, because nothing announces that stop was set.
   while (call->judges && judging && !ended) {
@@ -296,8 +298,8 @@ json MemoryService::call(Provider &judge, const atomic_bool &stop,
                          bool inTurn) {
   // Memories from before passwords were looked for can hold one. The service
   // keeps those from an online model, to answer with or to judge with.
-  if (judge.id != "native" &&
-      (tool == "recall" || asksModel(tool)))
+  const bool asks = asksModel(tool, args);
+  if (judge.id != "native" && (tool == "recall" || asks))
     args["checked_only"] = true;
   auto result =
       request("tools/call",
@@ -306,7 +308,7 @@ json MemoryService::call(Provider &judge, const atomic_bool &stop,
                {"_meta", std::move(meta)}},
               tool == "recall"
                   ? 2500ms
-                  : (asksModel(tool) ? 300000ms : 5000ms),
+                  : (asks ? 300000ms : 5000ms),
               stop, &judge, inTurn);
   require(!result.value("isError", false));
   return result.at("structuredContent");
