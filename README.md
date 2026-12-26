@@ -77,7 +77,7 @@ A page is the person's once they use it while Skink is answering. The browser de
 
 ## Verification
 
-CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local, lifecycle, memory-fit and tasks suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
+CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Seven tests need a small model: `controls`, `lifecycle`, `local`, `memory`, `memory-fit`, `startup` and `tasks`. Set one with `cmake --preset cpu -DSKINK_TEST_MODEL=/path/to/model.gguf`; GitHub uses the Qwen2.5 0.5B named in `.github/workflows/portable.yml`. Without it CTest still says "100% tests passed", but only about the rest, then lists these seven as not run (`Disabled`) and ends with "Not the full suite". Use `ctest --preset cpu -R gateway` to exercise one adapter.
 
 `tests/integration/archive.py` checks that the agent finds and reads a completed task, that a page can't make it, that nothing it read reaches a page, and that an online AI asks before it sees tasks done with another.
 
