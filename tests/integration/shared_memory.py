@@ -193,7 +193,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                 write(id=1, method=method, params=params)
                 return answered(1)
 
-            def answered(wanted):
+            def answered(wanted, on_question=None):
                 """The reply to that request, and what was said before it."""
                 chunks = []
                 if wanted in early:
@@ -211,6 +211,8 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                         asked.append(msg["params"]["toolCall"]["title"])
                         write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=answers[0])))
                     update = msg.get("params", {}).get("update", {})
+                    if on_question and update.get("sessionUpdate") == "user_message_chunk":
+                        on_question()
                     if update.get("sessionUpdate") == "agent_message_chunk":
                         chunks.append(update["content"]["text"])
                 raise AssertionError("agent disconnected")
@@ -524,13 +526,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         def looked_up():
             return any(tool == "recall" and args.get("query") == question for tool, args in called())
 
-        try:
-            time.sleep(1)
-            assert not looked_up(), "it didn't wait for the earlier messages"
-        finally:
-            save.unlink()
-        until(looked_up, "it kept waiting after the saves were released", seconds=5)
-        assert rpc.answered(3)[0]["result"]["stopReason"] == "end_turn"
+        def check_wait():
+            # Start observing only once the agent has echoed the question.
+            try:
+                time.sleep(1)
+                assert not looked_up(), "it didn't wait for the earlier messages"
+            finally:
+                save.unlink()
+            until(looked_up, "it kept waiting after the saves were released", seconds=5)
+
+        assert rpc.answered(3, on_question=check_wait)[0]["result"]["stopReason"] == "end_turn"
+        assert not save.exists(), "the agent never echoed the question"
         sent, = received("first")
         assert "I like silver rings." in json.dumps(sent), sent
     # But not when it doesn't start, as while its download is still running.
