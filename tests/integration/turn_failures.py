@@ -84,6 +84,12 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if prompt.startswith("bridge "):
+            frame = {"error": "ChatGPT unavailable"}
+            if prompt != "bridge old":
+                frame["status"] = json.loads(prompt.split()[1])
+            self.wfile.write(b':\n\ndata: ' + json.dumps(frame).encode() + b'\n\n')
+            return
         if prompt == "cutoff":
             # Avoid a trailing character that matches the fake bearer key's
             # first letter: Stream holds back a possible credential prefix.
@@ -211,14 +217,25 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert reply["result"]["stopReason"] == "max_tokens" and not tool_calls, (reply, tool_calls)
                 assert live == again == "Opening it\n\nThis answer was cut short." and offered == [True], (live, again)
 
-            # The service said no, so the same thing won't work again. Busy or
-            # out of reach, it may. Its own words are never shown.
+            # The service said no, so the same thing won't work again - or,
+            # for a rate limit, won't work again yet. Out of reach, it may.
+            # Its own words are never shown.
+            # The browser can already be sending keepalives before the
+            # service answers. Older versions sent the error without a status.
+            for status, reason in ((401, "key_refused"), (429, "limit_reached"),
+                                   (403, "model_refused"), (408, "turn_failed"),
+                                   (500, "turn_failed"), ('"401"', "turn_failed"),
+                                   ("old", "turn_failed")):
+                reply, live, again, _ = ended(f"bridge {status}")
+                assert reply["error"]["data"] == {"reason": reason}, (status, reply)
+                assert live == "" and "ChatGPT unavailable" not in again
             for status, reason, note in (
                 (400, "model_refused", "The AI service turned this down."),
                 (402, "model_refused", "The AI service turned this down."),
                 (404, "model_refused", "The AI service turned this down."),
                 (401, "key_refused", "The AI service didn't accept your key."),
-                *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 429, 500, 503)),
+                (429, "limit_reached", "The AI service turned this down because of a request limit."),
+                *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 500, 503)),
             ):
                 reply, live, again, _ = ended(f"status {status}")
                 assert reply["error"]["data"] == {"reason": reason}, (status, reply)

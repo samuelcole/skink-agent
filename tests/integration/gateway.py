@@ -330,6 +330,14 @@ def temperature(server, store):
             assert json.loads(server.bodies[0])["temperature"] == 0
 
         refusal = (400, rejected)
+        # Only retry the temperature refusal. The second status ends the turn.
+        for status, reason in [(401, "key_refused"), (429, "limit_reached")]:
+            reply, chunks = ask(refusal, (status, b"{}"))
+            assert not chunks and len(server.bodies) == 2, (status, len(server.bodies))
+            first, retry = server.bodies
+            assert json.loads(first)["temperature"] == 0
+            assert "temperature" not in json.loads(retry)
+            assert reply["error"]["data"] == {"reason": reason}, (status, reply)
         reply, chunks = ask(refusal, refusal)
         assert "error" in reply and not chunks and len(server.bodies) == 2, len(server.bodies)
         assert ask(refusal)[1] == "hello sample"
