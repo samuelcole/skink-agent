@@ -1375,9 +1375,21 @@ def _():
         assert r["said"].endswith(found["text"]) and "query" not in r["said"] + json.dumps(r["replay"]), (text, r["said"])
         assert len(r["online"]) == 4, (text, len(r["online"]))
     # Data the person asked for is theirs.
-    for text in ('Here it is: {"color": "red", "size": 3} as you asked.', "In CSS, write p { color: red; }.", "Use <b>bold</b> there."):
+    for text in ('Here it is: {"color": "red", "size": 3} as you asked.', "In CSS, write p { color: red; }.", "Use <b>bold</b> there.",
+                 'Send this:\n```json\n{"url": "https://a.example", "query": "x"}\n```\nThat is all.'):
         r = run([ANSWER], moved=[{"text": text}], mode="gecko", recall="allow")
         assert r["said"] == text and len(r["online"]) == 1, (text, r["said"])
+
+
+@check("a written-out call isn't shown where no tool is offered, and after a no nothing is asked again")
+def _():
+    raw = '{"name": "pages__webpane_open", "arguments": {"url": "https://a.example"}}'
+    r = run([{"text": raw}], question=LOOK_HERE, **ONLINE)
+    assert r["said"] == GAVE_UP and len(r["seen"]) == 1, (r["said"], len(r["seen"]))
+    looking = [GOOD, READ_IT] + [call("web_search", query="library hours")] * 9
+    for script in (looking + [{"text": "I will search again."}], [call("web_search", query="library hours"), {"text": raw}]):
+        r = run([ANSWER], moved=script + [ANSWER], recall="deny", mode="gecko")
+        assert r["said"] == "Stopped." and len(r["online"]) == len(script), (r["said"], len(r["online"]))
 
 
 @check("a last reply that's cut off shows an answer or says so, never a plan or Skink's note")

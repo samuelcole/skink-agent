@@ -296,7 +296,14 @@ struct Shown {
           return rest.find(tool.name.substr(at == string::npos ? 0 : at + 2) +
                            "(") != string::npos;
         });
-    if (writesCommand(rest) || (marked && namesTool(rest, tools, true))) {
+    // In a code block, what a tool takes may be in data they asked for. A
+    // tool's own name isn't, offered now or not.
+    const bool keys = rest.find("```") == string::npos &&
+                      said.substr(0, shown).find("```") == string::npos;
+    if (writesCommand(rest) ||
+        (marked && (namesTool(rest, tools, keys) ||
+                    rest.find("\"pages__") != string::npos ||
+                    rest.find("\"tasks__") != string::npos))) {
       said.erase(shown);
       return true;
     }
@@ -1941,7 +1948,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 return said;
               };
               auto said = ask(tools);
-              if (said.words.empty() && !said.silence) {
+              if (said.words.empty() && !said.silence && !turn.chat->denied) {
                 Said again;
                 try {
                   again = ask({});
@@ -2029,10 +2036,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   // It takes the call for made. What it has must do.
                   const string before = reply.content;
                   spoke = spoke || !silent(before);
-                  sent.back().content += kLastStep;
-                  reply = lastReply(sent);
-                  if (!silent(before))
-                    reply.content = before + "\n\n" + reply.content;
+                  if (turn.chat->denied) { // not asked again after a no
+                    reply.content = silent(before) ? "Stopped." : before;
+                    if (silent(before))
+                      chunk(reply.content);
+                  } else {
+                    sent.back().content += kLastStep;
+                    reply = lastReply(sent);
+                    if (!silent(before))
+                      reply.content = before + "\n\n" + reply.content;
+                  }
                 }
                 if (turn.looks && (wroteCall || !reply.tool_calls.empty())) {
                   reply.tool_calls.clear();
