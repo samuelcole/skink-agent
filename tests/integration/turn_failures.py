@@ -485,5 +485,51 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             finally:
                 p.stdin.close()
                 p.wait(timeout=6)
+    # This fixture refuses the completion after every successful open. Only a
+    # verified retry gets straight to the answer, even after a normal restart.
+    question = "Open https://ok.example/ and summarize it"
+
+    def opens():
+        return [c for c in tool_calls if c.get("name") == "webpane_open"]
+
+    def ask(text, retry=False):
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}
+        if retry:
+            params["_meta"] = {"skinkRetry": True}
+        return rpc(p, "session/prompt", params)[0]
+
+    for restart in (False, True):
+        with subprocess.Popen([sys.argv[1], "gecko", "--gateway", store],
+                              stdin=-1, stdout=-1, text=True) as p:
+            try:
+                write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
+                assert p.stdout.readline() == "skink-agent 0.2.0\n"
+                chat = {"cwd": store, "mcpServers": [pages]}
+                tool_calls.clear()
+                if not restart:
+                    sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
+                    assert "error" in ask(question, True)  # no previous turn
+                    assert "error" in ask(question)  # old window, or fresh request
+                    assert "error" in ask(question + " briefly", True)
+                    assert "error" in ask(question, True)  # different question
+                    assert len(opens()) == 4, tool_calls
+                    # A retry with the missing local model fails before run().
+                    failed_start, _ = rpc(p, "_skink/prompt", {
+                        "sessionId": sid, "route": "local", "_meta": {"skinkRetry": True},
+                        "prompt": [{"type": "text", "text": question}]})
+                    assert failed_start["error"]["data"]["reason"] == "turn_failed"
+                else:
+                    assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
+                    assert "result" in ask(question, True)
+                    assert not opens(), tool_calls
+                    assert "error" in ask(question, True)  # last turn succeeded
+                    assert len(opens()) == 1
+                    failed = "Open https://broken.example/ and summarize it"
+                    assert "error" in ask(failed)
+                    assert "error" in ask(failed, True)  # open itself failed
+                    assert len(opens()) == 3
+            finally:
+                p.stdin.close()
+                p.wait(timeout=6)
     server.shutdown()
 print("PASS cut-off, failed and unsupported-content turns are recorded and never go silent")
