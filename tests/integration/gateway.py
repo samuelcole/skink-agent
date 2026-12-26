@@ -41,6 +41,7 @@ class Fixture(BaseHTTPRequestHandler):
                         for name in (
                             TOOL,
                             "webpane_snapshot",
+                            "webpane_point",
                             "webpane_act",
                             "set_site_level",
                             "webpane_execute",
@@ -56,6 +57,8 @@ class Fixture(BaseHTTPRequestHandler):
                 if request["params"]["name"] == "webpane_open":
                     text = json.dumps({"url": request["params"]["arguments"]["url"], "title": "A page"})
                 result = {"content": [{"type": "text", "text": text}]}
+                if request["params"]["arguments"].get("actions") == []:
+                    result["isError"] = True
             self.send_response(200)
             self.end_headers()
             self.wfile.write(
@@ -115,7 +118,19 @@ class Fixture(BaseHTTPRequestHandler):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
-        if text == "echo":
+        if text == "before silence" or (prompt["role"] == "tool" and hasattr(self.server, "steps")):
+            if self.server.steps:
+                words, tool, args = self.server.steps.pop(0)
+                event({"content": words})
+                event({"tool_calls": [{"id": f"call{len(self.server.steps)}", "index": 0,
+                       "function": {"name": "pages__" + tool, "arguments": json.dumps(args)}}]},
+                      "tool_calls")
+            else:
+                event({"content": ""}, "stop")
+        elif text == "check answer":
+            self.server.history = request["messages"]
+            event({"content": "ok"}, "stop")
+        elif text == "echo":
             event({"content": KEY[:6]})
             event({"content": KEY[6:]}, "stop")
         elif text == "oversize":
@@ -134,6 +149,7 @@ class Fixture(BaseHTTPRequestHandler):
             assert {t["function"]["name"] for t in request["tools"]} == {
                 "pages__" + TOOL,
                 "pages__webpane_snapshot",
+                "pages__webpane_point",
                 "pages__webpane_act",
                 "pages__set_site_level",
                 "pages__webpane_open",
@@ -356,6 +372,64 @@ def temperature(server, store):
         assert len(server.bodies) == 1 and json.loads(server.bodies[0])["temperature"] == 0
 
 
+def empty_followup(server, store):
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    params = {"cwd": store, "mcpServers": [pages]}
+    point = {"text": "freesia"}
+    press = {"actions": [{"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]}
+    answer = ("The flower is a freesia.", "webpane_point", point)
+    unavailable = [("Submitted.", "webpane_act", press)]
+    for steps, finished in [
+        ([], False),
+        ([("Opening the page.", "webpane_open", {"url": "https://example.org/"})], False),
+        ([("I'll check.", "webpane_point", point)], False),
+        ([answer, ("I'll look again.", "webpane_open", {"url": "https://example.org/"})], False),
+        ([("I'll click Next to check.", "webpane_act", press)], False),
+        ([("Submitted.", "webpane_act", {"actions": []})], False),
+        (unavailable, False),
+        ([answer], True),
+        ([("The next page lists freesias.", "webpane_act", press)], True),
+        ([answer, ("It is yellow.", "webpane_point", point), ("", "webpane_point", point)], True),
+    ]:
+        server.steps = steps.copy()
+        # An unlisted call returns a tool result without reaching the page.
+        servers = dict(params, mcpServers=[]) if steps is unavailable else params
+        words = "\n\n".join(text for text, _, _ in steps if text)
+
+        def ask(text):
+            return rpc(p, "session/prompt", {"sessionId": sid,
+                       "prompt": [{"type": "text", "text": text}]}, allow=True)
+
+        with agent(base + "/v1", store, mode="acp") as p:
+            sid = rpc(p, "session/new", servers)[0]["result"]["sessionId"]
+            before = server.calls
+            result, shown = ask("before silence")
+            assert server.calls == before + (0 if steps is unavailable else len(steps)), steps
+            assert shown == words, (steps, shown)
+            if finished:
+                assert result.get("result", {}).get("stopReason") == "end_turn", (steps, result)
+            else:
+                assert result["error"]["data"]["reason"] == "turn_failed", result
+            expected = words if finished else "Something went wrong, so this turn didn't finish."
+            assert ask("check answer")[1] == "ok"
+            saved = server.history[-2]["content"]
+            if finished:
+                assert [m["content"] for m in server.history if m["role"] == "assistant"
+                        and m["content"]] == [words], server.history[-2]
+            else:
+                # A press may also leave a note for the AI about what was tried.
+                assert saved.startswith(expected), saved
+        with agent(base + "/v1", store, mode="acp") as p:
+            replay = words if finished else "\n\n".join(filter(None, (words, expected)))
+            assert rpc(p, "session/load", dict(servers, sessionId=sid))[1] == replay + "ok"
+            assert ask("check answer")[1] == "ok"
+            assert server.history[-4]["role"] == "assistant"
+            assert server.history[-4]["content"] == saved, server.history[-4]
+    del server.steps
+
+
 def exercise(server, store):
     base = f"http://127.0.0.1:{server.server_port}"
     mcp = {
@@ -533,6 +607,8 @@ with (
             opens_an_address(server, other)
         with tempfile.TemporaryDirectory() as other:
             temperature(server, other)
+        with tempfile.TemporaryDirectory() as other:
+            empty_followup(server, other)
         print(
             "PASS streaming, cancellation, recovery, tool approvals, isolation and invalid destinations"
         )

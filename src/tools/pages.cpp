@@ -1433,6 +1433,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     throw;
   }
+  if (failed || left || sentBack)
+    turn.answerAt.reset();
   done["status"] = failed ? "failed" : "completed";
   done["content"] = json::array(
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});

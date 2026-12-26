@@ -135,6 +135,8 @@ private:
     // there. A small one said a message was sent when it had only been typed.
     std::string undoneSteps, undoneShown;
     bool movedOn = false; // something was done on a page since the last request
+    // First message of an online answer streamed alongside page actions.
+    std::optional<size_t> answerAt;
     // Password, code and card fields the AI wanted to type in, by name.
     std::vector<std::string> yours;
     // Presses the AI has heard have an empty box beside them. Once is enough:
