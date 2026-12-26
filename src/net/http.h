@@ -23,6 +23,8 @@ struct HttpOptions {
   long timeoutSeconds = 0; // 0 keeps postJson's own limit
   // Opt in to a small, complete HTTP 400 body. Never sent to the line handler.
   std::string *badRequest = nullptr;
+  // Only a complete 402 with a single matching Otari-Error-Code header.
+  std::string *insufficientFunds = nullptr;
 };
 std::string postJson(const std::string &url, const std::string &auth,
                      const nlohmann::json &payload,

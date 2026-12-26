@@ -32,6 +32,31 @@ void require(bool ok) {
   if (!ok)
     throw runtime_error("Invalid or interrupted response");
 }
+// Otari also uses 402 for missing prices. Require the documented header
+// (checked by postJson) and body code, never the human-readable detail.
+static bool insufficientFunds(const string &body) {
+  if (body.empty() || body.find('\0') != string::npos)
+    return false;
+  // Don't let a second code or error silently overwrite the first.
+  int codes = 0, errors = 0, nestedCodes = 0;
+  auto keys = [&](int depth, json::parse_event_t event, json &key) {
+    if (event == json::parse_event_t::key) {
+      if (depth == 1 && key == "code") ++codes;
+      if (depth == 1 && key == "error") ++errors;
+      if (depth == 2 && key == "code") ++nestedCodes;
+    }
+    return true;
+  };
+  auto reply = json::parse(body, keys, false);
+  if (codes != 1 || errors > 1 || nestedCodes > 1 || !reply.is_object() ||
+      reply["code"] != "insufficient_funds")
+    return false;
+  const auto error = reply.find("error");
+  return error == reply.end() ||
+         (error->is_object() && (!error->contains("code") ||
+                                 error->at("code") == "insufficient_funds"));
+}
+
 // Only replay a request the gateway says no candidate ran. A mention of
 // temperature in some other validation error isn't enough.
 bool rejectsTemperature(const string &body) {
@@ -212,6 +237,7 @@ common_chat_msg chatCompletion(const Generation &step,
       string refusal;
       try {
         HttpOptions options;
+        options.insufficientFunds = &refusal;
         if (request.contains("temperature"))
           options.badRequest = &refusal;
         postJson(url, "Bearer " + key, request, &stopped, line, options);
@@ -222,6 +248,8 @@ common_chat_msg chatCompletion(const Generation &step,
         if (error.status == 400 && !stopped && rejectsTemperature(refusal) &&
             request.erase("temperature"))
           continue;
+        if (error.status == 402 && insufficientFunds(refusal))
+          throw Refused(Refused::Reason::credit);
         if (refuses(error.status))
           throw Refused(error.status == 401   ? Refused::Reason::key
                         : error.status == 429 ? Refused::Reason::limit

@@ -2280,9 +2280,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // does, stop() (which also takes this lock) could never set stopped,
     // deadlocking a cancel against this very turn.
     string failure = "failed";
+    bool credit = false;
     try {
       throw;
     } catch (const Refused &error) {
+      credit = error.reason == Refused::Reason::credit;
       failure = error.reason == Refused::Reason::key    ? "key_refused"
                 : error.reason == Refused::Reason::limit ? "limit_reached"
                                                           : "model_refused";
@@ -2338,7 +2340,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // actually already succeeded (turnEnded, above), the client still
       // gets an error here only because its real reply never reached it -
       // chats.json itself already has the right, successful note.
-      errorReply(id, -32603, {{"reason", refused ? failure : "turn_failed"}});
+      // Only the window knows which service handled this turn. Keep the
+      // ordinary refusal for replay and clients that don't read the subtype.
+      json data = {{"reason", refused ? failure : "turn_failed"}};
+      if (credit)
+        data["refusal"] = "otari_credit";
+      errorReply(id, -32603, std::move(data));
     }
   }
 }
