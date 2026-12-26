@@ -57,8 +57,11 @@ struct Stream {
   string pending;
   string reason;
   bool done = false;
+  long refusal = 0;
   common_chat_msg msg;
   void line(string s) {
+    if (refusal)
+      return;
     if (!s.empty() && s.back() == '\r')
       s.pop_back();
     if (!s.starts_with("data:"))
@@ -71,7 +74,17 @@ struct Stream {
       return;
     }
     auto frame = json::parse(s);
-    require(!frame.contains("error"));
+    // The browser may have sent keepalives before ChatGPT refused. In
+    // that case the HTTP status is already 200. Keep the refusal until
+    // postJson returns: curl's write callback can't propagate exceptions.
+    if (frame.contains("error")) {
+      require(frame["error"] == "ChatGPT unavailable" &&
+              frame["status"].is_number_integer() && frame["status"] >= 400 &&
+              frame["status"] < 500 && msg.content.empty() &&
+              msg.tool_calls.empty() && !done);
+      refusal = frame["status"].get<long>();
+      return;
+    }
     if (!frame.contains("choices") && frame.contains("usage"))
       return;
     auto choices = frame.at("choices");
@@ -149,10 +162,10 @@ string plainHost(const string &url) {
 
 } // namespace
 
-// 408, 425 and 429 mean later, and 409 that something else was in the way.
+// 408 and 425 mean later, and 409 that something else was in the way.
 static bool refuses(long status) {
   return status >= 400 && status < 500 && status != 408 && status != 409 &&
-         status != 425 && status != 429;
+         status != 425;
 }
 
 std::string noToolSummaryReply(const common_chat_msg &lastTool) {
@@ -202,13 +215,17 @@ common_chat_msg chatCompletion(const Generation &step,
         if (request.contains("temperature"))
           options.badRequest = &refusal;
         postJson(url, "Bearer " + key, request, &stopped, line, options);
+        if (stream.refusal)
+          throw HttpStatus(stream.refusal);
         break;
       } catch (const HttpStatus &error) {
         if (error.status == 400 && !stopped && rejectsTemperature(refusal) &&
             request.erase("temperature"))
           continue;
         if (refuses(error.status))
-          throw Refused(error.status == 401);
+          throw Refused(error.status == 401   ? Refused::Reason::key
+                        : error.status == 429 ? Refused::Reason::limit
+                                               : Refused::Reason::model);
         throw;
       }
     }
