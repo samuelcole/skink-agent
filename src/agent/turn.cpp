@@ -79,7 +79,7 @@ bool endsOnPromise(const string &text) {
       lower.find("let me ") == string::npos)
     return false;
   static const regex promise(
-      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me|skink will|skink('|’)ll|skink( is|('|’)s) going to) (now |then |first |also |just |go ahead and )?(search|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
+      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me|skink will|skink('|’)ll|skink( is|('|’)s) going to) (now |then |first |also |just |go ahead and )?(search|try|keep (looking|searching|trying)|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
       regex::icase);
   static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
                            regex::icase);
@@ -153,14 +153,177 @@ const char *const kStopsHere =
     "two short sentences what is still to do of what they asked. Say something "
     "was done, or is still to do, only if a result above shows it. If you can't "
     "tell, say only which part you can't tell about.]";
+// Whether a text names a tool the AI was offered or, with keys, has the name of
+// something one takes as a key: "query":
+bool namesTool(const string &text, const vector<common_chat_tool> &tools,
+               bool keys) {
+  for (const auto &tool : tools) {
+    if (text.find(tool.name) != string::npos)
+      return true;
+    // Without its server: "web_search". "orders" alone is an ordinary word.
+    const auto at = tool.name.find("__");
+    const auto name = at == string::npos ? string{} : tool.name.substr(at + 2);
+    if (name.find('_') != string::npos && text.find(name) != string::npos)
+      return true;
+    if (!keys)
+      continue;
+    const auto takes = json::parse(tool.parameters, nullptr, false);
+    if (!takes.is_object() || !takes.contains("properties"))
+      continue;
+    for (const auto &[key, _] : takes.at("properties").items()) {
+      const string quoted = '"' + key + '"';
+      for (auto k = text.find(quoted); k != string::npos;
+           k = text.find(quoted, k + 1)) {
+        const auto next = text.find_first_not_of(" \t\r\n", k + quoted.size());
+        if (next != string::npos && text[next] == ':')
+          return true;
+      }
+    }
+  }
+  return false;
+}
+// Where a word has a mark that belongs to data and not to writing. An address
+// can have any of them.
+size_t dataMark(const string &word) {
+  const auto end = min(word.size(), word.find("://"));
+  for (size_t i = 0; i < end; ++i) {
+    const char c = word[i], next = i + 1 < word.size() ? word[i + 1] : ' ';
+    if (c == '{' || c == '}' || (c == '|' && next == '>') ||
+        (c == '<' && (next == '|' || next == '/' ||
+                      (isalpha(static_cast<unsigned char>(next)) &&
+                       word.compare(i + 1, 4, "http") != 0))) ||
+        (c == '[' && next == '"'))
+      return i;
+  }
+  return string::npos;
+}
+// Where a reply stops being words for a person, or npos. It doesn't know how any
+// model writes its calls: it goes by what writing doesn't have, and by the names
+// of the tools. Code in a fence is fine unless it's a call.
+size_t wordsEnd(const string &said, const vector<common_chat_tool> &tools) {
+  bool fenced = false;
+  for (size_t at = 0; at < said.size();) {
+    const auto fence = min(said.size(), said.find("```", at));
+    const string part = said.substr(at, fence - at);
+    if (fenced) {
+      if (namesTool(part, tools, true))
+        return at - 3;
+    } else {
+      for (size_t i = part.find_first_not_of(" \t\r\n"); i != string::npos;) {
+        const auto end = min(part.size(), part.find_first_of(" \t\r\n", i));
+        const string word = part.substr(i, end - i);
+        if (const auto mark = dataMark(word); mark != string::npos) {
+          // A name right before the mark goes with it: web_search{…}
+          const bool named =
+              mark > 0 && (isalnum(static_cast<unsigned char>(word[mark - 1])) ||
+                           word[mark - 1] == '_');
+          return at + i + (named ? 0 : mark);
+        }
+        if (namesTool(word, tools, false))
+          return at + i;
+        i = part.find_first_not_of(" \t\r\n", end);
+      }
+    }
+    fenced = !fenced;
+    at = fence + 3;
+  }
+  return string::npos;
+}
+// Shows an online model's words as they come, but keeps back what may be a call
+// written out until the whole of it is there. A call never reaches the person.
+// Data and code they asked for do.
+struct Shown {
+  const ResponseCallback &out;
+  const vector<common_chat_tool> &tools;
+  string said = {};
+  size_t shown = 0;
+  bool holds = false;
+  void add(const string &text) {
+    said += text;
+    while (!holds) {
+      const auto start = said.find_first_not_of(" \t\r\n", shown);
+      if (start == string::npos)
+        return;
+      const auto end = min(said.size(), said.find_first_of(" \t\r\n", start));
+      const string word = said.substr(start, end - start);
+      if ((dataMark(word) != string::npos && !inCode(start)) ||
+          namesTool(word, tools, false)) {
+        holds = true;
+        return;
+      }
+      if (end == said.size()) {
+        if (const auto sure = settled(word))
+          show(start + sure);
+        return;
+      }
+      show(end);
+    }
+  }
+  // How much of a word that may go on can't be the start of a call. Not every
+  // language puts spaces between words, so the rest of it doesn't wait.
+  size_t settled(const string &word) const {
+    for (size_t i = 0; i < word.size(); ++i) {
+      const string end = word.substr(i);
+      if (end == "<" || end == "[" ||
+          any_of(tools.begin(), tools.end(), [&](const auto &tool) {
+            const auto at = tool.name.find("__");
+            return tool.name.starts_with(end) ||
+                   (at != string::npos &&
+                    tool.name.compare(at + 2, end.size(), end) == 0);
+          }))
+        return i;
+    }
+    return word.size();
+  }
+  // Inside a fence that doesn't begin with data.
+  bool inCode(size_t at) const {
+    size_t fences = 0, last = 0;
+    for (auto f = said.find("```"); f < at; f = said.find("```", f + 3))
+      ++fences, last = f;
+    const auto line = said.find('\n', last);
+    return fences % 2 && line < at &&
+           said.find_first_not_of(" \t\r\n", line) < at;
+  }
+  // At the end. Whether a call was left out.
+  bool finish() {
+    const string rest = said.substr(shown);
+    const bool marked = rest.find_first_of("{<[(") != string::npos;
+    if (writesCommand(rest) || (marked && namesTool(rest, tools, true))) {
+      said.erase(shown);
+      return true;
+    }
+    show(said.size());
+    return false;
+  }
+  void show(size_t end) {
+    if (end > shown && out)
+      out(said.substr(shown, end - shown));
+    shown = end;
+  }
+};
+// Takes out Skink's own note where a model repeats it.
+void dropNotes(string &said) {
+  for (auto at = said.find("[Skink's note"); at != string::npos;
+       at = said.find("[Skink's note", at)) {
+    const auto end = said.find(']', at);
+    said.erase(at, end == string::npos ? end : end + 1 - at);
+  }
+}
 // What a last reply is worth to the person: never a call, or a plan that
 // nothing will carry out. Empty when nothing is left.
 string lastWords(string said) {
+  dropNotes(said);
   if (silent(said) || writesCommand(said))
     return {};
   while (endsOnPromise(said))
     said.erase(lastSentence(said, said.find_last_not_of(" \t\r\n.!:*")));
   return silent(said) ? string{} : said;
+}
+// Whether a reply begins with what it's about to do. Cut off, that's all it is.
+bool startsOnPromise(const string &said) {
+  const auto start = said.find_first_not_of(" \t\r\n");
+  return start != string::npos &&
+         endsOnPromise(said.substr(0, said.find_first_of(".!?:\n", start)));
 }
 // What a look asks for. The page's text comes first, in the same message.
 constexpr auto kLook =
@@ -1734,6 +1897,71 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               }
               return got;
             };
+            // An online model's last reply. Not streamed: it's checked before
+            // anyone sees it. One that isn't an answer is asked for once more,
+            // with no tools listed. Some servers refuse that: then there's no
+            // answer, but not a failed turn.
+            const auto lastReply = [&](const vector<common_chat_msg> &last) {
+              struct Said {
+                string words, found; // the answer, or what else is worth saying
+                bool cut = false, silence = false;
+              };
+              const auto ask = [&](const vector<common_chat_tool> &listed) {
+                Said said;
+                string text;
+                bool called = false;
+                try {
+                  called = !generate(turn, provider, last, listed,
+                                     [&](const string &t) { text += t; },
+                                     !listed.empty())
+                                .tool_calls.empty();
+                } catch (const EmptyReply &) {
+                } catch (const Truncated &) {
+                  said.cut = true;
+                }
+                require(!turn.stopped);
+                said.silence = silent(text) && !called && !said.cut;
+                dropNotes(text);
+                // Forbidden, but called anyway, so its words are a plan.
+                if (called || (said.cut && startsOnPromise(text)))
+                  return said;
+                const auto end = wordsEnd(text, tools);
+                (end == string::npos ? said.words : said.found) =
+                    lastWords(text.substr(0, end));
+                return said;
+              };
+              auto said = ask(tools);
+              if (said.words.empty() && !said.silence) {
+                Said again;
+                try {
+                  again = ask({});
+                } catch (const exception &) {
+                  require(!turn.stopped);
+                }
+                again.cut = again.cut || (again.words.empty() && said.cut);
+                if (again.found.empty())
+                  again.found = said.found;
+                said = again;
+              }
+              common_chat_msg answer;
+              answer.role = "assistant";
+              answer.content = said.words.empty() ? said.found : said.words;
+              if (said.cut && !answer.content.empty()) {
+                chunk(answer.content);
+                throw Truncated{};
+              }
+              if (answer.content.empty() && !stopsHere)
+                answer.content =
+                    turn.unanswered ? kNoAnswerReply
+                    : turn.chat->denied ? "Stopped."
+                    : actedSince(messages)
+                        ? "That didn't work. Check the page before "
+                          "trying again."
+                    : said.cut ? noteForStopReason("max_tokens")
+                               : "That didn't work. Try asking again.";
+              chunk(answer.content);
+              return answer;
+            };
             if (!reused) {
               if (stopsHere && turn.localTurn) {
                 // A small model says things were done that weren't. The steps
@@ -1766,38 +1994,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               } else if (lastRequest && !turn.looks) {
                 auto last = messages;
                 last.back().content += stopsHere ? kStopsHere : kLastStep;
-                try {
-                  // Not streamed: it's checked before anyone sees it.
-                  reply = generate(turn, provider, last, tools, {}, true);
-                } catch (const EmptyReply &) {
-                  reply.role = "assistant";
-                }
-                require(!turn.stopped);
-                if (!reply.tool_calls.empty()) {
-                  // Forbidden, but called anyway, so its words are a plan.
-                  // Asked once more with no tools listed, which some servers
-                  // refuse: then there's no answer, but not a failed turn.
-                  reply = {};
-                  reply.role = "assistant";
-                  try {
-                    auto again = generate(turn, provider, last,
-                                          decay_t<decltype(offered)>{});
-                    if (again.tool_calls.empty())
-                      reply.content = again.content;
-                  } catch (const exception &) {
-                  }
-                  require(!turn.stopped);
-                }
-                reply.content = lastWords(reply.content);
-                if (reply.content.empty() && !stopsHere)
-                  reply.content =
-                      turn.unanswered ? kNoAnswerReply
-                      : turn.chat->denied ? "Stopped."
-                      : actedSince(messages)
-                          ? "That didn't work. Check the page before "
-                            "trying again."
-                          : "That didn't work. Try asking again.";
-                chunk(reply.content);
+                reply = lastReply(last);
               } else {
                 auto sent = messages;
                 // With no tools listed, some servers refuse a conversation that
@@ -1806,8 +2003,28 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   erase_if(sent, [](const auto &m) {
                     return m.role == "tool" || !m.tool_calls.empty();
                   });
-                reply = generate(turn, provider, sent, tools, chunk);
-                if (turn.looks && !reply.tool_calls.empty()) {
+                Shown words{chunk, tools};
+                try {
+                  reply = generate(turn, provider, sent, tools,
+                                   [&](const string &text) { words.add(text); });
+                } catch (const Truncated &) {
+                  words.finish();
+                  throw;
+                }
+                require(!turn.stopped);
+                const bool wroteCall = words.finish();
+                if (wroteCall)
+                  reply.content = words.said;
+                if (wroteCall && reply.tool_calls.empty() && !turn.looks) {
+                  // It takes the call for made. What it has must do.
+                  const string before = reply.content;
+                  spoke = spoke || !silent(before);
+                  sent.back().content += kLastStep;
+                  reply = lastReply(sent);
+                  if (!silent(before))
+                    reply.content = before + "\n\n" + reply.content;
+                }
+                if (turn.looks && (wroteCall || !reply.tool_calls.empty())) {
                   reply.tool_calls.clear();
                   if (silent(reply.content)) {
                     reply.content = "That didn't work. Try asking again.";

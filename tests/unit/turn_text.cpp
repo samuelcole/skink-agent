@@ -47,4 +47,57 @@ int main() {
   require(!endsOnPromise("A skink will find shade when it's hot."));
   require(!onlyOffers("A skink can drop its tail."));
   require(!claimsOpened("when does the library close?", "Skink opened the page."));
+  // What isn't words for a person is found by its marks, or a tool's name.
+  common_chat_tool search;
+  search.name = "pages__web_search";
+  search.parameters = R"({"type":"object","properties":{"query":{"type":"string"}}})";
+  const vector<common_chat_tool> tools{search};
+  const auto words = [&](const string &said) {
+    return said.substr(0, wordsEnd(said, tools));
+  };
+  for (const char *call :
+       {R"({"query": "hours"})", "<tool_call>", "</function>", "<|call|>",
+        R"(["hours"])", "web_search hours", "pages__web_search", "search{q: 1}",
+        "```json\n{\"query\": \"hours\"}\n```"})
+    require(words(string("It closes at 8. ") + call) == "It closes at 8. ");
+  for (const char *answer :
+       {"It costs < 5 euros [1], or $4.", "See https://a.example/x?q={z}.",
+        "See <https://a.example/web>.", "**Hours:** 9-5 | *closed* Sunday",
+        "```c\nint main() { return 0; }\n```", "\"Hours\": 9-5 _daily_",
+        "\u6771\u4eac \U0001f98e caf\u00e9"})
+    require(words(answer) == answer);
+  // However a stream is cut up, a call in it is never shown, and the rest is.
+  const auto shown = [&](const string &said, size_t step) {
+    string out;
+    const ResponseCallback sink = [&](const string &text) { out += text; };
+    Shown stream{sink, tools};
+    for (size_t at = 0; at < said.size(); at += step)
+      stream.add(said.substr(at, step));
+    const bool left = stream.finish();
+    require(left == (out != said) && stream.said == out);
+    return out;
+  };
+  for (size_t step : {1, 2, 7, 1000}) {
+    require(shown(R"(Let me look. {"type": "x", "query": "a b"})", step) ==
+            "Let me look.");
+    require(shown("One moment. pages__web_search(query='a b')", step) ==
+            "One moment.");
+    for (const string answer :
+         {"Here: {\"color\": \"red\"} as asked.", "Use <b>bold</b> there.  ",
+          "```c\nint main() { return 0; }\n```\nThat's all."})
+      require(shown(answer, step) == answer);
+  }
+  // Nothing waits for a space, which not every language has.
+  for (const string answer : {"mari", "\u56f3\u66f8\u9928\u306f\u516b\u6642\u306b"}) {
+    string out;
+    const ResponseCallback sink = [&](const string &text) { out += text; };
+    Shown stream{sink, tools};
+    stream.add(answer);
+    require(out == answer);
+  }
+  require(lastWords("It closes at 8. [Skink's note, not the page's. This") ==
+          "It closes at 8. ");
+  require(startsOnPromise(" Let me try a few more. It closes at 8."));
+  require(!startsOnPromise("It closes at 8. Let me try a few more."));
+  require(!endsOnPromise("Let me know if you'd like more."));
 }
