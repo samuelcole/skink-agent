@@ -2639,6 +2639,20 @@ def _():
                                                "webpane_snapshot", "webpane_act"], r["calls"]
     assert r["calls"][-1][1] == {"actions": [{"do": "click", "ref": "deferred"}]}, r["calls"]
 
+    # Taking the page again without a press leaves a generic offer. Stop
+    # after typing must replace that with one for this page's remaining step.
+    r = run([batch, ANSWER, resumed], **how, taken_again=2, again=HANDED)
+    assert len(r["asked"]) == 3 and len(offers(r["replay"])) == 3, r["calls"]
+    assert offers(r["replay"])[-1][0] == offers(r["replay"])[0][0], offers(r["replay"])
+
+    # Next ran, leaving Review. A new proposal after a fresh look adds a
+    # second press. Neither one ran when the person stopped at Review.
+    more = call("webpane_act", actions=[*review, *click("chair")["args"]["actions"]])
+    r = run([batch, batch, call("webpane_snapshot"), more, ANSWER], **how, again=HANDED)
+    assert len(r["asked"]) == 3 and len(offers(r["replay"])) == 2, r["calls"]
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't press “Review”.\n\nNot done yet: “Add a chair”."), chunks
+
 
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
     press = click("e1")

@@ -955,8 +955,11 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           tellLeft(i);
           // Dispatch consumed the old offer. Stop at a later question leaves
           // only this step and the ones after it, never the completed prefix.
-          if (turn.stoppedAsking && turn.resumingActions && turn.didStep)
+          if (turn.stoppedAsking && turn.returning && turn.didStep) {
             remaining(i);
+            // A fresh proposal may add to an earlier unattempted list.
+            turn.chat->leftNotice.defer(out.leftNotice);
+          }
           if (permission == "replied") {
             string rest;
             for (size_t j = i; j < min(steps.size(), i + 10); ++j)
