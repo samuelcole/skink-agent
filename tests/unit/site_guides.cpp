@@ -139,6 +139,12 @@ static void together() {
     for (auto &task : tasks)
       task.join();
     require(store.guides.searches(shop).size() == 5);
+    // A failed lookup updating the miss count must not restore a deleted file,
+    // whichever instance takes the lock first.
+    thread updating([&] { store.guides.checkSearch(shop + "/search?q=a", ""); });
+    require(other.forget(shop));
+    updating.join();
+    require(!filesystem::exists(store.guides.file(shop)));
   }
 }
 

@@ -1200,6 +1200,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turnEnded)
       return;
     turnEnded = true;
+    turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
     bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);
