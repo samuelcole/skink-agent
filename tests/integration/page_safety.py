@@ -220,7 +220,8 @@ def search_permission():
 
 def malformed_search():
     with store() as (root, server), agent(root, server) as a:
-        for args in ({}, dict(query=7), dict(query=""), dict(query="  "), dict(query="\0"), dict(query="ferns", extra="other")):
+        for args in ({}, dict(query=7), dict(query=""), dict(query="  "), dict(query="\0"),
+                     dict(query="\u0085"), dict(query="ferns", extra="other")):
             a.open()
             sent = a.ask("Check ferns", ("web_search", args))
             assert not sent and not a.questions, (args, sent, a.questions)

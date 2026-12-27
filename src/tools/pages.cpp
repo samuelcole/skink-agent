@@ -592,8 +592,8 @@ void Session::noteRecalled(LiveChat &chat, const vector<string> &texts) {
 static bool validSearch(const json &args) {
   if (args.size() != 1 || !args.contains("query") || !args.at("query").is_string())
     return false;
-  const auto text = codePoints(args.at("query").get_ref<const string &>());
-  return any_of(text.begin(), text.end(), [](auto c) { return c > U' ' && !isSpace(c); });
+  // Ignore whitespace and controls only for this emptiness check.
+  return !foldText(args.at("query").get_ref<const string &>()).empty();
 }
 
 // Keep accents and whole words. Punctuation can separate typed words, but
