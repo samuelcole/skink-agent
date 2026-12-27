@@ -36,19 +36,24 @@ void Session::itemRequest(const json &id, const json &p) {
       return;
     }
     require(action == "add" || action == "update");
-    // Validate the existing link under the same lock as its replacement.
-    auto checkChat = [&](const json &item) {
-      auto session = p.at("sessionId").get<string>();
-      require(TaskLog::readHeaderFor(storeRoot, session).is_object());
-      auto previous = item.value("sessionId", "");
-      require(previous.empty() || previous == session || !chatExists(previous));
-    };
     // Only the browser can say that the person typed the words.
     require(browserClient || !p.contains("typed"));
-    auto item = action == "add" ? items.add(p)
-                                : items.update(p, browserClient, checkChat);
-    if (item.contains("sessionId"))
-      items.locked([&] { describeItem(item); });
+    json item;
+    if (action == "add") {
+      item = items.add(p);
+    } else {
+      items.locked([&] {
+        // Validate and describe the link under the same lock as the edit.
+        if (p.contains("sessionId")) {
+          auto session = p.at("sessionId").get<string>();
+          require(TaskLog::readHeaderFor(storeRoot, session).is_object());
+          auto previous = items.branch(p.at("id")).front().value("sessionId", "");
+          require(previous.empty() || previous == session || !chatExists(previous));
+        }
+        item = items.updateLocked(p, browserClient);
+        describeItem(item);
+      });
+    }
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});

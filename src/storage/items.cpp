@@ -247,46 +247,40 @@ json Items::add(const json &request) const {
   return item;
 }
 
-json Items::update(const json &request, bool byPerson,
-                   const function<void(const json &)> &checkChat) const {
+json Items::updateLocked(const json &request, bool byPerson) const {
   onlyFields(request,
              {"action", "id", "text", "url", "page", "state", "sessionId"});
   require(request.size() > 2);
   auto id = request.at("id").get<string>();
-  json result;
-  locked([&] {
-    auto doc = load();
-    auto &item = find(doc.at("items"), id);
-    if (request.contains("text")) {
-      setText(item, request.at("text"));
-      if (!byPerson)
-        item.erase("typed");
-    }
-    if (request.contains("url"))
-      item["url"] = webAddress(request.at("url"));
-    if (request.contains("page"))
-      setPage(item, request.at("page"));
-    if (request.contains("state")) {
-      require(validState(request.at("state")));
-      item["state"] = request.at("state");
-      if (item.at("state") == "open")
-        item.erase("finished_at");
-      else if (!item.contains("finished_at"))
-        item["finished_at"] = now();
-    }
-    if (request.contains("sessionId")) {
-      checkChat(item);
-      auto session = request.at("sessionId").get<string>();
-      for (const auto &other : doc.at("items"))
-        require(other.at("identifier") == id ||
-                other.value("sessionId", "") != session);
-      item["sessionId"] = session;
-    }
-    item["updated_at"] = now();
-    result = item;
-    saveStore(file, doc.dump());
-  });
-  return result;
+  auto doc = load();
+  auto &item = find(doc.at("items"), id);
+  if (request.contains("text")) {
+    setText(item, request.at("text"));
+    if (!byPerson)
+      item.erase("typed");
+  }
+  if (request.contains("url"))
+    item["url"] = webAddress(request.at("url"));
+  if (request.contains("page"))
+    setPage(item, request.at("page"));
+  if (request.contains("state")) {
+    require(validState(request.at("state")));
+    item["state"] = request.at("state");
+    if (item.at("state") == "open")
+      item.erase("finished_at");
+    else if (!item.contains("finished_at"))
+      item["finished_at"] = now();
+  }
+  if (request.contains("sessionId")) {
+    auto session = request.at("sessionId").get<string>();
+    for (const auto &other : doc.at("items"))
+      require(other.at("identifier") == id ||
+              other.value("sessionId", "") != session);
+    item["sessionId"] = session;
+  }
+  item["updated_at"] = now();
+  saveStore(file, doc.dump());
+  return std::move(item);
 }
 
 json Items::branch(const string &id) const {
