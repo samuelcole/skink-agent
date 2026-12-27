@@ -317,7 +317,7 @@ What's learned, in the same file for each site:
 
 The shape follows WebMCP's proposed site guides (webmcp#340), with Skink's own fields under `x-skink`.
 
-When a page opens, the agent asks the window for the site's `/llms.txt` with `tools/call` `site_file` `{"path": "/llms.txt"}`. It's never offered to a model. The window answers `structuredContent` `{"origin", "text"}`, or `isError`. It must fetch from the open page's own site without cookies and without following a redirect. The agent ignores an answer for another origin or over 1 MB. The text is shown as the site's own, inside a frame it can't close, and stays in memory for that chat only. A long one is split into parts and listed, never cut.
+When a page opens, the agent asks the window's pages server for the site's `/llms.txt` with the method `skink/site_file` and `{"path": "/llms.txt"}`. It isn't a tool, so no model is offered it. The window answers `{"origin", "text"}`, or `{}` if there's none. It must fetch from the open page's own site without cookies and without following a redirect. The agent ignores an answer for another origin or over 1 MB. The text is shown as the site's own, inside a frame it can't close, and stays in memory for that chat only. A long one is split into parts and listed, never cut.
 
 With a guide to load, the model gets `webpane_guide_read`: a saved `topic` or `workflow` by name, or a `link`. Only `/llms.txt` and links written in it, on the same site, can be loaded, so a model can't send words of its own in an address.
 

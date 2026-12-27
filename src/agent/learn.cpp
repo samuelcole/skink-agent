@@ -39,11 +39,8 @@ string Session::siteFile(Turn &turn, const string &origin, const string &path) {
     return it->second;
   string text;
   try {
-    const auto reply = mcp(turn, "tools/call",
-                           {{"name", "site_file"}, {"arguments", {{"path", path}}}});
-    const auto got = reply.value("structuredContent", json());
-    if (!reply.value("isError", false) && got.is_object() &&
-        got.value("origin", json()) == origin && got.value("text", json()).is_string() &&
+    const auto got = mcp(turn, "skink/site_file", {{"path", path}});
+    if (got.is_object() && got.value("origin", json()) == origin && got.value("text", json()).is_string() &&
         got.at("text").get_ref<const string &>().size() <= most)
       text = got.at("text");
   } catch (...) {

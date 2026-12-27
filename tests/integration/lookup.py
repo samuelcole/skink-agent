@@ -118,13 +118,12 @@ class Server(BaseHTTPRequestHandler):
             if len(s.calls) == 59:
                 used = next(s.late, used)
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"used": used}})
+        if m["method"] == "skink/site_file":  # asked by the agent, never offered to the model
+            s.asked_files.append(m["params"])
+            got = s.files.get(m["params"]["path"])
+            return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": got if isinstance(got, dict) else
+                                    {} if got is None else {"origin": "https://library.example", "text": got}})
         name, args = m["params"]["name"], m["params"]["arguments"]
-        if name == "site_file":  # asked by the agent, never offered to the model
-            s.asked_files.append(args)
-            got = s.files.get(args["path"])
-            return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {
-                "content": [], "isError": got is None, "structuredContent": got if isinstance(got, dict) else {
-                    "origin": "https://library.example", "text": got}}})
         if name == "webpane_targets":  # the browser's word on what's there, for the agent only
             plain = {"role": "button", "name": "Next", "clickAlwaysAsks": False, "enterAlwaysAsks": False, "secret": False}
             if "redraw" in args["refs"]:
@@ -4017,7 +4016,7 @@ def _():
         assert "The site's own guide, /llms.txt" in opened and "Every branch." in opened, opened
         assert opened.count(">>>") == 1, opened
         names = r["seen"][1]["tools"]
-        assert "pages__webpane_guide_read" in names and "pages__site_file" not in names, names
+        assert "pages__webpane_guide_read" in names and "site_file" not in str(names), names
         assert "webpane_guide_read" not in str(r["seen"][0]["tools"])
         assert "Part 1: Branch 0" in r["seen"][2]["messages"][-1]["content"]
         assert "Part 2 of 3" in r["seen"][3]["messages"][-1]["content"], r["seen"][3]["messages"][-1]["content"][:300]
