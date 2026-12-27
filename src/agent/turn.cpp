@@ -1147,7 +1147,8 @@ void Session::anticipate(Provider &provider, const json &p) {
     return provider.generate({key, messages, definitions, {}, false, stop});
   });
   preview.emplace(
-      Preview{token, key, turn.catalog, std::move(messages), std::move(task)});
+      Preview{token, key, turn.catalog, std::move(messages),
+              turn.listedAddress, std::move(task)});
 }
 void Session::discardPreview() {
   if (!preview)
@@ -1854,7 +1855,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                         endsOnPromise(draft.content) ||
                                         onlyOffers(draft.content));
                 if (finished && plan->catalog == turn.catalog &&
-                    plan->messages == messages) {
+                    plan->messages == messages &&
+                    plan->address == turn.listedAddress) {
                   reply = std::move(draft);
                   reused = usedPreview = true;
                 }

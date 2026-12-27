@@ -782,7 +782,8 @@ string stepText(const string &tool, const string &site, const string &status) {
     return pick("Changing how far Skink may go", "Changed how far Skink may go",
                 "Didn't change how far Skink may go");
   // A site's own tool. The site chose its name, so it's never shown.
-  if (isSiteTool(tool))
+  // A linked service isn't the open page's, whatever its tool is called.
+  if (isSiteTool(tool) && !tool.starts_with("pages__linked__"))
     return pick("Using a tool on ", "Used a tool on ",
                 "Couldn't use a tool on ") +
            (site.empty() ? "a page" : site);

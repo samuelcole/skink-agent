@@ -1416,7 +1416,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Two sites can give a tool the same name and words. It's used only on
       // the host that was open when the model was asked.
       return now.is_null() || now != in(turn.shown) ||
-                     turn.listedAddress != turn.shownAddress
+                     (turn.listedAddress != turn.shownAddress &&
+                      !name.starts_with("pages__linked__"))
                  ? "The page changed its tools, so this wasn't used. Look at "
                    "the tools it has now."
                  : "";

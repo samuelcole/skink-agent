@@ -76,6 +76,7 @@ private:
     std::string token, session;
     json catalog;
     std::vector<common_chat_msg> messages;
+    std::string address; // the open page's, as listed with the catalog
     std::future<common_chat_msg> generation;
   };
   struct LiveChat;

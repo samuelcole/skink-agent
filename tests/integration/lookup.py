@@ -204,7 +204,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
-        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False):
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -395,7 +395,12 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         time.sleep(0.02)
                     print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                 threading.Thread(target=stop_soon, daemon=True).start()
-            _, resumed = rpc("session/prompt", sessionId=sid, prompt=[part(then)], **handed(then, bool(memories)))
+            extra = handed(then, bool(memories))
+            if preview:  # the model starts on the words before they're sent
+                print(json.dumps(dict(jsonrpc="2.0", method="skink/preview",
+                                      params=dict(sessionId=sid, words=then, token="t"))), file=proc.stdin, flush=True)
+                extra = dict(_meta=dict(skinkPreview="t"))
+            _, resumed = rpc("session/prompt", sessionId=sid, prompt=[part(then)], **extra)
         if restart_after:
             proc.stdin.close()
             assert proc.wait(20) == 0
@@ -1265,6 +1270,27 @@ def _():
     # The first to reach the browser is left to the person; the second follows Hand back.
     assert r["replayed"][-2:] == ["Left the page to you", "Used a tool on old.river-pots.example"], r["replayed"]
     assert len(r["calls"]) == 2 and len(r["asked"]) == 2, (r["calls"], r["asked"])
+
+
+@check("an answer begun before the site changed doesn't run its tool there")
+def _():
+    own = tool("old_river_pots_example_page__orders", id=STR)
+    ask = call("old_river_pots_example_page__orders", id="3")
+    here, there = {"host": "old-river.pots.example"}, {"host": "old.river-pots.example"}
+    # No tool that opens pages, so the words carry no note of which one is open.
+    opts = dict(tools=(own,), recall="allow", mode="gecko", then="and now?", preview=True)
+    r = run([ANSWER, ask, SHIPPED], open_page=here, **opts)
+    assert len(r["asked"]) == 1 and len(r["calls"]) == 1 and len(r["seen"]) == 3, ("the begun answer wasn't used", r["asked"], len(r["seen"]))
+    r = run([ANSWER, ask, SHIPPED], open_page=[here, there], **opts)
+    assert not r["asked"] and not r["calls"], (r["asked"], r["calls"])
+
+
+@check("a linked service's tool isn't taken for one of the open page's")
+def _():
+    name = "linked__get_page__info"
+    r = run([call(name, id="3"), SHIPPED], tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow", mode="gecko",
+            open_page=[{"host": "shop.example"}, {"host": "elsewhere.example"}])
+    assert len(r["calls"]) == 1, (r["calls"], r["asked"], r["steps"])
 
 
 @check("a site's own tool keeps the whole address it's on, or claims none")
