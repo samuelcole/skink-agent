@@ -312,9 +312,21 @@ bool Session::doMemoryWork() {
 // Returns what's left for the agent's own thread to do, if anything.
 function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
                                         const json &id, const json &p) {
+  const string action = p.at("action");
+  // Site notes are never asked of a model and never join the memory queue, so
+  // they answer here: before the memory checks below, with memory off, and
+  // with no memory service installed. Still only from the Gecko launcher's
+  // own private control, as every _skink/memory action is.
+  if (action == "site_search_list" || action == "site_search_remove") {
+    require(browserClient);
+    if (action == "site_search_list")
+      result(id, siteGuides.list(p.value("after", "")));
+    else
+      result(id, {{"removed", siteGuides.forget(p.at("origin"))}});
+    return {};
+  }
   require(browserClient && provider && remembers(*provider));
   const auto flag = nativePath(storeRoot) / "memory-enabled";
-  const string action = p.at("action");
   if (action == "status") {
     result(id, {{"enabled", memoryEnabled.load()}});
     return {};

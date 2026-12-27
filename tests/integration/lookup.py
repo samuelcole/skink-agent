@@ -131,6 +131,8 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": "Search", "role": "textbox"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
+                if ref == "entry":
+                    return {**plain, "name": "Read [today’s entry]"}
                 if ref in ("chair", "chair_again"):
                     return {**plain, "name": "Add a chair"}
                 if ref in ("long", "empty_long"):
@@ -173,6 +175,8 @@ class Server(BaseHTTPRequestHandler):
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
+        elif "_page__" in name and str(args.get("id", "")).startswith("error:"):
+            text, failed = args["id"][6:], True
         elif "_page__" in name and args.get("id") == "broken":
             text, failed = "Something went wrong.", True
         elif "_page__" in name and args.get("id") == "long":
@@ -195,7 +199,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
+        other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
@@ -275,7 +279,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             Path(root, "store/permissions").mkdir(parents=True)
             Path(root, "store/permissions/grants.json").write_text(json.dumps(dict(
                 version=1, revision=1, access=[trusted] if trusted else [],
-                acting=dict(ceiling=4) if on_own else {}, tools={})))
+                acting=dict(ceiling=4) if on_own else {}, tools={}) | (trusted if isinstance(trusted, dict) else {})))
         def launch():
             started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                        text=True, encoding="utf-8", env=env)
@@ -339,7 +343,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if archived:
             item = rpc("skink/items", action="add", text="Library hours")[0]["item"]
             rpc("skink/items", action="update", id=item["identifier"], state="archived")
-        told = [rpc("skink/site-guides", **what)[0] for what in tell]
+        told = [rpc("_skink/memory" if what["action"].startswith("site_search_") else
+                    "skink/site-guides", **what)[0] for what in tell]
         prompt = [part(question)]
         meta = {**meta, **handed(question, bool(memories))}
         if recall and answers is None:
@@ -369,6 +374,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("session/prompt", sessionId=sid, prompt=[dict(
                 type="text", text=nudge, annotations=dict(audience=["assistant"]))])
         resumed = []
+        if forget_after:
+            assert rpc("_skink/memory", action="site_search_remove", origin=forget_after)[0] == dict(removed=True)
         if then:
             if then_free:
                 server.taken = taken_again
@@ -727,7 +734,7 @@ def _():
     act = tool("site_page__save", id=STR)
     for last in ({"text": PROMISE}, {"text": ""}):
         r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny")
-        assert r["said"] == "Stopped." and len(r["seen"]) == 2, r["said"]
+        expect_terminal(r, "Stopped.")
 
 
 NOT_DONE = "Not done: the user didn't answer in time. They didn't say no."
@@ -743,7 +750,11 @@ def _():
     act = tool("site_page__save", id=STR)
     for where in ({}, dict(mode="gecko"), ONLINE):
         r = run([call("site_page__save", id="3"), {"text": "I will save it."}], tools=(OPEN, READ, POINT, act), recall="nothing", **where)
-        assert len(r["asked"]) == 1 and r["calls"] == [] and told_last(r).startswith(NOT_DONE), (where, r["asked"], told_last(r))
+        assert len(r["asked"]) == 1 and r["calls"] == [], (where, r["asked"])
+        if where == ONLINE:
+            assert told_last(r).startswith(NOT_DONE), told_last(r)
+        else:
+            expect_terminal(r, LEFT_IT)
 
 
 @check("no answer about a search isn't a no")
@@ -759,7 +770,7 @@ def _():
     act = tool("site_page__save", id=STR)
     for last in ({"text": PROMISE}, {"text": ""}):
         r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="nothing")
-        assert r["said"] == LEFT_IT and len(r["seen"]) == 2, (last, r["said"])
+        expect_terminal(r, LEFT_IT)
 
 
 @check("nor does one that keeps trying until the turn is over")
@@ -952,6 +963,12 @@ def _():
     assert r["asked"][0] == "pages__web_search" and len(r["searches"]) == 1, r["asked"]
     r = run(script, recall="deny")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [] and r["calls"] == [], r["asked"]
+    # Unlike a site's own tool, a refused built-in search still lets the
+    # local model answer without making another call.
+    reply = "I didn't search."
+    r = run([script[0], {"text": reply}], recall="deny", mode="gecko")
+    assert r["asked"] == ["pages__web_search"] and not r["searches"]
+    expect_terminal(r, reply, 2)
     # A browser guards its own tools itself, but it never sees this search.
     r = run(script, recall="deny", mode="gecko")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [], (r["asked"], r["searches"])
@@ -1159,6 +1176,53 @@ def _():
         assert r["asked"] == [SITE] and len(r["calls"]) == 1, (where, r["asked"], r["calls"])
 
 
+@check("site tool names never change eligibility or add instructions")
+def _():
+    sites = {"radio_example": ("find_series", "episode_list", "select_episode", "stream", "stop_stream"),
+             "tale_fyi": ("search_tales", "outline_tale", "go_to", "play", "pause")}
+    for where in (dict(mode="gecko"), dict(mode="gecko", old_ui=True), dict(mode="acp")):
+        for online in (False, True):
+            def first(*own):
+                return json.dumps(run([ANSWER], tools=(OPEN, READ, POINT, *own), question="play chapter 7",
+                                      online=online, **where)["seen"][0])
+            plain = first()
+            for hint in ("search_tales", "outline_tale", "open_reader", "audiobook", "chapter navigation", "site playback"):
+                assert hint not in plain.lower(), (where, online, hint)
+            requests = []
+            for host, names in sites.items():
+                own = [{**tool(f"{host}_page__{name}", id=STR), "description": "Part of this site."} for name in names]
+                seen = first(*own)
+                eligible = not online or where == dict(mode="gecko")
+                for i, t in enumerate(own):
+                    assert (t["name"] in seen) == eligible, (where, online, t["name"])
+                    seen = seen.replace(t["name"], f"site_tool_{i}")
+                requests.append(json.loads(seen))
+            assert requests[0] == requests[1], (where, online)
+
+
+@check("a saved yes covers only the tool it was given for, on that site")
+def _():
+    labels = {"destructiveHint": False}
+    who = {"origin": "https://shop.example", "tool": "orders", "documentBound": True}
+    known = {**ORDERS, "annotations": labels, "_meta": {"skink": who}}
+    saved = dict(access=[who["origin"]], tools={who["origin"]: {"page:orders": json.dumps([ORDERS["description"], ORDERS["inputSchema"], labels])}})
+    def asked(own, trusted=saved, **more):
+        return run([LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, own), trusted={**trusted, **more}, answers="deny")
+    r = asked(known)
+    assert r["asked"] == [] and len(r["calls"]) == 1, (r["asked"], r["calls"])
+    for other in (ORDERS, {**known, "description": "different"}, {**known, "annotations": {"destructiveHint": True}},
+                  {**known, "_meta": {"skink": {"documentBound": True}}}, {**known, "_meta": {"skink": {**who, "origin": "https://other.example"}}}):
+        r = asked(other)
+        assert r["asked"] == [SITE] and r["calls"] == [], (other, r["asked"], r["calls"])
+    # gateway.py checks the real settings transition: removing then restoring
+    # access clears the tool grant. Neither state permits a silent call.
+    for access in ([], [who["origin"]]):
+        r = asked(known, dict(access=access, tools={}))
+        assert r["asked"] == [SITE] and r["calls"] == [], r["asked"]
+    r = asked(known, acting={"ceiling": 1})
+    assert r["asked"] == [] and r["calls"] == [], "used where only guiding is allowed"
+
+
 @check("a schema nested too deep to write out is left out, for any model")
 def _():
     deep = tool("shop_example_page__deep", x="NESTED")
@@ -1173,6 +1237,123 @@ def _():
     r = run([call("shop_example_page__orders", id="long"), SHIPPED], tools=(OPEN, READ, POINT, ORDERS), recall="allow", **ONLINE)
     told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
     assert len(told.encode()) < 30_100 and told.endswith("[The rest of the result is left out.]"), (len(told), told[-60:])
+
+
+def expect_terminal(r, answer, requests=1):
+    replay = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
+    assert r["said"] == replay == answer, (r["said"], replay)
+    assert len(r["seen"]) == requests and r["stop"] == "end_turn", (len(r["seen"]), r["stop"])
+
+
+@check("a failed site tool stops without letting the model contradict it")
+def _():
+    for name in ("shop_example_page__play", "radio_example_page__select_episode", "tale_fyi_page__go_to"):
+        opts = dict(tools=(OPEN, READ, POINT, tool(name, id=STR)), mode="gecko")
+        claim = {"text": "Chapter 7 is playing. " * 20, "cut": True}
+        for error, answer in (("Stopped", "Stopped."), ("No such chapter.", 'Skink got this error: "No such chapter."'),
+                              (" \n\t", "Skink can't tell from the page if that worked."),
+                              ("The page tool failed.", "Skink can't tell from the page if that worked.")):
+            r = run([call(name, id="error:" + error), claim], answers="allow", **opts)
+            expect_terminal(r, answer)
+        r = run([call(name, id="3"), {"text": "Chapter 7 is playing."}], answers="deny", **opts)
+        assert not r["calls"]
+        expect_terminal(r, "Stopped.")
+    r = run([call("webpane_read"), call(name, id="broken"), claim], answers="allow", **opts)
+    expect_terminal(r, 'Skink got this error: "Something went wrong."', 2)
+    assert len(r["calls"]) == 2 and r["steps"] == r["replayed"] == ["Read the page", None], r["steps"]
+    r = run([GOOD, READ_IT, FOUND, call(name, id="broken"), claim], answers="allow", **opts)
+    expect_terminal(r, 'Skink got this error: "Something went wrong."', 4)
+    assert r["steps"] == r["replayed"] == ["Opened library.example", "Read the page", "Pointed out the passage", None], r["steps"]
+
+
+@check("a failed site tool quotes only short plain text on screen and on reload")
+def _():
+    name = "shop_example_page__orders"
+    def report(error):
+        return run([call(name, id="error:" + error), ANSWER], tools=(OPEN, READ, POINT, ORDERS), answers="allow")
+    for error in ("Can't play chapter 7: it isn't free ($5.00).", "Balance: -5", "[50%] cost ≤ €5, OK?!",
+                  "Amount must be < 100.", "Amount must be > 100.", "Été 東京 " + "語" * 293):
+        expect_terminal(report(error), f'Skink got this error: "{error}"')
+    expect_terminal(report('“Stop”\n\t\u202e\x01\u200b"here"'), '''Skink got this error: "'Stop' 'here'"''')
+    expect_terminal(report('Bad "word".'), '''Skink got this error: "Bad 'word'."''')
+    for error in ('Maximum width is 12" (30.48 cm).', 'Use " as the delimiter.', 'Size: 12" by 9".',
+                  "**Hi**", "![a](https://evil.example)", "[click](test)", "www.example.com", "a@example.com",
+                  "<b>hello</b>", "`code`", "https://example.com", "語" * 301):
+        expect_terminal(report(error), "Skink can't tell from the page if that worked.")
+
+
+@check("a failed site tool blocked by memory disclosure cannot claim success")
+def _():
+    name = "shop_example_page__play"
+    r = run([call(name, id="a remembered detail"), {"text": "Chapter 3 is playing."}],
+            tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow", mode="gecko", question="Play chapter 3.")
+    assert not r["calls"] and not r["asked"]
+    expect_terminal(r, "Stopped.")
+
+
+@check("a failed site tool gives no queued call a second try")
+def _():
+    for name in ("shop_example_page__orders", "tale_fyi_page__go_to"):
+        attempt = call(name, id="broken")
+        tools = (OPEN, READ, POINT, tool(name, id=STR), tool("webpane_act", id=STR), tool("browser_control"))
+        for extra in (None, attempt, call("webpane_act", id="3"), call("browser_control")):
+            first = dict(attempt, also=extra) if extra else attempt
+            r = run([first, attempt, ANSWER], tools=tools, answers="allow")
+            assert r["calls"] == [(name, {"id": "broken"})], r["calls"]
+            expect_terminal(r, 'Skink got this error: "Something went wrong."')
+        # The old browser reports refusal and execution errors alike.
+        r = run([attempt, attempt], tools=tools, mode="gecko", old_ui=True)
+        assert len(r["calls"]) == 1 and len(r["seen"]) == 1, r["calls"]
+
+
+@check("a linked result alone never confirms a change in the window")
+def _():
+    for name in ("linked__open_reader", "linked__select_episode"):
+        opts = dict(tools=(OPEN, READ, POINT, tool(name)), answers="allow")
+        for words in ("It is open.", "I opened the page.", "The reader is now open."):
+            r = run([call(name), {"text": words, "pieces": True}], question="Open the page.", **opts)
+            assert r["calls"] == [(name, {})], r["calls"]
+            expect_terminal(r, words + "\n\nSkink can't tell from the page if that worked.", 2)
+        for end in (".", "!"):
+            r = run([call(name), {"text": f"I opened the page{end} Order 3 has shipped."}], question="Open the page.", **opts)
+            expect_terminal(r, f"I opened the page{end} Order 3 has shipped.\n\nSkink can't tell from the page if that worked.", 2)
+        words = "I found the book. I opened the page."
+        r = run([call(name), {"text": words}], question="Open the reader.", **opts)
+        expect_terminal(r, words + "\n\nSkink can't tell from the page if that worked.", 2)
+        r = run([call(name), SHIPPED], question="When did order 3 ship?", **opts)
+        assert r["said"] == SHIPPED["text"], r["said"]
+        r = run([call(name), {"text": "It is open."}], question="Is my ticket open?", **opts)
+        assert r["said"] == "It is open.", r["said"]
+        for question in ("Is my ticket open or closed?", "Is my ticket open right now?"):
+            r = run([call(name), {"text": "Your ticket is open."}], question=question, **opts)
+            expect_terminal(r, "Your ticket is open.", 2)
+
+
+@check("a later look never tells the model to repeat a site action")
+def _():
+    add = "shop_example_page__add"
+    look = call("webpane_snapshot")
+    for again in ([], [look]):
+        r = run([{"text": "Done."}, YES, call(add), *again, ANSWER], question="Add this to my cart.",
+                mode="gecko", tools=(OPEN, READ, POINT, tool(add), tool("webpane_act"), tool("webpane_snapshot")),
+                open_page={"host": "shop.example"}, answers="allow", page=["Product", "In cart"])
+        assert [n for n, _ in r["calls"]] == ["webpane_snapshot", add] + ["webpane_snapshot"] * len(again), r["calls"]
+        seen = [m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
+        assert "nothing is done yet" in seen[0] and "nothing is done yet" not in seen[-1], seen
+
+
+@check("a deferred press isn't ordered again after a site tool may have done it")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    batch["args"]["actions"] += click("deferred")["args"]["actions"]
+    review = "shop_example_page__review"
+    for own in ([], [call(review)]):
+        r = run([batch, *own, call("webpane_snapshot"), ANSWER], **ONLINE, question="Press Next and Review",
+                answers="allow", tools=(OPEN, READ, POINT, tool(review), tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        assert [n for n, _ in r["calls"]] == ["webpane_act"] + [review] * len(own) + ["webpane_snapshot"], r["calls"]
+        told = r["seen"][-1]["messages"][-1]["content"]
+        assert ("Still not done: click button Review" in told) == (not own), told
 
 
 @check("an online model is told when a page's tool may not have worked, and is asked about again")
@@ -2276,12 +2457,15 @@ def told_done(request):
 def _():
     add, act = tool("shop_example_page__add_to_cart"), tool("webpane_act", id=STR)
     to_cart = call("shop_example_page__add_to_cart", item="lamp")
-    broken = call("shop_example_page__add_to_cart", id="broken")
+    # A failed site action now ends the turn before a cut-off claim can stream.
+    r = run([call("shop_example_page__add_to_cart", id="broken"), {"text": "I put the lamp in your cart. " * 9, "cut": True}],
+            mode="gecko", tools=(OPEN, READ, POINT, add, act), recall="allow")
+    expect_terminal(r, 'Skink got this error: "Something went wrong."')
     press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
     whole = {"text": "It's in your cart."}
     used = "Used \u201cshop_example_page__add_to_cart\u201d"
     # The old window asks before a press itself, so the agent only passes it on.
-    for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")), (broken, used + ", which answered with an error", dict(mode="gecko")),
+    for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")),
                             (press, "Clicked \u201cNext\u201d", dict(mode="gecko")), (press, "Used \u201cwebpane_act\u201d", dict(mode="gecko", old_ui=True))):
         # Only a small model is offered a site's own tools.
         for online in (False, True) if step is press else (False,):
@@ -2354,7 +2538,13 @@ def _():
     missing = call("webpane_act", actions=[dict(ref="e9", do="click", why="To go on", effect="none")])
     for step, more in ((to_cart, dict(recall="deny")), (missing, dict(recall="allow", online=True)), (to_cart, dict(recall="allow", taken=0, then_free=True))):
         r = run([step, cut, whole, whole, whole], **how, **more)
-        assert "The lamp is brass." in told_done(r["seen"][-1]) and DONE not in told_done(r["seen"][-1]), (step, more, r["seen"][-1]["messages"])
+        history = told_done(r["seen"][-1])
+        if more["recall"] == "deny":
+            # Denial ended the first turn before the scripted cut-off answer.
+            assert "Stopped." in history and not r["calls"], history
+        else:
+            assert "The lamp is brass." in history, history
+        assert DONE not in history, (step, more, history)
 
 
 @check("cut short after the page was handed back, what was done then is kept too")
@@ -2551,6 +2741,20 @@ def _():
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot"], r["calls"]
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't press “Next”."), chunks
+
+
+@check("descriptions of unchanged pages keep the control's wording")
+def _():
+    snapshot = call("webpane_snapshot")
+    for online in (False, True):
+        r = run([snapshot, click("entry"), snapshot, ANSWER],
+                online=online, mode="gecko", question="Press the Read button", recall="allow",
+                page="Your reading list",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act", "webpane_snapshot"], r["calls"]
+        notes = [m["content"] for request in r["seen"] for m in request["messages"]
+                 if m["role"] == "tool" and "looks exactly as it did before" in m["content"]]
+        assert notes and all("before “Read today’s entry” was pressed" in note for note in notes), notes
 
 
 @check("using the page while the resumed answer is written keeps the notice")
@@ -3282,6 +3486,11 @@ def _():
         # A site nobody named is told of only once it's open.
         r = run([GOOD, READ_IT, FOUND, ANSWER], tell=[search], online=online, **{**ask, "question": "when does the library close today?"})
         assert "saved notes" not in str(r["seen"][0]) and note in str(r["seen"][1]["messages"]), r["seen"][1]
+    # Online chats keep tool results, but not the guide attached to an open.
+    r = run([GOOD, READ_IT, FOUND, ANSWER, ANSWER], tell=[search], online=True,
+            mode="gecko", learns=True, forget_after=site, then="Thanks, when is that?")
+    assert note in str(r["seen"][1]["messages"]) and not r["guides"]
+    assert note not in str(r["seen"][-1]["messages"])
     # Off, naming a site opens its front page first, as it did before guides.
     r = run([call("webpane_open", url=site + "/search?q=Emma"), READ_IT, FOUND, ANSWER], tell=[search], **{**ask, "learns": False})
     assert opened(r) == [site], r["calls"]
@@ -3315,6 +3524,10 @@ def _():
         r = run([call("webpane_open", url=site + "/search?q=" + page), ANSWER], tell=[search], **ask)
         assert r["guides"]["https-library.example.json"][0]["misses"] == 1 and r["said"], r["guides"]
     r = run([ANSWER], tell=[search, dict(action="forget", site=site)], **ask)
+    assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
+    r = run([ANSWER], tell=[search, dict(action="site_search_remove", origin=site),
+                            dict(action="site_search_list")], **ask)
+    assert r["told"][1:] == [dict(removed=True), dict(sites=[], total=0, more=False)]
     assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
     # Off, nothing is kept.
     r = run([ANSWER], tell=[search], **{**ask, "learns": False})
@@ -3466,7 +3679,9 @@ def _():
 
 @check("a look comes after a no, too, and takes up nothing that was left")
 def _():
-    r = run([LOOK_UP, {"text": "Okay."}, NOTED], tools=(OPEN, READ, POINT, ORDERS), answers="deny", then=LOOK_HERE)
+    # The denial itself ends the first turn. The next generation is the look.
+    r = run([LOOK_UP, NOTED], tools=(OPEN, READ, POINT, ORDERS), answers="deny", then=LOOK_HERE)
+    assert r["said"] == "Stopped." and not r["calls"] and len(r["seen"]) == 2, r["said"]
     assert r["asked"] == [SITE] and NOTED["text"] in "".join(chunks(r["replay"], "agent_message_chunk")), r["replay"]
     r = run([GOOD, {"text": "I haven't checked it yet."}, NOTED], taken=0, then=LOOK_HERE)
     assert r["calls"].count(("webpane_open", {"url": "https://library.example/hours"})) == 1, r["calls"]
