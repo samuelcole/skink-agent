@@ -28,8 +28,9 @@ public:
     std::string memory, at;
     // An id somewhere above it in the list, to start looking from, or empty.
     std::string below;
-    // Not known to be saved: `memory` is only its name here.
-    bool edit = false;
+    // Not known to be saved: `memory` is only its name here, and this is the id
+    // of the memory it was to replace. Empty once it's known.
+    std::string replaces;
   };
   std::vector<Corrected> of(const std::string &task) const;
   void place(const std::string &memory, const std::string &below) const;

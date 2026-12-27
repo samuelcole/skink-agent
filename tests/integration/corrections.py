@@ -63,6 +63,10 @@ for line in sys.stdin:
             found = [f for f in facts if shown(f) and (words(f["content"]) & words(args["query"]) or f["content"] == args["query"])
                      and (f.get("checked") or f.get("edited") or not args.get("checked_only"))][-5:]
             found.sort(key=lambda f: f["content"] != args["query"])
+            # Forgotten between the list and this.
+            if (race := store.with_name("race")).exists() and found and found[0].get("edited") and found[0]["content"] == args["query"]:
+                race.unlink()
+                found[0]["forgotten"] = True
             placed = []
             for f in found:
                 newer = [n for n in facts if f["id"] in n.get("news", []) and not n.get("gone") and n["provenance"]["at"] > f["provenance"]["at"]]
@@ -82,14 +86,17 @@ for line in sys.stdin:
             start = next((i + 1 for i, f in enumerate(newest) if f["id"] == args["after"]), len(newest)) if "after" in args else 0
             rest = [view(f) for f in newest[start:] if shown(f)]
             if "current_of" in args:
-                current = next((f for f in facts if f["id"] == args["current_of"]), {})
-                rest = [f for f in rest if f["id"] == current.get("successor", args["current_of"])]
+                current = args["current_of"]
+                while (after := next((f.get("successor") for f in facts if f["id"] == current), None)):
+                    current = after
+                rest = [f for f in rest if f["id"] == current]
             answer = {"memories": rest[:args["limit"]], "total": len(rest), "more": len(rest) > args["limit"]}
         elif name == "memory_edit":
             answer = {"memory": None}
             if fact and shown(fact):
                 fact["gone"] = True
                 replacement = add(args["content"], meta["skink/provenance"])
+                fact["successor"] = replacement["id"]
                 replacement.pop("checked", None)
                 # An older service did not identify direct edits.
                 if "unchecked" not in args["content"]:
@@ -129,7 +136,7 @@ def start(root, runtime, provider="local"):
                         assert all("id" not in r for r in msg["params"].get("receipts", []))
                         given += msg["params"]["contents"]
                         print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(outcome=dict(
-                            outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
+                            outcome="selected", optionId="deny" if refused else "allow")))), file=proc.stdin, flush=True)
                     update = msg.get("params", {}).get("update", {})
                     if update.get("sessionUpdate") == "agent_message_chunk":
                         answered.append(time.monotonic())
@@ -172,6 +179,7 @@ def note(said):
 
 clock = iter(range(60))
 answered = []  # when each piece of an answer came
+refused = []  # not empty: the window doesn't take what was recalled
 with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
     make_runtime(runtime, SERVICE)
@@ -203,6 +211,35 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         assert note(ask(rpc, origin, diet)[0]) == ["I live in Lisbon."]
         call(rpc, "memory_forget", id=find("I live in Lisbon."))
         assert not note(ask(rpc, origin, diet)[0])
+        # Only the turn that was given a memory has its id: not a later one, and
+        # not one whose memories were held back.
+        turns = lambda sid: json.loads((root / "chats.json").read_text())[sid]["turns"]
+        assert len(turns(reader)) == 2 and not turns(reader)[1].get("memoryIds"), turns(reader)
+        ask(rpc, origin, "I own a sailboat.", show=False)
+        held = new(rpc)
+        refused.append(True)
+        said, _ = ask(rpc, held, "Which sailboat?")
+        refused.clear()
+        assert "I own a sailboat." not in said and not turns(held)[0].get("memoryIds"), turns(held)
+
+        # Forgotten after the list was read: recall says so, and that counts.
+        call(rpc, "memory_edit", id=find("I own a sailboat"), content="I own a rowboat.")
+        assert note(ask(rpc, origin, diet)[0]) == ["I own a rowboat."]
+        (root / "memory/race").touch()
+        said, guarded = ask(rpc, origin, diet)
+        assert not (root / "memory/race").exists() and not note(said) and "rowboat" not in str(guarded), said
+    root = Path(tmp) / "replaced"
+    # The answer to an edit is lost, and before its task is opened again, another
+    # one replaces the new words.
+    with start(root, runtime) as rpc:
+        owner = new(rpc)
+        ask(rpc, owner, "I live in Paris.", show=False)
+        (root / "memory/die").touch()
+        call(rpc, "memory_edit", id=find("Paris"), content="I live in London.", lost=True)
+    with start(root, runtime) as rpc:
+        call(rpc, "retain", content="I live in Lisbon.", at="2035-01-01T00:00:00Z")
+        rpc("session/load", sessionId=owner, cwd="/", mcpServers=[])
+        assert note(ask(rpc, owner, diet)[0]) == ["I live in Lisbon."]
     root = Path(tmp) / "repeated"
     # The list stays open while another task repeats a fact. The id is the
     # same, but the last task to say it has changed.

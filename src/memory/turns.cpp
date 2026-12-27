@@ -658,9 +658,10 @@ Session::Look Session::inList(MemoryService &service, const atomic_bool &stop,
     const auto &memories = answer.at("memories");
     for (const auto &memory : memories) {
       const auto from = memory.value("provenance", json());
-      if (wanted.edit ? from.is_object() && from.value("at", "") == wanted.at &&
-                            from.value("chat_id", "") == "settings"
-                      : memory.at("id") == wanted.memory) {
+      if (!wanted.replaces.empty()
+              ? from.is_object() && from.value("at", "") == wanted.at &&
+                    from.value("chat_id", "") == "settings"
+              : memory.at("id") == wanted.memory) {
         look.memory = memory;
         look.complete = true;
         return look;
@@ -765,9 +766,15 @@ static json newerThan(MemoryService &service, const atomic_bool &stop,
       service.look(stop, "recall",
                    {{"query", memory.at("content")}, {"top_k", 10}}, most)
           .at("memories");
+  json gone;
   for (size_t i = 0; i < found.size(); ++i) {
     if (found[i].at("content") != memory.at("content"))
       continue;
+    // Forgotten since the list was read, unless another one says the same.
+    if (found[i].value("forgotten", false)) {
+      gone = found[i];
+      continue;
+    }
     const auto score = found[i].value("score", json());
     while (i && found[i - 1].value("forgotten", false))
       --i;
@@ -781,6 +788,8 @@ static json newerThan(MemoryService &service, const atomic_bool &stop,
     require(ahead.value("score", json()) == score);
     return ahead;
   }
+  if (!gone.is_null())
+    return gone;
   throw runtime_error("the memory isn't in its own recall");
 }
 
@@ -806,20 +815,25 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
       lock_guard guard(memoryGuard);
       before = restores;
     }
+    const bool edit = !wanted.replaces.empty();
     auto look = inList(*service, turn.stopped, wanted, deadline);
-    if (look.memory.is_null() && look.complete && !wanted.edit &&
+    if (look.memory.is_null() && look.complete &&
         takesArgument(*service, "memory_list", "current_of")) {
       const auto left = chrono::duration_cast<chrono::milliseconds>(
           deadline - chrono::steady_clock::now());
       if (left <= 0ms)
         break;
       const auto current = service->look(turn.stopped, "memory_list",
-          {{"current_of", wanted.memory}, {"limit", 1}}, left).at("memories");
-      if (current.size() == 1)
+          {{"current_of", edit ? wanted.replaces : wanted.memory}, {"limit", 1}},
+          left).at("memories");
+      // Still the old one: the edit hasn't been saved. Otherwise it was, though
+      // its answer was lost, and may have been replaced since.
+      if (current.size() == 1 &&
+          !(edit && current.front().at("id") == wanted.replaces))
         look.memory = current.front();
     }
     if (look.memory.is_null() && look.complete) {
-      if (wanted.edit) {
+      if (edit) {
         // It may still be on its way. After a while, it was never saved.
         const auto now = chrono::duration<double>(
                              chrono::system_clock::now().time_since_epoch())
@@ -840,7 +854,7 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
       corrections.place(wanted.memory, look.below);
     if (look.memory.is_null())
       continue;
-    if (wanted.edit)
+    if (edit)
       corrections.saved(wanted.memory, look.memory.at("id"));
     else
       corrections.back(wanted.memory);
@@ -957,6 +971,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   auto result = service.call(provider, turn.stopped, "recall", args);
   vector<pair<string, json>> records;
   vector<string> contents;
+  json ids = json::array();
   size_t total = 0;
   static const regex date("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{"
                           "2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})");
@@ -997,7 +1012,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
     if (item.value("forgotten", false))
       records.back().second["forgotten"] = true;
     else if (args.contains("with_ids") && item.contains("id") && item.at("id").is_string())
-      turn.memoryIds.push_back(item.at("id"));
+      ids.push_back(item.at("id"));
     if (site)
       contents.push_back(p.at("site"));
     if (source == "conversation") {
@@ -1032,6 +1047,8 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   }
   if (browserClient)
     registerRecall(turn, contents, receipts);
+  // Not before: held back, they had no part in the answer.
+  turn.memoryIds = std::move(ids);
   noteRecalled(*turn.chat, contents);
   // A small model answers from the older memory and skips "The user asked to
   // forget Julie", unless reminded right before the question. Reminded of a

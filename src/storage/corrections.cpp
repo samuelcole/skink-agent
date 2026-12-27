@@ -101,7 +101,7 @@ vector<Corrections::Corrected> Corrections::of(const string &task) const {
         !item.at("gone").get<bool>() &&
         find(tasks.begin(), tasks.end(), task) != tasks.end())
       found.insert(found.begin(), {item.at("memory"), item.at("at"),
-                                   item.at("below"), item.at("replaces") != ""});
+                                   item.at("below"), item.at("replaces")});
   return found;
 }
 

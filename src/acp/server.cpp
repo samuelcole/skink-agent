@@ -357,6 +357,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.sid = key;
         turn.chat = &chat;
         stopped = turn.stopped = false;
+        turn.memoryIds = json::array(); // only what this message is given
         turn.looks = looks;
         turn.onSelection =
             looks &&
