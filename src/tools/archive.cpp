@@ -128,6 +128,27 @@ bool Session::offersArchive(const Turn &turn) const {
   }
 }
 
+// Whether an answer ends with a question to the person, or with the note that
+// they wrote back instead of answering one: see repliedInstead().
+static bool asksBack(const common_chat_msg &last) {
+  if (last.role != "assistant")
+    return false;
+  if (last.content.starts_with("Skink asked first") ||
+      last.content.starts_with("Skink did the first part, asked"))
+    return true;
+  string said = last.content;
+  // What was done on pages goes after it, for the model alone.
+  if (const auto note = said.rfind("\n\n[Skink's note: before it ended,");
+      note != string::npos)
+    said.resize(note);
+  while (!said.empty() &&
+         string_view(" \t\r\n*_\"')").find(said.back()) !=
+             string_view::npos)
+    said.pop_back();
+  return said.ends_with("?") || said.ends_with("\uFF1F") ||
+         said.ends_with("\u061F");
+}
+
 // A model can decide to look on its own, or a page can tell it to. Ask
 // separately, with nothing in front of it but what the person wrote.
 bool Session::wantsArchive(Turn &turn, Provider &provider) {
@@ -137,9 +158,46 @@ bool Session::wantsArchive(Turn &turn, Provider &provider) {
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
     // Allow the whole saved request, newline and correction (meansGoOn).
     constexpr size_t questionLimit = 4000 + 1 + 600;
+    // "The kitchen one", said to a question of Skink's, is about the request
+    // before it. excerptQuestion has that when this message is a short one.
+    // Only what the person typed goes in, never the question itself: a page
+    // can put words in an answer.
+    string before;
+    // After a look at a page, what Skink asked is about that page instead.
+    if (const auto &history = turn.chat->history;
+        history.size() > 1 && asksBack(history.back())) {
+      const auto theirs = find_if(history.rbegin(), history.rend(),
+                                  [](const auto &m) { return m.role == "user"; });
+      lock_guard<mutex> guard(userWordsGuard);
+      const auto &typed = userWords[turn.sid].messages;
+      if (typed.size() > 1 && typed.back() == turn.asked &&
+          theirs != history.rend() &&
+          // Online, the window's own notes can be on one side of it.
+          (theirs->content.starts_with(typed[typed.size() - 2]) ||
+           theirs->content.ends_with(typed[typed.size() - 2])) &&
+          turn.excerptQuestion == typed[typed.size() - 2] + " " + turn.asked)
+        before = typed[typed.size() - 2];
+    }
+    // Asked by itself: in one question with the next, the small model took a
+    // new subject for the old one.
+    if (!before.empty() &&
+        yesOrNo(turn, provider,
+                "A user asked an assistant:\n" +
+                    siteText(before, questionLimit) +
+                    "\n\nThe assistant asked which one they meant, or whether "
+                    "to go ahead. The user wrote back:\n" +
+                    siteText(turn.asked, questionLimit) +
+                    "\n\nIs the user still talking about the same request?") !=
+            "yes")
+      before.clear();
     turn.archiveWanted =
         yesOrNo(turn, provider,
                 "A user wrote this to an assistant:\n" +
+                    (before.empty()
+                         ? ""
+                         : siteText(before, questionLimit) +
+                               "\n\nThe assistant asked them something, and "
+                               "they wrote back:\n") +
                     siteText(turn.asked, questionLimit) +
                     "\n\nIs the user asking about earlier work with the "
                     "assistant, such as a past task or conversation, something "
