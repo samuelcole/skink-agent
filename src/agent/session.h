@@ -309,7 +309,7 @@ private:
   // The same messages on disk, but for those nobody typed or that are too long
   // to save: from before their AI is asked until they're judged or given up.
   WaitingList waiting;
-  // Those from before Skink was last closed, by order, until they're done. One
+  // Those from before startup or left over from the last run, in order. One
   // can be a "Forget ...", so nothing is recalled without them: the AI they
   // were typed to is given their words too, and another gets no memories.
   // Under memoryGuard.

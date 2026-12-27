@@ -232,17 +232,32 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
 }
 
 string WaitingList::newest(const fs::path &root) {
-  ifstream in(root / "memory-newest");
-  string at;
-  getline(in, at);
-  return isTime(at) ? at : "";
+  string latest;
+  for (const auto name : {"memory-newest", "memory-newest-fallback"}) {
+    ifstream in(root / name);
+    string at;
+    if (getline(in, at) && isTime(at))
+      latest = max(latest, at);
+  }
+  return latest;
 }
 
-void WaitingList::setNewest(const fs::path &root, const string &at,
+bool WaitingList::setNewest(const fs::path &root, const string &at,
                             const string &now) {
   try {
-    if (const auto was = newest(root); at > was || was > now)
-      saveStore(root / "memory-newest", at + "\n");
+    const auto was = newest(root);
+    if (at <= was && was <= now)
+      return true;
+    saveStore(root / "memory-newest", at + "\n");
+    if (was > now)
+      removeFile(root / "memory-newest-fallback");
+    return true;
   } catch (const exception &) {
+    // Keep the ordering boundary even if the marker itself can't be replaced.
+    try {
+      saveStore(root / "memory-newest-fallback", at + "\n");
+    } catch (const exception &) {
+    }
+    return false;
   }
 }

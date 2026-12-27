@@ -582,6 +582,25 @@ def a_late_forget_never_wins(skink):
         assert ("Julie moved in.", False) in skink.saved("Julie moved in.")
 
 
+def failed_order_marker_cannot_undo_a_forget(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like Julie.")
+    marker = skink.root / "memory-newest"
+    marker.mkdir()
+    with skink.run("second") as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "Forget Julie.")
+        skink.saved("Forget Julie.")
+        rpc(CONTROL, action="status")
+        warnings = rpc.failures
+    marker.rmdir()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.none_wait()
+        assert skink.facts() == [("Forget Julie.", False)], skink.facts()
+    assert warnings == [{"memorySaveFailed": True}]
+
+
 def a_clock_that_was_ahead(skink):
     """What's typed now is new, whatever memory's newest time says."""
     (skink.root / "memory-newest").write_text("2199-01-01T00:00:00.000Z\n")
@@ -835,7 +854,7 @@ def check(case):
     return not failed
 
 
-CASES = [no_account_cannot_replay_online, above_the_save_limit,
+CASES = [failed_order_marker_cannot_undo_a_forget, no_account_cannot_replay_online, above_the_save_limit,
          failed_transfer_does_not_process_a_copy, mismatched_log_provider, stop_then_quit,
          long_question_while_starting, forget_while_starting_with_slow_judge,
          chat_does_not_wait_for_startup, retry_skips_its_own_waiting_question,

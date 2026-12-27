@@ -50,6 +50,6 @@ public:
   // every AI. What was typed before is late. One after now, from a clock that
   // was wrong, is replaced by the next.
   static std::string newest(const std::filesystem::path &root);
-  static void setNewest(const std::filesystem::path &root,
+  static bool setNewest(const std::filesystem::path &root,
                         const std::string &at, const std::string &now);
 };

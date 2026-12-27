@@ -466,8 +466,9 @@ void Session::changedMemories(const MemoryWork &work) {
   if (work.order <= newestMemory)
     return;
   newestMemory = work.order;
-  WaitingList::setNewest(nativePath(storeRoot), work.at,
-                         timestamp(sinceEpoch()));
+  if (!WaitingList::setNewest(nativePath(storeRoot), work.at,
+                              timestamp(sinceEpoch())))
+    reportMemoryLoss();
 }
 
 // When something was typed or changed. No two are the same, and none is before
