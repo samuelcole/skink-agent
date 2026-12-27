@@ -2666,6 +2666,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Before the lock, as in the last catch below. The first pass above has
     // always used the preview up, so there's nothing to wait for today.
     plan.reset();
+    // An answer isn't given up because another process has the list for long.
+    // Waited for here, because Stop needs the lock below.
+    if (auto &chats = storeFor(turn.sid); chats.mustWait()) {
+      leaveLine(turn);
+      chats.waitForList(turn.stopped);
+    }
     unique_lock lock(approval);
     require(!turn.stopped);
     unlessDone.back = nullptr;

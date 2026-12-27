@@ -694,7 +694,8 @@ ChatStore &Session::storeFor(const string &key) {
   const auto [entry, added] = otherStores.try_emplace(id);
   if (added)
     try {
-      entry->second.open(directory.c_str(), items);
+      // The thread that reads Stop can be here.
+      entry->second.open(directory.c_str(), items, Items::kLongestWait);
     } catch (...) {
       otherStores.erase(entry);
       throw;

@@ -24,7 +24,15 @@ class ChatStore {
   friend struct Removal;
 
 public:
-  void open(const char *dir, const Items &items);
+  // longest: how long to wait for another process that has the list, if a
+  // removal there wasn't finished.
+  void open(const char *dir, const Items &items,
+            std::chrono::steady_clock::duration longest =
+                std::chrono::steady_clock::duration::max());
+  // Before a change that's worth waiting for: one made while another process
+  // has the list could fail. Call with none of a turn's locks.
+  bool mustWait() const { return interrupted && journal.removalPending(); }
+  void waitForList(const std::atomic_bool &stop) const;
   json info(const std::string &key, const json &defaults) const;
   json list(const json &p, const json &defaults) const;
   // Marks a session as having started its first turn (idempotent and

@@ -89,11 +89,20 @@ unique_lock<recursive_mutex> ChatStore::forChange() {
   }
 }
 
+void ChatStore::waitForList(const atomic_bool &stop) const {
+  while (mustWait() && !stop)
+    try {
+      journal.recoverPending(chrono::milliseconds(100));
+    } catch (const Items::Held &) {
+    }
+}
+
 void ChatStore::persist(json next) {
   saveStore(storePath, next.dump());
   sessions.swap(next);
 }
-void ChatStore::open(const char *dir, const Items &items) {
+void ChatStore::open(const char *dir, const Items &items,
+                     chrono::steady_clock::duration longest) {
   lock_guard lock(guard);
   require(dir && *dir);
   journal = items;
@@ -101,7 +110,7 @@ void ChatStore::open(const char *dir, const Items &items) {
   lockStore(directory, [&] {
     // A removal may have been interrupted while we chose this provider.
     // Once we hold its lock no new removal can move this store aside.
-    items.recoverPending();
+    items.recoverPending(longest);
     load(directory);
   });
 }

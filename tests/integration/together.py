@@ -58,6 +58,8 @@ class Server(ThreadingHTTPServer):
         self.listing = {}  # task: [set once its tools are asked for, set to answer]
         self.slow = {}  # task: seconds it takes to say so
         self.vague = {}  # task: how many times more it gives no answer to that
+        self.told = []  # [task, the last thing it was told]
+        self.keys = []  # [task, key] of each question whether to keep words
         self.base = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -88,6 +90,9 @@ class Handler(BaseHTTPRequestHandler):
             server.problems.append(f"{task}'s AI was told about {others}")
         with server.guard:
             server.asked.append(task)
+            server.told.append([task, words])
+            if words.startswith("Keep this? "):
+                server.keys.append([task, self.headers["Authorization"].removeprefix("Bearer ")])
             refuse = server.refusals.get(task)
             retry = refuse.pop(0) if refuse else None
         if retry and retry.startswith("bridge "):
@@ -431,6 +436,62 @@ def stopping_while_another_process_has_the_list():
             assert client.reply(a, 12)
 
 
+def an_answer_waits_for_the_list():
+    """As above, for longer than a change waits. The answer isn't given up for
+    that, whether the person stops waiting or not."""
+    import fcntl
+    for stops in (False, True):
+        with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
+            gate, saving = Path(folder, "gate"), Path(folder, "saving")
+            env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving)}
+            with agent(["ann", "bob", "cat"], native=True, env=env) as (client, _):
+                client.ended(client.prompt("say", "bob"))
+                gone = with_a_page(client, "bob")["id"]
+                a = client.prompt("gate-please", "ann")
+                until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
+                assert "error" in client.reply(client.begin("skink/items", action="remove", id=gone))
+                gate.touch()
+                until(lambda: Path(f"{saving}.reached").exists(), "her answer to find the deletion")
+                with open(Path(client.store, "items/lock"), "r+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    saving.touch()
+                    time.sleep(8)
+                    if stops:
+                        start = time.monotonic()
+                        client.stop("ann")
+                        client.ended(a, "cancelled")
+                        assert time.monotonic() - start < 5, "Stop waited too long"
+                    else:
+                        assert not [m for m in client.seen if m.get("id") == a and "method" not in m], client.seen[-1]
+                if stops:
+                    continue
+                client.ended(a)
+                turns = json.loads(Path(client.store, "chats.json").read_text())[client.sessions["ann"]]["turns"]
+                assert len(turns) == 1 and turns[0]["assistant"] and "didn't finish" not in turns[0]["assistant"], turns
+
+
+def opening_another_chat_while_the_list_is_held():
+    """The chat is another AI's, whose own file isn't open yet. Another process
+    left a deletion unfinished and has the list. Stop still gets through."""
+    import fcntl
+    with agent(["ann", "bob"]) as (client, server):
+        a = client.prompt("hold", "ann")
+        until(lambda: "ann" in server.asked, "ann at work")
+        items = Path(client.store, "items")
+        items.mkdir(exist_ok=True)
+        with open(items / "lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            (items / "removing").mkdir()
+            opened = client.begin("session/load", sessionId="codex-1", cwd=client.store, mcpServers=[])
+            time.sleep(0.5)
+            client.stop("ann")
+            try:
+                assert client.reply(a, 8)["result"]["stopReason"] == "cancelled"
+                assert "error" in client.reply(opened)
+            finally:
+                (items / "removing").rmdir()
+
+
 def deleting_a_task_as_it_ends():
     """The list is locked by another process as a task's deletion comes, and
     the task ends meanwhile. The agent goes on, for it and for the others."""
@@ -767,7 +828,10 @@ if (folder / "slow").exists():
         while (folder / "slow").exists():
             time.sleep(0.01)
     else:
-        time.sleep(float(delay))
+        wait, *fails = delay.split()
+        time.sleep(float(wait))
+        if fails:
+            sys.exit(int(fails[0]))
 out, answers, facts = threading.Lock(), {}, []
 def send(**message):
     with out:
@@ -780,6 +844,8 @@ def call(req):
     if p["name"] == "retain" and (folder / "die").exists():
         (folder / "die").unlink()
         os._exit(1)
+    if p["name"] == "retain" and (folder / "damaged").exists():
+        return send(id=req["id"], result=dict(isError=True, structuredContent=dict(reason="unreadable")))
     if p["name"] == "memory_edit":
         log(["asking about an edit"])
     if p["name"] in ("retain", "memory_edit"):
@@ -1020,6 +1086,99 @@ def a_third_no_answer_is_the_last():
         until(lambda: "say task-dan" in client.saved(), "dan's words")
         time.sleep(1)
         assert "search task-ann" not in client.saved(), client.log()
+        client.stop("ann")
+        client.ended(a, "cancelled")
+
+
+def forget_passes_what_went_ahead_and_what_is_tried_again():
+    """Bob's words are saved ahead of what cat's are looked up with, and ann's
+    are tried again ahead of cat's own. Both share one ten seconds."""
+    with remembering() as (client, server):
+        server.vague["ann"] = 1
+        client.ended(client.prompt("say", "ann", skinkTyped=True))
+        until(lambda: "unjudged" in [entry[1] for entry in client.log()], "ann's words to stay unjudged")
+        b = client.prompt("search", "bob", skinkTyped=True)
+        client.question("bob")
+        server.slow.update(ann=8, bob=8)
+        start = time.monotonic()
+        client.ended(client.prompt("Forget it and say", "cat", skinkTyped=True))
+        until(lambda: "Forget it and say task-cat" in client.saved(), "the newer forget", 20)
+        assert time.monotonic() - start < 14, time.monotonic() - start
+        until(lambda: {"say task-ann", "search task-bob"} <= set(client.saved()), "the older ones", 30)
+        client.stop("bob")
+        client.ended(b, "cancelled")
+
+
+def what_the_time_ran_out_for_is_not_lost():
+    """Its AI hangs over ann's words until the time is up, so bob's weren't
+    asked about. They still are, once hers have been, whatever is said next."""
+    with remembering() as (client, server):
+        for task in ("ann", "bob"):
+            server.vague.update(ann=1, bob=1)
+            client.ended(client.prompt("say", task, skinkTyped=True))
+            until(lambda: [entry[1] for entry in client.log()].count("unjudged") == (1 if task == "ann" else 3), task + "'s words to stay unjudged")
+        server.vague.clear()
+        server.mute["ann"] = threading.Event()
+        try:
+            client.ended(client.prompt("Forget it and say", "cat", skinkTyped=True))
+            until(lambda: client.saved() == ["Forget it and say task-cat"], "the newer forget", 14)
+        finally:
+            server.mute["ann"].set()
+        until(lambda: {"say task-ann", "say task-bob"} <= set(client.saved()), "both older ones")
+
+
+def nor_a_fourth_once_its_task_ends():
+    """As above, but ann's task ends after the second time, which is when
+    she's asked about for the third."""
+    with remembering() as (client, server):
+        server.vague["ann"] = 3
+        unjudged = lambda: [entry[1] for entry in client.log()].count("unjudged")
+        a = client.prompt("search", "ann", skinkTyped=True)
+        client.question("ann")
+        client.ended(client.prompt("say", "bob", skinkTyped=True))
+        until(lambda: unjudged() == 2, "ann's words to be asked about twice")
+        time.sleep(0.3)  # until they're put aside again
+        client.answer(client.question("ann"))
+        client.ended(a)
+        until(lambda: unjudged() == 3, "the third time", 5)
+        for task in ("cat", "dan"):
+            client.ended(client.prompt("say", task, skinkTyped=True))
+            until(lambda: "say task-" + task in client.saved(), task + "'s words")
+        time.sleep(1)
+        assert [task for task, _ in server.keys].count("ann") == 3 and "search task-ann" not in client.saved(), client.log()
+
+
+def each_is_asked_about_with_its_own_key():
+    """ChatGPT's key says which message a question is for, so that the window
+    can refuse one. A later message to the same account doesn't lend its own."""
+    for together in (True, False):
+        with remembering(together=together) as (client, server):
+            def say(task, key):
+                client.new(task)
+                client.ended(client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=True),
+                                          prompt=[dict(type="text", text="say task-" + task)],
+                                          route=dict(api=server.base + "/other/v1", model="stand-in", key=key, account="one")))
+            server.vague["ann"] = 1
+            say("ann", "key-of-ann")
+            until(lambda: "unjudged" in [entry[1] for entry in client.log()], "ann's words to stay unjudged")
+            say("bob", "key-of-bob")
+            until(lambda: client.saved() == ["say task-ann", "say task-bob"], "both")
+            assert server.keys == [["ann", "key-of-ann"], ["ann", "key-of-ann"], ["bob", "key-of-bob"]], server.keys
+
+
+def memory_found_damaged_while_older_words_are_saved():
+    """Bob asks to forget something, and ann's words go first. That's when the
+    memories turn out to be damaged, and bob's AI has to know."""
+    with remembering() as (client, server):
+        a = client.prompt("search", "ann", skinkTyped=True)
+        client.question("ann")
+        memory = Path(client.store, "memory")
+        (memory / "damaged").touch()
+        (memory / "slow").write_text("0 3")
+        client.ended(client.prompt("Forget it and say", "bob", skinkTyped=True))
+        told = [words for task, words in server.told if task == "bob" and not words.startswith("Keep this? ")]
+        assert len(told) == 1 and "Begin by saying in one short sentence that you couldn't open your memories" in told[0] \
+            and "Never say or imply that you noted it" in told[0], told
         client.stop("ann")
         client.ended(a, "cancelled")
 
@@ -1422,6 +1581,13 @@ for name, check in [
     ("forget passes a save that is tried again", forget_passes_a_save_that_is_tried_again),
     ("forget passes all that is tried again", forget_passes_all_that_is_tried_again),
     ("a third no answer is the last", a_third_no_answer_is_the_last),
+    ("nor a fourth once its task ends", nor_a_fourth_once_its_task_ends),
+    ("forget passes what went ahead and what is tried again", forget_passes_what_went_ahead_and_what_is_tried_again),
+    ("what the time ran out for is not lost", what_the_time_ran_out_for_is_not_lost),
+    ("each is asked about with its own key", each_is_asked_about_with_its_own_key),
+    ("memory found damaged while older words are saved", memory_found_damaged_while_older_words_are_saved),
+    ("an answer waits for the list", an_answer_waits_for_the_list),
+    ("opening another chat while the list is held", opening_another_chat_while_the_list_is_held),
     ("stopping while another process has the list", stopping_while_another_process_has_the_list),
     ("the Mac's AI forgets first", the_macs_ai_forgets_first),
     ("opening an address is not remembered", opening_an_address_is_not_remembered),

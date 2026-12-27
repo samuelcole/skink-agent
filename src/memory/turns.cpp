@@ -803,17 +803,34 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
            "starting and that they can ask again in a minute.\n\n";
     return {};
   }
+  bool ended = false;
   if (severalTasks) {
+    const bool had = currentMemory() != nullptr;
     unique_lock guard(memoryGuard);
     savesOlderFirst(turn, guard);
+    failed = !memoryFailed.empty();
     guard.unlock();
+    ended = had && !currentMemory();
     if (turn.place)
       joinLine(turn); // it can have given its place up for them
   }
   require(!turn.stopped);
-  const auto service = currentMemory();
-  if (!service)
+  if (failed) { // one of those saves found that out
+    note = cannotOpen();
     return {};
+  }
+  const string noAnswer =
+      "Skink's memory of earlier chats didn't answer, so nothing from it is "
+      "here. Never say that you don't remember, that you weren't told or that "
+      "you have no memory. If the answer depends on something the user told "
+      "you before, say that your memory had a problem this time and that they "
+      "can ask again.\n\n";
+  const auto service = currentMemory();
+  if (!service) {
+    if (ended)
+      note = noAnswer;
+    return {};
+  }
   try {
     return recalled(turn, *service, provider, text);
   } catch (const CallLate &) {
@@ -829,13 +846,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     dropMemory(service);
     // A stopped turn mustn't go on to ask its AI.
     require(!turn.stopped);
-    note = unreadable ? cannotOpen()
-                       : "Skink's memory of earlier chats didn't answer, so "
-                         "nothing from it is here. Never say that you don't "
-                         "remember, that you weren't told or that you have no "
-                         "memory. If the answer depends on something the user "
-                         "told you before, say that your memory had a problem "
-                         "this time and that they can ask again.\n\n";
+    note = unreadable ? cannotOpen() : noAnswer;
   }
   return {};
 }
@@ -1047,7 +1058,7 @@ Session::typedBefore(Turn &turn, unique_lock<mutex> &guard) {
     // A newer turn has taken them. If its AI took too long to say what to keep,
     // they're asked about again now.
     if (!erase_if(unjudged, [&](auto &work) {
-          if (work.order != turn.order)
+          if (work.order != turn.order || work.spent())
             return false;
           work.ahead = false;
           work.yields = true;
@@ -1123,6 +1134,13 @@ void Session::savesOlderFirst(Turn &turn, unique_lock<mutex> &guard) {
   }
 }
 
+// When what goes ahead of the next ordinary save has to be done.
+chrono::steady_clock::time_point Session::aheadUntil() {
+  lock_guard guard(memoryGuard);
+  return chrono::steady_clock::now() +
+         max(chrono::steady_clock::duration{}, aheadTime - aheadTook);
+}
+
 // Saves a message that something newer waits for. Once the time is up it's left
 // until after that one, and then it can't undo it. One that was put off before
 // has as long as it needs while nothing else waits. Throws CallUnsent if the
@@ -1150,6 +1168,8 @@ bool Session::saveAhead(MemoryService &service, MemoryWork &older,
     return ranges::all_of(memoryWork,
                           [](const auto &work) { return work.yields; });
   };
+  const auto start = chrono::steady_clock::now();
+  const bool counts = older.ahead || holdsUp; // it can be put aside below
   thread clock([&] {
     unique_lock lock(guard);
     while (!done && !stop &&
@@ -1164,6 +1184,10 @@ bool Session::saveAhead(MemoryService &service, MemoryWork &older,
     }
     ended.notify_all();
     clock.join();
+    if (counts) {
+      lock_guard lock(memoryGuard);
+      aheadTook += chrono::steady_clock::now() - start;
+    }
   };
   bool kept = false;
   try {
@@ -1238,7 +1262,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   }
   bool unsent = false;
   size_t next = 0; // the first of the older ones that isn't dealt with
-  const auto until = chrono::steady_clock::now() + aheadTime;
+  const auto until = aheadUntil();
   try {
     for (; next < first.size(); ++next) {
       try {
@@ -1280,7 +1304,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
 deque<Session::MemoryWork>::iterator
 Session::nextUnjudged(const Provider &judge) {
   return find_if(unjudged.begin(), unjudged.end(), [&](const auto &work) {
-    return sameJudge(*work.judge, judge) && !work.ahead;
+    return sameJudge(*work.judge, judge) && !work.ahead && !work.spent();
   });
 }
 
@@ -1383,13 +1407,11 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     return saveAhead(service, work, stop, inTurn, until, holdsUp);
   };
   // What's older has this long in all. The rest has its turn after this one.
-  const auto until = chrono::steady_clock::now() + aheadTime;
-  bool outOfTime = false;
-  for (;;) {
-    if (severalTasks && chrono::steady_clock::now() >= until) {
-      outOfTime = true;
-      break;
-    }
+  const auto until = aheadUntil();
+  const auto late = [&] {
+    return severalTasks && chrono::steady_clock::now() >= until;
+  };
+  while (!late()) {
     MemoryWork earlier;
     {
       lock_guard guard(memoryGuard);
@@ -1399,8 +1421,8 @@ void Session::retain(MemoryService &service, MemoryWork &save,
       earlier = std::move(*next);
       unjudged.erase(next);
     }
-    // The same AI, but perhaps signed in again since.
-    earlier.judge = save.judge;
+    // Asked with its own key, never with this one's: the window goes by the
+    // key when it says what ChatGPT may still be asked about.
     try {
       if (!store(earlier, true, until))
         break;
@@ -1415,6 +1437,11 @@ void Session::retain(MemoryService &service, MemoryWork &save,
       break;
     }
   }
+  const bool outOfTime = late();
+  {
+    lock_guard guard(memoryGuard);
+    aheadTook = {};
+  }
   const auto judge = save.judge;
   const auto order = save.order;
   if (!store(save, false, chrono::steady_clock::now() + aheadTime))
@@ -1423,7 +1450,7 @@ void Session::retain(MemoryService &service, MemoryWork &save,
   // What took too long before something newer has its turn now. That it had to
   // wait is no failure of its own.
   erase_if(unjudged, [&](auto &work) {
-    if (work.judge->id != judge->id)
+    if (!sameJudge(*work.judge, *judge))
       return false;
     // Its AI answers, but not about this one.
     if (exchange(work.counts, false) && ++work.passed + work.failed >= 2 &&

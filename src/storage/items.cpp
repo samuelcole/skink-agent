@@ -168,7 +168,7 @@ void Items::recoverPending(chrono::steady_clock::duration longest) const {
       Removal::checkpoint("unfinished");
     if (!withFileLock(directory, [&] { recover(directory / "removing"); }, false)) {
       if (chrono::steady_clock::now() - start >= longest)
-        throw runtime_error("Another process has the list");
+        throw Held();
       this_thread::sleep_for(chrono::milliseconds(5));
     }
   }

@@ -376,6 +376,9 @@ private:
     bool counts = false;     // it gave none since it last did about another
     int passed = 0; // how often it then did about another, but not about this
     bool yields = false;     // put off before: gives way again, see saveAhead
+    // It has had its three tries, and its AI answered about another meanwhile.
+    // The next answer about another decides: see retain().
+    bool spent() const { return refused >= 3 && passed; }
     bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;
@@ -427,6 +430,10 @@ private:
   // What goes ahead of something newer has this long in all, so that an AI that
   // gives no answer can't keep a "Forget ..." waiting.
   static constexpr auto aheadTime = std::chrono::seconds(10);
+  // How much of that was used up since the last ordinary save, also before the
+  // newer message's own memories were looked up. That save starts it afresh.
+  std::chrono::steady_clock::duration aheadTook{};
+  std::chrono::steady_clock::time_point aheadUntil();
   bool saveAhead(MemoryService &service, MemoryWork &older,
                  const std::atomic_bool &stop, bool inTurn,
                  std::chrono::steady_clock::time_point until,
