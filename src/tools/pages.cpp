@@ -1321,9 +1321,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     turn.typedOpened.push_back(address);
     // Words for the site's own search. The window finds its box on this page and
     // opens the results, without typing on it. A page they typed themselves is
-    // opened as it is.
+    // opened as it is, and so is any page when the window doesn't offer this.
+    const bool offered = any_of(turn.shown.begin(), turn.shown.end(), [&](const json &tool) {
+      return tool.at("name") == name &&
+             tool.value("inputSchema", json::object()).value("properties", json::object()).contains("search");
+    });
     if (args.contains("search") &&
-        (!args.at("search").is_string() ||
+        (!offered || !args.at("search").is_string() ||
          args.at("search").get<string>().find_first_not_of(" \t\r\n") == string::npos ||
          (address != wanted &&
           address.find_first_of("/?#", address.find("://") + 3) < address.size() - 1)))

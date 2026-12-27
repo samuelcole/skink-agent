@@ -3773,6 +3773,13 @@ def _():
     # Without a memory, or without words to look for, there's nothing to ask.
     assert not run(script, **ask)["asked"]
     assert not run([call("webpane_open", url=site), READ_IT, FOUND, ANSWER], recall="deny", **ask)["asked"]
+    # A window that doesn't offer it: words the model makes up change nothing.
+    plain = {**ask, "tools": (tool("webpane_open", url=STR), READ, POINT)}
+    for odd in ("Emma", "Emma " * 41):
+        made = [call("webpane_open", url=site, search=odd), READ_IT, FOUND, ANSWER]
+        for where in (dict(script=made), dict(script=[ANSWER], moved=made)):
+            r = run(recall="deny", **where, **plain)
+            assert not r["asked"] and {"url": site} in opens(r) and not any("search" in args for args in opens(r)), (r["asked"], r["calls"])
     # Nor does a yes send the memory itself.
     r = run([call("webpane_open", url=site, search="who has a remembered detail"), ANSWER], recall="allow", **ask)
     assert not opens(r) and not r["asked"], (r["asked"], r["calls"])
