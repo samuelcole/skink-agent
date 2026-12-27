@@ -1475,10 +1475,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Not known what they meant, what was left stays for them to hand back.
     if (means.empty())
       chat.leftUndone = undone;
+    // The archive judge must see only the person's own words. A continuation
+    // or correction can include the earlier request as well as this message.
+    const bool askedByUser = (handedBack ? goesOn : userTyped) &&
+                             (!(goesOn || corrected) || chat.leftTyped);
+    if (!askedByUser)
+      turn.archiveWanted = false;
     // What the button sends isn't their question, and nor may this be.
     if (!visible.empty() && !handedBack && !means.empty()) {
       chat.leftAsked = asked.size() > 4000 ? "" : asked;
-      chat.leftTyped = userTyped && (!(goesOn || corrected) || chat.leftTyped);
+      chat.leftTyped = askedByUser;
     }
     string memoryNote;
     // Going on, what's looked up is the question, not "go on".
@@ -1493,7 +1499,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     }
     if (!recall.empty())
-      chat.recalled = chat.sawSite = true; // a memory can quote a page
+      chat.recalled = true; // a memory can quote a page
     catalogSession = turn.sid;
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
@@ -1538,7 +1544,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turn.looks) {
       user.content =
           question + (turn.onSelection ? kLookAtSelection : kLook) + kLookRules;
-      chat.sawSite = true; // and what's said about the page can repeat it
     } else if (!hasPages)
       user.content += question;
     else if (corrected)
@@ -1598,7 +1603,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         !site.empty())
       if (const string known = siteGuides.shown(site); !known.empty()) {
         user.content += known;
-        chat.sawSite = true;
         turn.guidedSite = site;
       }
     next.push_back(user);
