@@ -648,6 +648,13 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
   return prefix;
 }
 std::string Session::instructions(const Turn &turn) const {
+  if (turn.chat->endpoint.first.empty())
+    return "You are Skink. Today is " + today() +
+           ". You cannot browse the web, open pages, or highlight passages "
+           "in this chat. Answer directly and use the conversation for recall. "
+           "If a passage is already in the conversation, quote it. If a "
+           "request needs an open page, say you cannot open it here. Do not "
+           "ask which page to open or offer to open one.";
   const auto hasControls = [&turn] {
     return any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
       return t.at("name") == "pages__browser_control";
@@ -991,14 +998,14 @@ json Session::unnamed(const json &step) {
   return {{"name", ""},
           {"arguments", json::object()},
           {"site", step.at("site")},
-          {"shown", ""}};
+          {"shown", ""},
+          {"closes", step.at("closes")}};
 }
 // Tells the window that what was left can be handed back, and logs it. note is
 // the end of the answer, with turn.leftNote in it, or empty.
 void Session::offerHandBack(Turn &turn, const string &note) {
   auto &chat = *turn.chat;
   auto &left = chat.leftUndone;
-  chat.leftOffered = true;
   const auto tool = left.at("name").get<string>();
   const auto &args = left.at("arguments");
   // An address can hold a secret anywhere in it, so one from a page isn't
@@ -1013,6 +1020,17 @@ void Session::offerHandBack(Turn &turn, const string &note) {
                      chat.leftAsked.find(url) != string::npos;
   left["known"] = known; // offered again, it's no longer in this turn's search
   lock_guard<mutex> stream(taskStream);
+  // They closed the page since: what was said stands, but not the offer.
+  chat.leftOffered = chat.stands(left);
+  if (!chat.leftOffered) {
+    left = nullptr;
+    if (note.empty())
+      return;
+    chat.task.text(note);
+    update(turn.sid, "agent_message_chunk",
+           {{"content", {{"type", "text"}, {"text", note}}}});
+    return;
+  }
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
                      left.at("site"), left.value("page", ""));
   update(turn.sid, "agent_message_chunk",
@@ -1208,11 +1226,14 @@ void Session::sayQuestion(const string &key, const string &text, bool typed) {
 // Only the immediately preceding failed turn counts. A second failed retry
 // carries the same fact forward, so this also works after a normal restart.
 static bool openedBeforeFailure(const vector<json> &events, const string &asked) {
-  if (events.empty() ||
-      eventField<string>(events.back(), "type", "") != "turn_end" ||
-      !eventField<bool>(events.back(), "openedRequest", false))
+  // A page closed between turns doesn't change what the last turn opened.
+  auto it = events.rbegin();
+  while (it != events.rend() && eventField<string>(*it, "type", "") == "page_closed")
+    ++it;
+  if (it == events.rend() || eventField<string>(*it, "type", "") != "turn_end" ||
+      !eventField<bool>(*it, "openedRequest", false))
     return false;
-  for (auto it = events.rbegin() + 1; it != events.rend(); ++it) {
+  for (++it; it != events.rend(); ++it) {
     const auto type = eventField<string>(*it, "type", "");
     if (type == "turn_end")
       return false;
@@ -1399,6 +1420,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     turn.hasRead = turn.searchedWhileTaken = turn.leftOnly = false;
     turn.readPages.clear();
+    turn.keptOpen = false;
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
     turn.leftNote.clear();
     turn.searchText.clear();
@@ -1418,12 +1440,26 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // A message for the model alone isn't theirs, so what was left stays. So
     // does a look, which may be at another page than the one it was left on.
     json undone;
+    // Under taskStream, so a close comes either before or after.
+    const auto withdrawn = [&] {
+      if (undone.is_object() && !chat.stands(undone))
+        undone = json();
+      return !undone.is_object();
+    };
     const bool wasCut = chat.leftCut;
+    const bool hasPages = !chat.endpoint.first.empty();
     if (!visible.empty()) {
       chat.leftCut = false;
       undone = exchange(chat.leftUndone, json());
-      if (!exchange(chat.leftOffered, false))
+      // A chat without pages cannot take up the step. Retire it so it is not
+      // offered again with the question just asked here.
+      if (!exchange(chat.leftOffered, false) || !hasPages)
         undone = json();
+    }
+    const int closesBefore = turn.closes; // when their message came
+    {
+      lock_guard<mutex> stream(taskStream);
+      withdrawn();
     }
     // Stopped, or failed, what was left can still be handed back: always before
     // the answer begins, and until it ends if it takes that up.
@@ -1464,7 +1500,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Going on with what they just corrected is worse than not knowing.
     if (change.empty())
       means.clear();
-    const bool corrected = change == "yes";
+    {
+      lock_guard<mutex> stream(taskStream);
+      // Closed while that was asked: the message is answered as it was written.
+      if (unlessDone.back && withdrawn()) {
+        means = "no";
+        unlessDone.back = nullptr;
+      }
+      turn.resuming |= means == "yes" && change != "yes";
+    }
+    require(!turn.stopped);
+    const bool corrected = means != "no" && change == "yes";
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
@@ -1476,9 +1522,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           : visible;
     // The previous answer says nothing about what the person changed.
     // Older clients without snapshots can still resume a lookup.
-    const bool returning = (handedBack || goesOn) && undone.is_object();
-    const bool hadNotice = returning && !chat.leftNotice.empty();
-    bool readOnReturn = returning &&
+    turn.returning = (handedBack || goesOn) && undone.is_object();
+    const bool hadNotice = turn.returning && !chat.leftNotice.empty();
+    bool readOnReturn = turn.returning &&
         (undone.at("name") == "pages__webpane_act" ||
          any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
            return t.at("name") == "pages__webpane_snapshot";
@@ -1548,7 +1594,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
                    memoryNote + recall + note;
-    if (turn.openedRequest)
+    if (hasPages && turn.openedRequest)
       user.content +=
           "[Skink's note: this is a retry. The requested address was opened "
           "before the failure. Do not repeat completed steps. " +
@@ -1559,7 +1605,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turn.looks) {
       user.content =
           question + (turn.onSelection ? kLookAtSelection : kLook) + kLookRules;
-    } else if (corrected)
+    } else if (!hasPages)
+      user.content += question;
+    else if (corrected)
       user.content +=
           "[The user has corrected their question: the last line says what they "
           "mean. What you found and said before was for something else, so none "
@@ -1661,7 +1709,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.onlyOpening = opening.whole;
     int left = kRequests, requests = 0;
     turn.movedOn = false;
-    turn.terminalReply = nothingLeft ? "There's nothing left to do." : "";
+    turn.terminalReply = nothingLeft ? kNothingLeft : "";
     turn.replied = false;
     turn.askedFirst.clear();
     turn.undoneSteps.clear();
@@ -2032,8 +2080,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   lookFirst("look-first");
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content)) {
-                  const string truth = "That isn't done. Skink didn't press or "
-                                       "type anything on this page.";
+                  const string truth = kActionNotDone;
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen
                   got.content = streaming ? got.content + "\n\n" + truth : truth;
@@ -2268,11 +2315,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 answer.content =
                     turn.unanswered ? kNoAnswerReply
                     : turn.chat->denied ? "Stopped."
-                    : actedSince(messages)
-                        ? "That didn't work. Check the page before "
-                          "trying again."
+                    : actedSince(messages) ? kCheckPageBeforeRetry
                     : said.cut ? noteForStopReason("max_tokens")
-                               : "That didn't work. Try asking again.";
+                               : kActionFailed;
               chunk(answer.content);
               return answer;
             };
@@ -2350,7 +2395,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.looks && (wroteCall || !reply.tool_calls.empty())) {
                   reply.tool_calls.clear();
                   if (silent(reply.content)) {
-                    reply.content = "That didn't work. Try asking again.";
+                    reply.content = kActionFailed;
                     chunk(reply.content);
                   }
                 }
@@ -2387,7 +2432,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               }
               reply.content.clear();
               if (reply.tool_calls.empty()) {
-                reply.content = "That control didn't work.";
+                reply.content = kControlFailed;
                 if (chunk)
                   chunk(reply.content);
               }
@@ -2452,13 +2497,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         chat.leftUndone = {{"name", ""},
                            {"arguments", json::object()},
                            {"site", openSite(turn)},
-                           {"shown", ""}};
+                           {"shown", ""},
+                           // Not known when, so a close since may be later.
+                           {"closes", closesBefore}};
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.
       // A read can show the person finished the step themselves. Say only
       // what Skink didn't do, even if they took the page again meanwhile.
-      const bool notice = returning && turn.takingUp.is_object() &&
+      const bool notice = turn.returning && turn.takingUp.is_object() &&
                           !turn.triedStep && !turn.replied &&
                           turn.terminalReply.empty() &&
                           (hadNotice || turn.undoneShown.empty()) &&
