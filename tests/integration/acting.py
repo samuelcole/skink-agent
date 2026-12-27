@@ -1686,6 +1686,16 @@ def a_hand_back_stops_wherever_the_close_finds_it():
                 assert (ended := let_go(c)) == "cancelled" and not c.offers, (bool(long), ended, c.reply, c.offers)
 
 
+def a_hand_back_goes_on_when_the_page_goes_otherwise():
+    """Skink closed it as a step of the turn, or it was put away."""
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        ask_and_hold(c, LOOKING, **HAND_BACK)
+        assert "result" in c.rpc("skink/items", **item)
+        assert (ended := let_go(c)) == "end_turn" and c.reply, (ended, c.reply)
+
+
 def a_new_question_goes_on_when_the_page_closes():
     with chat(OWN) as c:
         item = task_item(c)
@@ -1831,6 +1841,7 @@ def a_close_waits_its_turn_for_another_store():
 
 failures = 0
 closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
+           a_hand_back_goes_on_when_the_page_goes_otherwise,
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_changes_nothing, a_close_waits_its_turn_for_another_store)
