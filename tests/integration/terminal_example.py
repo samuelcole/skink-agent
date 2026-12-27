@@ -22,9 +22,10 @@ def environment(store, agent=binary):
     return dict(os.environ, SKINK_AGENT=agent, SKINK_STORE=str(store), PYTHONIOENCODING="utf-8")
 
 
-def run(store, typed, *args, agent=binary):
+def run(store, typed, *args, agent=binary, env=None):
     return subprocess.run([sys.executable, str(script), *args], input=typed, text=True,
-                          encoding="utf-8", capture_output=True, env=environment(store, agent), timeout=60)
+                          encoding="utf-8", capture_output=True,
+                          env=dict(environment(store, agent), **(env or {})), timeout=60)
 
 
 with tempfile.TemporaryDirectory() as root:
@@ -161,10 +162,10 @@ class OnlineAI(BaseHTTPRequestHandler):
                          b'"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
 
 
-def browser_task(store, port):
-    # Start the same local provider as the example, but speak the browser
-    # protocol to route just this turn to a stand-in gateway.
-    with subprocess.Popen([binary, "gecko", "scripted", str(store)], text=True,
+def browser_task(store, port, agent=binary, model="scripted", env=None):
+    # Start the same provider as the example, but speak the browser protocol
+    # to route just this turn to a stand-in gateway.
+    with subprocess.Popen([agent, "gecko", model, str(store)], text=True, encoding="utf-8", env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
         assert app.stdout.readline().startswith("skink-agent ")
 
@@ -187,16 +188,33 @@ def browser_task(store, port):
                       route={"api": f"http://127.0.0.1:{port}/v1", "model": "test-online",
                              "key": "fixture-bearer", "account": "fixture-account"})
         assert result["stopReason"] == "end_turn", result
+        if model == "scripted":
+            call("session/prompt", sessionId=sid,
+                 prompt=[{"type": "text", "text": "Zoom in"}],
+                 _meta={"skinkControl": "zoom_in",
+                        "skinkControlId": "1c9c7d44-f13f-4441-b1a5-615f17335412"})
+        # A shortcut receipt isn't an AI answer, and the raw gateway/account
+        # identity must not leak in the load result.
+        loaded = call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        assert loaded["_meta"] == {"workingDir": str(store), "extensionResults": [],
+                                   "skinkLastAnswerProvider": "online"}, loaded
         app.stdin.close()
         assert app.wait(timeout=15) == 0
 
 
 with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OnlineAI) as server:
     store = Path(root) / "store"
+    codex_store = Path(root) / "codex-store"
+    fixture = Path(real).resolve().parent / "fixture"
+    assert (fixture / ("codex.exe" if os.name == "nt" else "codex")).is_file()
+    codex_env = dict(PATH=str(fixture), HOME=root, USERPROFILE=root,
+                     ACCOUNT="chatgpt", CONFIG='{"mcp_servers": {}}')
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         browser_task(store, server.server_port)
+        browser_task(codex_store, server.server_port, real, "--codex",
+                     dict(os.environ, **codex_env))
     finally:
         server.shutdown()
         thread.join()
@@ -226,6 +244,15 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     assert unknown.returncode == 0 and not unknown.stderr, unknown
     assert "Skink: OK" in unknown.stdout and notice not in unknown.stdout, unknown.stdout
     print("PASS an older known answer does not stand in for a newer unknown answer")
+
+    codex = run(codex_store, "Then what?\n\n", "--codex", "--last", agent=real, env=codex_env)
+    assert codex.returncode == 0 and not codex.stderr, codex
+    old_answer = codex.stdout.index("Skink: Pack a blanket.")
+    prompt = codex.stdout.index("Message (Enter to quit):", old_answer)
+    codex_notice = "Your next message will be answered by OpenAI through Codex."
+    assert codex_notice in codex.stdout[old_answer:prompt], codex.stdout
+    assert "Skink: marigold" in codex.stdout[prompt:], codex.stdout
+    print("PASS a gateway-to-Codex continuation names the next AI before the prompt")
 
 
 def children(pid):

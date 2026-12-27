@@ -21,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -520,10 +521,10 @@ private:
   // Replays one session's task log as standard ACP session/updates, under
   // taskStream (assumed already held by the caller): flush, snapshot and
   // emit as one atomic step relative to any live write.
-  void replayTaskLocked(const std::string &key);
+  std::string_view replayTaskLocked(const std::string &key);
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
-  void replayTask(const std::string &key);
+  std::string_view replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
   std::string yesOrNo(Turn &turn, Provider &provider,
                       const std::string &question, bool plain = false);

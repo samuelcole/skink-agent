@@ -90,7 +90,7 @@ Your tasks
 5. `session/load` sends a whole conversation again, in the same `session/update` messages. That's how a task reopens. It needs the folder the conversation was started in, which `session/list` gives.
 6. `session/cancel` stops an answer. The task stays.
 
-Apart from step 2, this is the standard [Agent Client Protocol](https://agentclientprotocol.com).
+The requests apart from `skink/items` are standard [Agent Client Protocol](https://agentclientprotocol.com). The agent adds `_meta.skinkLastAnswerProvider` to `session/load` when it knows what kind of AI last answered.
 
 ## Go on with a task from another program
 
@@ -112,6 +112,8 @@ Apart from step 2, this is the standard [Agent Client Protocol](https://agentcli
 4. Open the task, write, then quit the example before you open Skink Gecko.
 
 This was tried on a Mac with a test copy of the browser, the same version of the agent on both sides, and a model on the same computer on both sides. Other pairs of versions haven't been tried. With a local model, a task started with an online one is listed but may not open.
+
+If the task can go on here but a different AI answered last, the example names the one that will answer next before asking you to type. It doesn't guess when the record doesn't say which kind of AI answered. The example can't use Otari or change which tasks can continue.
 
 ## Settings
 
