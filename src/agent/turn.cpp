@@ -987,8 +987,11 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
         require(first != sent.end() && first->role == "user");
         sent.erase(sent.begin() + 1, first);
         sent.front().content +=
-            "\nEarlier messages are missing. Do not assume an action happened "
-            "or repeat one. If you need that history, ask the user.";
+            "\nEarlier messages in this task are missing from what you can see. "
+            "If asked about something earlier, say that you can't see the "
+            "earlier messages, so you can't tell whether it happened. Never say "
+            "or suggest that it didn't. Do not assume an action happened or "
+            "repeat one.";
       }
       if (!turn.localTurn)
         dropOldLooks(sent);

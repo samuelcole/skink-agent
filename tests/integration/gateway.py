@@ -380,7 +380,8 @@ def long_task(server, store):
         full, short = server.seen[0], server.seen[-1]
         assert full[0]["role"] == "system" and full[0]["content"]
         assert short[0]["content"].startswith(full[0]["content"])
-        assert "Earlier messages are missing" in short[0]["content"]
+        assert "Earlier messages in this task are missing" in short[0]["content"]
+        assert "Earlier messages in this task are missing" not in full[0]["content"]
         assert short[1:] == full[-(len(short)-1):] and short[1]["role"] == "user"
         assert [m["content"] for m in full if m["role"] == "user"] == [
             "first", "second", "third", "fourth", "fifth"]
