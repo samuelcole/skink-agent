@@ -400,11 +400,13 @@ string leftLine(const PageStep &step, size_t left, bool ran) {
              : "Left " + to_string(left) + " things alone";
 }
 
-string notDoneYet(const vector<PageStep> &steps, size_t from) {
+string notDoneYet(const SkippedSteps &steps, size_t most) {
+  if (steps.empty())
+    return {};
   string out = "Not done yet: ";
-  const size_t most = 3, end = min(steps.size(), from + most);
-  for (size_t i = from; i < end; ++i)
-    out += (i == from ? "" : ", ") + quoted(steps[i]);
+  const size_t end = min(steps.size(), most);
+  for (size_t i = 0; i < end; ++i)
+    out += (i == 0 ? "" : ", ") + steps[i].label;
   return out + (steps.size() > end ? " and " + to_string(steps.size() - end) + " more." : ".");
 }
 
@@ -416,14 +418,36 @@ static string actionWords(const PageStep &step) {
   return stepLine(step, StepEnd::Not).substr(string("Couldn't ").size());
 }
 
-string didNotTry(const vector<PageStep> &steps, size_t from) {
+SkippedSteps skippedSteps(const vector<PageStep> &steps, size_t from) {
+  SkippedSteps result;
+  for (size_t i = from; i < steps.size(); ++i) {
+    const auto &step = steps[i];
+    result.push_back({quoted(step), cleanName(step).empty() ? "" : actionWords(step)});
+  }
+  return result;
+}
+
+string didNotTry(const SkippedSteps &original, const SkippedSteps &deferred) {
+  // A retry can be narrower, or propose something else. A generic description
+  // like "a button with no name" never establishes a match.
+  SkippedSteps extra;
+  for (const auto &step : deferred) {
+    const auto same = [&](const SkippedControl &other) {
+      return !other.action.empty() && other.label == step.label;
+    };
+    if (step.action.empty() ||
+        (!ranges::any_of(original, same) && !ranges::any_of(extra, same)))
+      extra.push_back(step);
+  }
+  // Leave room for at least one new control within the three-name limit.
   vector<string> parts;
-  for (size_t i = from; i < steps.size() && parts.size() < 3; ++i)
-    if (!cleanName(steps[i]).empty())
-      parts.push_back(actionWords(steps[i]));
+  for (const auto &step : original)
+    if (!step.action.empty() && parts.size() < (extra.empty() ? 3u : 2u))
+      parts.push_back(step.action);
   if (parts.empty())
-    return {};
-  const size_t others = steps.size() - from - parts.size();
+    return notDoneYet(deferred);
+  const size_t room = 3 - parts.size();
+  const size_t others = original.size() - parts.size();
   if (others)
     parts.push_back(others == 1 ? "do the other step"
                                 : "do the other " + to_string(others) + " steps");
@@ -433,7 +457,10 @@ string didNotTry(const vector<PageStep> &steps, size_t from) {
       out += parts.size() == 2 ? " or " : i + 1 == parts.size() ? ", or " : ", ";
     out += parts[i];
   }
-  return out + ".";
+  out += ".";
+  if (!extra.empty())
+    out += "\n\n" + notDoneYet(extra, room);
+  return out;
 }
 
 string didNot(const PageStep &step, bool pageChanged) {

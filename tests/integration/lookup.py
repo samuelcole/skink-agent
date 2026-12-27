@@ -131,12 +131,16 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": "Search", "role": "textbox"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
+                if ref == "empty_blank":
+                    return {**plain, "name": "", "clickAlwaysAsks": "form"}
+                if ref == "empty_markup":
+                    return {**plain, "name": "Review_2", "clickAlwaysAsks": "form"}
                 if ref in ("deferred", "empty"):
                     return {**plain, "name": "Review", "clickAlwaysAsks": "form"}
                 return {**plain, "name": EVIL} if ref == "evil" else plain
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
                 "origin": "https://library.example", "document": "1", "targets": [target(ref) for ref in args["refs"]],
-                "empty": [["Search"] if ref == "empty" else [] for ref in args["refs"]]}}})
+                "empty": [["Search"] if ref in ("empty", "empty_blank", "empty_markup") else [] for ref in args["refs"]]}}})
         s.calls.append((name, args))
         s.metas.append(m["params"].get("_meta"))
         if s.after_call is not None:
@@ -2613,6 +2617,37 @@ def _():
                 len(presses) != (2 if case in ("attempt", "new tail") else 1) or
                 (case == "refuse" and len(r["asked"]) != 2)):
             failures.append((case, lines, r["calls"], r["asked"]))
+    assert not failures, failures
+
+
+@check("a distinct newly deferred control stays beside the original skipped steps")
+def _():
+    def batch(*refs):
+        result = call("webpane_act", actions=[click(ref)["args"]["actions"][0] for ref in refs])
+        result["args"]["actions"][0]["effect"] = "unsure"
+        return result
+
+    next_only = "Skink didn't press “Next”."
+    cases = [
+        (batch("e1"), [click("empty")], next_only + "\n\nNot done yet: “Review”."),
+        (batch("deferred"), [click("empty")], "Skink didn't press “Review”."),
+        (batch("e1", "deferred"), [click("empty")], "Skink didn't press “Next” or press “Review”."),
+        (batch("e1", "blank"), [click("empty_blank")],
+         "Skink didn't press “Next” or do the other step.\n\nNot done yet: a button with no name."),
+        (batch("e1"), [click("empty"), click("empty")], ""),
+        (batch("e1"), [click("empty_markup")], next_only + "\n\nNot done yet: “Review\\_2”."),
+        (batch("e1", "deferred", "box"), [click("empty_markup")],
+         "Skink didn't press “Next”, press “Review”, or do the other step.\n\nNot done yet: “Review\\_2”."),
+    ]
+    failures = []
+    for first, retry, expected in cases:
+        r = run([first, *retry, ANSWER], online=True, mode="gecko", question="Press Next and Review", recall="allow",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                taken=0, then_free=True, then=HANDED)
+        chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+        if (not offers(r["updates"]) or sum(n == "webpane_act" for n, _ in r["calls"]) != len(retry) or
+                chunks[-1] != ANSWER["text"] + ("\n\n" + expected if expected else "")):
+            failures.append((expected, chunks[-1], r["calls"]))
     assert not failures, failures
 
 

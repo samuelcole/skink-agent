@@ -666,7 +666,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   if (const auto open = live.find(key); open != live.end()) {
     bound.levels = std::move(open->second.levels);
     bound.raisesDenied = std::move(open->second.raisesDenied);
-    bound.leftNotice.remember(open->second.leftNotice.text(), false);
+    bound.leftNotice = open->second.leftNotice;
   }
   live[key] = std::move(bound);
   sid = key;

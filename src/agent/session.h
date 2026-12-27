@@ -133,7 +133,8 @@ private:
     // Steps the AI meant to do that weren't done, because one before them may
     // have changed the page: for the AI, and as the person is told if it stops
     // there. A small one said a message was sent when it had only been typed.
-    std::string undoneSteps, undoneShown;
+    std::string undoneSteps;
+    SkippedSteps undoneShown;
     bool movedOn = false; // something was done on a page since the last request
     // First message of an online answer streamed alongside page actions.
     std::optional<size_t> answerAt;
@@ -407,15 +408,23 @@ private:
   // A retry can propose fewer controls than were left. Until a dispatch,
   // refusal or new request, only the original list describes what was left.
   class LeftNotice {
-    std::string words;
+    SkippedSteps original;
 
   public:
-    void remember(const std::string &candidate, bool stopped) {
-      if (!stopped && words.empty())
-        words = candidate;
+    void remember(const SkippedSteps &candidate, bool stopped) {
+      if (stopped || !original.empty())
+        return;
+      for (const auto &step : candidate)
+        if (!step.action.empty()) {
+          original = candidate;
+          return;
+        }
     }
-    void clear() { words.clear(); }
-    const std::string &text() const { return words; }
+    void clear() { original.clear(); }
+    bool empty() const { return original.empty(); }
+    std::string text(const SkippedSteps &deferred) const {
+      return didNotTry(original, deferred);
+    }
   };
   struct LiveChat {
     std::pair<std::string, std::string> endpoint;
@@ -646,7 +655,8 @@ private:
     bool unmade = false; // sent back before anything was done or asked
     std::string seen; // the window's own words, if they ended it
     // The person took the page: where, and the steps that didn't happen.
-    std::string leftOn, leftSteps, leftNotice;
+    std::string leftOn, leftSteps;
+    SkippedSteps leftNotice;
     // What a small model is spared from putting in its own words.
     std::string reply;
     std::optional<std::pair<std::string, ActingLevel>> level;

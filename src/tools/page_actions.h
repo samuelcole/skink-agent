@@ -81,13 +81,19 @@ std::string stepLine(const PageStep &step, StepEnd end);
 // A step that Skink knows wasn't done: "The page changed, so Skink didn't press
 // “Next”." or, for another reason, "Skink couldn't press “Next”. …"
 std::string didNot(const PageStep &step, bool pageChanged);
-// Only the controls left to the person, never the words to type.
-std::string didNotTry(const std::vector<PageStep> &steps, size_t from);
+// Only display labels and action words, never the text to type or a page ref.
+// An unnamed control has a generic label but no action to quote by name.
+struct SkippedControl {
+  std::string label, action;
+};
+using SkippedSteps = std::vector<SkippedControl>;
+SkippedSteps skippedSteps(const std::vector<PageStep> &steps, size_t from);
+std::string didNotTry(const SkippedSteps &original, const SkippedSteps &deferred);
 // "… so “Password” is yours to fill in."
 std::string yoursToFill(const std::vector<std::string> &names);
 std::string quotedName(const PageStep &step);
 // "Not done yet: “Send”." for the end of an answer that stopped before these.
-std::string notDoneYet(const std::vector<PageStep> &steps, size_t from);
+std::string notDoneYet(const SkippedSteps &steps, size_t most = 3);
 // One line for the rest of a list the person has just read: `left` steps from
 // this one on, after `ran` of them.
 std::string leftLine(const PageStep &step, size_t left, bool ran);

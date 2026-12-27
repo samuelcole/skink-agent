@@ -660,7 +660,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   if (const string wrong = describeSteps(found, steps); !wrong.empty()) {
     // The window can still name some controls. Don't turn an incomplete
     // list into instructions to replay; keep only the notice for a takeover.
-    out.leftNotice = didNotTry(steps, 0);
+    out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
   }
   const auto leaveToThem = [&](const PageStep &step) {
@@ -755,7 +755,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (!out.leftOn.empty())
       return;
     out.leftOn = page->origin;
-    out.leftNotice = didNotTry(steps, from);
+    out.leftNotice = skippedSteps(steps, from);
     for (size_t j = from; j < steps.size(); ++j)
       out.leftSteps += (j == from ? "" : ", then ") + steps[j].words();
   };
@@ -765,7 +765,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     remaining(from);
     for (size_t j = from; j < steps.size(); ++j)
       turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
-    turn.undoneShown = notDoneYet(steps, from);
+    turn.undoneShown = skippedSteps(steps, from);
   };
   // A step that always asks never shares a yes: a list ends before it, it gets
   // a question of its own, and nothing after it was planned for the page it

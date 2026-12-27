@@ -1350,7 +1350,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // The previous answer says nothing about what the person changed.
     // Older clients without snapshots can still resume a lookup.
     const bool returning = (handedBack || goesOn) && undone.is_object();
-    const bool hadNotice = returning && !chat.leftNotice.text().empty();
+    const bool hadNotice = returning && !chat.leftNotice.empty();
     bool readOnReturn = returning &&
         (undone.at("name") == "pages__webpane_act" ||
          any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
@@ -2296,17 +2296,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.
-      string shown = turn.undoneShown;
       // A read can show the person finished the step themselves. Say only
       // what Skink didn't do, even if they took the page again meanwhile.
-      // A smaller retry deferred before dispatch doesn't replace the
-      // original list. Otherwise keep this turn's own deferred-step report.
       const bool notice = returning && turn.takingUp.is_object() &&
                           !turn.triedStep && !turn.replied &&
-                          turn.terminalReply.empty() && (hadNotice || shown.empty()) &&
-                          !chat.leftNotice.text().empty();
-      if (notice)
-        shown = chat.leftNotice.text();
+                          turn.terminalReply.empty() &&
+                          (hadNotice || turn.undoneShown.empty()) &&
+                          !chat.leftNotice.empty();
+      string shown = notice ? chat.leftNotice.text(turn.undoneShown)
+                            : notDoneYet(turn.undoneShown);
       if (!turn.yours.empty())
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
       if (!shown.empty() && !chat.denied &&
