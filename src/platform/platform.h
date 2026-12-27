@@ -15,18 +15,23 @@ std::string utf8Path(const std::filesystem::path &path);
 std::string environmentVariable(const char *name);
 void initializePlatform();
 // Throws StoreInUse if another process has it.
-void lockStore(const std::filesystem::path &directory);
+// Keep the lock until exit only if opening the store succeeds.
+void lockStore(const std::filesystem::path &directory,
+               const std::function<void()> &openStore = {});
 struct StoreInUse : std::runtime_error {
   StoreInUse() : std::runtime_error("Another process is using this store") {}
 };
 // Deletes a file if it exists.
 void removeFile(const std::filesystem::path &path);
+void renameFile(const std::filesystem::path &from, const std::filesystem::path &to);
 // Thrown by saveStore (and whatever it calls) when the device is full,
 // told apart from any other save failure.
 struct NoSpace : std::runtime_error {
   NoSpace() : std::runtime_error("No space left on device") {}
 };
 void saveStore(const std::filesystem::path &path, const std::string &data);
+// Write and flush a temporary file without publishing it yet.
+void prepareStore(const std::filesystem::path &tmp, const std::string &data);
 
 // Appends one line to a file, creating it with owner-only permissions (like
 // saveStore) if it doesn't exist yet. Creates the parent directory too.
