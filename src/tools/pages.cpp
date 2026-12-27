@@ -208,14 +208,13 @@ json Session::mcp(Turn &turn, string method, json params) {
     throw;
   }
 }
-bool Session::siteTool(const string &name) {
-  static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
-  return regex_match(name, page);
-}
+bool Session::siteTool(const string &name) { return isSiteTool(name); }
 json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
   turn.openPageHost.clear();
+  turn.listedHost.clear();
+  turn.listedAddress.clear();
   turn.openPagePath.clear();
   turn.openPageTitle.clear();
   if (turn.chat->endpoint.first.empty())
@@ -239,6 +238,13 @@ json Session::tools(Turn &turn) {
       asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
   if (const string host = asString(openPage, "host"); !host.empty()) {
     turn.openPageHost = siteText(host, kOpenPageHostLimit);
+    turn.listedAddress = host;
+    // For the person, so an IPv6 address keeps its brackets. One too long
+    // for the task's log would read differently after a reload.
+    static const regex ipv6(R"(\[[0-9a-fA-F:.]+\](:[0-9]{1,5})?)");
+    const string listed = regex_match(host, ipv6) ? host : turn.openPageHost;
+    if (listed.size() <= 256)
+      turn.listedHost = listed;
     // Never a query or a fragment, which can hold what someone typed or a key.
     // The browser leaves them out too.
     string path = asString(openPage, "path");
@@ -1331,9 +1337,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               args.at("url").is_string()
           ? siteOf(args.at("url"))
           : "";
+  // A site's tool is named from the record of the open page, and only while
+  // that's still the page the model was shown and the tool belongs to it.
+  const string stepSite =
+      !siteTool(name) ? site
+      : turn.listedHost == turn.shownHost &&
+              siteToolFrom(name, turn.listedHost)
+          ? turn.listedHost
+          : "";
   // What the person watching reads instead of the tool's name.
   const auto describe = [&](json &update, const char *status) {
-    if (auto step = stepText(name, site, status); !step.empty())
+    if (auto step = stepText(name, stepSite, status); !step.empty())
       update["_meta"]["skink"]["step"] = step;
   };
   describe(call, "pending");
@@ -1345,7 +1359,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // them to.
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen()) {
-      chat.task.toolCall(key, name, "other", site);
+      chat.task.toolCall(key, name, "other", stepSite);
       chat.task.toolStatus(key, "pending");
     }
     update(turn.sid, "tool_call", call);
@@ -1431,7 +1445,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                           it->value("inputSchema", json())};
       };
       const json now = in(turn.catalog);
-      return now.is_null() || now != in(turn.shown)
+      // Two sites can give a tool the same name and words. It's used only on
+      // the host that was open when the model was asked.
+      return now.is_null() || now != in(turn.shown) ||
+                     (turn.listedAddress != turn.shownAddress &&
+                      !name.starts_with("pages__linked__"))
                  ? "The page changed its tools, so this wasn't used. Look at "
                    "the tools it has now."
                  : "";

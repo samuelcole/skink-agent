@@ -88,6 +88,7 @@ private:
     std::string token, session;
     json catalog;
     std::vector<common_chat_msg> messages;
+    std::string address; // the open page's, as listed with the catalog
     std::future<common_chat_msg> generation;
   };
   struct LiveChat;
@@ -121,6 +122,12 @@ private:
     // The catalog as the model was last given it. A page's tool that reads
     // differently now is never used as the one the model read about.
     json shown;
+    std::string shownHost; // the open page's, as of that list
+    // The open page's host for step lines. Unlike openPageHost it isn't
+    // cleared to keep the page out of what the model is told.
+    std::string listedHost;
+    // The host and port exactly as listed: now, and at the model's last request.
+    std::string listedAddress, shownAddress;
     bool localTurn = false;
     size_t priorTurns = 0, omittedTurns = 0;
     unsigned long order = 0;  // its message's place in line: see newestMemory
@@ -142,6 +149,7 @@ private:
     // model answers without a tool and shares a word with the newest memory.
     // Empty when there's none to add.
     std::string heldReminder, newestMemory;
+    bool saysNoMemory = false; // asked to say its memories couldn't be opened
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -311,6 +319,10 @@ private:
   std::thread memoryWorker;
   std::atomic_bool memoryStopped{false};
   bool memoryStarting = false, memoryBusy = false;
+  // Why the last start failed: "start", or "unreadable" if the memories are
+  // there and can't be read. Empty once one works, and while there's no
+  // service to start, as during its download.
+  std::string memoryFailed;
   bool memoryAgain = false; // asked for during a start: if it fails, try again
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
@@ -513,6 +525,7 @@ private:
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
+    bool toldNoMemory = false; // the person read that they couldn't be opened
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can

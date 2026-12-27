@@ -55,7 +55,7 @@ struct Cli::State {
   uv_pipe_t input{}, output{};
   uv_write_t write{};
   bool running = false, eof = false;
-  int status = 0;
+  int status = 0, exited = -1;
   string pending, received;
   char bytes[16384];
 
@@ -115,8 +115,10 @@ Cli::Cli(vector<string> args, const string &cwd, vector<string> environment)
   options.stdio_count = 3;
   options.stdio = io;
   options.flags = UV_PROCESS_WINDOWS_HIDE;
-  options.exit_cb = [](uv_process_t *p, int64_t, int) {
-    static_cast<State *>(p->data)->running = false;
+  options.exit_cb = [](uv_process_t *p, int64_t code, int) {
+    auto &s = *static_cast<State *>(p->data);
+    s.running = false;
+    s.exited = static_cast<int>(code);
     uv_close(reinterpret_cast<uv_handle_t *>(p), nullptr);
   };
   s.process.data = &s;
@@ -169,4 +171,14 @@ void Cli::poll(string &buffer) {
   check(buffer.size() + s.received.size() <= 8 * 1024 * 1024);
   buffer.append(s.received);
   s.received.clear();
+}
+
+int Cli::exitCode() {
+  // Its output closes a moment before it's gone.
+  const auto deadline = chrono::steady_clock::now() + 1s;
+  while (state->running && chrono::steady_clock::now() < deadline) {
+    uv_run(&state->loop, UV_RUN_NOWAIT);
+    this_thread::sleep_for(5ms);
+  }
+  return state->exited;
 }
