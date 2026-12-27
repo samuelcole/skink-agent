@@ -66,6 +66,12 @@ public:
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;
       }
+      if (words.find("rather than only an answer in words?") != string::npos) {
+        reply.content = words.find("JUST ASKING") != string::npos ? "No."
+                        : words.find("NOT CLEAR") != string::npos ? "Perhaps."
+                                                                  : "Yes.";
+        return reply;
+      }
       if (words.find("say that this was done?") != string::npos) {
         reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
         return reply;
