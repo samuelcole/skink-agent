@@ -25,6 +25,7 @@ static string now() {
   return stamp;
 }
 json ChatStore::info(const string &key, const json &defaults) const {
+  lock_guard lock(guard);
   const auto &entry = sessions.at(key);
   auto count = entry.at("turns").size() * 2;
   return {{"sessionId", key},
@@ -42,6 +43,7 @@ json ChatStore::info(const string &key, const json &defaults) const {
 // never serialize the live tool history, server headers or approval state.
 void ChatStore::commit(const string &sid, const string &question,
                        const string &answer, bool recalled) {
+  lock_guard lock(guard);
   auto next = sessions;
   auto &entry = next.at(sid);
   entry["turns"].push_back({{"user", question}, {"assistant", answer}});
@@ -53,6 +55,7 @@ void ChatStore::commit(const string &sid, const string &question,
 }
 
 void ChatStore::rename(const string &key, const string &title) {
+  lock_guard lock(guard);
   require(title.find_first_not_of(" \t\r\n") != string::npos &&
           title.find_first_of("\r\n\0", 0, 3) == string::npos);
   auto next = sessions;
@@ -61,6 +64,7 @@ void ChatStore::rename(const string &key, const string &title) {
 }
 
 void ChatStore::erase(const string &key) {
+  lock_guard lock(guard);
   auto next = sessions;
   require(next.erase(key) == 1);
   persist(std::move(next));
@@ -71,6 +75,7 @@ void ChatStore::persist(json next) {
   sessions.swap(next);
 }
 void ChatStore::open(const char *dir) {
+  lock_guard lock(guard);
   require(dir && *dir);
   auto directory = nativePath(dir);
   lockStore(directory);
@@ -148,6 +153,7 @@ static vector<string> keywords(const string &query) {
 }
 
 json ChatStore::list(const json &p, const json &defaults) const {
+  lock_guard lock(guard);
   vector<string> terms;
   if (p.contains("_meta") && p.at("_meta").contains("query"))
     terms = keywords(p.at("_meta").at("query").get_ref<const string &>());
@@ -161,6 +167,7 @@ json ChatStore::list(const json &p, const json &defaults) const {
   return list;
 }
 void ChatStore::markStarted(const string &key) {
+  lock_guard lock(guard);
   auto &entry = sessions.at(key);
   if (entry.value("started", false))
     return;
@@ -173,6 +180,7 @@ void ChatStore::markStarted(const string &key) {
 }
 
 json ChatStore::emptyEntries(const json &p, const json &defaults) const {
+  lock_guard lock(guard);
   json list = json::array();
   for (const auto &[key, entry] : sessions.items())
     if (entry.value("started", false) && entry.at("turns").empty() &&
@@ -180,12 +188,14 @@ json ChatStore::emptyEntries(const json &p, const json &defaults) const {
       list.push_back(info(key, defaults));
   return list;
 }
-const json &ChatStore::turns(const string &key, const string &cwd) const {
+json ChatStore::turns(const string &key, const string &cwd) const {
+  lock_guard lock(guard);
   const auto &entry = sessions.at(key);
   require(entry.at("cwd") == cwd);
   return entry.at("turns");
 }
 string ChatStore::mintKey(const string &providerId) {
+  lock_guard lock(guard);
   require(sequence < numeric_limits<uint64_t>::max());
   auto number = to_string(sequence + 1);
   if (!storePath.empty())
@@ -198,6 +208,7 @@ string ChatStore::mintKey(const string &providerId) {
 
 void ChatStore::insert(const string &key, const string &providerId,
                        const string &cwd) {
+  lock_guard lock(guard);
   require(!sessions.contains(key));
   // Built the same way mintKey() built this key, so this is just that
   // call's own suffix again, not a second source of truth for it.
@@ -238,6 +249,7 @@ string ChatStore::receipt(string action) {
 }
 
 void ChatStore::importControls(const string &key, const json &items) {
+  lock_guard lock(guard);
   require(items.is_array() && items.size() <= 64);
   auto next = sessions;
   auto &entry = next.at(key);

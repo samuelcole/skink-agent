@@ -1,6 +1,7 @@
 #include "net/http.h"
 #include <chrono>
 #include <curl/curl.h>
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -161,8 +162,13 @@ string postJson(const string &url, const string &auth,
   if (options.refusal && code == CURLE_OK &&
       (status == 400 || (status == 402 && b.otariStatus == status)))
     *options.refusal = std::move(b.data);
-  if (status && (status < 200 || status >= 300))
-    throw HttpStatus(status, b.otariStatus == status);
+  if (status && (status < 200 || status >= 300)) {
+    curl_off_t wait = 0; // Retry-After, given in seconds or as a date
+    if (curl_easy_getinfo(h, CURLINFO_RETRY_AFTER, &wait) != CURLE_OK)
+      wait = 0;
+    throw HttpStatus(status, b.otariStatus == status,
+                     static_cast<long>(min<curl_off_t>(wait, 86400)));
+  }
   require(code == CURLE_OK && status);
   return b.data;
 }

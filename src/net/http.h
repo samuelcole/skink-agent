@@ -11,9 +11,10 @@ using LineHandler = std::function<void(std::string)>;
 struct HttpStatus : std::runtime_error {
   long status;
   bool otariCode; // a single recognized header matching this status
-  explicit HttpStatus(long status, bool otariCode = false)
+  long retryAfter; // seconds, or 0 if the server didn't say
+  explicit HttpStatus(long status, bool otariCode = false, long retryAfter = 0)
       : std::runtime_error("Invalid or interrupted response"), status(status),
-        otariCode(otariCode) {}
+        otariCode(otariCode), retryAfter(retryAfter) {}
 };
 // Stopped or failed before any of the request went out, so the server can't
 // have acted on it. Anything less certain is another error.

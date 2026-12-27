@@ -21,6 +21,9 @@ struct Generation {
   const std::atomic_bool *stop = nullptr;
   // The longest reply asked of an online model, its thinking included.
   int maxTokens = 1024;
+  // Told true when the server has too much to do and the step waits to ask it
+  // again, and false when it does. Without this, such a step fails at once.
+  const std::function<void(bool)> *held = nullptr;
 };
 
 // The provider rejected the input before producing any output. Distinct

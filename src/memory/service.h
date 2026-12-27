@@ -82,6 +82,8 @@ public:
   json call(Provider &judge, const std::atomic_bool &stop,
             const std::string &tool, json args, json meta = json::object(),
             bool inTurn = false);
+  // During these the service may ask the AI in use to judge.
+  static bool asksModel(const std::string &tool);
   // Whether a save made now would have to wait for another's judge.
   bool isJudging();
   bool hasEnded();
