@@ -1269,6 +1269,20 @@ def _():
         assert "nothing is done yet" in seen[0] and "nothing is done yet" not in seen[-1], seen
 
 
+@check("a deferred press isn't ordered again after a site tool may have done it")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    batch["args"]["actions"] += click("deferred")["args"]["actions"]
+    review = "shop_example_page__review"
+    for own in ([], [call(review)]):
+        r = run([batch, *own, call("webpane_snapshot"), ANSWER], **ONLINE, question="Press Next and Review",
+                answers="allow", tools=(OPEN, READ, POINT, tool(review), tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        assert [n for n, _ in r["calls"]] == ["webpane_act"] + [review] * len(own) + ["webpane_snapshot"], r["calls"]
+        told = r["seen"][-1]["messages"][-1]["content"]
+        assert ("Still not done: click button Review" in told) == (not own), told
+
+
 @check("an online model is told when a page's tool may not have worked, and is asked about again")
 def _():
     r = run([call("shop_example_page__orders", id="broken"), LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, ORDERS), recall="allow", **ONLINE)

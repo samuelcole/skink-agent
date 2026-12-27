@@ -1621,6 +1621,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (siteToolsOnline(turn) && failed && !left && ran && siteTool(name))
     text += "\nThat may or may not have worked. Check the page before trying "
             "again, and don't say it worked unless the page shows it.";
+  // The site may have done what a deferred press was for. Keep the record
+  // of skipped presses, but don't instruct the model to perform them now.
+  if (ran && !left && siteTool(name))
+    turn.undoneSteps.clear();
   if (turn.localTurn && ran && !failed) {
     if (name.starts_with("pages__linked__"))
       turn.remoteOnly = true;
