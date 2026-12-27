@@ -40,7 +40,7 @@ add_library(skink-core STATIC
 )
 target_compile_features(skink-core PUBLIC cxx_std_20)
 if(BUILD_TESTING)
-  set_property(SOURCE agent/turn.cpp APPEND PROPERTY COMPILE_DEFINITIONS SKINK_TESTING)
+  set_property(SOURCE agent/turn.cpp memory/turns.cpp APPEND PROPERTY COMPILE_DEFINITIONS SKINK_TESTING)
 endif()
 # The source holds text in several scripts.
 target_compile_options(skink-core PUBLIC

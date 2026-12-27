@@ -41,8 +41,9 @@ std::string siteOf(const std::string &url);
 // notes and cut to `limit`: see pages.cpp.
 std::string siteText(const std::string &text, size_t limit);
 // "example.org/page" as "https://example.org/page". People and small models
-// leave the scheme out, and the browser opens only full addresses. Anything
-// that isn't plainly a site's name comes back unchanged.
+// leave the scheme out, and the browser opens only full addresses. Spaces right
+// after "https://" are taken out. Anything else that isn't plainly a site's name
+// comes back unchanged.
 std::string fullAddress(const std::string &url);
 
 // For retry comparisons only. Browsers supply a slash for an empty HTTP

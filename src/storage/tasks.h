@@ -116,6 +116,9 @@ public:
   void disclosure(bool recalled);
   void text(const std::string &chunk);
   void flushText();
+  // The person closed the task's last page. Words still being written stay
+  // where they are: if this can't be saved, they aren't lost with it.
+  void pageClosed() { append({{"type", "page_closed"}}); }
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
   // No rawInput is logged at all: see the .cpp for why. A live tool_call
   // keeps the original, full title and its rawInput; only what's written
@@ -128,7 +131,7 @@ public:
   // left: it wasn't done because the person was using the page.
   void toolStatus(const std::string &toolCallId, const std::string &status,
                   const nlohmann::json &passage = nlohmann::json(),
-                  bool left = false);
+                  bool left = false, bool keptOpen = false);
   // One of the things a call did, such as a click. text names what it was
   // done to, never what was typed.
   void toolStep(const std::string &toolCallId, const std::string &text,
