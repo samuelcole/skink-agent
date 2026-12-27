@@ -1971,6 +1971,24 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // answer is here: what the newest memory is about can come up
               // late in it.
               bool reminderWaits = ranNothing && !turn.heldReminder.empty();
+              // A linked service can't confirm that a page opened here.
+              // Hold its answer until we can check the claim, but keep plain
+              // lookup answers without adding a warning to them.
+              const auto checkOpen = [&](common_chat_msg &answer) {
+                if (!turn.remoteOnly || !answer.tool_calls.empty())
+                  return;
+                // A linked lookup can be about an open ticket, not a page.
+                // This English check is imperfect. Never discard the answer.
+                static const regex navigate(
+                    R"(^\s*(open|go to|take me to|bring up|pull up|visit|load)\s+\S)",
+                    regex::icase);
+                static const regex opened(
+                    R"(\b(is|'s|’s) (now )?open(ed)?[.!]?$)", regex::icase);
+                if (claimsOpened(visible, answer.content) ||
+                    (regex_search(visible.substr(0, 300), navigate) &&
+                     regex_search(answer.content, opened)))
+                  answer.content += "\n\n"s + kUnconfirmed;
+              };
               const auto ask = [&] {
                 common_chat_msg said;
                 try {
@@ -1997,10 +2015,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   }
                   // Held back to be checked, then cut off at the length limit:
                   // what there is of it is shown, as it is without a check.
-                  if (!streaming && !reminderWaits && !mustLook && !turn.remoteOnly &&
-                      opening.size() > limit && !untrue(opening)) {
+                  // After a linked result all of it was held back, so even a
+                  // few words are new, whatever `limit` is.
+                  if (!streaming && !reminderWaits && !mustLook &&
+                      opening.size() > (turn.remoteOnly ? 0 : limit) &&
+                      !untrue(opening)) {
                     streaming = true;
-                    chunk(opening);
+                    common_chat_msg part;
+                    part.content = opening;
+                    checkOpen(part);
+                    chunk(part.content);
                   }
                   throw;
                 }
@@ -2107,24 +2131,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (!streaming)
                   got.content.clear();
               }
-              // A linked service can't confirm that a page opened here.
-              // Hold its answer until we can check the claim, but keep plain
-              // lookup answers without adding a warning to them.
-              const auto checkOpen = [&](common_chat_msg &answer) {
-                if (!turn.remoteOnly || !answer.tool_calls.empty())
-                  return;
-                // A linked lookup can be about an open ticket, not a page.
-                // This English check is imperfect. Never discard the answer.
-                static const regex navigate(
-                    R"(^\s*(open|go to|take me to|bring up|pull up|visit|load)\s+\S)",
-                    regex::icase);
-                static const regex opened(
-                    R"(\b(is|'s|’s) (now )?open(ed)?[.!]?$)", regex::icase);
-                if (claimsOpened(visible, answer.content) ||
-                    (regex_search(visible.substr(0, 300), navigate) &&
-                     regex_search(answer.content, opened)))
-                  answer.content += "\n\n"s + kUnconfirmed;
-              };
               checkOpen(got);
               if (got.tool_calls.empty()) {
                 // Only this turn's tool results are in the messages.

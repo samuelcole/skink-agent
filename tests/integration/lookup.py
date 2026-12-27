@@ -1455,6 +1455,28 @@ def _():
             expect_terminal(r, "Your ticket is open.", 2)
 
 
+@check("a long answer cut off after a linked result is still shown and kept")
+def _():
+    long = "Order 3 left the warehouse on Monday. " * 12
+    for words, said in ((long, long.strip()), ("I opened the page. " + long, long.strip())):
+        r = run([call("linked__find"), {"text": words, "cut": True, "pieces": True}, ANSWER], question="Open the page.",
+                tools=(OPEN, READ, POINT, tool("linked__find")), answers="allow", then="Go on")
+        assert r["stop"] == "max_tokens", r["stop"]
+        assert said in r["said"], r["said"]
+        assert said in told_done(r["seen"][-1]), r["seen"][-1]["messages"]
+        warned = "Skink can't tell from the page if that worked." in r["said"]
+        assert warned == words.startswith("I opened"), r["said"]
+    short = "Your order shipped Monday. The tracking number is"
+    r = run([call("linked__find"), {"text": short, "cut": True, "pieces": True}, ANSWER], question="Where's my order?",
+            tools=(OPEN, READ, POINT, tool("linked__find")), answers="allow", then="Go on")
+    assert short in r["said"], r["said"]
+    # Nor after reading a page without pointing at anything.
+    r = run([GOOD, READ_IT, call("linked__find"), {"text": long, "cut": True, "pieces": True}, ANSWER],
+            tools=(OPEN, READ, POINT, tool("web_search"), tool("linked__find")), answers="allow", then="Go on")
+    assert r["stop"] == "max_tokens" and [name for name, _ in r["calls"]][-1] == "linked__find", (r["stop"], r["calls"])
+    assert long.strip() in r["said"], r["said"]
+
+
 @check("a later look never tells the model to repeat a site action")
 def _():
     add = "shop_example_page__add"
