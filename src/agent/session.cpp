@@ -795,9 +795,11 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     bound.toldNoMemory = open->second.toldNoMemory;
     // Keep the stronger passage refusal alongside the live word exception.
     bound.recalledTexts = std::move(open->second.recalledTexts);
+    bound.sawSiteText = open->second.sawSiteText;
     bound.searchWords = std::move(open->second.searchWords);
     bound.lookedInCompletedTasks = open->second.lookedInCompletedTasks;
-  }
+  } else
+    bound.sawSiteText = !bound.history.empty(); // not known after a restart
   live[key] = std::move(bound);
   sid = key;
   for (const auto &addresses : typedBefore)

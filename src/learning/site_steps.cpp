@@ -46,12 +46,12 @@ string sectionId(const string &path) { return "page-" + lettersHash(path); }
 // Controls are named by the site's interface. Anything else (a link, a list
 // item, a cell) is named by the page's content, which on a signed-in page is
 // the user's own: their events, files and orders.
-string stepName(const SiteTrace::Entry &step) {
+string stepName(const SiteTrace::Entry &step, const set<u32string> &own) {
   static const set<string> controls{
       "button", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
       "searchbox", "textbox", "combobox", "checkbox", "radio", "switch",
       "slider", "spinbutton"};
-  if (controls.contains(step.role))
+  if (controls.contains(step.role) && !holdsOwnWord(step.name, own))
     return step.name;
   const bool word = !step.role.empty() &&
                     all_of(step.role.begin(), step.role.end(),
@@ -230,7 +230,75 @@ void SiteTrace::read(const string &url, const string &title) {
   reads.push_back({origin, "read", pathOf(url), queryOf(url), title, "", "", "", "", steps.size(), url});
 }
 
-json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &terms) {
+bool holdsOwnWord(const string &text, const set<u32string> &own) {
+  // Words any site can use. The person will often have said one of them, and it
+  // says nothing about them. Anything else they said could be a name.
+  static const set<u32string> common = wordsOf(
+      "about account accounts add address admin advanced alerts all app apps "
+      "archive archives article articles author authors back bag basket "
+      "billing blog board book booking bookings books branch branches browse "
+      "button buy calendar cancel cart catalog catalogs catalogue categories "
+      "category change chat check checkout clear click close closed closes "
+      "closing collection collections comment comments community company "
+      "compare confirm contact contacts continue copy course courses create "
+      "current customer customers daily dashboard data date dates day days "
+      "default delete delivery departments description details directory "
+      "discover discussion discussions docs document documentation documents "
+      "done download downloads draft drafts ebooks edit email emails enter "
+      "error event events example exhibitions explore export faq faqs "
+      "favorites feature featured features feed feedback field fields file "
+      "files fill filter filters find finder first follow following form "
+      "forms forum forums free friday gallery games general get group groups "
+      "guide guides health help history home hour hours html image images "
+      "import inbox index info information input issue issues item items job "
+      "jobs join keyword keywords label labels language languages last "
+      "latest learn library link links list listing listings lists live load "
+      "local location locations log login logout mail main manage map maps "
+      "members membership menu message messages monday month monthly more "
+      "movies museum music name names new news newest next note notes "
+      "notifications now number numbers offer offers online open opened "
+      "opening opens option options order orders overview page pages park "
+      "parks part parts password pay payment payments people person photo "
+      "photos places plan plans play podcast podcasts popular post posts "
+      "press preview previous price prices pricing print privacy product "
+      "products profile profiles program programs project projects public "
+      "publications query question questions rate rating ratings read recent "
+      "recipes records register related release releases remove reply report "
+      "reports reservations reserve reset resources restaurant result "
+      "results return returns review reviews sale sales saturday save saved "
+      "schedule school score scores search searches section sections "
+      "security see select sell send service services settings share "
+      "shipping shop shopping show sign signin signup site sitemap size sort "
+      "sorted source start status step steps stock stop store stores stories "
+      "story subject subjects submit subscribe summary sunday support switch "
+      "tab table tag tags task tasks team teams terms text thursday ticket "
+      "tickets time times timetable timetables title titles today tomorrow "
+      "tool tools top topic topics total tour tours track training travel "
+      "tuesday type update updated updates upload use used user users "
+      "version video videos view visit visiting visitor visitors watch "
+      "weather web website wednesday week weekend weekly weeks wiki word "
+      "words work works write year years yesterday ");
+  string bare;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const auto end = text[i] == '{' ? text.find('}', i) : string::npos;
+    if (end != string::npos) {
+      bare += ' ';
+      i = end;
+    } else
+      bare += text[i];
+  }
+  const auto plain = percentDecoded(bare);
+  const auto found = wordsOf(plain);
+  const auto low = lower(codePoints(plain));
+  return any_of(own.begin(), own.end(), [&](const u32string &word) {
+    // A longer one counts inside another word too, as in /anamarlowe.
+    return !common.contains(word) &&
+           (found.contains(word) || (word.size() >= 5 && low.find(word) != u32string::npos));
+  });
+}
+
+json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &terms,
+            const set<u32string> &own) {
   using Entry = SiteTrace::Entry;
   vector<Entry> entries;
   for (const auto &entry : trace.steps) {
@@ -272,7 +340,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
       // from the page before.
       continue;
     } else {
-      action = {{"do", entry.what}, {"role", entry.role}, {"name", stepName(entry)}};
+      action = {{"do", entry.what}, {"role", entry.role}, {"name", stepName(entry, own)}};
       if (entry.what == "type")
         action["text"] = "{text}";
       if (entry.what == "press")

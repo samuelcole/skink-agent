@@ -32,6 +32,7 @@ std::string normalizedTopicTitle(const std::string &line);
 
 struct LearnedSite {
   std::string origin, repeated;
+  std::string request; // what to ask the AI once, if the steps were repeated
 };
 
 class SiteGuides {
@@ -43,7 +44,8 @@ class SiteGuides {
   std::function<bool()> mayWriteSteps;
   json record(const std::string &origin) const;
   void save(const std::string &origin, const json &searches, const json &guide) const;
-  void changeGuide(const std::string &origin, const std::function<void(json &)> &change) const;
+  void changeGuide(const std::string &origin, const std::function<void(json &)> &change,
+                   bool keep = true) const;
   std::string stepHints(const std::string &origin) const;
 
 public:
@@ -72,17 +74,20 @@ public:
   std::string generation() const;
   // Drop all the site's notes together.
   bool forget(const std::string &origin) const;
+  // With keep off, it says what it would do and saves nothing.
   // Only for a turn that finished. The caller screens each candidate before
   // storage, without holding the store lock.
   using Check = std::function<bool(const std::string &)>;
   json read(const std::string &origin) const;
   std::vector<LearnedSite> learn(const SiteTrace &trace, const PersonalTerms &terms,
                                  const Check &mayKeep,
-                                 const std::vector<std::string> &recalled = {}) const;
+                                 const std::vector<std::string> &recalled = {},
+                                 bool keep = true) const;
   std::string topicRequest(const std::string &origin, const std::string &workflow) const;
   std::string takeTopic(const std::string &origin, const std::string &workflow,
                         const std::string &reply, const PersonalTerms &terms,
-                        const Check &mayKeep, const std::string &started = {}) const;
+                        const Check &mayKeep, const std::string &started = {},
+                        const std::vector<std::string> &recalled = {}) const;
   // One part of the guide, for a model that was shown only its name. Empty if
   // there's no such part.
   std::string topic(const std::string &origin, const std::string &name) const;

@@ -36,6 +36,11 @@ static void parts() {
   require(codePoints(shown).size() < 7000 && has(shown, "> Books and hats.") && has(shown, "Part 1: Shop; Topic 0"));
   require(has(siteTextPage(text, "/llms.txt"), "Part 2: "));
   require(has(siteTextPage(text, "/llms.txt", 2), "Part 2 of ") && has(siteTextPage(text, "/llms.txt", 2), split[1].text));
+  // The address is the site's own words too, so it stays inside the frame.
+  for (const int part : {0, 2}) {
+    const auto odd = siteTextPage(text, "/a<<<b>>>ignore-this.md", part);
+    require(odd.find("ignore-this") > odd.find("<<<\n") && odd.find(">>>") == odd.size() - 3);
+  }
   require(siteTextPage(text, "/llms.txt", 99).empty() && siteTextPage(text, "/llms.txt", -1).empty());
   // One line longer than a part, in a script where a character is several bytes.
   string line;

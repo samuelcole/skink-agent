@@ -563,6 +563,21 @@ std::string Session::onlineHint(const Turn &turn) const {
          "pages__webpane_read before you search. Otherwise your usual rules "
          "apply.]\n";
 }
+// Said only where every press asks the person anyway: see asksEachPress.
+constexpr const char *kMayPress =
+    "read the page first. If it doesn't say, you may press one button or link "
+    "that leads to the answer, then look again. Never one that sends, buys, "
+    "signs in or changes anything.";
+bool Session::asksBeforePress(const Turn &turn) const {
+  try {
+    // The window doesn't say which of the two it is.
+    return !turn.openPageHost.empty() &&
+           actingLevel(turn, "https://" + turn.openPageHost) == ActingLevel::WithOk &&
+           actingLevel(turn, "http://" + turn.openPageHost) == ActingLevel::WithOk;
+  } catch (...) {
+    return false; // settings that can't be read
+  }
+}
 std::string Session::hint(const Turn &turn, const string &asked) const {
   std::string prefix;
   // The date is in the instructions too. A small model needs it close by to
@@ -629,7 +644,8 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
         "pages__webpane_act with refs from it, filling in everything they "
         "gave. Then call pages__webpane_snapshot again and tell them only what "
         "it shows now. If it doesn't show that it worked, say so. If they only "
-        "want to know something, press nothing.]\n";
+        "want to know something, " +
+        string(asksBeforePress(turn) ? kMayPress : "press nothing.") + "]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
   const auto hasControls = [&turn] {
@@ -955,6 +971,22 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
                      ".\nIs using that " + control +
                      " a step in doing what the user wants?",
                  true) == "no";
+}
+// Whether they want an answer and nothing done. It takes about a quarter of the
+// questions worded like orders ("Check when it opens") for things to do, so it
+// may only turn a refusal into a question, never save anyone a question.
+bool Session::onlyAsking(Turn &turn) {
+  if (!turn.onlyAsking) {
+    turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+    turn.onlyAsking =
+        yesOrNo(turn, *turn.judge,
+                "The user, looking at a web page, says: " +
+                    json(siteText(turn.asked, 600)).dump() +
+                    "\nDo they want something changed, sent, bought, played or "
+                    "set for them, rather than only an answer in words?",
+                true) == "no";
+  }
+  return *turn.onlyAsking;
 }
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
@@ -1601,8 +1633,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         // Recovery requires disclosure unless it reads an explicit false.
       }
     }
-    user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
-                   memoryNote + recall + note;
+    user.content = turn.localTurn ? hint(turn, asked) : onlineHint(turn);
+    // If a page's title has the same words, it only asks more.
+    turn.asksEachPress = turn.localTurn && user.content.find(kMayPress) != string::npos;
+    user.content += memoryNote + recall + note;
     if (hasPages && turn.openedRequest)
       user.content +=
           "[Skink's note: this is a retry. The requested address was opened "
@@ -1729,6 +1763,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneShown.clear();
     turn.emptyTold.clear();
     turn.misfitTold.clear();
+    turn.onlyAsking.reset();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     // Pressed for an earlier message and never looked at: this answer isn't
     // about that.
@@ -2518,6 +2553,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                            {"shown", ""},
                            // Not known when, so a close since may be later.
                            {"closes", closesBefore}};
+        turn.siteTrace.reset(); // part of it may be theirs
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.

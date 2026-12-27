@@ -3998,6 +3998,16 @@ def _():
     assert r["guides"] and "/timetable" not in str(r["seen"][-1]["messages"])
     r = run([*ROUTE], learning=True, taken=2, **ask)
     assert not r["guides"], r["guides"]
+    # Nor does a page the person used while the answer was written, or a task
+    # whose last step didn't work.
+    r = run([*ROUTE], learning=True, taken=5, **ask)
+    assert not r["guides"], r["guides"]
+    r = run([*ROUTE[:3], call("webpane_open", url="https://library.example/dead"), {"text": "I couldn't open it."}], online=True, learning=True, **ask)
+    assert r["said"] and not r["guides"], r["guides"]
+    # Stop, while the AI is asked for a note, keeps nothing of that turn.
+    r = run([*ROUTE, *ROUTE, dict(TIP, slow=True)], then="When does it close tomorrow?", stop_then=7, learning=True, **ask)
+    guide = r["guides"]["https-library.example.json"]
+    assert len(r["seen"]) == 13 and guide["workflows"][0]["x-skink"]["runs"] == 1 and "topics" not in str(guide), guide
     # An address that came from a memory teaches nothing.
     r = run([call("webpane_open", url="https://library.example/roster?am"), READ_IT, FOUND, ANSWER], recall="allow",
             memories=["My work schedule is https://library.example/roster?early"], learning=True, **ask)
@@ -4021,9 +4031,13 @@ def _():
         assert "Part 1: Branch 0" in r["seen"][2]["messages"][-1]["content"]
         assert "Part 2 of 3" in r["seen"][3]["messages"][-1]["content"], r["seen"][3]["messages"][-1]["content"][:300]
         # One request for each, however often it's read, and none for the rest.
-        assert r["files"] == [dict(path="/llms.txt"), dict(path="/branches.md")], r["files"]
+        assert r["files"] == [dict(path=path, origin="https://library.example") for path in ("/llms.txt", "/branches.md")], r["files"]
         assert "no such part" in r["seen"][5]["messages"][-1]["content"]
         assert "Every branch" not in str(r["guides"]) and "Every branch" not in r["log"]
+    # Its words could come back in a note, so none is asked for, then or later.
+    r = run([*ROUTE, *ROUTE, TIP], then="When does it close tomorrow?", **{**ask, "files": {"/llms.txt": body}})
+    assert len(r["seen"]) == 12 and "topics" not in str(r["guides"]), len(r["seen"])
+    assert r["guides"]["https-library.example.json"]["workflows"][0]["x-skink"]["runs"] == 2, r["guides"]
     # Another site's answer isn't this site's guide, and too much is none.
     for bad in (dict(origin="https://other.example", text=body), dict(origin="https://library.example", text="x" * (1 << 21)), dict(text=body), dict(origin="https://library.example", text=7)):
         r = run([GOOD, ANSWER], **{**ask, "files": {"/llms.txt": bad}})

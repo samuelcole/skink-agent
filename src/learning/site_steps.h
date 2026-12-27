@@ -1,6 +1,7 @@
 #pragma once
 #include "memory/site_privacy.h"
 #include <nlohmann/json.hpp>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,9 @@ struct SiteTrace {
   // Compared in memory, never saved: the addresses the model asked for, before
   // any redirect, and what this turn typed.
   std::vector<std::string> asked, typed;
+  // The kinds of page step whose last try didn't work. While there are any, the
+  // task didn't end well, whatever the answer says.
+  std::set<std::string> failed;
   // Only browser-supplied headers count, never a URL in the page body.
   void observe(const std::string &tool, const std::string &result);
   // A page that opened. Errors and bot checks aren't learned.
@@ -33,5 +37,11 @@ struct SiteTrace {
 
 // What a trace teaches about one site, before anything personal is taken out:
 // {sections, workflows}. Null if it teaches nothing.
+// `own` is the words that belong to the person: see holdsOwnWord().
 nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
-                      const PersonalTerms &terms);
+                      const PersonalTerms &terms,
+                      const std::set<std::u32string> &own = {});
+
+// Whether a site's text holds one of these words, other than a word that sites
+// use for anyone, such as "search" or "hours". Placeholders don't count.
+bool holdsOwnWord(const std::string &text, const std::set<std::u32string> &own);
