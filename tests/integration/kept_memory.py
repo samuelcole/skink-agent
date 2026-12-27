@@ -180,7 +180,7 @@ class Skink:
         signed in to it."""
         route = dict(route=dict(api=f"http://127.0.0.1:{self.server.server_port}/{to}/v1",
                                 model="stand-in", key="key-" + (account or to),
-                                account=account or to)) if to else {}
+                                account=to if account is None else account)) if to else {}
         for text in texts:
             sid = rpc.sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
             reply, _ = rpc("_skink/prompt" if to else "session/prompt", sessionId=sid,
@@ -301,6 +301,20 @@ def no_account_cannot_replay_online(skink):
         skink.say(rpc, "What do I like?")
         assert "harp" not in json.dumps(skink.server.requests)
         assert len(skink.waiting()) == 1
+
+
+def anonymous_route_cannot_recall_recovered_words(skink):
+    with skink.run(slow=True, identified=False) as rpc:
+        skink.say(rpc, 'Forget the harp.')
+    skink.server.requests.clear()
+    # Local judgment can pick up an online message. Until that save succeeds,
+    # routing another question to the same URL proves nothing about its user.
+    (skink.home / 'write-failed').touch()
+    with skink.run(None) as rpc:
+        rpc(CONTROL, action='connect')
+        skink.say(rpc, 'What do I like?', to='first', account='')
+        given = skink.asked('first', False)
+        assert 'What do I like?' in given and 'harp' not in given
 
 
 def above_the_save_limit(skink):
@@ -972,7 +986,7 @@ def check(case):
     return not failed
 
 
-CASES = [stop_with_unwritable_queue, receipts_follow_task_deletion, distinct_after_clock_rollback, service_cannot_save, provisional_forget_does_not_make_itself_late, startup_finishes_during_answer,
+CASES = [anonymous_route_cannot_recall_recovered_words, stop_with_unwritable_queue, receipts_follow_task_deletion, distinct_after_clock_rollback, service_cannot_save, provisional_forget_does_not_make_itself_late, startup_finishes_during_answer,
          failed_order_marker_cannot_undo_a_forget, no_account_cannot_replay_online, above_the_save_limit,
          failed_transfer_does_not_process_a_copy, mismatched_log_provider, stop_then_quit,
          long_question_while_starting, forget_while_starting_with_slow_judge,
