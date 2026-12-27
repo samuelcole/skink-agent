@@ -123,6 +123,7 @@ private:
     // model answers without a tool and shares a word with the newest memory.
     // Empty when there's none to add.
     std::string heldReminder, newestMemory;
+    json memoryIds = json::array();
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -339,7 +340,8 @@ private:
               const Corrections::Corrected &wanted,
               std::chrono::steady_clock::time_point deadline);
   // The tasks where Skink, using its memory, answered with these words.
-  std::vector<std::string> answeredWith(const std::set<std::string> &words);
+  std::vector<std::string> answeredWith(const std::string &id,
+                                        const std::set<std::string> &words);
   // Before memory_edit is sent: the edit's name in corrections, or empty.
   std::string beginCorrection(const json &before, const json &arguments,
                               const json &meta);

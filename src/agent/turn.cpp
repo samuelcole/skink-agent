@@ -1102,7 +1102,7 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
   if (visible.empty())
     return;
   auto &chat = *turn.chat;
-  storeFor(turn.sid).commit(turn.sid, visible, note, chat.recalled);
+  storeFor(turn.sid).commit(turn.sid, visible, note, chat.recalled, turn.memoryIds);
   common_chat_msg user, assistant;
   user.role = "user";
   user.content = visible;
@@ -2402,7 +2402,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                            : kLooked;
     if (!said.empty())
       storeFor(turn.sid).commit(turn.sid, said, next.back().content,
-                                turn.chat->recalled);
+                                turn.chat->recalled, turn.memoryIds);
     if (turn.localTurn) {
       auto receipt = next.back().content;
       next.resize(userIndex);

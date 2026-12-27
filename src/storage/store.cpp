@@ -41,13 +41,15 @@ json ChatStore::info(const string &key, const json &defaults) const {
 // Only the committed transcript crosses a process boundary. In particular,
 // never serialize the live tool history, server headers or approval state.
 void ChatStore::commit(const string &sid, const string &question,
-                       const string &answer, bool recalled) {
+                       const string &answer, bool recalled, const json &memoryIds) {
   auto next = sessions;
   auto &entry = next.at(sid);
   entry["turns"].push_back({{"user", question}, {"assistant", answer}});
   // Keep the disclosure requirement across reloads, never the recall block.
   if (recalled)
     entry["turns"].back()["recalled"] = true;
+  if (!memoryIds.empty())
+    entry["turns"].back()["memoryIds"] = memoryIds;
   entry["updatedAt"] = now();
   persist(std::move(next));
 }

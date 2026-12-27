@@ -43,14 +43,17 @@ bool changedSomething(const string &tool, const json &answer) {
   return tool == "delete" ||
          (tool == "memory_forget" && answer.value("forgotten", true));
 }
-// Whether the service can be told that a message is late. An app has its own
-// download of it, so only one put together by hand has one that can't.
-bool takesLate(const MemoryService &service) {
+// A running app may still have an earlier memory download.
+bool takesArgument(const MemoryService &service, const string &name,
+                   const string &argument) {
   for (const auto &tool : service.tools.at("tools"))
-    if (tool.at("name") == "retain")
-      return tool.value("/inputSchema/properties/late"_json_pointer, json())
-          .is_object();
+    if (tool.at("name") == name)
+      return tool.value("/inputSchema/properties"_json_pointer, json())
+          .contains(argument);
   return false;
+}
+bool takesLate(const MemoryService &service) {
+  return takesArgument(service, "retain", "late");
 }
 } // namespace
 
@@ -480,6 +483,8 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
 }
 
 void Session::changedMemories(unsigned long order) {
+  // A repeated fact keeps its id but can now belong to another task.
+  shownMemories.clear();
   lock_guard guard(memoryGuard);
   newestMemory = max(newestMemory, order);
   savedSince = true;
@@ -670,7 +675,7 @@ static set<string> factWords(const string &text) {
   return found;
 }
 
-vector<string> Session::answeredWith(const set<string> &words) {
+vector<string> Session::answeredWith(const string &id, const set<string> &words) {
   vector<string> tasks;
   if (words.empty())
     return tasks;
@@ -688,7 +693,8 @@ vector<string> Session::answeredWith(const set<string> &words) {
       const auto chats = json::parse(in);
       for (const auto &[key, chat] : chats.items())
         for (const auto &turn : chat.at("turns")) {
-          if (!turn.value("recalled", false))
+          const auto ids = turn.value("memoryIds", json::array());
+          if (find(ids.begin(), ids.end(), id) == ids.end())
             continue;
           const auto said = factWords(turn.at("assistant"));
           // More than half: one shared name doesn't make it the same fact.
@@ -711,16 +717,23 @@ string Session::beginCorrection(const json &before, const json &arguments,
   try {
     vector<string> tasks;
     if (before.is_object()) {
-      auto words = factWords(before.at("content"));
+      const auto original = factWords(before.at("content"));
+      auto words = original;
       for (const auto &word : factWords(arguments.at("content")))
-        words.erase(word); // still right
-      tasks = answeredWith(words);
+        words.erase(word);
+      // An addition, including a negation, can change the whole meaning.
+      tasks = answeredWith(arguments.at("id"), words.empty() ? original : words);
       // Written in the list itself, it has no task of its own. An imported one
       // may have no provenance.
       if (const auto p = before.value("provenance", json());
           p.is_object() && p.value("source", "") == "user_turn" &&
-          p.value("chat_id", "settings") != "settings")
+          p.value("chat_id", "settings") != "settings") {
         tasks.push_back(p.at("chat_id"));
+      } else if (p.is_object() && p.value("chat_id", "") == "settings") {
+        // Resolve a lost reply before this edit replaces the only record
+        // from which its pending association could be recovered.
+        corrections.saved("edit " + p.at("at").get<string>(), before.at("id"));
+      }
     }
     return corrections.begin(arguments.at("id"),
                              meta.at("skink/provenance").at("at"), tasks);
@@ -743,6 +756,9 @@ static json newerThan(MemoryService &service, const atomic_bool &stop,
   for (size_t i = 0; i < found.size(); ++i) {
     if (found[i].at("content") != memory.at("content"))
       continue;
+    const auto score = found[i].value("score", json());
+    while (i && found[i - 1].value("forgotten", false))
+      --i;
     if (i == 0)
       return nullptr;
     const auto &ahead = found[i - 1];
@@ -750,7 +766,7 @@ static json newerThan(MemoryService &service, const atomic_bool &stop,
     require(p.at("source") == "user_turn");
     if (moment(p.at("at")) < moment(memory.at("provenance").at("at")))
       return nullptr;
-    require(ahead.value("score", json()) == found[i].value("score", json()));
+    require(ahead.value("score", json()) == score);
     return ahead;
   }
   throw runtime_error("the memory isn't in its own recall");
@@ -778,8 +794,18 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
       lock_guard guard(memoryGuard);
       before = restores;
     }
-    const auto look =
-        inList(*service, turn.stopped, wanted, deadline);
+    auto look = inList(*service, turn.stopped, wanted, deadline);
+    if (look.memory.is_null() && look.complete && !wanted.edit &&
+        takesArgument(*service, "memory_list", "current_of")) {
+      const auto left = chrono::duration_cast<chrono::milliseconds>(
+          deadline - chrono::steady_clock::now());
+      if (left <= 0ms)
+        break;
+      const auto current = service->look(turn.stopped, "memory_list",
+          {{"current_of", wanted.memory}, {"limit", 1}}, left).at("memories");
+      if (current.size() == 1)
+        look.memory = current.front();
+    }
     if (look.memory.is_null() && look.complete) {
       if (wanted.edit) {
         // It may still be on its way. After a while, it was never saved.
@@ -824,7 +850,8 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
     // A request to forget is kept in these words by the memory service.
     if (p.at("source") != "user_turn" || content.empty() ||
         memory.value("forgotten", false) ||
-        content.starts_with("The user asked to forget") ||
+        (!memory.value("edited", false) &&
+         content.starts_with("The user asked to forget")) ||
         characters(content) > 1000 ||
         (provider.id != "native" && !memory.value("checked", false) &&
          !memory.value("edited", false)))
@@ -912,8 +939,10 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
 
 string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
                          const string &text) {
-  auto result = service.call(provider, turn.stopped, "recall",
-                             {{"query", text}, {"top_k", 10}});
+  json args = {{"query", text}, {"top_k", 10}};
+  if (browserClient && takesArgument(service, "recall", "with_ids"))
+    args["with_ids"] = true;
+  auto result = service.call(provider, turn.stopped, "recall", args);
   vector<pair<string, json>> records;
   vector<string> contents;
   size_t total = 0;
@@ -953,6 +982,10 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
     }
     records.emplace_back(
         at, json{{"content", content}, {"provenance", provenance}});
+    if (item.value("forgotten", false))
+      records.back().second["forgotten"] = true;
+    else if (args.contains("with_ids") && item.contains("id") && item.at("id").is_string())
+      turn.memoryIds.push_back(item.at("id"));
     if (site)
       contents.push_back(p.at("site"));
     if (source == "conversation") {
@@ -972,7 +1005,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   // Only the user's own words say how things stand. A page's newer claim
   // must not outrank what they said before.
   const auto &newest = records.front().second;
-  const bool userLeads = records.size() > 1 &&
+  const bool userLeads = records.size() > 1 && !newest.value("forgotten", false) &&
                          newest.at("provenance").at("source") == "user_turn";
   string context =
       userLeads

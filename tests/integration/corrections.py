@@ -24,7 +24,7 @@ log("start")
 facts = json.loads(store.read_text()) if store.exists() else []
 words = lambda text: {w for w in "".join(c if c.isalnum() else " " for c in text.lower()).split() if len(w) > 3} - {"show", "call", "what", "user"}
 shown = lambda f: not f.get("gone") and not f.get("forgotten")
-view = lambda f: {k: f[k] for k in ("id", "content", "provenance", "checked", "edited") if k in f}
+view = lambda f: {k: f[k] for k in ("id", "content", "provenance", "checked", "edited", "forgotten") if k in f}
 def add(content, provenance):
     facts.append({"id": f"m{len(facts)}", "content": content, "provenance": provenance,
                   **({} if "unchecked" in content else {"checked": True})})
@@ -37,6 +37,10 @@ for line in sys.stdin:
         result = {}
     elif req["method"] == "tools/list":
         result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate", "memory_list", "memory_edit", "memory_forget", "memory_restore"]]}
+        for tool in result["tools"]:
+            if tool["name"] in ("recall", "memory_list"):
+                field = "with_ids" if tool["name"] == "recall" else "current_of"
+                tool["inputSchema"] = {"properties": {field: {}}}
     else:
         name, args, meta = req["params"]["name"], req["params"]["arguments"], req["params"].get("_meta", {})
         fact = next((f for f in facts if f["id"] == args.get("id")), None)
@@ -48,7 +52,12 @@ for line in sys.stdin:
             else:
                 # As the real one does when its AI says what this is news about.
                 old = [f["id"] for f in facts if "diet" in args["content"] and "vegan" in f["content"]]
-                add(args["content"], meta["skink/provenance"])["news"] = old
+                fresh = add(args["content"], meta["skink/provenance"])
+                fresh["news"] = old
+                if args["content"] == "I live in Lisbon.":
+                    for prior in facts:
+                        if prior["content"] == "I live in London.":
+                            prior.update(gone=True, successor=fresh["id"])
             answer = {"stored": True, "kept": "?" not in args["content"]}
         elif name == "recall":
             found = [f for f in facts if shown(f) and (words(f["content"]) & words(args["query"]) or f["content"] == args["query"])
@@ -56,12 +65,12 @@ for line in sys.stdin:
             found.sort(key=lambda f: f["content"] != args["query"])
             placed = []
             for f in found:
-                newer = [n for n in facts if f["id"] in n.get("news", []) and shown(n) and n["provenance"]["at"] > f["provenance"]["at"]]
+                newer = [n for n in facts if f["id"] in n.get("news", []) and not n.get("gone") and n["provenance"]["at"] > f["provenance"]["at"]]
                 score = 1.0 if f["content"] == args["query"] else 0.5
                 placed += [dict(view(g), score=score) for g in newer[-1:] + [f] if all(g["id"] != one["id"] for one in placed)]
             if (outranked := store.with_name("outranked")).exists():
                 placed.insert(0, dict(json.loads(outranked.read_text()), id="", score=1.5))
-            answer = {"memories": [{k: v for k, v in f.items() if k != "id"} for f in placed]}
+            answer = {"memories": [{k: v for k, v in f.items() if k != "id" or args.get("with_ids")} for f in placed]}
         elif name == "memory_list":
             log("list")
             if (slow := store.with_name("slow")).exists():
@@ -72,6 +81,9 @@ for line in sys.stdin:
             newest = sorted(facts, key=lambda f: ((f["provenance"] or {"at": ""})["at"], facts.index(f)), reverse=True)
             start = next((i + 1 for i, f in enumerate(newest) if f["id"] == args["after"]), len(newest)) if "after" in args else 0
             rest = [view(f) for f in newest[start:] if shown(f)]
+            if "current_of" in args:
+                current = next((f for f in facts if f["id"] == args["current_of"]), {})
+                rest = [f for f in rest if f["id"] == current.get("successor", args["current_of"])]
             answer = {"memories": rest[:args["limit"]], "total": len(rest), "more": len(rest) > args["limit"]}
         elif name == "memory_edit":
             answer = {"memory": None}
@@ -114,6 +126,7 @@ def start(root, runtime, provider="local"):
                         assert ("error" if lost else "result") in msg, msg
                         return msg.get("result"), said, given
                     if msg.get("method") == "_skink/recalled":
+                        assert all("id" not in r for r in msg["params"].get("receipts", []))
                         given += msg["params"]["contents"]
                         print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(outcome=dict(
                             outcome="selected", optionId="allow")))), file=proc.stdin, flush=True)
@@ -167,6 +180,51 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
     find = lambda words: next(f["id"] for f in reversed(facts()) if words in f["content"] and not f.get("gone"))
     diet = "What may I eat?"  # shares no word with the diet
 
+    # An answer that used a memory gets an additive correction. A later
+    # mention of the same word without that memory does not count.
+    with start(root, runtime) as rpc:
+        origin, reader, unrelated = new(rpc), new(rpc), new(rpc)
+        ask(rpc, origin, "I enjoy walking.", show=False)
+        ask(rpc, unrelated, "Who enjoys walking?")
+        ask(rpc, unrelated, "Is Paris in France?")
+        ask(rpc, origin, "I live in Paris.", show=False)
+        place = find("I live in Paris.")
+        said, _ = ask(rpc, reader, "Where in Paris?")
+        assert '"id":' not in said
+        call(rpc, "memory_edit", id=place, content="I do not live in Paris.")
+        negative = note(ask(rpc, reader, diet)[0])
+        call(rpc, "memory_edit", id=find("not live"), content="I live in London.")
+        leaked = note(ask(rpc, unrelated, diet)[0])
+        used = json.loads((root / "chats.json").read_text())[reader]["turns"][0].get("memoryIds")
+        assert negative == ["I do not live in Paris."] and not leaked and used == [place], (negative, leaked, used)
+        call(rpc, "retain", content="I live in Lisbon.", at="2035-01-01T00:00:00Z")
+        assert note(ask(rpc, origin, diet)[0]) == ["I live in Lisbon."]
+        call(rpc, "memory_forget", id=find("I live in Lisbon."))
+        assert not note(ask(rpc, origin, diet)[0])
+    root = Path(tmp) / "repeated"
+    # The list stays open while another task repeats a fact. The id is the
+    # same, but the last task to say it has changed.
+    with start(root, runtime) as rpc:
+        first, second = new(rpc), new(rpc)
+        ask(rpc, first, "I own a glider.", show=False)
+        call(rpc, "memory_list", limit=50)
+        ask(rpc, second, "I own a glider.", show=False)
+        call(rpc, "memory_edit", id=find("glider"), content="I own a balloon.")
+        assert note(ask(rpc, second, diet)[0]) == ["I own a balloon."]
+
+    # An edit may be corrected again before the task has seen the first change.
+    with start(root, runtime) as rpc:
+        owner = new(rpc)
+        ask(rpc, owner, "I own a canoe.", show=False)
+        (root / "memory/die").touch()
+        call(rpc, "memory_edit", id=find("canoe"), content="I own a yacht.", lost=True)
+    with start(root, runtime) as rpc:
+        call(rpc, "memory_edit", id=find("yacht"), content="I own a kayak.")
+        rpc("session/load", sessionId=owner, cwd="/", mcpServers=[])
+        assert note(ask(rpc, owner, diet)[0]) == ["I own a kayak."]
+        call(rpc, "memory_edit", id=find("kayak"), content="The user asked to forget nothing; keep the Lisbon booking.")
+        assert note(ask(rpc, owner, diet)[0]) == ["The user asked to forget nothing; keep the Lisbon booking."]
+    root = Path(tmp) / "second"
     with start(root, runtime) as rpc:
         told, other, asked, given, later = new(rpc), new(rpc), new(rpc), new(rpc), new(rpc)
         ask(rpc, told, "I am a vegetarian.", show=False)

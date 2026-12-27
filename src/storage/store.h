@@ -41,5 +41,6 @@ public:
   bool contains(const std::string &key) const { return sessions.contains(key); }
   void erase(const std::string &key);
   void commit(const std::string &sid, const std::string &question,
-              const std::string &answer, bool recalled = false);
+              const std::string &answer, bool recalled = false,
+              const json &memoryIds = json::array());
 };
