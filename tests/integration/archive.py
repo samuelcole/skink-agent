@@ -483,7 +483,7 @@ def losing_page_tools_does_not_lose_the_archive():
                 assert not server.fail_lists and ("No more tools" in a.answer) == (failures == 2), a.answer
 
 
-def typed_recall_retires_a_saved_page_step_without_pages():
+def terminal_turn_retires_a_page_step_without_blocking_later_recall():
     with store() as (root, server):
         with agent(root, server) as a:
             fill(a)
@@ -496,13 +496,20 @@ def typed_recall_retires_a_saved_page_step_without_pages():
         events.insert(-1, dict(type="hand_back", tool="pages__webpane_open", text="",
                                url="https://library.example/hours", asked="When does the library close?"))
         path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-        with agent(root, server) as a:
+        earlier = "What did I cook FROM BEFORE?"
+        search = (SEARCH, dict(query="marrow"))
+        with agent(root, server, mode="acp") as a:
             a.open(sid, pages=False)
-            result, = a.ask("What did I cook FROM BEFORE?", (SEARCH, dict(query="marrow")))
-            assert result[0] == "completed" and "stuffed marrow" in result[1], result
+            # The terminal uses ordinary ACP and doesn't have archive tools.
+            assert not a.ask(earlier, search, skinkTyped=False), a.results
             assert server.calls == [], server.calls
         appended = path.read_text(encoding="utf-8").splitlines()[len(events):]
         assert appended and all(json.loads(line)["type"] != "hand_back" for line in appended), appended
+        with agent(root, server) as a:
+            a.open(sid)
+            result, = a.ask(earlier, search)
+            assert result[0] == "completed" and "stuffed marrow" in result[1], result
+            assert server.calls == [], server.calls
 
 
 def no_answer_is_not_a_no():
@@ -562,7 +569,7 @@ for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_a
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
               losing_page_tools_does_not_lose_the_archive,
-              typed_recall_retires_a_saved_page_step_without_pages, only_in_the_new_ui,
+              terminal_turn_retires_a_page_step_without_blocking_later_recall, only_in_the_new_ui,
               only_the_current_request_can_ask, a_crash_after_search_keeps_disclosure):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)
