@@ -1072,9 +1072,10 @@ bool Session::occupied(const string &key) const {
   return busy || (turn != turns.end() && turn->second.active);
 }
 void Session::joinLine(Turn &turn) {
-  if (!turn.line || turn.place)
+  if (!turn.line)
     return;
-  turn.place = turn.line->join(exchange(turn.first, false));
+  if (!turn.place)
+    turn.place = turn.line->join(exchange(turn.first, false));
   if (!turn.line->has(turn.place)) {
     showQueued(turn, true);
     turn.line->wait(turn.place, turn.stopped);

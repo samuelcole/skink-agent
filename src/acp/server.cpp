@@ -443,7 +443,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.localTurn = target->id == "native";
         turn.alternate = alternateLocal && target.get() == alternateLocal.get();
         turn.line = severalTasks ? &lineFor(*target) : nullptr;
-        turn.first =
+        const bool reply =
             p.value("_meta", json::object()).value("skinkReply", false);
         catalogSession = key;
         const bool typed = userTyped && remembers(*target);
@@ -451,6 +451,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
           turn.quickControl = p.at("_meta").value("skinkQuick", "");
+        // Workers can reach the queue out of order, especially when one
+        // has a long message to log. Reserve their places in receipt order.
+        turn.place = turn.line ? turn.line->join(reply) : 0;
         turn.active = true;
         takePlace(turn);
         // Set here, synchronously, on this dispatch thread, not inside
@@ -467,6 +470,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           });
         } catch (const system_error &) {
           // No thread to be had. Left as it is, nothing would ever run again.
+          leaveLine(turn);
           turn.running = turn.active = false;
           turn.stopped = true;
           turn.plan.reset();

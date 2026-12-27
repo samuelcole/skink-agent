@@ -530,8 +530,14 @@ def replies_keep_their_order():
     with agent(["ann", "bob", "cat", "dan"], native=True) as (client, server):
         running = {"ann": client.prompt("wait-please", "ann")}
         client.reaches("ann", "running")
-        for task, reply in (("cat", False), ("bob", True), ("dan", True)):
-            running[task] = client.prompt("wait-please", task, **({"skinkReply": True} if reply else {}))
+        for task in ("cat", "bob", "dan"):
+            client.new(task)
+        running["cat"] = client.prompt("wait-please", "cat")
+        client.reaches("cat", "queued")
+        # Back to back: the long reply can take longer to log than the short one.
+        running["bob"] = client.prompt("wait-please " + "word " * 3000, "bob", skinkReply=True)
+        running["dan"] = client.prompt("wait-please", "dan", skinkReply=True)
+        for task in ("bob", "dan"):
             client.reaches(task, "queued")
         for done, following in (("ann", "bob"), ("bob", "dan"), ("dan", "cat")):
             client.stop(done)
