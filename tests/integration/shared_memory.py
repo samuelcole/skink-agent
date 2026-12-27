@@ -51,6 +51,9 @@ def ask(req, text):
     return answers[asked].get()
 def call(req):
     p = req["params"]
+    if records.with_name("damaged").exists():
+        send(id=req["id"], result=dict(isError=True, structuredContent=dict(reason="unreadable")))
+        return
     if p["name"].startswith("memory_"):
         did = dict(did=p["name"], given=p["arguments"], meta=p.get("_meta"))
         did.update(memory={} if p["arguments"].get("id") == "m1" else None, forgotten=p["arguments"].get("id") == "m1")
@@ -545,6 +548,19 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # When it can't start, the AI is told so once in each chat, and not that it's
     # starting. After that it only hears not to deny it. The window hears why.
     begin, cannot = "Begin by saying in one short sentence", "memories of earlier chats couldn't be opened"
+    # A running service can discover damage during a lookup, without exiting.
+    damaged = records.with_name("damaged")
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        damaged.touch()
+        slow.write_text("0 fail 3")
+        server.requests.clear()
+        say(rpc, "Which cups?")
+        assert begin in received("first")[0]["messages"][-1]["content"]
+        assert rpc(CONTROL, action="connect")[0]["error"]["data"] == dict(reason="unreadable")
+        damaged.unlink()
+        slow.write_text("0")
+        assert "result" in rpc(CONTROL, action="connect")[0]
     for code, reason in ((3, "unreadable"), (1, "start")):
         slow.write_text(f"3 fail {code}")
         with start("first") as rpc:
@@ -553,7 +569,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             began = time.monotonic()
             sid, _ = say(rpc, "What mugs do I like?")
             say(rpc, "And bowls?", sid=sid)
-            say(rpc, "Which spoons?")
+            say(rpc, "Which spoons?" + "a" * 1001)
             assert time.monotonic() - began < 4, "messages waited for memory"
             first, second, other = [sent["messages"][-1]["content"] for sent in received("first")]
             assert all(cannot in text and starting not in text for text in (first, second, other))

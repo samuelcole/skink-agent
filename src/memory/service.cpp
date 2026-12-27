@@ -165,7 +165,7 @@ void MemoryService::run() {
     const bool cannotRead = !closing && child->exitCode() == 3;
     {
       lock_guard lock(guard);
-      unreadable = cannotRead;
+      unreadable = unreadable || cannotRead;
     }
     fail();
   }
@@ -183,6 +183,13 @@ void MemoryService::route(json message) {
     const auto found = calls.find(message.at("id").get<int>());
     if (found == calls.end())
       return;
+    // A read can fail after startup. Retire the connection rather than
+    // reporting its cached tools as proof that the store still works.
+    if (message.value(json::json_pointer("/result/isError"), json()) == true &&
+        message.value(json::json_pointer("/result/structuredContent/reason"),
+                      json()) == "unreadable") {
+      unreadable = ended = true;
+    }
     found->second->reply = std::move(message);
     if (judging == found->second)
       judging.reset();

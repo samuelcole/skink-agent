@@ -154,7 +154,10 @@ void Session::dropMemory(const shared_ptr<MemoryService> &used) {
     lock_guard access(memoryAccess);
     if (memory == used) {
       memory.reset();
+      const bool unreadable = used->isUnreadable();
       lock_guard guard(memoryGuard);
+      if (unreadable)
+        memoryFailed = "unreadable";
       memoryTools = nullptr;
     }
   }
@@ -579,13 +582,15 @@ bool shareSubject(const string &a, const string &b) {
 string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
                            string &note) {
   require(remembers(provider));
-  if (characters(text) > 1000)
-    return {};
+  const bool tooLong = characters(text) > 1000;
   const auto deadline = chrono::steady_clock::now() + 2s;
   bool late = false, failed = false;
   currentMemory(); // one that has ended is started again
   {
     unique_lock guard(memoryGuard);
+    // Long messages skip lookup, but still need a known failure notice.
+    if (tooLong && memoryFailed.empty())
+      return {};
     beginMemory(guard);
     while (memoryStarting && memoryFailed.empty() && !turn.stopped &&
            chrono::steady_clock::now() < deadline)
@@ -619,6 +624,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     note = cannotOpen();
     return {};
   }
+  if (tooLong)
+    return {};
   if (late) {
     note = "Skink's memory of earlier chats isn't ready yet, so nothing from "
            "it is here. Never say that you don't remember, that you weren't "
