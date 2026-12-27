@@ -13,39 +13,54 @@ void Session::itemRequest(const json &id, const json &p) {
       require(p.empty() ||
               (p.size() == (search ? 2 : 1) && p.at("archived").is_boolean()));
       require(!search || (p.at("archived") == true && p.at("query").is_string()));
-      auto list = items.list(p.value("archived", false));
-      if (search)
-        list = findItems(list, p.at("query").get<string>(), storeRoot);
-      for (auto &item : list)
-        describeItem(item);
+      json list;
+      items.locked([&] {
+        list = items.list(p.value("archived", false));
+        if (search)
+          list = findItems(list, p.at("query").get<string>(), storeRoot);
+        for (auto &item : list)
+          describeItem(item);
+      });
       result(id, {{"items", std::move(list)}});
       return;
     }
     const auto &action = p.at("action");
     if (action == "remove") {
       require(p.size() == 2);
-      removeItem(id, p.at("id"));
+      require(!busy);
+      // Join the previous turn before locking the list it may still read.
+      settle();
+      if (preview)
+        discardPreview();
+      items.locked([&] { removeItem(id, p.at("id")); });
       return;
     }
     require(action == "add" || action == "update");
-    if (p.contains("sessionId")) {
-      // The chat must exist, and an item keeps the one it has: its
-      // transcript would otherwise be left with nothing pointing to it.
-      auto session = p.at("sessionId").get<string>();
-      require(TaskLog::readHeaderFor(storeRoot, session).is_object());
-      auto item = items.branch(p.at("id")).front();
-      describeItem(item);
-      require(item.value("sessionId", session) == session);
-    }
     // Only the browser can say that the person typed the words.
     require(browserClient || !p.contains("typed"));
-    auto item = action == "add" ? items.add(p) : items.update(p, browserClient);
-    describeItem(item);
+    json item;
+    if (action == "add") {
+      item = items.add(p);
+    } else {
+      items.locked([&] {
+        // Validate and describe the link under the same lock as the edit.
+        if (p.contains("sessionId")) {
+          auto session = p.at("sessionId").get<string>();
+          require(TaskLog::readHeaderFor(storeRoot, session).is_object());
+          auto previous = items.branch(p.at("id")).front().value("sessionId", "");
+          require(previous.empty() || previous == session || !chatExists(previous));
+        }
+        item = items.updateLocked(p, browserClient);
+        describeItem(item);
+      });
+    }
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});
   } catch (const DraftsUnreadable &) {
     errorReply(id, -32603, {{"reason", "drafts_unreadable"}});
+  } catch (const NoSpace &) {
+    errorReply(id, -32603, {{"reason", "no_space"}});
   }
 }
 
@@ -54,18 +69,24 @@ void Session::itemRequest(const json &id, const json &p) {
 void Session::draftRequest(const json &id, const json &p) {
   try {
     if (p.empty()) {
-      result(id, drafts.read());
+      json words;
+      items.locked([&] { words = drafts.read(); });
+      result(id, words);
       return;
     }
     const bool reply = p.contains("id");
     require(p.at("action") == "set" && p.size() == (reply ? 3 : 2));
-    string item;
-    if (reply) {
-      item = p.at("id").get<string>();
-      items.branch(item); // throws unless it's there
-    }
-    drafts.set(item, p.at("text").get<string>());
+    items.locked([&] {
+      string item;
+      if (reply) {
+        item = p.at("id").get<string>();
+        items.branch(item); // throws unless it's still there
+      }
+      drafts.setLocked(item, p.at("text").get<string>());
+    });
     result(id);
+  } catch (const NoSpace &) {
+    errorReply(id, -32603, {{"reason", "no_space"}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});
   } catch (const DraftsUnreadable &) {
@@ -104,41 +125,29 @@ void Session::describeItem(json &item) {
 }
 
 void Session::removeItem(const json &id, const string &target) {
-  require(!busy);
   drafts.read(); // throws before anything goes, if its words couldn't
-  vector<string> sessions, ids;
-  for (const auto &item : items.branch(target)) {
-    ids.push_back(item.at("identifier"));
+  Removal removal{drafts, storeRoot, items.branch(target), {}};
+  for (const auto &item : removal.branch) {
     string key = item.value("sessionId", "");
     if (key.empty() || !chatExists(key))
       continue;
     // Checked before anything goes: deleting the rest and reporting success
     // would leave a transcript behind.
     try {
-      storeFor(key);
+      removal.chats.emplace(key, &storeFor(key));
+    } catch (const NoSpace &) {
+      throw;
     } catch (...) {
       errorReply(id, -32603, {{"reason", "other_provider"}});
       return;
     }
-    sessions.push_back(std::move(key));
   }
-  // A turn that has just ended may not have let go of its state yet.
-  settle();
-  if (preview)
-    discardPreview();
-  // The item last: stopping part way leaves one to remove again, never a
-  // transcript or words with no item.
-  drafts.remove(ids);
-  for (const auto &key : sessions)
-    eraseChat(key);
-  items.remove(target);
+  removalPending = true;
+  items.removeLocked(target, &removal);
+  removalPending = false;
+  for (const auto &[key, home] : removal.chats) {
+    live.erase(key);
+    turns.erase(key);
+  }
   result(id);
-}
-
-void Session::eraseChat(const string &key) {
-  if (auto &home = storeFor(key); home.contains(key))
-    home.erase(key);
-  TaskLog::erase(storeRoot, key);
-  live.erase(key);
-  turns.erase(key);
 }

@@ -41,6 +41,10 @@ endfunction()
 agent_test(codex isolation)
 agent_test(codex-reuse codex_reuse)
 agent_test(gateway gateway)
+# Exercise the production timeouts once, not on every platform.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  agent_test(gateway-idle gateway --idle)
+endif()
 agent_test(turn-failures turn_failures)
 agent_test(frames frames)
 if(SKINK_TEST_MODEL)
@@ -48,6 +52,7 @@ if(SKINK_TEST_MODEL)
     message(FATAL_ERROR "Missing SKINK_TEST_MODEL: ${SKINK_TEST_MODEL}")
   endif()
   agent_test(local compat "${SKINK_TEST_MODEL}")
+  agent_test(long-task long_task "${SKINK_TEST_MODEL}")
   agent_test(memory memory "${SKINK_TEST_MODEL}")
   agent_test(controls controls "${SKINK_TEST_MODEL}")
   agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
@@ -78,6 +83,11 @@ add_test(NAME suggestions COMMAND Python3::Interpreter
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(suggestions PROPERTIES TIMEOUT 120)
 
+add_test(NAME terminal-example COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal_example.py" "$<TARGET_FILE:tasks-agent>"
+  "$<TARGET_FILE:skink-agent>")
+set_tests_properties(terminal-example PROPERTIES TIMEOUT 120)
+
 add_test(NAME install-agent COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/install.py"
   "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}")
@@ -107,7 +117,8 @@ add_test(NAME memory-approval COMMAND Python3::Interpreter
 # Every process start and two loopback servers share this integration budget.
 set_tests_properties(memory-approval PROPERTIES TIMEOUT 120)
 add_test(NAME page-safety COMMAND Python3::Interpreter
-  "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>")
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>"
+  "$<TARGET_FILE:skink-agent>")
 set_tests_properties(page-safety PROPERTIES TIMEOUT 120)
 add_test(NAME acting COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>")

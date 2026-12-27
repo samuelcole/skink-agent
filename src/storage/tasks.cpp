@@ -298,9 +298,11 @@ void TaskLog::flushText() {
 }
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
-                        const string &provider, bool typed) {
+                        const string &provider, bool typed, optional<size_t> priorTurns) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
+  if (priorTurns)
+    event["priorTurns"] = *priorTurns;
   if (handedBack)
     event["handedBack"] = true;
   if (!provider.empty())
@@ -310,6 +312,11 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
   if (typed)
     event["typed"] = true;
   append(std::move(event));
+}
+
+void TaskLog::disclosure(bool recalled) {
+  flushText();
+  append({{"type", "disclosure"}, {"recalled", recalled}});
 }
 
 void TaskLog::toolCall(const string &toolCallId, const string &title,
@@ -358,12 +365,21 @@ void TaskLog::handBack(const string &text, const string &asked, const string &to
 }
 
 void TaskLog::toolStep(const string &toolCallId, const string &text,
-                       const string &status) {
+                       const string &status, bool uncertain, size_t step) {
   flushText();
   append({{"type", "tool_step"},
           {"toolCallId", toolCallId},
           {"text", text},
+          {"step", step},
+          {"uncertain", uncertain},
           {"status", status}});
+}
+
+void TaskLog::pageAction(const string &toolCallId, const string &line,
+                         bool starting, size_t step) {
+  flushText();
+  append({{"type", starting ? "action_start" : "action_end"},
+          {"toolCallId", toolCallId}, {"step", step}, {"text", line}});
 }
 
 void TaskLog::permissionOpen(const string &requestId,
@@ -381,11 +397,14 @@ void TaskLog::permissionClose(const string &requestId,
       {{"type", "permission_close"}, {"requestId", requestId}, {"outcome", outcome}});
 }
 
-void TaskLog::turnEnd(const string &stopReason, const string &tool) {
+void TaskLog::turnEnd(const string &stopReason, const string &tool,
+                      bool openedRequest) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
     event["tool"] = tool;
+  if (openedRequest)
+    event["openedRequest"] = true;
   append(std::move(event));
 }
 

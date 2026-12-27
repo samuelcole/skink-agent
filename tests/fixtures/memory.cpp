@@ -55,6 +55,13 @@ public:
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
+      if (words.find("Should we keep this sentence?") != string::npos) {
+        const bool fact = words.find("\"The cheapest is the oak lamp at $9.50.\"") != string::npos ||
+                          (words.find("\"The library saved your list.\"") != string::npos &&
+                           words.find("Later site result: \"The library saved your list.") != string::npos);
+        reply.content = fact ? "Yes." : "No.";
+        return reply;
+      }
       if (words.find("rather than a question?") != string::npos) {
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;
@@ -77,25 +84,59 @@ public:
         (words.find("[You left this step") != string::npos &&
          words.find("REDO") == string::npos)) {
       reply.content = words;
+      if (words.ends_with("HISTORY SHOW")) {
+        reply.content.clear();
+        for (size_t i = 0; i + 1 < user; ++i)
+          if (step.messages[i].role == "user" || step.messages[i].role == "assistant")
+            reply.content += step.messages[i].content + "\n";
+        if (reply.content.empty())
+          reply.content = "No previous turns";
+      }
       if (step.chunk)
         step.chunk(reply.content);
     } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
       const auto script = nlohmann::json::parse(words.substr(at + 5));
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
-        done += step.messages[i].role == "tool";
+        // The agent's own read on hand-back isn't a scripted step.
+        done += step.messages[i].role == "tool" &&
+                step.messages[i].tool_call_id != "look-on-return";
       if (done < script.size()) {
         auto &call = reply.tool_calls.emplace_back();
         call.id = "scripted-" + to_string(done);
         call.name = script[done].at("name");
-        call.arguments = script[done].at("arguments").dump();
+        auto args = script[done].at("arguments");
+        // REDO: in the browser tests means the same button, not the same
+        // ref. Don't let a script replay an old ref without a fresh read.
+        const auto &last = step.messages.back();
+        if (words.find("REDO:") != string::npos &&
+            words.find("[You left this step") != string::npos &&
+            call.name == "pages__webpane_act" && args.at("actions").size() == 1) {
+          if (last.tool_call_id != "look-on-return")
+            throw runtime_error("missing fresh snapshot on hand-back");
+          smatch button;
+          const regex row(R"re(button "([^"]+)"[^\n]*\[ref=(e[0-9]+)\])re");
+          for (sregex_iterator it(last.content.begin(), last.content.end(), row), end;
+               it != end; ++it)
+            if (words.find("click button " + (*it)[1].str() + ". Any words") != string::npos) {
+              button = *it;
+              break;
+            }
+          if (button.empty())
+            throw runtime_error("the button to redo isn't on the returned page");
+          args["actions"][0]["ref"] = button[2].str();
+        }
+        call.arguments = args.dump();
       } else {
         // TELL: what the last tool gave the model, with Skink's own notes.
-        reply.content = words.find("TELL") != string::npos
-                            ? step.messages.back().content
-                            : "OK";
+        if (words.find("TELL") != string::npos)
+          reply.content = step.messages.back().content;
+        else
+          reply.content = script.empty() ? "OK" : script.back().value("answer", "OK");
         if (step.chunk)
           step.chunk(reply.content);
+        if (!script.empty() && script.back().value("truncate", false))
+          throw Truncated{};
       }
     } else if (step.messages.back().role == "user" && !step.tools.empty()) {
       for (auto id : {"first", "second"}) {

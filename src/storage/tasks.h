@@ -51,8 +51,9 @@ std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
 
 // The agent's own durable record of a task as it happens: what a person
 // watching would see, mid-turn and across a restart, never page text,
-// headers, recall resources or model-only nudges, and never fed to the
-// model. One append-only JSON Lines file per session,
+// headers, recall resources or model-only nudges. Crash recovery uses the
+// question and safe page-action lines for the model, not the whole log.
+// One append-only JSON Lines file per session,
 // STORE/tasks/<sessionId>.jsonl: a header line, then one JSON object per
 // event, each carrying its own "seq" and "at".
 //
@@ -111,7 +112,8 @@ public:
   // typed: the browser said that the person typed the question.
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
-                 bool typed = false);
+                 bool typed = false, std::optional<size_t> priorTurns = {});
+  void disclosure(bool recalled);
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
@@ -130,7 +132,10 @@ public:
   // One of the things a call did, such as a click. text names what it was
   // done to, never what was typed.
   void toolStep(const std::string &toolCallId, const std::string &text,
-                const std::string &status);
+                const std::string &status, bool uncertain, size_t step);
+  // Model-only dispatch and outcome, never the arguments or the page's reply.
+  void pageAction(const std::string &toolCallId, const std::string &line,
+                  bool starting, size_t step);
   // The end of an answer that left a step to the person, and what is taken up
   // again when they hand the page back: the tool, and the address of a page
   // that was to be opened, if it holds no secret. Nothing else the call was
@@ -144,7 +149,10 @@ public:
   void permissionClose(const std::string &requestId,
                        const std::string &outcome);
   // tool: the sanitized name of the tool that failed the turn, if known.
-  void turnEnd(const std::string &stopReason, const std::string &tool = "");
+  // A failed request may already have opened the address in its question.
+  // Keep that fact, never another copy of the address or tool arguments.
+  void turnEnd(const std::string &stopReason, const std::string &tool = "",
+               bool openedRequest = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact
