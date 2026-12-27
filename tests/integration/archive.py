@@ -513,10 +513,10 @@ def a_prompt(a):
     return a.answer
 
 
-for check in (finds_and_reads_one, a_crash_after_search_keeps_disclosure,
-              what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
+for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
-              losing_page_tools_does_not_lose_the_archive, only_in_the_new_ui):
+              losing_page_tools_does_not_lose_the_archive, only_in_the_new_ui,
+              a_crash_after_search_keeps_disclosure):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)
