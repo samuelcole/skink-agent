@@ -34,7 +34,7 @@ class Window(BaseHTTPRequestHandler):
         if request["method"] == "tools/list":
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
-                "webpane_targets", "webpane_tool_run", "webpane_close", "library_example_page__save", "library_example_page__lookup")]))
+                "webpane_targets", "webpane_tool_run", "webpane_close", "library_example_page__save", "library_example_page__lookup", *s.more_tools)]))
             if s.shows:
                 reply["result"]["_meta"] = dict(skink=dict(openPage=s.shows))
         elif request["method"] == "tools/call":
@@ -169,7 +169,7 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, u
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
         window.page = dict(origin=ORIGIN, document="doc-1")
-        window.empty, window.shows = {}, None
+        window.empty, window.shows, window.more_tools = {}, None, ()
         window.around, window.holds = "Your list. Blue tent Remove", ""
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
@@ -1736,6 +1736,59 @@ def a_hand_back_stops_wherever_the_close_finds_it():
                 assert (ended := let_go(c)) == "cancelled" and not c.offers, (bool(long), ended, c.reply, c.offers)
 
 
+def a_question_about_something_else_outlives_the_close():
+    """A hand-back asks about a web search, then the page is closed. The answer
+    still counts, for that alone. A question about the page goes with it."""
+    # Too long to have been typed, so it asks once something was remembered.
+    search = dict(name="pages__web_search", arguments=dict(query="opening hours " * 30))
+    pay = dict(name="pages__webpane_act", arguments=dict(actions=[dict(NEXT, effect="pays")]))
+    read = dict(name="pages__webpane_read", arguments={})
+    for asks, answer in ((search, "allow"), (search, "deny"), (pay, None)):
+        with tempfile.TemporaryDirectory() as where:
+            with chat(OWN, where=where) as c:
+                item = task_item(c)
+                watch_offers(c)
+                c.window.results = [dict(structuredContent=dict(ok=True)), TAKEN]
+                script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[NEXT, TYPING])), asks, read])
+                c.answers = ["deny"]
+                c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="REDO Go. CALL " + script)])
+                assert c.offers
+                sid = c.sid
+            chats = Path(where) / "chats.json"
+            kept = json.loads(chats.read_text(encoding="utf-8"))
+            for turn in kept[sid]["turns"]:
+                turn["recalled"] = True
+            chats.write_text(json.dumps(kept), encoding="utf-8")
+            with chat(OWN, where=where) as c:
+                c.window.more_tools = ("web_search",)
+                watch_offers(c)
+                c.open(sid)
+                assert c.offers
+                watch_offers(c)
+                offered, asked, closed = c.see, [], []
+                def see(msg):
+                    offered(msg)
+                    if msg.get("method") == "_skink/recalled":
+                        c.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+                    if msg.get("method") == "session/request_permission":
+                        asked.append(msg)
+                        c.window.calls.clear()
+                        c.send(id=998, method="skink/items", params=dict(item, closedPage=True))
+                    if msg.get("id") == 998:
+                        closed.append(msg)
+                        time.sleep(0.3)  # long enough for a stop to show
+                        if answer:
+                            c.send(id=asked[0]["id"], result=dict(outcome=dict(outcome="selected", optionId=answer)))
+                c.see = see
+                c.send(id=999, method="session/prompt", params=dict(sessionId=sid, **HAND_BACK))
+                ended = let_go(c)
+                assert len(asked) == 1 and "result" in closed[0], (asks["name"], asked, closed)
+                permission = [e["outcome"] for e in map(json.loads, (Path(where) / "tasks" / f"{sid}.jsonl").read_text(encoding="utf-8").splitlines()) if e["type"] == "permission_close"][-1]
+                assert permission == dict(allow="allowed", deny="denied").get(answer, "cancelled"), (asks["name"], answer, permission)
+                assert [name for name, *_ in c.window.calls] == ["web_search"] * (answer == "allow"), (answer, c.window.calls)
+                assert ended == "cancelled" and not c.offers, (ended, c.offers)
+
+
 def a_hand_back_goes_on_when_the_page_goes_otherwise():
     """Skink closed it as a step of the turn, or it was put away."""
     with chat(OWN) as c:
@@ -1905,6 +1958,7 @@ def going_further_reads_in_plain_words():
 
 failures = 0
 closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
+           a_question_about_something_else_outlives_the_close,
            a_hand_back_goes_on_when_the_page_goes_otherwise,
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
