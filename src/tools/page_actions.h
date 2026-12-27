@@ -81,10 +81,10 @@ std::string stepLine(const PageStep &step, StepEnd end);
 // A step that Skink knows wasn't done: "The page changed, so Skink didn't press
 // “Next”." or, for another reason, "Skink couldn't press “Next”. …"
 std::string didNot(const PageStep &step, bool pageChanged);
-// Only display labels and action words, never the text to type or a page ref.
-// An unnamed control has a generic label but no action to quote by name.
+// Keep the cleaned name before display shortening for matching retries.
+// Never keep the text to type or a page ref. Generic labels have no name.
 struct SkippedControl {
-  std::string label, action;
+  std::string name, label, action;
 };
 using SkippedSteps = std::vector<SkippedControl>;
 SkippedSteps skippedSteps(const std::vector<PageStep> &steps, size_t from);

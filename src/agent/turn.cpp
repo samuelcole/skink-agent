@@ -2303,7 +2303,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           turn.terminalReply.empty() &&
                           (hadNotice || turn.undoneShown.empty()) &&
                           !chat.leftNotice.empty();
-      string shown = notice ? chat.leftNotice.text(turn.undoneShown)
+      string shown = notice ? chat.leftNotice.text()
                             : notDoneYet(turn.undoneShown);
       if (!turn.yours.empty())
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);

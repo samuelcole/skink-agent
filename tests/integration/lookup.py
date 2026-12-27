@@ -131,6 +131,10 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": "Search", "role": "textbox"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
+                if ref in ("chair", "chair_again"):
+                    return {**plain, "name": "Add a chair"}
+                if ref in ("long", "empty_long"):
+                    return {**plain, "name": "x" * 120 + ("A" if ref == "long" else "B"), "clickAlwaysAsks": "form"}
                 if ref == "empty_blank":
                     return {**plain, "name": "", "clickAlwaysAsks": "form"}
                 if ref == "empty_markup":
@@ -140,7 +144,7 @@ class Server(BaseHTTPRequestHandler):
                 return {**plain, "name": EVIL} if ref == "evil" else plain
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
                 "origin": "https://library.example", "document": "1", "targets": [target(ref) for ref in args["refs"]],
-                "empty": [["Search"] if ref in ("empty", "empty_blank", "empty_markup") else [] for ref in args["refs"]]}}})
+                "empty": [["Search"] if ref in ("empty", "empty_blank", "empty_markup", "empty_long") else [] for ref in args["refs"]]}}})
         s.calls.append((name, args))
         s.metas.append(m["params"].get("_meta"))
         if s.after_call is not None:
@@ -2587,68 +2591,83 @@ def _():
 
 @check("the skipped steps survive unsent retries until a dispatch, a refusal or a new request")
 def _():
-    batch = click("e1")
-    batch["args"]["actions"][0]["effect"] = "unsure"
-    batch["args"]["actions"] += click("deferred")["args"]["actions"]
-    both = "Skink didn't press “Next” or press “Review”."
-    tail = "Skink didn't press “Review”."
-    cases = [
-        ("redraw", [click("redraw"), ANSWER], {}, [both]),
-        ("deferred smaller retry", [click("empty"), ANSWER], {}, [both]),
-        ("stop at approval", [batch, ANSWER], dict(answers="stop second", again=HANDED), [both]),
-        ("switch tasks", [ANSWER, ANSWER], dict(other="What time is it?"), [both]),
-        ("take it twice", [ANSWER, ANSWER], dict(taken_again=2, again=HANDED), [both, both]),
-        ("attempt", [click("covered"), ANSWER], {}, []),
-        ("refuse", [batch, ANSWER], dict(answers="deny second"), []),
-        ("new question", [ANSWER, ANSWER], dict(then="What time is it?", taken_again=1, again=HANDED), []),
-        ("new tail", [batch, ANSWER], dict(taken_again=3, again=HANDED), [tail]),
-    ]
-    if hasattr(os, "mkfifo"):
-        cases.append(("cancel", [batch, ANSWER], dict(stop_then="before send", again=HANDED), [both]))
-    failures = []
-    for case, retry, how, expected in cases:
-        r = run([batch, *retry], online=True, mode="gecko", question="Press Next and Review", recall="allow",
-                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
-                taken=0, then_free=True, **{"then": HANDED, **how})
-        lines = [line for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"
-                 for line in u["content"]["text"].splitlines() if line.startswith("Skink didn't press")]
-        presses = [args for name, args in r["calls"] if name == "webpane_act"]
-        if (lines != expected or not offers(r["updates"]) or
-                len(presses) != (2 if case in ("attempt", "new tail") else 1) or
-                (case == "refuse" and len(r["asked"]) != 2)):
-            failures.append((case, lines, r["calls"], r["asked"]))
-    assert not failures, failures
-
-
-@check("a distinct newly deferred control stays beside the original skipped steps")
-def _():
     def batch(*refs):
         result = call("webpane_act", actions=[click(ref)["args"]["actions"][0] for ref in refs])
         result["args"]["actions"][0]["effect"] = "unsure"
         return result
 
+    pair = batch("e1", "deferred")
+    both = "Skink didn't press “Next” or press “Review”."
+    tail = "Skink didn't press “Review”."
     next_only = "Skink didn't press “Next”."
+    extra = next_only + "\n\nNot done yet: “Review”."
+    long = "“" + "x" * 120 + "…”"
+    # State, first attempt, subsequent script, fixture options, dispatches, exact notices in order.
     cases = [
-        (batch("e1"), [click("empty")], next_only + "\n\nNot done yet: “Review”."),
-        (batch("deferred"), [click("empty")], "Skink didn't press “Review”."),
-        (batch("e1", "deferred"), [click("empty")], "Skink didn't press “Next” or press “Review”."),
-        (batch("e1", "blank"), [click("empty_blank")],
-         "Skink didn't press “Next” or do the other step.\n\nNot done yet: a button with no name."),
-        (batch("e1"), [click("empty"), click("empty")], ""),
-        (batch("e1"), [click("empty_markup")], next_only + "\n\nNot done yet: “Review\\_2”."),
-        (batch("e1", "deferred", "box"), [click("empty_markup")],
-         "Skink didn't press “Next”, press “Review”, or do the other step.\n\nNot done yet: “Review\\_2”."),
+        ("unnamed", batch("gone", "gone"), [ANSWER], {}, 0, []),
+        ("mixed", batch("gone", "e1"), [ANSWER], {}, 0, ["Skink didn't press “Next” or do the other step."]),
+        ("button", pair, [ANSWER], {}, 1, [both]),
+        ("typed", click("e1"), [YES, YES, NO, NO, ANSWER, NO], dict(then="go on", online=False), 1, [next_only]),
+        ("unknown", click("e1"), [YES, {"text": "unclear"}, ANSWER, ANSWER, NO],
+         dict(then="hmm", online=False, again=HANDED), 1, [next_only]),
+        ("redraw", pair, [click("redraw"), ANSWER], {}, 1, [both]),
+        ("subset", pair, [click("empty"), ANSWER], {}, 1, [both]),
+        ("same", batch("deferred"), [click("empty"), ANSWER], {}, 1, [tail]),
+        ("different", batch("e1"), [click("empty"), ANSWER], {}, 1, [extra]),
+        ("overlap", pair, [batch("empty", "empty_markup"), ANSWER], {}, 1,
+         [both + "\n\nNot done yet: “Review\\_2”."]),
+        ("multiple", batch("e1"), [click("empty"), click("empty_markup"), ANSWER], {}, 1,
+         [next_only + "\n\nNot done yet: “Review”, “Review\\_2”."]),
+        ("truncated", batch("long"), [click("empty_long"), ANSWER], {}, 1,
+         [f"Skink didn't press {long}.\n\nNot done yet: {long}."]),
+        ("two unnamed", batch("e1", "blank"), [click("empty_blank"), ANSWER], {}, 1,
+         ["Skink didn't press “Next” or do the other step.\n\nNot done yet: a button with no name."]),
+        ("literal", batch("e1"), [click("empty_markup"), ANSWER], {}, 1,
+         [next_only + "\n\nNot done yet: “Review\\_2”."]),
+        ("cap", batch("e1", "deferred", "box"), [click("empty_markup"), ANSWER], {}, 1,
+         ["Skink didn't press “Next”, press “Review”, or do the other step.\n\nNot done yet: “Review\\_2”."]),
+        ("stop at approval", pair, [pair, ANSWER], dict(answers="stop second", again=HANDED), 1, [both]),
+        ("switch tasks", pair, [ANSWER, ANSWER], dict(other="What time is it?"), 1, [both]),
+        ("take it twice", pair, [ANSWER, ANSWER], dict(taken_again=2, again=HANDED), 1, [both, both]),
+        ("retake after deferral", batch("e1"), [click("empty"), ANSWER, ANSWER],
+         dict(taken_again=2, again=HANDED), 1, [extra, extra]),
+        ("attempt", pair, [click("covered"), ANSWER], {}, 2, []),
+        ("done", batch("e1"), [click("empty"), click("empty"), ANSWER], {}, 2, []),
+        ("refuse", pair, [pair, ANSWER], dict(answers="deny second"), 1, []),
+        ("expire", pair, [pair, ANSWER], dict(answers="expire second"), 1, []),
+        ("new question", pair, [ANSWER, ANSWER], dict(then="What time is it?", taken_again=1, again=HANDED), 1, []),
+        ("new tail", pair, [pair, ANSWER], dict(taken_again=3, again=HANDED), 2, [tail]),
+        ("restart", pair, [], dict(restart=[ANSWER]), 1, []),
     ]
+    if hasattr(os, "mkfifo"):
+        cases.append(("cancel", pair, [pair, ANSWER], dict(stop_then="before send", again=HANDED), 1, [both]))
     failures = []
-    for first, retry, expected in cases:
-        r = run([first, *retry, ANSWER], online=True, mode="gecko", question="Press Next and Review", recall="allow",
+    for case, first, retry, how, sent, expected in cases:
+        r = run([first, *retry], mode="gecko", question="Press Next and Review", recall="allow",
                 tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
-                taken=0, then_free=True, then=HANDED)
+                taken=0, then_free=True, **{"then": HANDED, "online": True, **how})
         chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
-        if (not offers(r["updates"]) or sum(n == "webpane_act" for n, _ in r["calls"]) != len(retry) or
-                chunks[-1] != ANSWER["text"] + ("\n\n" + expected if expected else "")):
-            failures.append((expected, chunks[-1], r["calls"]))
+        notices = [text.removeprefix(ANSWER["text"] + "\n\n") for text in chunks
+                   if "Skink didn't press" in text or "Not done yet:" in text]
+        if (not offers(r["updates"]) or sum(n == "webpane_act" for n, _ in r["calls"]) != sent or
+                notices != expected or (case in ("refuse", "expire") and len(r["asked"]) != 2)):
+            failures.append((case, expected, chunks, r["calls"], r["asked"]))
     assert not failures, failures
+
+
+@check("allowing the old chair question cannot add a chair or claim it was added")
+def _():
+    page = "Picnic details: noon. Add a chair. Chairs: 0"
+    r = run([click("chair"), click("chair_again"), {"text": "One chair."}], online=True,
+            mode="gecko", question="Please click Add a chair now.", recall="allow",
+            tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+            page=page, taken=0, then_free=True, then=HANDED)
+    assert offers(r["updates"]) and len(r["seen"]) == 3, r["calls"]
+    assert [n for n, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_act"], r["calls"]
+    assert page in r["seen"][1]["messages"][-1]["content"] and r["asked"] == ["pages__webpane_act"] * 2
+    assert r["calls"][-1][1]["actions"][0]["ref"] == "chair_again"
+    chunks = [u["content"]["text"] for u in r["updates"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks == ["Skink left library.example to you."], chunks
 
 
 @check("missing controls count without inventing their names")

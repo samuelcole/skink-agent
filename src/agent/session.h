@@ -408,23 +408,17 @@ private:
   // A retry can propose fewer controls than were left. Until a dispatch,
   // refusal or new request, only the original list describes what was left.
   class LeftNotice {
-    SkippedSteps original;
+    SkippedSteps original, deferred;
 
   public:
-    void remember(const SkippedSteps &candidate, bool stopped) {
-      if (stopped || !original.empty())
-        return;
-      for (const auto &step : candidate)
-        if (!step.action.empty()) {
-          original = candidate;
-          return;
-        }
+    void remember(const SkippedSteps &candidate, bool stopped);
+    void defer(const SkippedSteps &steps);
+    void clear() {
+      original.clear();
+      deferred.clear();
     }
-    void clear() { original.clear(); }
     bool empty() const { return original.empty(); }
-    std::string text(const SkippedSteps &deferred) const {
-      return didNotTry(original, deferred);
-    }
+    std::string text() const { return didNotTry(original, deferred); }
   };
   struct LiveChat {
     std::pair<std::string, std::string> endpoint;

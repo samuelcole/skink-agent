@@ -422,30 +422,19 @@ SkippedSteps skippedSteps(const vector<PageStep> &steps, size_t from) {
   SkippedSteps result;
   for (size_t i = from; i < steps.size(); ++i) {
     const auto &step = steps[i];
-    result.push_back({quoted(step), cleanName(step).empty() ? "" : actionWords(step)});
+    result.push_back({cleanName(step), quoted(step), actionWords(step)});
   }
   return result;
 }
 
-string didNotTry(const SkippedSteps &original, const SkippedSteps &deferred) {
-  // A retry can be narrower, or propose something else. A generic description
-  // like "a button with no name" never establishes a match.
-  SkippedSteps extra;
-  for (const auto &step : deferred) {
-    const auto same = [&](const SkippedControl &other) {
-      return !other.action.empty() && other.label == step.label;
-    };
-    if (step.action.empty() ||
-        (!ranges::any_of(original, same) && !ranges::any_of(extra, same)))
-      extra.push_back(step);
-  }
+string didNotTry(const SkippedSteps &original, const SkippedSteps &extra) {
   // Leave room for at least one new control within the three-name limit.
   vector<string> parts;
   for (const auto &step : original)
-    if (!step.action.empty() && parts.size() < (extra.empty() ? 3u : 2u))
+    if (!step.name.empty() && parts.size() < (extra.empty() ? 3u : 2u))
       parts.push_back(step.action);
   if (parts.empty())
-    return notDoneYet(deferred);
+    return notDoneYet(extra);
   const size_t room = 3 - parts.size();
   const size_t others = original.size() - parts.size();
   if (others)

@@ -603,6 +603,27 @@ ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
              ? min(it->second.first, allowed.limit)
              : allowed.start;
 }
+void Session::LeftNotice::remember(const SkippedSteps &candidate, bool stopped) {
+  if (!stopped && original.empty() && ranges::any_of(candidate, [](const auto &s) {
+        return !s.name.empty();
+      }))
+    original = candidate;
+}
+
+void Session::LeftNotice::defer(const SkippedSteps &steps) {
+  if (original.empty())
+    return;
+  for (const auto &step : steps) {
+    // Two unnamed buttons aren't necessarily the same button. Nor are two
+    // names that look the same only after cutting them to fit the answer.
+    if (!step.name.empty() &&
+        (ranges::find(original, step.name, &SkippedControl::name) != original.end() ||
+         ranges::find(deferred, step.name, &SkippedControl::name) != deferred.end()))
+      continue;
+    deferred.push_back(step);
+  }
+}
+
 Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                                        const json &args, string &permission) {
   constexpr const char *nothing = " Nothing was done.";
@@ -766,6 +787,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     for (size_t j = from; j < steps.size(); ++j)
       turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
     turn.undoneShown = skippedSteps(steps, from);
+    if (!turn.stopped)
+      turn.chat->leftNotice.defer(turn.undoneShown);
   };
   // A step that always asks never shares a yes: a list ends before it, it gets
   // a question of its own, and nothing after it was planned for the page it
