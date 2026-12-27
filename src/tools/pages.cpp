@@ -953,6 +953,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         }
         if ((alone || listAsked) && !ask(shown)) {
           tellLeft(i);
+          // Dispatch consumed the old offer. Stop at a later question leaves
+          // only this step and the ones after it, never the completed prefix.
+          if (turn.stoppedAsking && turn.resumingActions && turn.didStep)
+            remaining(i);
           if (permission == "replied") {
             string rest;
             for (size_t j = i; j < min(steps.size(), i + 10); ++j)
@@ -1397,16 +1401,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             {"level", levelName(result.level->second)}};
       // Keep deferred steps through the final page-use check too. A later
       // dispatch clears this, and without a hand-back it isn't shown.
-      chat.leftNotice.remember(result.leftNotice, turn.stopped);
+      const bool stoppedLater = turn.stoppedAsking && !result.leftOn.empty();
+      chat.leftNotice.remember(result.leftNotice, turn.stopped && !stoppedLater);
       // The person can take the page before even the first target check.
-      if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
-          pageUsed(turn, /* reporting */ true)) {
-        if (!result.leftOn.empty()) {
-          left = true;
-          leavePage(turn, name, json::object(), siteOf(result.leftOn),
-                    result.leftSteps,
-                    toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
-        }
+      const bool taken = name == "pages__webpane_act" && !chat.denied &&
+                         !turn.stopped && pageUsed(turn, /* reporting */ true);
+      if ((taken || stoppedLater) && !result.leftOn.empty()) {
+        left = taken; // Stop isn't a takeover; keep the step report as it was.
+        leavePage(turn, name, json::object(), siteOf(result.leftOn),
+                  result.leftSteps,
+                  toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+      }
+      if (taken) {
         turn.takePage();
         turn.leftOnly = true;
         turn.unpointedRead = false;

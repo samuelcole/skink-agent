@@ -1385,9 +1385,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // The previous answer says nothing about what the person changed.
     // Older clients without snapshots can still resume a lookup.
     const bool returning = (handedBack || goesOn) && undone.is_object();
+    turn.resumingActions = returning && undone.at("name") == "pages__webpane_act";
     const bool hadNotice = returning && !chat.leftNotice.empty();
     bool readOnReturn = returning &&
-        (undone.at("name") == "pages__webpane_act" ||
+        (turn.resumingActions ||
          any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
            return t.at("name") == "pages__webpane_snapshot";
          }));

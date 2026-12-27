@@ -171,6 +171,7 @@ private:
     // The step that was left, while this turn takes it up. Once it's been tried
     // it loses its name: stopped now, it's not one to do again.
     json takingUp;
+    bool resumingActions = false; // stays true after dispatch consumes takingUp
     bool stoppedAsking = false; // Stop, at a permission question, isn't a no
     bool unanswered = false;    // nor is a question that ran out
     // When the yes-or-no questions about going on have to be answered by.

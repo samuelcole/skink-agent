@@ -2619,16 +2619,25 @@ def _():
     batch["args"]["actions"] += review
     typing = dict(ref="box", do="type", text="sample", why="Search", effect="none")
     resumed = call("webpane_act", actions=[typing, *review])
-    r = run([batch, resumed, ANSWER], online=True, mode="gecko", question="Press Next and Review",
-            tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
-            taken=0, then_free=True, then=HANDED, answers="stop third", again=HANDED)
+    how = dict(online=True, mode="gecko", question="Press Next and Review",
+               tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+               taken=0, then_free=True, then=HANDED, answers="stop third")
+    r = run([batch, resumed, ANSWER], **how, again=HANDED)
     assert r["asked"] == ["pages__webpane_act"] * 3, r["asked"]
     assert [args for name, args in r["calls"] if name == "webpane_act"] == [
         {"actions": [{"do": "click", "ref": "e1"}]},
         {"actions": [{"do": "type", "ref": "box", "text": "sample"}]}], r["calls"]
+    reports = [u.get("_meta", {}).get("skink", {}).get("steps") for u in r["resumed"]]
+    assert [dict(status="completed", text="Typed in “Search”"),
+            dict(status="skipped", text="Left “Review” alone")] in reports, reports
     assert len(offers(r["resumed"])) == 1 and len(offers(r["replay"])) == 2, offers(r["replay"])
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't press “Review”."), chunks
+    r = run([batch, resumed, click("deferred"), ANSWER], **how, again=HANDED)
+    assert r["asked"] == ["pages__webpane_act"] * 4, r["asked"]
+    assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_act",
+                                               "webpane_snapshot", "webpane_act"], r["calls"]
+    assert r["calls"][-1][1] == {"actions": [{"do": "click", "ref": "deferred"}]}, r["calls"]
 
 
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
