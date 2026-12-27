@@ -118,17 +118,26 @@ void initializePlatform() {
 }
 
 // The process serves a single store. Keep the non-inherited lock until exit.
-void lockStore(const std::filesystem::path &directory) {
-  std::filesystem::create_directories(directory);
+void lockStore(const std::filesystem::path &directory,
+               const std::function<void()> &openStore) {
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error == std::errc::no_space_on_device)
+    throw NoSpace();
+  if (error)
+    throw std::runtime_error("Cannot create store directory");
   auto path = directory / "chats.json.lock";
 #ifdef _WIN32
   // A virus scanner can have it open for a moment too, so wait as whenClosed
   // does before calling it another process's.
+  HANDLE handle;
   for (int tries = 0;
-       CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                   nullptr) == INVALID_HANDLE_VALUE;
+       (handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                             nullptr)) == INVALID_HANDLE_VALUE;
        ++tries) {
+    if (diskFull(GetLastError()))
+      throw NoSpace();
     if (GetLastError() != ERROR_SHARING_VIOLATION)
       throw std::runtime_error("Cannot secure or lock chat store");
     if (tries == 40)
@@ -137,6 +146,8 @@ void lockStore(const std::filesystem::path &directory) {
   }
 #else
   int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0 && errno == ENOSPC)
+    throw NoSpace();
   if (fd < 0)
     throw std::runtime_error("Cannot open chat store lock");
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
@@ -147,6 +158,17 @@ void lockStore(const std::filesystem::path &directory) {
     throw std::runtime_error("Cannot lock chat store");
   }
 #endif
+  try {
+    if (openStore)
+      openStore();
+  } catch (...) {
+#ifdef _WIN32
+    CloseHandle(handle);
+#else
+    close(fd);
+#endif
+    throw;
+  }
 }
 
 // A stale temporary file can remain after a forced exit. Never follow it or
@@ -154,6 +176,11 @@ void lockStore(const std::filesystem::path &directory) {
 void saveStore(const std::filesystem::path &path, const std::string &data) {
   auto tmp = path;
   tmp += ".tmp";
+  prepareStore(tmp, data);
+  renameFile(tmp, path);
+}
+
+void prepareStore(const std::filesystem::path &tmp, const std::string &data) {
   removeFile(tmp);
 #ifdef _WIN32
   PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -225,8 +252,11 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
     throw std::runtime_error("Cannot save chat");
   }
 #endif
+}
+
+void renameFile(const std::filesystem::path &from, const std::filesystem::path &path) {
   whenClosed([&](std::error_code &error) {
-    std::filesystem::rename(tmp, path, error);
+    std::filesystem::rename(from, path, error);
   });
 #ifndef _WIN32
   // The rename itself - the directory entry now pointing at this data,

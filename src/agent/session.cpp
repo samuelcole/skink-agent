@@ -625,7 +625,7 @@ ChatStore &Session::storeFor(const string &key) {
   else
     require(id == "native");
   ChatStore other;
-  other.open(directory.c_str());
+  other.open(directory.c_str(), items);
   return otherStores.emplace(id, std::move(other)).first->second;
 }
 
