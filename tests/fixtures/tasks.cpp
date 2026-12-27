@@ -34,6 +34,18 @@ public:
     common_chat_msg reply;
     reply.role = "assistant";
     const auto &last = step.messages.back();
+    if (const auto *path = getenv("SKINK_TEST_SYSTEM_PROMPT")) {
+      if (step.messages.front().role == "system")
+        ofstream(path) << step.messages.front().content << '\n' << last.content;
+      else if (last.content.starts_with("An assistant was cut short") ||
+               last.content.starts_with("A user asked an assistant:") ||
+               last.content.starts_with("A user told an assistant to carry on")) {
+        common_chat_msg judgment;
+        judgment.role = "assistant";
+        judgment.content = last.content.starts_with("An assistant was cut short") ? "yes" : "no";
+        return judgment;
+      }
+    }
     // Only room for the system and the original question. A quick control
     // must still replan; a silent answer's extra reminder cannot fit.
     for (const auto &message : step.messages) {

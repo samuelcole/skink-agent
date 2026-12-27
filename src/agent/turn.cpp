@@ -626,6 +626,13 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
   return prefix;
 }
 std::string Session::instructions(const Turn &turn) const {
+  if (turn.chat->endpoint.first.empty())
+    return "You are Skink. Today is " + today() +
+           ". You cannot browse the web, open pages, or highlight passages "
+           "in this chat. Answer directly and use the conversation for recall. "
+           "If a passage is already in the conversation, quote it. If a "
+           "request needs an open page, say you cannot open it here. Do not "
+           "ask which page to open or offer to open one.";
   const auto hasControls = [&turn] {
     return any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
       return t.at("name") == "pages__browser_control";
@@ -1453,10 +1460,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // does a look, which may be at another page than the one it was left on.
     json undone;
     const bool wasCut = chat.leftCut;
+    const bool hasPages = !chat.endpoint.first.empty();
     if (!visible.empty()) {
       chat.leftCut = false;
       undone = exchange(chat.leftUndone, json());
-      if (!exchange(chat.leftOffered, false))
+      // A chat without pages cannot take up the step. Retire it so it is not
+      // offered again with the question just asked here.
+      if (!exchange(chat.leftOffered, false) || !hasPages)
         undone = json();
     }
     // Stopped, or failed, what was left can still be handed back: always before
@@ -1584,7 +1594,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
                    memoryNote + recall + note;
-    if (turn.openedRequest)
+    if (hasPages && turn.openedRequest)
       user.content +=
           "[Skink's note: this is a retry. The requested address was opened "
           "before the failure. Do not repeat completed steps. " +
@@ -1595,7 +1605,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turn.looks) {
       user.content =
           question + (turn.onSelection ? kLookAtSelection : kLook) + kLookRules;
-    } else if (corrected)
+    } else if (!hasPages)
+      user.content += question;
+    else if (corrected)
       user.content +=
           "[The user has corrected their question: the last line says what they "
           "mean. What you found and said before was for something else, so none "
@@ -1697,7 +1709,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.onlyOpening = opening.whole;
     int left = kRequests, requests = 0;
     turn.movedOn = false;
-    turn.terminalReply = nothingLeft ? "There's nothing left to do." : "";
+    turn.terminalReply = nothingLeft ? kNothingLeft : "";
     turn.replied = false;
     turn.askedFirst.clear();
     turn.undoneSteps.clear();
@@ -2066,8 +2078,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   lookFirst("look-first");
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content)) {
-                  const string truth = "That isn't done. Skink didn't press or "
-                                       "type anything on this page.";
+                  const string truth = kActionNotDone;
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen
                   got.content = streaming ? got.content + "\n\n" + truth : truth;
@@ -2302,11 +2313,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 answer.content =
                     turn.unanswered ? kNoAnswerReply
                     : turn.chat->denied ? "Stopped."
-                    : actedSince(messages)
-                        ? "That didn't work. Check the page before "
-                          "trying again."
+                    : actedSince(messages) ? kCheckPageBeforeRetry
                     : said.cut ? noteForStopReason("max_tokens")
-                               : "That didn't work. Try asking again.";
+                               : kActionFailed;
               chunk(answer.content);
               return answer;
             };
@@ -2384,7 +2393,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.looks && (wroteCall || !reply.tool_calls.empty())) {
                   reply.tool_calls.clear();
                   if (silent(reply.content)) {
-                    reply.content = "That didn't work. Try asking again.";
+                    reply.content = kActionFailed;
                     chunk(reply.content);
                   }
                 }
@@ -2421,7 +2430,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               }
               reply.content.clear();
               if (reply.tool_calls.empty()) {
-                reply.content = "That control didn't work.";
+                reply.content = kControlFailed;
                 if (chunk)
                   chunk(reply.content);
               }
