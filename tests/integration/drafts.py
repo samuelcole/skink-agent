@@ -207,6 +207,20 @@ with tempfile.TemporaryDirectory() as root:
     assert json.loads(path.read_text(encoding="utf-8"))["later"] == {"a": 1}
 print("PASS (d) unreadable words are reported and left alone")
 
+# A folder name outside the Windows code page must not mask the draft error.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "木🧺"
+    with Agent(store) as agent:
+        agent.save("half a thought")
+        assert agent.drafts()["new"] == "half a thought"
+    path = store / "items" / "drafts.json"
+    path.write_bytes(b"torn")
+    with Agent(store) as agent:
+        error = agent.refuse("skink/drafts")
+        assert error.get("data") == {"reason": "drafts_unreadable"}, error
+    assert path.read_bytes() == b"torn"
+print("PASS (d) the unreadable draft error survives a non-ASCII path")
+
 # (e) Words typed before the first task leave a new store new: it still gets
 # its first-day suggestions.
 with tempfile.TemporaryDirectory() as root:
