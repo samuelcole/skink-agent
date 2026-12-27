@@ -52,6 +52,7 @@ def ask(req, text):
 def call(req):
     p = req["params"]
     if records.with_name("damaged").exists():
+        wait_while_held('hold-read')
         send(id=req["id"], result=dict(isError=True, structuredContent=dict(reason="unreadable")))
         return
     if p["name"].startswith("memory_"):
@@ -561,6 +562,24 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         damaged.unlink()
         slow.write_text("0")
         assert "result" in rpc(CONTROL, action="connect")[0]
+    # A cancelled lookup can get its refusal after nobody is waiting for it.
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        damaged.touch()
+        slow.write_text("0 fail 3")
+        held = records.with_name("hold-read")
+        held.touch()
+        before = len(called())
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        rpc.write(id=3, method="session/prompt", params=dict(
+            sessionId=sid, prompt=[dict(type="text", text="Which cups?")], _meta=dict(skinkTyped=True)))
+        until(lambda: len(called()) > before, "no lookup")
+        rpc.write(method="session/cancel", params=dict(sessionId=sid))
+        assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+        held.unlink()
+        until(lambda: rpc(CONTROL, action="connect")[0].get("error", {}).get("data") == dict(reason="unreadable"),
+              "the cached tools still say the store works")
+        damaged.unlink()
     for code, reason in ((3, "unreadable"), (1, "start")):
         slow.write_text(f"3 fail {code}")
         with start("first") as rpc:

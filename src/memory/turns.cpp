@@ -348,6 +348,8 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(memoryEnabled);
   if (action == "connect") {
+    // A cancelled lookup can receive a refusal after its caller has gone.
+    currentMemory();
     unique_lock guard(memoryGuard);
     if (memoryTools.is_null()) {
       // Whatever kept it from starting may be gone since that start began.
