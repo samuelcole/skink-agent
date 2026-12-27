@@ -366,7 +366,14 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       try {
         removeFile(flag);
       } catch (...) {
-        removed = false;
+        // A file that can't be deleted can often still be emptied, and an
+        // empty one means off (openMemory).
+        error_code failed;
+        if (fs::is_regular_file(fs::symlink_status(flag, failed)))
+          fs::resize_file(flag, 0, failed);
+        else
+          failed = make_error_code(errc::io_error);
+        removed = !failed;
       }
       closeMemory();
       busy = false;

@@ -164,6 +164,47 @@ with tempfile.TemporaryDirectory() as root:
             proc.stdin.close()
 
 
+# Off stays off after a restart, even if the file that says it's on can't be
+# deleted. If it can't be changed at all, that's an error.
+if os.name == "nt" or os.geteuid() != 0:
+    for stuck in (False, True):
+        with tempfile.TemporaryDirectory() as root:
+            flag, held = Path(root) / "memory-enabled", None
+            def start():
+                started = subprocess.Popen([sys.argv[1], "gecko", "local", root], encoding="utf-8", stdin=-1, stdout=-1)
+                assert started.stdout.readline().startswith("skink-agent ")
+                return started
+            proc = start()
+            try:
+                rpc("initialize", protocolVersion=1)
+                assert "result" in rpc(control, action="enable")
+                if stuck:
+                    flag.chmod(0o400)
+                if os.name == "nt":
+                    held = open(flag, "rb")  # which Windows won't delete
+                else:
+                    Path(root).chmod(0o500)
+                answer = rpc(control, action="disable")
+                assert ("error" in answer) == stuck, (stuck, answer)
+                assert flag.exists() and not rpc(control, action="status")["result"]["enabled"]
+            finally:
+                Path(root).chmod(0o700)
+                if held:
+                    held.close()
+                flag.chmod(0o600)
+                proc.stdin.close()
+                proc.wait(10)
+            if not stuck:
+                proc = start()
+                try:
+                    rpc("initialize", protocolVersion=1)
+                    assert not rpc(control, action="status")["result"]["enabled"], "memory came back on"
+                    assert "result" in rpc(control, action="enable") and flag.read_bytes() == b"1\n"
+                finally:
+                    proc.stdin.close()
+                    proc.wait(10)
+
+
 # The model is told that the newest memory is how things stand only when the
 # user said it. A page's newer claim must not outrank the user's own words. It's
 # reminded of the newest right before the question only when an older one names
