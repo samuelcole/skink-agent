@@ -34,7 +34,7 @@ if slow.exists():
     wait, *fails = slow.read_text().split()
     time.sleep(float(wait))
     if fails:
-        sys.exit(1)
+        sys.exit(int(fails[1]) if fails[1:] else 1)
 records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
 old = records.with_name("old")  # one that knows of no late messages
 facts = json.loads(records.read_text()) if records.exists() else []
@@ -542,7 +542,45 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert not save.exists(), "the agent never echoed the question"
         sent, = received("first")
         assert "I like silver rings." in json.dumps(sent), sent
-    # But not when it doesn't start, as while its download is still running.
+    # When it can't start, the AI is told so once in each chat, and not that it's
+    # starting. After that it only hears not to deny it. The window hears why.
+    begin, cannot = "Begin by saying in one short sentence", "memories of earlier chats couldn't be opened"
+    for code, reason in ((3, "unreadable"), (1, "start")):
+        slow.write_text(f"3 fail {code}")
+        with start("first") as rpc:
+            assert rpc(CONTROL, action="connect")[0]["error"]["data"] == dict(reason=reason)
+            server.requests.clear()
+            began = time.monotonic()
+            sid, _ = say(rpc, "What mugs do I like?")
+            say(rpc, "And bowls?", sid=sid)
+            say(rpc, "Which spoons?")
+            assert time.monotonic() - began < 4, "messages waited for memory"
+            first, second, other = [sent["messages"][-1]["content"] for sent in received("first")]
+            assert all(cannot in text and starting not in text for text in (first, second, other))
+            assert begin in first and begin in other and begin not in second, (first, second, other)
+            # One that was stopped before its answer never said it.
+            server.requests.clear()
+            server.chat_waits = 2
+            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            rpc.write(id=3, method="session/prompt", params=dict(
+                sessionId=sid, prompt=[dict(type="text", text="Which forks?")], _meta=dict(skinkTyped=True)))
+            deadline = time.monotonic() + 10
+            while not received("first"):
+                assert time.monotonic() < deadline, "it was never asked"
+                time.sleep(.05)
+            rpc.write(method="session/cancel", params=dict(sessionId=sid))
+            assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+            server.chat_waits = 0
+            say(rpc, "Which knives?", sid=sid)
+            assert begin in received("first")[-1]["messages"][-1]["content"]
+            # Once it works again, nobody hears of it.
+            slow.write_text("0")
+            assert rpc(CONTROL, action="connect")[0]["result"]["tools"]
+            server.requests.clear()
+            say(rpc, "Which spoons do I like?", sid=sid)
+            assert cannot not in received("first")[0]["messages"][-1]["content"]
+
+    # It doesn't wait for one that doesn't start.
     slow.write_text("0 fail")
     with start("first") as rpc:
         server.judge_waits = 2

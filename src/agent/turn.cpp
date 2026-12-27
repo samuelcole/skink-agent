@@ -1243,6 +1243,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.keepPage = turn.openedRequest &&
                     (turn.keepPage || !turn.openPageHost.empty());
     turn.heldReminder.clear();
+    turn.saysNoMemory = false;
     // A message for the model alone isn't theirs, so what was left stays. So
     // does a look, which may be at another page than the one it was left on.
     json undone;
@@ -2289,6 +2290,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;
+    if (turn.saysNoMemory && !turn.looks)
+      chat.toldNoMemory = true;
     // Words that only mean "go on" say nothing worth remembering.
     if (typed && memoryEnabled && (!goesOn || more)) {
       lock.unlock();
