@@ -10,6 +10,8 @@ class ChatStore {
   json sessions = json::object();
   std::uint64_t sequence = 0;
   void persist(json next);
+  void load(const std::filesystem::path &directory);
+  friend struct Removal;
 
 public:
   void open(const char *dir);

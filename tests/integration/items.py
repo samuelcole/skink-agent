@@ -282,6 +282,43 @@ def hand_over(store, sid, foreign="codex-1", home="codex"):
     return store / home / "chats.json", log
 
 
+# A failed save of the list, or of another provider's missing sequence,
+# must leave the whole task intact and allow a retry in this process.
+for failure in ("sequence", "list", "publish"):
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root)
+        with Agent(store) as agent:
+            sid = agent.run(store, "hello")
+            if failure == "sequence":
+                chats, log = hand_over(store, sid)
+                sid = "codex-1"
+                blocked = chats.parent / "chat-sequence.tmp"
+            else:
+                chats = store / "chats.json"
+                log = store / "tasks" / f"{sid}.jsonl"
+                blocked = store / "items" / "items.json.tmp"
+                if failure == "publish":
+                    # Fail after the draft and log have been changed.
+                    blocked = store / "chats.json.removing"
+            ident = agent.item(action="add", text="keep until removed")["identifier"]
+            agent.item(action="update", id=ident, sessionId=sid)
+            agent.call("skink/drafts", action="set", id=ident, text="not sent")
+            files = [chats, log, store / "items/items.json", store / "items/drafts.json"]
+            before = [file.read_bytes() for file in files]
+            blocked.mkdir()
+            (blocked / "stop").touch()
+            agent.refuse("skink/items", action="remove", id=ident)
+            assert [file.read_bytes() for file in files] == before
+            assert agent.items()[0]["sessionId"] == sid
+            (blocked / "stop").unlink()
+            blocked.rmdir()
+            agent.call("skink/items", action="remove", id=ident)
+            assert not agent.items() and not log.exists()
+            assert sid not in json.loads(chats.read_text(encoding="utf-8"))
+            assert ident not in agent.call("skink/drafts")["items"]
+            assert not list(store.rglob("*.removing"))
+
+
 GATEWAY = "a" * 64
 for foreign, home in (("codex-1", "codex"), (f"gateway-{GATEWAY}-1", f"gateways/{GATEWAY}")):
     with tempfile.TemporaryDirectory() as root:

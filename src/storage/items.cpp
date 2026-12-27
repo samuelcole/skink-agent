@@ -1,6 +1,8 @@
 #include "items.h"
 #include "agent/check.h"
 #include "platform/platform.h"
+#include "drafts.h"
+#include "store.h"
 #include "tasks.h"
 #include <algorithm>
 #include <ctime>
@@ -226,17 +228,112 @@ json Items::branch(const string &id) const {
   return chosen;
 }
 
-void Items::remove(const string &id) const {
+// Stage every write before touching the originals. A rename can still fail
+// (for instance, a file is open on Windows). Keep the old inodes until the
+// list is replaced, so undo needs no space for another copy of the data.
+namespace {
+struct Changes {
+  struct Change {
+    filesystem::path file, temp, backup;
+    bool applied = false;
+  };
+  vector<Change> files;
+  bool committed = false;
+
+  void write(const filesystem::path &file, const string &data) {
+    auto &change = files.emplace_back(Change{file, file, {}});
+    change.temp += ".tmp";
+    prepareStore(change.temp, data);
+  }
+
+  void erase(const filesystem::path &file) {
+    if (filesystem::exists(file))
+      files.push_back({file, {}, {}});
+  }
+
+  void publish() {
+    for (auto &change : files) {
+      if (&change != &files.back()) {
+        auto backup = change.file;
+        backup += ".removing";
+        removeFile(backup);
+        error_code error;
+        filesystem::create_hard_link(change.file, backup, error);
+        if (error == errc::no_space_on_device)
+          throw NoSpace();
+        if (error)
+          throw runtime_error("Cannot back up task file");
+        change.backup = std::move(backup);
+      }
+      if (change.temp.empty())
+        removeFile(change.file);
+      else
+        renameFile(change.temp, change.file);
+      change.applied = true;
+    }
+    committed = true;
+  }
+
+  ~Changes() {
+    for (auto it = files.rbegin(); it != files.rend(); ++it) {
+      try {
+        if (!it->temp.empty() && !it->applied)
+          removeFile(it->temp);
+        if (!it->backup.empty()) {
+          if (it->applied && !committed)
+            renameFile(it->backup, it->file);
+          else
+            removeFile(it->backup);
+        }
+      } catch (...) {
+        // A second filesystem failure must not prevent the other restores.
+      }
+    }
+  }
+};
+} // namespace
+
+void Removal::commit(const filesystem::path &list, const string &data) const {
+  Changes changes;
+  auto words = drafts.load();
+  size_t gone = 0;
+  for (const auto &item : branch)
+    gone += words.at("items").erase(item.at("identifier").get<string>());
+  if (gone)
+    changes.write(drafts.file, words.dump());
+
+  map<ChatStore *, json> next;
+  for (const auto &[key, home] : chats) {
+    if (home->contains(key))
+      next.try_emplace(home, home->sessions).first->second.erase(key);
+    changes.erase(TaskLog::logPath(root, key));
+  }
+  for (const auto &[home, sessions] : next)
+    changes.write(home->storePath, sessions.dump());
+  changes.write(list, data);
+  changes.publish();
+  for (auto &[home, sessions] : next)
+    home->sessions.swap(sessions);
+}
+
+void Items::remove(const string &id, const Removal *removal) const {
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
     auto &items = doc.at("items");
     find(items, id);
     auto ids = withDescendants(items, {id});
-    json kept = json::array();
-    for (auto &item : items)
-      if (!ids.contains(item.at("identifier").get<string>()))
-        kept.push_back(std::move(item));
+    json kept = json::array(), removed = json::array();
+    for (auto &item : items) {
+      auto &dest = ids.contains(item.at("identifier").get<string>()) ? removed : kept;
+      dest.push_back(std::move(item));
+    }
+    // Another writer could have changed the branch during provider checks.
+    if (removal)
+      require(removed == removal->branch);
     items = std::move(kept);
-    saveStore(file, doc.dump());
+    if (removal)
+      removal->commit(file, doc.dump());
+    else
+      saveStore(file, doc.dump());
   });
 }

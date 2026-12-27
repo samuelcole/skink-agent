@@ -51,14 +51,3 @@ void Drafts::set(const string &id, const string &text) const {
     saveStore(file, doc.dump());
   });
 }
-
-void Drafts::remove(const vector<string> &ids) const {
-  withFileLock(file.parent_path(), [&] {
-    auto doc = load();
-    size_t gone = 0;
-    for (const auto &id : ids)
-      gone += doc.at("items").erase(id);
-    if (gone)
-      saveStore(file, doc.dump());
-  });
-}

@@ -110,39 +110,30 @@ void Session::describeItem(json &item) {
 void Session::removeItem(const json &id, const string &target) {
   require(!busy);
   drafts.read(); // throws before anything goes, if its words couldn't
-  vector<string> sessions, ids;
-  for (const auto &item : items.branch(target)) {
-    ids.push_back(item.at("identifier"));
+  Removal removal{drafts, storeRoot, items.branch(target), {}};
+  for (const auto &item : removal.branch) {
     string key = item.value("sessionId", "");
     if (key.empty() || !chatExists(key))
       continue;
     // Checked before anything goes: deleting the rest and reporting success
     // would leave a transcript behind.
     try {
-      storeFor(key);
+      removal.chats.emplace(key, &storeFor(key));
+    } catch (const NoSpace &) {
+      throw;
     } catch (...) {
       errorReply(id, -32603, {{"reason", "other_provider"}});
       return;
     }
-    sessions.push_back(std::move(key));
   }
   // A turn that has just ended may not have let go of its state yet.
   settle();
   if (preview)
     discardPreview();
-  // The item last: stopping part way leaves one to remove again, never a
-  // transcript or words with no item.
-  drafts.remove(ids);
-  for (const auto &key : sessions)
-    eraseChat(key);
-  items.remove(target);
+  items.remove(target, &removal);
+  for (const auto &[key, home] : removal.chats) {
+    live.erase(key);
+    turns.erase(key);
+  }
   result(id);
-}
-
-void Session::eraseChat(const string &key) {
-  if (auto &home = storeFor(key); home.contains(key))
-    home.erase(key);
-  TaskLog::erase(storeRoot, key);
-  live.erase(key);
-  turns.erase(key);
 }

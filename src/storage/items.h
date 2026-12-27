@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
@@ -9,6 +10,19 @@
 // never treated as empty and never written over.
 struct ItemsUnreadable : std::runtime_error {
   using std::runtime_error::runtime_error;
+};
+
+class ChatStore;
+class Drafts;
+
+// The chats checked by the caller before removing a branch.
+struct Removal {
+  const Drafts &drafts;
+  const std::string &root;
+  nlohmann::json branch;
+  std::map<std::string, ChatStore *> chats;
+
+  void commit(const std::filesystem::path &list, const std::string &data) const;
 };
 
 // The person's to-do list, in STORE/items/items.json, in the order they
@@ -34,5 +48,5 @@ public:
   json update(const json &request, bool byPerson) const;
   // The item and everything nested under it.
   json branch(const std::string &id) const;
-  void remove(const std::string &id) const;
+  void remove(const std::string &id, const Removal *removal = nullptr) const;
 };

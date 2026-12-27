@@ -26,5 +26,5 @@ public:
   // Empty text clears. An empty id is the box for a new item; the caller
   // checks that any other is on the list.
   void set(const std::string &id, const std::string &text) const;
-  void remove(const std::vector<std::string> &ids) const;
+  friend struct Removal;
 };

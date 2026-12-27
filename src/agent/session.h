@@ -355,7 +355,6 @@ private:
   bool chatExists(const std::string &key) const;
   void describeItem(json &item);
   void removeItem(const json &id, const std::string &target);
-  void eraseChat(const std::string &key);
   bool browserApprovals = false;
   // Whether this window offers "Do it for me". Until it says so, a level saved
   // by another one goes no further than asking first.

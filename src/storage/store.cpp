@@ -73,7 +73,10 @@ void ChatStore::persist(json next) {
 void ChatStore::open(const char *dir) {
   require(dir && *dir);
   auto directory = nativePath(dir);
-  lockStore(directory);
+  lockStore(directory, [&] { load(directory); });
+}
+
+void ChatStore::load(const filesystem::path &directory) {
   storePath = directory / "chats.json";
   if (filesystem::exists(storePath)) {
     sessions = json::parse(ifstream(storePath));
