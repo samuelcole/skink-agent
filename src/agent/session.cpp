@@ -580,7 +580,8 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
   const auto &start = events[turnStartIdx];
   const auto question = eventField<string>(start, "question", "");
   auto &chats = storeFor(key);
-  if (!question.empty() && eventField<bool>(start, "echo", true) &&
+  if (!question.empty() && !start.contains("controlId") &&
+      (!start.contains("echo") || eventField<bool>(start, "echo", false)) &&
       start.contains("priorTurns") && start.at("priorTurns").is_number_unsigned() &&
       start.at("priorTurns") == chats.turns(key, cwd).size())
     chats.commit(key, question, noteForStopReason("failed") + alreadyDone(done));
