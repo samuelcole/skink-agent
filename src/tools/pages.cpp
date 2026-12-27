@@ -589,12 +589,16 @@ void Session::noteRecalled(LiveChat &chat, const vector<string> &texts) {
   if (kept.size() > most)
     kept.erase(kept.begin(), kept.end() - most);
 }
-// Keep accents and whole words. Punctuation can separate typed words, but
-// never silently discard extra characters or search operators in a query.
-static bool typedSearch(const json &args, const set<u32string> &words) {
+static bool validSearch(const json &args) {
   if (args.size() != 1 || !args.contains("query") || !args.at("query").is_string())
     return false;
-  const auto &query = args.at("query").get_ref<const string &>();
+  const auto text = codePoints(args.at("query").get_ref<const string &>());
+  return any_of(text.begin(), text.end(), [](auto c) { return !isSpace(c); });
+}
+
+// Keep accents and whole words. Punctuation can separate typed words, but
+// never silently discard extra characters or search operators in a query.
+static bool typedSearch(const string &query, const set<u32string> &words) {
   // Search clips at 400. A cut through a word could send a different word.
   if (query.size() > 400)
     return false;
@@ -1342,7 +1346,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
       if (disclosure && name == kSearchTool) {
-        if (typedSearch(args, chat.searchWords))
+        if (typedSearch(args.at("query").get_ref<const string &>(), chat.searchWords))
           return false;
         if (chat.lookedInCompletedTasks)
           call["_meta"]["skink"]["lookedInCompletedTasks"] = true;
@@ -1428,6 +1432,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         turn.siteFailed = true;
         turn.terminalReply = "Stopped.";
       }
+    } else if (!chat.denied && name == kSearchTool && !validSearch(args)) {
+      sentBack = failed = true;
+      text = "Give only a nonempty query string to search for.";
     } else if (!turn.chat->denied && turn.localTurn && canLookUp(turn) &&
                !turn.sentBackPoint &&
                name == "pages__webpane_point" && args.contains("text") &&

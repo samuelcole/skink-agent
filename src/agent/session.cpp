@@ -727,6 +727,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     bound.levels = std::move(open->second.levels);
     bound.raisesDenied = std::move(open->second.raisesDenied);
     bound.leftNotice = open->second.leftNotice;
+    bound.searchWords = std::move(open->second.searchWords);
+    bound.lookedInCompletedTasks = open->second.lookedInCompletedTasks;
   }
   live[key] = std::move(bound);
   sid = key;

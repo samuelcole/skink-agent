@@ -272,6 +272,14 @@ def what_it_read_stays_off_pages():
             a.ask("And?", ("pages__web_search", dict(query="allotment hours")))
             assert a.asked == 1, a.asked
             assert a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks") is True, a.question
+            # Switching tasks rebinds a live chat, not a restored transcript.
+            sid = a.sid
+            a.open()
+            a.ask("Check oranges")
+            a.open(sid)
+            a.ask("And?", ("pages__web_search", dict(query="oranges")))
+            assert a.asked == 1, a.asked
+            assert a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks") is True, a.question
             a.ask("Check hours", ("pages__web_search", dict(query="key hours")))
             assert not a.asked and server.calls[-1][0] == "web_search", server.calls
             # If the window can't guard it, the model never sees it.

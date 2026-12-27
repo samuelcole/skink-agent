@@ -202,6 +202,10 @@ def search_permission():
             search("Ferns", "ferns", True, typed=False)
             search("Go on", "fern", True)
             sid = a.sid
+            a.open()
+            search("Another task", "Cupertino", True)
+            a.open(sid)
+            search("Go on", "Cupertino", False)
         with agent(root, server) as a:
             a.open(sid)
             search("Go on", "Cupertino", True)
@@ -212,6 +216,15 @@ def search_permission():
         with agent(root, server, memory=False) as a:
             a.open()
             search("Where is Cupertino?", "California", False)
+
+
+def malformed_search():
+    with store() as (root, server), agent(root, server) as a:
+        for args in ({}, dict(query=7), dict(query=""), dict(query="  "), dict(query="ferns", extra="other")):
+            a.open()
+            sent = a.ask("Check ferns", ("web_search", args))
+            assert not sent and not a.questions, (args, sent, a.questions)
+            assert a.tools[0][0] == "failed" and "query" in a.tools[0][1], a.tools
 
 
 def search_limit():
@@ -452,7 +465,7 @@ def settings_manage_site_searches():
 
 
 failures = 0
-for check in (settings_manage_site_searches, search_permission, search_limit, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
+for check in (settings_manage_site_searches, search_permission, search_limit, malformed_search, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()
