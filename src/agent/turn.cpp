@@ -1349,11 +1349,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           : visible;
     // The previous answer says nothing about what the person changed.
     // Older clients without snapshots can still resume a lookup.
-    const bool returningAction = undone.is_object() &&
-                                 undone.at("name") == "pages__webpane_act" &&
-                                 (handedBack || goesOn);
-    bool readOnReturn = returningAction ||
-        (handedBack && undone.is_object() &&
+    const bool returning = (handedBack || goesOn) && undone.is_object();
+    const bool hadNotice = returning && !chat.leftNotice.text().empty();
+    bool readOnReturn = returning &&
+        (undone.at("name") == "pages__webpane_act" ||
          any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
            return t.at("name") == "pages__webpane_snapshot";
          }));
@@ -2300,9 +2299,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       string shown = turn.undoneShown;
       // A read can show the person finished the step themselves. Say only
       // what Skink didn't do, even if they took the page again meanwhile.
-      const bool notice = handedBack && turn.takingUp.is_object() &&
+      // A smaller retry deferred before dispatch doesn't replace the
+      // original list. Otherwise keep this turn's own deferred-step report.
+      const bool notice = returning && turn.takingUp.is_object() &&
                           !turn.triedStep && !turn.replied &&
-                          turn.terminalReply.empty() && shown.empty() &&
+                          turn.terminalReply.empty() && (hadNotice || shown.empty()) &&
                           !chat.leftNotice.text().empty();
       if (notice)
         shown = chat.leftNotice.text();

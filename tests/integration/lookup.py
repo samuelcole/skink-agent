@@ -2590,6 +2590,7 @@ def _():
     tail = "Skink didn't press “Review”."
     cases = [
         ("redraw", [click("redraw"), ANSWER], {}, [both]),
+        ("deferred smaller retry", [click("empty"), ANSWER], {}, [both]),
         ("stop at approval", [batch, ANSWER], dict(answers="stop second", again=HANDED), [both]),
         ("switch tasks", [ANSWER, ANSWER], dict(other="What time is it?"), [both]),
         ("take it twice", [ANSWER, ANSWER], dict(taken_again=2, again=HANDED), [both, both]),
@@ -2722,6 +2723,30 @@ def _():
             last = r["seen"][2 if online else 3]["messages"][-1]
             assert last["role"] == "tool" and current in last["content"], last
             assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), online
+
+
+@check("a recognized go on reads even an unnamed hand-back and reports the steps left alone")
+def _():
+    failures = []
+    for missing in (True, False):
+        batch = click("e1")
+        if missing:
+            batch["args"]["actions"] += click("gone")["args"]["actions"]
+        # A missing target stops the batch before the local action check.
+        before = [batch] if missing else [batch, YES]
+        r = run(before + [YES, NO, NO, ANSWER, NO], then="go on", then_free=True, taken=0,
+                question="Press Next and tell me the opening hours.", mode="gecko", recall="allow",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                open_page={"host": "library.example"}, page="Fresh page")
+        calls = [name for name, _ in r["calls"]]
+        first = r["seen"][len(before) + 3]["messages"][-1]
+        chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+        tail = " or do the other step" if missing else ""
+        if (calls != ([] if missing else ["webpane_act"]) + ["webpane_snapshot"] or
+                first["role"] != "tool" or "Fresh page" not in first["content"] or
+                chunks[-1] != ANSWER["text"] + "\n\nSkink didn't press “Next”" + tail + "."):
+            failures.append((missing, calls, first["role"], chunks[-1]))
+    assert not failures, failures
 
 
 @check("a second request survives both Hand back and a typed go on, with fresh approval")
