@@ -93,7 +93,7 @@ struct Stream {
   bool tooLong = false;
   common_chat_msg msg;
   void line(string s) {
-    if (refusal)
+    if (refusal && !tooLong)
       return;
     if (!s.empty() && s.back() == '\r')
       s.pop_back();
@@ -106,6 +106,9 @@ struct Stream {
       done = true;
       return;
     }
+    // Only a terminal input refusal can be retried. Even a later data
+    // frame contradicts it; keepalives and [DONE] above are harmless.
+    require(!tooLong);
     auto frame = json::parse(s);
     // The browser may have sent keepalives before ChatGPT refused. In
     // that case the HTTP status is already 200. Keep the refusal until

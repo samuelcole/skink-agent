@@ -99,6 +99,8 @@ class Fixture(BaseHTTPRequestHandler):
                         self.wfile.write(b'data: {"status":429,"error":{"code":"context_length_exceeded"}}\n\n')
                     else:
                         self.wfile.write(b'data: {"error":{"code":"context_length_exceeded"}}\n\n')
+                        if text == "late":
+                            self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}]}\n\n')
                 elif self.server.bridge == "chatgpt":
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -427,8 +429,9 @@ def long_task(server, store):
         assert "error" in reply and chunks == "Part.", (reply, chunks)
         conflict, _ = ask("conflict")
         assert len(server.seen) == 1 and conflict["error"]["data"]["reason"] == "turn_failed"
-        mixed, _ = ask("mixed")
-        assert len(server.seen) == 1 and mixed["error"]["data"]["reason"] == "turn_failed"
+        for text in ("mixed", "late"):
+            mixed, _ = ask(text)
+            assert len(server.seen) == 1 and mixed["error"]["data"]["reason"] == "turn_failed", text
 
 
 def temperature(server, store):
