@@ -585,7 +585,7 @@ def stops_when_something_changes():
             assert len(c.act(*three)) == 2, c.said
             assert c.said[0][0] == "failed" and "1. Done" in c.said[0][1], (broken, c.said)
             assert c.said[0][1].startswith("Not done: the user is using" if broken else "Stopped partway."), c.said
-            assert c.reply == ("OK\n\nSkink left library.example to you." if broken
+            assert c.reply == ("Skink left library.example to you." if broken
                                else "Skink did part of that, then stopped. Look at the page before going on.\n\nNot done yet: “Next”."), c.reply
     # A bot check partway still hands the page to the person.
     with chat(OWN) as c:
@@ -1293,7 +1293,39 @@ def nothing_more_after_a_no():
         assert c.act(NEXT) == [SENT_NEXT], "a new message starts afresh"
 
 
+def left_steps(count, label="Review"):
+    steps = [NEXT, dict(ref="e2", do="type", text="private words", **WHY),
+             dict(ref="e2", do="press", key="ArrowDown", **WHY), NEXT, NEXT]
+    with chat(OWN) as c:
+        c.window.targets["e1"] = dict(PLAIN, name=label)
+        c.window.results = [dict(isError=True, content=[dict(type="text", text="They are using it.")],
+                                 structuredContent=dict(skink="page_in_use", site=ORIGIN))]
+        c.act(*steps[:count])
+        if count == 1 and len(label) <= 120:
+            assert c.lines[-1]["text"] == f"Left “{label}” alone", c.lines
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
+              _meta=dict(skinkHandBack=True))
+        return c.reply.split("\n\n")[-1]
+
+
 def a_page_handed_back():
+    label = "[Review](https://help.example/) *one* _two_ `three` www.help.example a@help.example"
+    escaped = r"\[Review\](https\://help\.example/) \*one\* \_two\_ \`three\` www\.help\.example a\@help\.example"
+    assert left_steps(1, label) == f"Skink didn't press “{escaped}”."
+    assert left_steps(1, "x" * 119 + "*cut") == "Skink didn't press “" + "x" * 119 + r"\*…”."
+    with chat(OWN) as c:
+        c.window.targets["form"] = dict(PLAIN, name=label, clickAlwaysAsks="form")
+        c.window.empty = dict(form=["Search"])
+        assert not c.act(dict(ref="form", do="click", **WHY))
+        assert c.reply.endswith(f"Not done yet: “{escaped}”."), c.reply
+    three = "press “Review”, type in “Search”, "
+    for count, words in enumerate(("press “Review”", "press “Review” or type in “Search”",
+                                   three + "or press the down arrow in “Search”",
+                                   three + "press the down arrow in “Search”, or do the other step",
+                                   three + "press the down arrow in “Search”, or do the other 2 steps"), 1):
+        notice = left_steps(count)
+        assert notice == "Skink didn't " + words + ".", (count, notice)
     taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
                  structuredContent=dict(skink="page_in_use", site=ORIGIN))
     typing = dict(ref="e2", do="type", text="made-up words", **WHY)
@@ -1304,7 +1336,7 @@ def a_page_handed_back():
             if back is not None:
                 c.offers.append(back)
         c.see = see
-    for restart in (False, True):
+    for rebind in (False, True):
         with chat(OWN) as c:
             offers(c)
             c.window.results = [dict(structuredContent=dict(ok=True)), taken]
@@ -1313,16 +1345,17 @@ def a_page_handed_back():
             assert c.updates[-1]["_meta"]["skink"]["left"] is True, c.updates
             log = "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
             assert not any("made-up words" in line for line in log.splitlines() if '"turn_start"' not in line and '"hand_back"' not in line), log
-            if restart:
+            if rebind:
                 c.open(c.sid)
             c.reply, c.asked = "", []
             assert c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
                          _meta=dict(skinkHandBack=True))["result"]["stopReason"] == "end_turn"
             # Only what didn't happen, and a fresh look first.
             assert "Read the page first" in c.reply, c.reply
-            if not restart:
+            if not rebind:
                 note = c.reply.split("[You left this step", 1)[1].split("]", 1)[0]
                 assert "Search" in note and "Place hold" in note and "Next" not in note and "made-up words" not in note, note
+            assert c.reply.endswith("\n\nSkink didn't type in “Search” or press “Place hold”."), c.reply
     # Nor which entry in a list was still to be chosen.
     with chat() as c:
         c.window.choices["PT"] = dict(option="Portugal", list="l1")
@@ -1348,6 +1381,7 @@ def a_page_handed_back():
                   _meta={} if typed else dict(skinkHandBack=True))
             sent = [args["actions"][0] for name, args, _ in c.window.calls if name == "webpane_act"]
             assert (len(c.asked), sent) == (questions, steps), (limits, answer, c.asked, sent, c.reply)
+            assert "Skink didn't press “Next”." not in c.reply, c.reply
     # Stopped just after the click that was left has been done, it's never
     # offered again: it would be done twice.
     with chat(OWN) as c:
@@ -1357,10 +1391,13 @@ def a_page_handed_back():
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
         assert len(c.offers) == 1, c.offers
         c.window.calls.clear()
-        c.window.during = lambda: c.send(method="session/cancel", params=dict(sessionId=c.sid))
+        def stop_after_click():
+            if c.window.calls[-1][0] == "webpane_act":
+                c.send(method="session/cancel", params=dict(sessionId=c.sid))
+        c.window.during = stop_after_click
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
         c.window.during = None
-        assert len(c.window.calls) == 1, c.window.calls
+        assert [name for name, *_ in c.window.calls] == ["webpane_snapshot", "webpane_act"], c.window.calls
         c.window.calls.clear()
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
         assert not [n for n, *_ in c.window.calls if n == "webpane_act"], "the click was done twice"
@@ -1546,7 +1583,8 @@ def a_stop_just_before_a_step_sends_nothing():
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
             assert len(c.offers) == 1 and len(c.window.calls) == 1, c.offers
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
-            assert len(c.window.calls) == 1 and len(c.offers) == 2, (c.window.calls, c.offers)
+            assert [name for name, *_ in c.window.calls] == ["webpane_act", "webpane_snapshot"], c.window.calls
+            assert len(c.offers) == 2, c.offers
 
 
 def says_it_was_not_done_only_when_nothing_was_sent():

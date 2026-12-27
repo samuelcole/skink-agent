@@ -133,8 +133,11 @@ private:
     // Steps the AI meant to do that weren't done, because one before them may
     // have changed the page: for the AI, and as the person is told if it stops
     // there. A small one said a message was sent when it had only been typed.
-    std::string undoneSteps, undoneShown;
+    std::string undoneSteps;
+    SkippedSteps undoneShown;
     bool movedOn = false; // something was done on a page since the last request
+    // First message of an online answer streamed alongside page actions.
+    std::optional<size_t> answerAt;
     // Password, code and card fields the AI wanted to type in, by name.
     std::vector<std::string> yours;
     // Presses the AI has heard have an empty box beside them. Once is enough:
@@ -148,7 +151,7 @@ private:
     bool wantsDone = false;
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
-    bool unseenStep = false, didStep = false;
+    bool unseenStep = false, didStep = false, triedStep = false;
     std::string changedNothing;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
@@ -160,7 +163,8 @@ private:
     int failedOpens = 0;
     // The person used the page while this turn ran, so the browser refused to
     // open, point at or act on one. leftNote is what they're told at the end.
-    bool pageTaken = false;
+    bool pageTaken = false, takenThisReply = false;
+    void takePage() { pageTaken = takenThisReply = true; }
     std::string leftNote;
     std::string searchText; // what this turn's searches returned
     // The step that was left, while this turn takes it up. Once it's been tried
@@ -195,6 +199,10 @@ private:
     // and none runs.
     bool looks = false;
     bool onSelection = false; // and part of the page was selected
+    bool retry = false; // window hint, checked against this chat's task log
+    bool openedRequest = false;
+    bool keepPage = false; // a retry must not replace even a hidden page
+    std::string requestedAddress;
     bool onlyOpening = false; // the turn asked to open an address, and no more
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
@@ -397,6 +405,21 @@ private:
   std::map<std::string, ChatStore> otherStores;
   static std::string startedWith(const std::string &key);
   ChatStore &storeFor(const std::string &key);
+  // A retry can propose fewer controls than were left. Until a dispatch,
+  // refusal or new request, only the original list describes what was left.
+  class LeftNotice {
+    SkippedSteps original, deferred;
+
+  public:
+    void remember(const SkippedSteps &candidate, bool stopped);
+    void defer(const SkippedSteps &steps);
+    void clear() {
+      original.clear();
+      deferred.clear();
+    }
+    bool empty() const { return original.empty(); }
+    std::string text() const { return didNotTry(original, deferred); }
+  };
   struct LiveChat {
     std::pair<std::string, std::string> endpoint;
     std::vector<common_chat_msg> history;
@@ -431,6 +454,8 @@ private:
     // both again, since its history keeps no calls. The task log keeps what a
     // restart needs: see TaskLog::handBack.
     json leftUndone;
+    // Kept across task switches, never reconstructed from the task log.
+    LeftNotice leftNotice;
     std::string leftAsked;
     // The last look at the whole page, without its refs, and what was pressed
     // since. If it looks the same, the press did nothing to see. Its size and
@@ -510,7 +535,11 @@ private:
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
-  bool pageUsed(Turn &turn);
+  bool pageUsed(Turn &turn, bool reporting = false);
+  static bool needsPage(const std::string &name) {
+    return name == "pages__webpane_open" || name == "pages__webpane_point" ||
+           name == "pages__webpane_act" || name == "pages__set_site_level";
+  }
   std::string openSite(const Turn &turn) const;
   // page: which page the offer is about, in the form the window gives its tools.
   static json handBackMeta(const std::string &tool, const std::string &site,
@@ -585,6 +614,7 @@ private:
                       const json &receipts = json::array());
   json mcp(Turn &turn, std::string method, json params);
   json tools(Turn &turn);
+  std::string refreshTools(Turn &turn);
   // Returns the resolved outcome ("allowed", "denied", "expired" or
   // "cancelled"), not just whether it was allowed, so a caller can attach
   // the same outcome to the live tool_call_update that replay's own
@@ -620,6 +650,7 @@ private:
     std::string seen; // the window's own words, if they ended it
     // The person took the page: where, and the steps that didn't happen.
     std::string leftOn, leftSteps;
+    SkippedSteps leftNotice;
     // What a small model is spared from putting in its own words.
     std::string reply;
     std::optional<std::pair<std::string, ActingLevel>> level;

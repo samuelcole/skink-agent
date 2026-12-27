@@ -53,7 +53,7 @@ string Session::taskStatusForStopReason(const string &stopReason) {
     return "cancelled";
   if (stopReason == "failed" || stopReason == "memory" ||
       stopReason == "model_missing" || stopReason == "model_refused" ||
-      stopReason == "key_refused")
+      stopReason == "key_refused" || stopReason == "limit_reached")
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens" ||
       stopReason == "max_turn_requests")
@@ -79,19 +79,26 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
                    "for something shorter.";
   if (stopReason == "max_turn_requests")
     return "Skink stopped here. There may be more to do.";
-  if (stopReason == "memory")
-    return "There wasn't enough memory to run the model for this turn.";
+  if (stopReason == "memory") {
+#ifdef __APPLE__
+    return "This Mac ran short of memory. Close some apps and try again.";
+#else
+    return "This device ran short of memory. Close some apps and try again.";
+#endif
+  }
   if (stopReason == "model_missing")
-    return "The local model file is missing, so this turn didn't finish.";
+    return "Skink's AI isn't set up, so this didn't finish.";
   if (stopReason == "model_refused")
     return "The AI service turned this down.";
   if (stopReason == "key_refused")
     return "The AI service didn't accept your key.";
+  if (stopReason == "limit_reached")
+    return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
-  // treated as if nothing went wrong.
-  return tool.empty() ? "Something went wrong, so this turn didn't finish."
-                      : "The " + tool + " tool failed, so this turn didn't finish.";
+  // treated as if nothing went wrong. Keep tool names out of the note.
+  (void)tool;
+  return "Something went wrong, so this didn't finish. Try again.";
 }
 
 json Session::noteUpdate(const string &stopReason, const string &note,
@@ -659,17 +666,14 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     }
   }
   // A reload is the same chat: what the person agreed to in it still holds.
-  decltype(LiveChat::levels) levels;
-  decltype(LiveChat::raisesDenied) raisesDenied;
+  LiveChat bound{std::move(fresh), std::move(restored), false, recalled,
+                 std::move(guard), cwd, provider.id, std::move(task)};
   if (const auto open = live.find(key); open != live.end()) {
-    levels = std::move(open->second.levels);
-    raisesDenied = std::move(open->second.raisesDenied);
+    bound.levels = std::move(open->second.levels);
+    bound.raisesDenied = std::move(open->second.raisesDenied);
+    bound.leftNotice = open->second.leftNotice;
   }
-  live[key] = {std::move(fresh),  std::move(restored), false,
-              recalled,          std::move(guard),     cwd,
-              provider.id,       std::move(task)};
-  live[key].levels = std::move(levels);
-  live[key].raisesDenied = std::move(raisesDenied);
+  live[key] = std::move(bound);
   sid = key;
   for (const auto &addresses : typedBefore)
     live.at(key).noteTyped(addresses);

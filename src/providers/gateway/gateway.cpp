@@ -22,6 +22,7 @@ string gatewayRequestApi(const string &api) {
 }
 class Gateway final : public Provider {
   const string api, model, key;
+  atomic_bool omitTemperature{false};
 
 public:
   Gateway(const string &root, const atomic_bool &stop, const string &endpoint,
@@ -31,8 +32,9 @@ public:
         api(gatewayRequestApi(endpoint)), model(model), key(key) {}
   string start() override { return model; }
   common_chat_msg generate(const Generation &step) override {
-    return chatCompletion(step, step.stop ? *step.stop : stopped, api + "/chat/completions", model, key,
-                          nullptr);
+    return chatCompletion(step, step.stop ? *step.stop : stopped,
+                          api + "/chat/completions", model, key, nullptr, false,
+                          &omitTemperature);
   }
 };
 

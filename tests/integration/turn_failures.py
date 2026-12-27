@@ -20,6 +20,7 @@ if hasattr(signal, "alarm"):
 
 requests = []
 tool_calls = []
+FAILED = "Something went wrong, so this didn't finish. Try again."
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -76,6 +77,25 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(503)
             self.end_headers()
             return
+        if prompt.startswith("billing "):
+            _, status, header, code, nested = prompt.split()
+            self.send_response(int(status))
+            if header != "absent":
+                for value in header.split(","):
+                    self.send_header("otari-error-code", value)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            body = {"detail": "raw words from the service: insufficient_funds",
+                    "error": {"code": nested, "message": "raw words"}}
+            if code != "absent":
+                body["code"] = code
+            raw = json.dumps(body).encode()
+            if nested == "large":
+                raw = json.dumps({"code": code}).encode() + b" " * 4096
+            elif nested == "duplicate":
+                raw = b'{"code":"pricing_required","code":"insufficient_funds"}'
+            self.wfile.write(raw)
+            return
         if prompt.startswith("status "):
             self.send_response(int(prompt.split()[1]))
             self.end_headers()
@@ -84,6 +104,12 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if prompt.startswith("bridge "):
+            frame = {"error": "ChatGPT unavailable"}
+            if prompt != "bridge old":
+                frame["status"] = json.loads(prompt.split()[1])
+            self.wfile.write(b':\n\ndata: ' + json.dumps(frame).encode() + b'\n\n')
+            return
         if prompt == "cutoff":
             # Avoid a trailing character that matches the fake bearer key's
             # first letter: Stream holds back a possible credential prefix.
@@ -211,19 +237,69 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert reply["result"]["stopReason"] == "max_tokens" and not tool_calls, (reply, tool_calls)
                 assert live == again == "Opening it\n\nThis answer was cut short." and offered == [True], (live, again)
 
-            # The service said no, so the same thing won't work again. Busy or
-            # out of reach, it may. Its own words are never shown.
+            # The service said no, so the same thing won't work again - or,
+            # for a rate limit, won't work again yet. Out of reach, it may.
+            # Its own words are never shown.
+            # The browser can already be sending keepalives before the
+            # service answers. Older versions sent the error without a status.
+            for status, reason in ((401, "key_refused"), (429, "limit_reached"),
+                                   (403, "model_refused"), (408, "turn_failed"),
+                                   (500, "turn_failed"), ('"401"', "turn_failed"),
+                                   ("old", "turn_failed")):
+                reply, live, again, _ = ended(f"bridge {status}")
+                assert reply["error"]["data"] == {"reason": reason}, (status, reply)
+                assert live == "" and "ChatGPT unavailable" not in again
             for status, reason, note in (
                 (400, "model_refused", "The AI service turned this down."),
                 (402, "model_refused", "The AI service turned this down."),
                 (404, "model_refused", "The AI service turned this down."),
                 (401, "key_refused", "The AI service didn't accept your key."),
-                *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 429, 500, 503)),
+                (429, "limit_reached", "The AI service turned this down because of a request limit."),
+                *((s, "turn_failed", FAILED) for s in (302, 408, 409, 425, 500, 503)),
             ):
                 reply, live, again, _ = ended(f"status {status}")
                 assert reply["error"]["data"] == {"reason": reason}, (status, reply)
                 assert live == "" and again == note, (status, live, again)
                 assert "raw words" not in json.dumps(reply), reply
+
+            # Otari uses 402 for a missing price too. Neither prose nor a
+            # contradictory code should send someone looking for credit.
+            funds, price = "insufficient_funds", "pricing_required"
+            for status, header, code, nested, reason in (
+                (402, funds, funds, funds, "otari_credit"),
+                (402, price, price, price, "model_refused"),
+                (402, price, funds, funds, "model_refused"),
+                (402, funds, price, funds, "model_refused"),
+                (402, funds, funds, price, "model_refused"),
+                (402, funds, funds, "large", "model_refused"),
+                (402, funds, funds, "duplicate", "model_refused"),
+                (402, funds + "," + price, funds, funds, "model_refused"),
+                (402, "absent", "absent", funds, "model_refused"),
+                (402, "absent", funds, funds, "model_refused"),
+                (402, funds, "absent", funds, "model_refused"),
+                (403, funds, funds, funds, "model_refused"),
+                (401, funds, funds, funds, "key_refused"),
+                (429, funds, funds, funds, "limit_reached"),
+            ):
+                before = len(requests)
+                reply, live, again, _ = ended(f"billing {status} {header} {code} {nested}")
+                assert len(requests) == before + 1, "retried a refusal"
+                data = reply["error"]["data"]
+                if reason == "otari_credit":
+                    # Older windows check only reason. Keep their recovery action.
+                    assert data == {"reason": "model_refused", "refusal": reason}, reply
+                    assert again == "The AI service turned this down.", again
+                else:
+                    assert data == {"reason": reason}, reply
+                assert live == "" and "raw words" not in json.dumps([reply, again])
+
+            # The live subtype and service text don't belong in saved history.
+            logs = list(Path(store).rglob("tasks/*.jsonl"))
+            chats = list(Path(store).rglob("chats.json"))
+            assert logs and chats
+            for path in logs + chats:
+                saved = path.read_bytes()
+                assert b"raw words" not in saved and b"otari_credit" not in saved, path.name
 
             # A genuine failure (a tool's transport breaking) is recorded,
             # but still replies with a tagged protocol error: the client's
@@ -245,7 +321,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 p, "session/load", {"sessionId": failing, "cwd": store, "mcpServers": [pages]},
             )
             assert reload_chunks == [
-                (failing, "The webpane_open tool failed, so this turn didn't finish.")
+                (failing, FAILED)
             ]
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert any(s["sessionId"] == failing for s in sessions)
@@ -255,11 +331,9 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 {"sessionId": failing, "prompt": [{"type": "text", "text": "ok"}]},
             )
             history = [m["content"] for m in requests[-1]["messages"]]
-            assert "break-tool" in history and any(
-                "webpane_open" in m for m in history
-            )
+            assert "break-tool" in history and any(m.startswith(FAILED) for m in history)
 
-            # lastToolName must only ever name a tool that itself failed.
+            # A later failure shouldn't blame a tool either.
             # Here the tool call succeeds, and only the *next* completion
             # (after that success) fails: the saved note must be the
             # generic one, naming no tool at all.
@@ -277,7 +351,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 p, "session/load", {"sessionId": succeeded, "cwd": store, "mcpServers": [pages]},
             )
             assert reload_chunks == [
-                (succeeded, "Something went wrong, so this turn didn't finish.")
+                (succeeded, FAILED)
             ]
             del requests[:]
             rpc(
@@ -286,14 +360,9 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             )
             history = [m["content"] for m in requests[-1]["messages"]]
             assert "succeed-then-fail" in history
-            # Exactly the generic note: if the successful call had been
-            # blamed, this would instead read "The webpane_open tool
-            # failed...".
-            assert "Something went wrong, so this turn didn't finish." in history
+            assert FAILED in history
 
-            # A failing tool whose name has disallowed characters, or runs
-            # over the length bound, must fall back to the generic note
-            # rather than putting the raw, unvalidated name in it.
+            # Unusual and long names stay out of the note too.
             for failure in ["break-odd-tool", "break-long-tool"]:
                 odd = rpc(
                     p, "session/new", {"cwd": store, "mcpServers": [pages]}
@@ -309,7 +378,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                     p, "session/load", {"sessionId": odd, "cwd": store, "mcpServers": [pages]},
                 )
                 assert reload_chunks == [
-                    (odd, "Something went wrong, so this turn didn't finish.")
+                    (odd, FAILED)
                 ]
                 del requests[:]
                 rpc(
@@ -319,8 +388,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 history = [m["content"] for m in requests[-1]["messages"]]
                 assert failure in history
                 # The call may have reached the page, so that's kept too.
-                (note,) = [m for m in history if m.startswith(
-                    "Something went wrong, so this turn didn't finish.")]
+                (note,) = [m for m in history if m.startswith(FAILED)]
                 assert "pages: Tried to use a page's own tool. Don't" in note, note
                 # Never the raw tool name, whatever the sanitizer would
                 # have let through.
@@ -435,7 +503,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert update_kinds == [
                     ("user_message_chunk", "route-local"),
                     ("agent_message_chunk",
-                     "Something went wrong, so this turn didn't finish."),
+                     FAILED),
                 ], update_kinds
                 sessions = rpc(p, "session/list", {"cwd": store})[0]["result"][
                     "sessions"
@@ -463,8 +531,54 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 marks = [e.get("typed") for e in events if e.get("type") == "turn_start"]
                 assert marks == [True, None, None], marks
                 assert (
-                    "Something went wrong, so this turn didn't finish." in history
+                    FAILED in history
                 )
+            finally:
+                p.stdin.close()
+                p.wait(timeout=6)
+    # This fixture refuses the completion after every successful open. Only a
+    # verified retry gets straight to the answer, even after a normal restart.
+    question = "Open https://ok.example/ and summarize it"
+
+    def opens():
+        return [c for c in tool_calls if c.get("name") == "webpane_open"]
+
+    def ask(text, retry=False):
+        params = {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}
+        if retry:
+            params["_meta"] = {"skinkRetry": True}
+        return rpc(p, "session/prompt", params)[0]
+
+    for restart in (False, True):
+        with subprocess.Popen([sys.argv[1], "gecko", "--gateway", store],
+                              stdin=-1, stdout=-1, text=True) as p:
+            try:
+                write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
+                assert p.stdout.readline() == "skink-agent 0.2.0\n"
+                chat = {"cwd": store, "mcpServers": [pages]}
+                tool_calls.clear()
+                if not restart:
+                    sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
+                    assert "error" in ask(question, True)  # no previous turn
+                    assert "error" in ask(question)  # old window, or fresh request
+                    assert "error" in ask(question + " briefly", True)
+                    assert "error" in ask(question, True)  # different question
+                    assert len(opens()) == 4, tool_calls
+                    # A retry with the missing local model fails before run().
+                    failed_start, _ = rpc(p, "_skink/prompt", {
+                        "sessionId": sid, "route": "local", "_meta": {"skinkRetry": True},
+                        "prompt": [{"type": "text", "text": question}]})
+                    assert failed_start["error"]["data"]["reason"] == "turn_failed"
+                else:
+                    assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
+                    assert "result" in ask(question, True)
+                    assert not opens(), tool_calls
+                    assert "error" in ask(question, True)  # last turn succeeded
+                    assert len(opens()) == 1
+                    failed = "Open https://broken.example/ and summarize it"
+                    assert "error" in ask(failed)
+                    assert "error" in ask(failed, True)  # open itself failed
+                    assert len(opens()) == 3
             finally:
                 p.stdin.close()
                 p.wait(timeout=6)
