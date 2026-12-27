@@ -821,16 +821,12 @@ void Session::leaveUnjudged(MemoryWork &&work) {
   lock_guard guard(memoryGuard);
   if (!memoryEnabled || memoryStopped || work.failed >= 2)
     return;
-  // Counted for each address: what waits for an account that's gone mustn't
-  // push out what another AI can still be asked about.
-  const auto id = work.judge->id;
-  const auto sameId = [&](const auto &other) { return other.judge->id == id; };
   const auto place =
       find_if(unjudged.begin(), unjudged.end(),
               [&](const auto &other) { return other.order > work.order; });
   unjudged.insert(place, std::move(work));
-  if (count_if(unjudged.begin(), unjudged.end(), sameId) > 100)
-    unjudged.erase(find_if(unjudged.begin(), unjudged.end(), sameId));
+  if (unjudged.size() > 100)
+    unjudged.pop_front();
 }
 
 // Saves one message, or leaves it for later. Returns false if its AI gave no

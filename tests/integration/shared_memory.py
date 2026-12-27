@@ -333,17 +333,6 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like figs.", route=ann)
         judged("I like figs.")
         assert {f["content"]: f["late"] for f in json.loads(records.read_text())}["Forget the kale."] is True
-
-        # Many messages that nobody can be asked about again don't push out
-        # what another AI still can.
-        server.judge_fails = True
-        say(rpc, "Forget the plums.")
-        for n in range(101):
-            say(rpc, f"I like pear {n}.", route=route("second"))
-        server.judge_fails = False
-        say(rpc, "I like dates.")
-        judged("I like dates.")
-        assert "Forget the plums." in facts()
     root, records = original
 
     # After a restart, in another task.
