@@ -21,6 +21,7 @@ class Pages(BaseHTTPRequestHandler):
     """A page-tools server whose tool list the test can change between turns."""
 
     names = ["webpane_read"]
+    calls = []
 
     def log_message(self, *args):
         pass
@@ -29,6 +30,9 @@ class Pages(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.headers.get("Authorization") == "Bearer " + PAGE
         result = {}
+        if request.get("method") == "tools/call":
+            Pages.calls.append(request["params"]["name"])
+            result = {"content": [{"type": "text", "text": "The page."}]}
         if request.get("method") == "tools/list":
             result = {
                 "tools": [
@@ -43,11 +47,14 @@ class Pages(BaseHTTPRequestHandler):
         )
 
 
-def rpc(proc, index, method, **params):
+def rpc(proc, index, method, said=None, **params):
     message = {"jsonrpc": "2.0", "id": index, "method": method, "params": params}
     print(json.dumps(message), file=proc.stdin, flush=True)
     for line in proc.stdout:
         reply = json.loads(line)
+        update = reply.get("params", {}).get("update", {})
+        if said is not None and update.get("sessionUpdate") == "agent_message_chunk":
+            said.append(update["content"]["text"])
         if reply.get("id") == index and "method" not in reply:
             assert "result" in reply, reply
             return reply["result"]
@@ -115,6 +122,37 @@ with tempfile.TemporaryDirectory() as directory:
     # A changed tool list is sent again, still on the same thread.
     assert tools(inputs[2]) == ["pages__webpane_read", "pages__web_search"], inputs[2]
     assert third == [{"role": "user", "content": "third"}], third
+
+# Words and an action in one reply: the words are shown, and the action runs, once.
+# If it keeps doing that until the last step, the turn still ends in a sentence.
+for ask, ends in (("Both", "marigold"), ("Both every time", "That didn't work. Try asking again.")):
+    Pages.names, Pages.calls = ["webpane_read"], []
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        store = root / "store"
+        with subprocess.Popen(
+            [binary, "acp", "--codex", store], stdin=-1, stdout=-1, text=True, env=environment(root)
+        ) as proc:
+            try:
+                rpc(proc, 1, "initialize", protocolVersion=1)
+                sid = rpc(proc, 2, "session/new", cwd=str(store), mcpServers=[pages])["sessionId"]
+                said = []
+                result = rpc(proc, 3, "session/prompt", said, sessionId=sid, prompt=[{"type": "text", "text": ask}])
+            finally:
+                proc.stdin.close()
+                assert proc.wait(10) == 0
+        said = "".join(said)
+        assert result["stopReason"] == "end_turn", (ask, result)
+        # Each reply's words are a paragraph of their own.
+        words = said.split("\n\n")
+        assert words[-1] == ends and len(words) > 1 and set(words[:-1]) == {"Let me read it."}, (ask, said)
+        inputs = [json.loads(line) for line in (store / "codex" / "workspace" / "inputs").read_text().splitlines()]
+        if ask == "Both":
+            assert Pages.calls == ["webpane_read"], Pages.calls
+            # The same thread goes on: only the tool's answer is new.
+            assert [m["role"] for m in inputs[1]["messages"]] == ["tool"], inputs[1]
+        else:
+            assert 1 < len(Pages.calls) < len(inputs), (len(Pages.calls), len(inputs))
 
 # In the new UI, ChatGPT gets the agent's search and the rule about using it.
 Pages.names = ["webpane_open", "webpane_read", "webpane_point"]

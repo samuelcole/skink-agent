@@ -22,6 +22,7 @@ string gatewayRequestApi(const string &api) {
 }
 class Gateway final : public Provider {
   const string api, model, key;
+  atomic_bool omitTemperature{false};
 
 public:
   Gateway(const string &root, const atomic_bool &stop, const string &endpoint,
@@ -31,8 +32,9 @@ public:
         api(gatewayRequestApi(endpoint)), model(model), key(key) {}
   string start() override { return model; }
   common_chat_msg generate(const Generation &step) override {
-    return chatCompletion(step, step.stop ? *step.stop : stopped, api + "/chat/completions", model, key,
-                          nullptr);
+    return chatCompletion(step, step.stop ? *step.stop : stopped,
+                          api + "/chat/completions", model, key, nullptr, false,
+                          &omitTemperature);
   }
 };
 
@@ -60,6 +62,12 @@ unique_ptr<Provider> configuredGateway(const string &root,
   require(!key.empty() && all_of(key.begin(), key.end(), [](unsigned char c) {
     return c >= 33 && c <= 126;
   }));
-  return make_unique<Gateway>(root, stop, api, model, key,
-                              hash_sha256_hex(api.data(), api.size()));
+  const string account = config.value("account", "");
+  require(account.size() <= 128 && account.find(key) == string::npos &&
+          all_of(account.begin(), account.end(),
+                 [](unsigned char c) { return c >= 33 && c <= 126; }));
+  auto made = make_unique<Gateway>(root, stop, api, model, key,
+                                   hash_sha256_hex(api.data(), api.size()));
+  made->account = account;
+  return made;
 }

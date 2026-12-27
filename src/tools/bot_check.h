@@ -22,8 +22,8 @@ bool actsOnPage(const std::string &tool);
 
 inline constexpr const char *botCheckReply =
     "This site wants a person to prove they're one before it shows the page, "
-    "and that's not something I'll do for you. The check is in the pane beside "
-    "our chat. Once you've solved it, tell me and I'll carry on.";
+    "so that part is yours. The check is on the page beside the chat. Once "
+    "it's done, say so and Skink will carry on.";
 inline constexpr const char *botCheckRefusal =
     "Refused: the page was last seen showing a check that only a person may "
     "pass. Read the page again first. If the check is still there, ask the "

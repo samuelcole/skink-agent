@@ -144,9 +144,11 @@ class Agent:
 
 
 @contextmanager
-def agent(root, server, mode="gecko", memory=True):
-    env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(root / "runtime"))
-    with subprocess.Popen([sys.argv[1], mode, "local", str(root)], encoding="utf-8", env=env,
+def agent(root, server, mode="gecko", memory=True, model="local", guides=False):
+    env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(root / "runtime"),
+               SKINK_SITE_GUIDES="1" if guides else "0")
+    binary = sys.argv[2] if model == "--setup" else sys.argv[1]
+    with subprocess.Popen([binary, mode, model, str(root)], encoding="utf-8", env=env,
                           stdin=-1, stdout=-1) as proc:
         try:
             if mode == "gecko":
@@ -253,7 +255,7 @@ def a_bot_check_goes_to_the_person():
                 # Pages that won't open still end the turn, and say so.
                 server.replies = {"webpane_open": ("The page did not load.", True)}
                 assert a.ask("Look elsewhere.", *[opening] * 5) == [opening] * 3, a.server.calls
-                assert "couldn't open" in a.answer, a.answer
+                assert "The last page didn't open either." in a.answer, a.answer
                 assert a.ask("Go on.", click) == [], "failed opens ended a bot check"
                 # Closing the chat and coming back to it leaves the check in force.
                 assert "result" in a.rpc("session/close", sessionId=a.sid)
@@ -349,8 +351,66 @@ def learned_sites_hold_nothing_personal():
             assert "teal" not in json.dumps(sections[1]), sections
 
 
+def settings_manage_site_searches():
+    control = "_skink/memory"
+    listing = dict(action="site_search_list")
+    removal = dict(action="site_search_remove", origin=ORIGIN)
+    one = dict(sites=[dict(origin=ORIGIN)], total=1, more=False)
+    empty = dict(sites=[], total=0, more=False)
+    with store() as (folder, server):
+        root = folder / "without-runtime"
+        with agent(root, server, memory=False, guides=True) as a:
+            a.open()
+            assert a.rpc("skink/site-guides", action="search", site=ORIGIN,
+                         path="/search", key="q")["result"] == {"kept": True}
+            reply = a.rpc(control, **listing)
+            assert reply.get("result") == one, reply
+            assert a.rpc(control, **listing, after=ORIGIN)["result"] == dict(empty, total=1)
+
+            # A model calling a pages tool by either Settings name gets no note
+            # and can't remove one. Neither call is forwarded to the page.
+            for params in (listing, removal):
+                assert not a.ask("TELL", (params["action"], params))
+                assert "this tool isn't available" in a.answer and ORIGIN not in a.answer, a.answer
+                assert a.rpc(control, **listing)["result"] == one
+
+            # Hold a real turn open until Settings has its answer.
+            for params, expected in ((listing, one), (removal, dict(removed=True))):
+                a.replied = threading.Event()
+
+                def during():
+                    server.during = None
+                    a.send(id="during", method=control, params=params)
+                    server.answered = a.replied.wait(10)
+
+                server.answered = False
+                server.during = during
+                a.ask("Look.", ("webpane_read", {}))
+                assert server.answered and a.meanwhile["result"] == expected
+            assert a.rpc(control, **listing)["result"] == empty
+            assert a.rpc("skink/site-guides", action="search", site=ORIGIN,
+                         path="/search", key="q")["result"] == {"kept": True}
+
+        with agent(root, server, mode="acp", memory=False) as a:
+            for params in (listing, removal):
+                assert "error" in a.rpc(control, **params)
+
+        # Even with learning off, no provider and no memory service.
+        with agent(root, server, model="--setup", memory=False) as a:
+            assert a.rpc(control, **listing)["result"] == one
+            assert a.rpc(control, **removal)["result"] == {"removed": True}
+            assert a.rpc(control, **listing)["result"] == empty
+            assert a.rpc(control, **removal)["result"] == {"removed": False}
+            notes = root / "site-guides"
+            assert not list(notes.glob("*.json"))
+            # An unavailable directory must not look like a successful empty list.
+            notes.rename(root / "saved-notes")
+            notes.touch()
+            assert "error" in a.rpc(control, **listing)
+
+
 failures = 0
-for check in (memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
+for check in (settings_manage_site_searches, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()

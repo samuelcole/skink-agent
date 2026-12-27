@@ -290,6 +290,19 @@ with tempfile.TemporaryDirectory() as root:
         assert path.read_bytes() == raw
 print("PASS (f) an unreadable list is reported and left alone")
 
+# A folder name outside the Windows code page must not mask the suggestions error.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "木🧺"
+    with Agent(store) as agent:
+        assert RECIPE in texts(agent.suggestions())
+    path = store_file(store)
+    path.write_bytes(b"torn")
+    with Agent(store) as agent:
+        error = agent.refuse("skink/suggestions")
+        assert error.get("data") == {"reason": "suggestions_unreadable"}, error
+    assert path.read_bytes() == b"torn"
+print("PASS (f) the unreadable suggestions error survives a non-ASCII path")
+
 # (g) Accepting while the item list can't be read fails with items_unreadable,
 # and the suggestion stays listed: it's only taken off after its item is added.
 with tempfile.TemporaryDirectory() as root:

@@ -51,7 +51,14 @@ public:
   void checkSearch(const std::string &asked, const std::string &landed) const;
   // Whether this address is one of the site's saved searches, whatever the words.
   bool searching(const std::string &url) const;
-  void forget(const std::string &origin) const;
+  // Sites with a saved search, sorted by origin, 50 after the one named (""
+  // for the first page): {sites:[{origin}], total, more}. Reads each file
+  // through searches(), so a damaged one or one copied under another site's
+  // name is skipped, never fatal.
+  json list(const std::string &after) const;
+  // Whether a saved search was dropped. False for a bad origin or one with
+  // none, same as today's forget.
+  bool forget(const std::string &origin) const;
   // The guide as a model sees it, or nothing.
   std::string shown(const std::string &origin) const;
   // The site a message names by its address, if there's a guide for it.

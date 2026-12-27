@@ -220,8 +220,26 @@ static void checkMovedOtari() {
       throw std::runtime_error("a server someone chose was changed: " + api);
 }
 
+// Two sign-ins at one server file their chats in one place, but neither was
+// told what the other was.
+static void checkAccounts() {
+  std::atomic_bool stop = false;
+  const auto made = [&](const char *key, const char *account) {
+    nlohmann::json config = {{"api", "https://otari.example/v1"}, {"model", "m"}, {"key", key}};
+    if (*account)
+      config["account"] = account;
+    return configuredGateway("/root", stop, config);
+  };
+  const auto ann = made("k1", "ann"), later = made("k2", "ann"),
+             bob = made("k3", "bob"), none = made("k1", "");
+  if (ann->id != bob->id || ann->who() == bob->who() ||
+      ann->who() != later->who() || none->who() != none->id)
+    throw std::runtime_error("two accounts at one server are told apart wrongly");
+}
+
 int main() {
   checkMovedOtari();
+  checkAccounts();
   checkChangesWhileRead();
   checkTaskLog();
   checkTitleCapAndNoRawInput();
