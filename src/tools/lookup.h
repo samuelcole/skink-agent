@@ -33,6 +33,11 @@ std::string tomorrow();
 // example.org" or "Couldn't open that page". Empty for a tool with no wording
 // here. site may be empty. The status "left" is a step not taken because the
 // person was using the page.
+// A tool the open site offers, under the name the browser gave it.
+bool isSiteTool(const std::string &name);
+// Whether the browser would give a tool of the page on this host that name.
+// It keeps a host's letters and digits, with "_" for what's between them.
+bool siteToolFrom(const std::string &name, const std::string &host);
 std::string stepText(const std::string &tool, const std::string &site,
                      const std::string &status);
 // The host of an http(s) address, without "www."; empty if there is none.
