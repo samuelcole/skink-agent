@@ -47,3 +47,7 @@ nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
 // Whether a text holds one of these words. A longer one counts inside another
 // word too, as in /anamarlowe. Placeholders don't count.
 bool holdsOwnWord(const std::string &text, const std::set<std::u32string> &own);
+
+// The words that a site's notes don't have already. What's in the notes came
+// from a task where nobody said it, so it's the site's.
+std::set<std::u32string> notInNotes(std::set<std::u32string> own, const nlohmann::json &guide);

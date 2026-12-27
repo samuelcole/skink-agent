@@ -1,6 +1,10 @@
 #include "site_tools.h"
+#include "platform/platform.h"
 #include "platform/text.h"
+#include "site_guides.h"
+#include "storage/tasks.h"
 #include <algorithm>
+#include <fstream>
 #include <regex>
 #include <set>
 using namespace std;
@@ -170,4 +174,104 @@ void noteToolRun(json &tools, const string &name, bool worked) {
   }
   const auto before = tool->value("failures", json());
   (*tool)["failures"] = min(before.is_number_integer() ? before.get<int>() : 0, 998) + 1;
+}
+
+filesystem::path SiteGuides::toolsFile(const string &origin) const {
+  return file(origin).replace_extension(".tools");
+}
+
+json SiteGuides::tools(const string &origin) const try {
+  constexpr size_t most = 1 << 20;
+  json good = json::array();
+  if (folder.empty() || !publicSite(origin))
+    return good;
+  const auto path = toolsFile(origin);
+  if (!filesystem::is_regular_file(filesystem::symlink_status(path)) || filesystem::file_size(path) > most)
+    return good;
+  ifstream input(path, ios::binary);
+  const auto found = json::parse(input);
+  if (found.at("site") != origin)
+    return good;
+  for (const auto &one : found.at("tools")) {
+    string problem;
+    // A changed file gets no further than a changed answer from an AI would.
+    auto tool = parseSiteTool(one, {}, problem);
+    const auto revision = wordsAt(one, "revision");
+    if (tool.is_null() || revision.empty() || good.size() >= kMostSiteTools)
+      continue;
+    tool["revision"] = revision;
+    if (const auto failures = one.value("failures", json()); failures.is_number_integer())
+      tool["failures"] = failures;
+    good.push_back(std::move(tool));
+  }
+  return good;
+} catch (...) {
+  return json::array(); // a damaged file mustn't cost the person their answer
+}
+
+void SiteGuides::saveTools(const string &origin, const json &tools) const {
+  filesystem::create_directories(folder);
+  saveStore(toolsFile(origin), json({{"version", 1}, {"site", origin}, {"tools", tools}}).dump());
+}
+
+string SiteGuides::keepTool(const string &origin, const json &sent, const PersonalTerms &terms,
+                            const Check &mayKeep, const string &started,
+                            const vector<string> &recalled) const {
+  if (folder.empty() || !publicSite(origin))
+    return "Tools can't be saved for this site.";
+  string why;
+  auto tool = parseSiteTool(sent, terms, why);
+  if (tool.is_null())
+    return why;
+  auto own = terms.said;
+  for (const auto &memory : recalled)
+    own.merge(wordsOf(memory));
+  own = notInNotes(own, read(origin));
+  // The site's own name is no secret: the file is called after it.
+  erase_if(own, [&](const u32string &word) { return holdsOwnWord(origin, {word}); });
+  const auto all = tool.at("name").get<string>() + "\n" + tool.at("description").get<string>() + "\n" +
+                   tool.at("code").get<string>() + "\n" + tool.at("inputSchema").dump();
+  // holdsOwnWord() passes over {placeholders}, and code is full of braces.
+  string bare = all;
+  replace_if(bare.begin(), bare.end(), [](char c) { return c == '{' || c == '}' || c == '_'; }, ' ');
+  if (holdsOwnWord(bare, own))
+    return "It holds a word the user said, or one from a memory. Say it in other words, or take it as "
+           "an input, so the tool holds nothing about the user.";
+  if (!mayKeep || !mayKeep(tool.dump()))
+    return "It can't be saved.";
+  tool["revision"] = TaskLog::mintIdentifier();
+  why = "It can't be saved.";
+  lock_guard<mutex> guard(changing);
+  withFileLock(folder, [&] {
+    // Forgotten, or memory turned off, while this one was being written.
+    if (started != generation() || (mayWriteSteps && !mayWriteSteps()))
+      return;
+    auto kept = tools(origin);
+    if (!putSiteTool(kept, tool)) {
+      why = "This site has " + to_string(kMostSiteTools) + " tools already. Mend one of those instead.";
+      return;
+    }
+    saveTools(origin, kept);
+    why.clear();
+  });
+  return why;
+}
+
+void SiteGuides::toolRan(const string &origin, const string &name, const string &revision,
+                         bool worked) const try {
+  if (folder.empty() || !publicSite(origin) || !filesystem::exists(toolsFile(origin)))
+    return;
+  lock_guard<mutex> guard(changing);
+  withFileLock(folder, [&] {
+    auto kept = tools(origin);
+    const auto *tool = ::named(kept, name);
+    if (!tool || wordsAt(*tool, "revision") != revision || (mayWriteSteps && !mayWriteSteps()))
+      return;
+    const auto before = kept;
+    noteToolRun(kept, name, worked);
+    if (kept != before)
+      saveTools(origin, kept);
+  });
+} catch (...) {
+  // It couldn't be written. The tool still ran.
 }

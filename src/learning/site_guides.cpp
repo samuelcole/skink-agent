@@ -313,13 +313,13 @@ json SiteGuides::list(const string &after) const {
   vector<string> origins;
   if (!folder.empty() && filesystem::exists(folder))
     for (const auto &entry : filesystem::directory_iterator(folder)) {
-      if (entry.path().extension() != ".json")
+      if (entry.path().extension() != ".json" && entry.path().extension() != ".tools")
         continue;
       // originFromFile reads the name; record() checks the content agrees,
       // so a damaged file or one copied under another site's name drops out
       // here rather than being shown as that other site's own note.
       if (const string origin = originFromFile(entry.path().stem().string());
-          !origin.empty() && (!searches(origin).empty() || !read(origin).is_null()))
+          !origin.empty() && (!searches(origin).empty() || !read(origin).is_null() || !tools(origin).empty()))
         origins.push_back(origin);
     }
   sort(origins.begin(), origins.end());
@@ -352,6 +352,8 @@ bool SiteGuides::forget(const string &origin) const {
   bool removed = false;
   withFileLock(folder, [&] {
     auto path = file(origin);
+    filesystem::remove(toolsFile(origin));
+    filesystem::remove(toolsFile(origin) += ".tmp");
     // One opaque marker, not a tombstone for each site. A concurrent
     // review for another site can be dropped too, but no saved notes are.
     saveStore(folder / ".generation", TaskLog::mintIdentifier());

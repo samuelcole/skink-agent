@@ -163,21 +163,6 @@ bool uncovers(const json &guide, const json &old, const json &incoming, const js
   return true;
 }
 
-// The person's words that a site's notes don't have already. What's in the
-// notes came from a task where nobody said it, so it's the site's.
-set<u32string> notInNotes(set<u32string> own, const json &guide) {
-  if (guide.is_null())
-    return own;
-  string known;
-  for (const auto &section : guide.at("sections"))
-    known += section.value("url", "") + "\n" + section.value("urlPattern", "") + "\n";
-  for (const auto &workflow : guide.at("workflows"))
-    for (const auto &step : workflow.at("steps"))
-      known += step.value("/x-skink/action/name"_json_pointer, "") + "\n";
-  erase_if(own, [&](const u32string &word) { return holdsOwnWord(known, {word}); });
-  return own;
-}
-
 string requestFor(json guide, const string &origin, const string &workflow, const set<u32string> &said);
 } // namespace
 
@@ -370,6 +355,19 @@ string requestFor(json guide, const string &origin, const string &workflow, cons
 }
 
 } // namespace
+
+set<u32string> notInNotes(set<u32string> own, const json &guide) {
+  if (guide.is_null())
+    return own;
+  string known;
+  for (const auto &section : guide.at("sections"))
+    known += section.value("url", "") + "\n" + section.value("urlPattern", "") + "\n";
+  for (const auto &workflow : guide.at("workflows"))
+    for (const auto &step : workflow.at("steps"))
+      known += step.value("/x-skink/action/name"_json_pointer, "") + "\n";
+  erase_if(own, [&](const u32string &word) { return holdsOwnWord(known, {word}); });
+  return own;
+}
 
 string normalizedTopicTitle(const string &line) {
   string title = oneLine(line);

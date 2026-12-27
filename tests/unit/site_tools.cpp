@@ -1,7 +1,12 @@
 // The cases of goose's siteTools tests that don't need a page.
+#include "learning/site_guides.h"
 #include "learning/site_tools.h"
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <random>
 using namespace std;
 using json = nlohmann::json;
 #define require(...) \
@@ -24,7 +29,79 @@ static json parsed(json change, string &problem, const PersonalTerms &terms = {}
   return parseSiteTool(tool, terms, problem);
 }
 
+static void kept() {
+  const auto root = filesystem::temp_directory_path() / ("skink-tools-" + to_string(random_device{}()));
+  SiteGuides guides;
+  bool memory = true;
+  guides.open(root.string(), [&] { return memory; });
+  const string shop = "https://shop.example";
+  const auto yes = [](const string &) { return true; };
+  PersonalTerms terms;
+  terms.hear("Where are the orders for Marlowe at the shop?");
+
+  // A word they said is refused wherever it is, and the reason doesn't repeat it.
+  auto tool = good;
+  for (const auto &[key, value] : multimap<string, string>{{"code", "return find('marlowe')"}, {"code", "return {marlowe: 1}"},
+                                                       {"name", "find_marlowe"}, {"description", "For Marlowe."}}) {
+    auto bad = good;
+    bad["name"] = "find_past";
+    bad["description"] = "Looks up a past year.";
+    bad["code"] = "return input.year";
+    bad[key] = value;
+    const auto why = guides.keepTool(shop, bad, terms, yes);
+    require(!why.empty() && !has(why, "arlowe") && guides.tools(shop).empty());
+  }
+  // A memory's words too.
+  require(!guides.keepTool(shop, tool, {}, yes, {}, {"Ana's orders are late"}).empty());
+  // The site's own name isn't theirs.
+  tool["name"] = "shop_year";
+  tool["description"] = "Looks up a past year.";
+  tool["code"] = "return fetch('/shop/' + input.year)";
+  require(guides.keepTool(shop, tool, terms, yes).empty());
+  auto saved = guides.tools(shop);
+  require(saved.size() == 1 && saved[0].at("name") == "shop_year" && !saved[0].at("revision").get<string>().empty());
+  require(guides.list("").at("total") == 1);
+
+  // Runs count for the tool that ran, not for one mended meanwhile.
+  const string first = saved[0].at("revision");
+  guides.toolRan(shop, "shop_year", first, false);
+  require(guides.tools(shop)[0].at("failures") == 1);
+  tool["code"] = "return input.year";
+  require(guides.keepTool(shop, tool, terms, yes).empty());
+  saved = guides.tools(shop);
+  require(saved.size() == 1 && saved[0].at("revision") != first && !saved[0].contains("failures"));
+  guides.toolRan(shop, "shop_year", first, false);
+  require(!guides.tools(shop)[0].contains("failures"));
+
+  // Not with memory off, not after Stop, and not on a home network's site.
+  tool["name"] = "other";
+  memory = false;
+  require(!guides.keepTool(shop, tool, terms, yes).empty());
+  memory = true;
+  require(!guides.keepTool(shop, tool, terms, [](const string &) { return false; }).empty());
+  require(!guides.keepTool("https://nas.local", tool, terms, yes).empty());
+  require(guides.tools(shop).size() == 1);
+
+  // A changed file is checked like an AI's answer.
+  const auto path = root / "site-guides" / "https-shop.example.tools";
+  require(filesystem::exists(path));
+  json file = json::parse(ifstream(path));
+  file["tools"][0]["name"] = "Not A Name";
+  ofstream(path) << file.dump();
+  require(guides.tools(shop).empty());
+  ofstream(path) << "{";
+  require(guides.tools(shop).empty() && guides.keepTool(shop, tool, terms, yes).empty());
+
+  // Forgotten with the site, and what was being written then isn't kept.
+  const auto started = guides.generation();
+  guides.forget(shop);
+  require(guides.tools(shop).empty() && !filesystem::exists(path));
+  require(!guides.keepTool(shop, tool, terms, yes, started).empty() && guides.tools(shop).empty());
+  filesystem::remove_all(root);
+}
+
 int main() {
+  kept();
   string why;
   const auto tool = parsed(json::object(), why);
   require(why.empty() && tool.at("description") == "Looks up your recent orders.");
