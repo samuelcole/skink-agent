@@ -372,7 +372,13 @@ void Session::serve(Provider *provider, const string &modelName) {
         const bool looks =
             p.value("_meta", json::object()).value("skinkLook", false);
         require(!looks || visible.empty());
-        if (visible.empty() && chat.denied && !looks) {
+        // Set by the window's own button, never by words: see handBackMeta.
+        const bool handedBack =
+            p.value("_meta", json::object()).value("skinkHandBack", false);
+        // It may have been pressed just before the page was closed.
+        const bool withdrawn = handedBack && chat.closes &&
+                               !(chat.leftOffered && chat.stands(chat.leftUndone));
+        if (withdrawn || (visible.empty() && chat.denied && !looks)) {
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -427,9 +433,6 @@ void Session::serve(Provider *provider, const string &modelName) {
             !visible.empty() &&
             (!browserClient ||
              p.value("_meta", json::object()).value("skinkTyped", false));
-        // Set by the window's own button, never by words: see handBackMeta.
-        const bool handedBack =
-            p.value("_meta", json::object()).value("skinkHandBack", false);
         turn.retry = browserClient && !looks && !handedBack &&
                      p.value("/_meta/skinkRetry"_json_pointer, json()) == true;
         turn.keepPage = turn.retry &&
@@ -477,6 +480,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where the turn
         // is already active but its running mark still isn't.
+        turn.closes = chat.closes;
+        turn.resuming = handedBack; // typed words may mean it too: see run()
         turn.running = true;
         turn.plan = std::exchange(preview, nullopt);
         try {

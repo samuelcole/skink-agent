@@ -57,7 +57,16 @@ void Session::itemRequest(const json &id, const json &p) {
           auto previous = items.branch(p.at("id")).front().value("sessionId", "");
           require(previous.empty() || previous == session || !chatExists(previous));
         }
-        item = items.updateLocked(p, browserClient);
+        auto fields = p;
+        // Only a deliberate last-page close withdraws a hand-back. A missing
+        // address alone can also mean a popup closed itself. Never store the
+        // signal in the item or pass it on to a provider.
+        if (fields.erase("closedPage")) {
+          require(browserClient && fields.size() == 3 &&
+                  p.at("closedPage") == true && p.at("page").is_null());
+          pageClosed(items.branch(p.at("id")).front().value("sessionId", ""));
+        }
+        item = items.updateLocked(fields, browserClient);
         describeItem(item);
       });
     }
@@ -69,6 +78,35 @@ void Session::itemRequest(const json &id, const json &p) {
   } catch (const NoSpace &) {
     errorReply(id, -32603, {{"reason", "no_space"}});
   }
+}
+
+// With the list locked, so the item can't get another chat meanwhile. What was
+// left on the page is withdrawn, now and after a restart. It's written
+// down before the address goes: if it can't be, both stay as they were.
+void Session::pageClosed(const string &key) {
+  if (key.empty() || !filesystem::exists(TaskLog::logPath(storeRoot, key)))
+    return;
+  const auto open = live.find(key);
+  if (open == live.end()) {
+    {
+      // As in openChat: another process may have this chat.
+      lock_guard lock(approval);
+      storeFor(key);
+    }
+    TaskLog log;
+    log.open(storeRoot, key);
+    log.pageClosed();
+    return;
+  }
+  const auto turn = turns.find(key);
+  {
+    lock_guard<mutex> stream(taskStream);
+    open->second.task.pageClosed();
+    ++open->second.closes;
+    if (turn == turns.end() || !turn->second.running || !turn->second.resuming)
+      return;
+  }
+  stop(turn->second); // takes approval, which comes before taskStream
 }
 
 // The words the person hasn't sent. Only an ACP client reaches these too, and
