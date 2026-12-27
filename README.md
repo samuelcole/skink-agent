@@ -323,6 +323,16 @@ When a page opens, the agent asks the window's pages server for the site's `/llm
 
 With a guide to load, the model gets `webpane_guide_read`: a saved `topic` or `workflow` by name, or a `link`. Only `/llms.txt` and links written in it, on the same site, can be loaded, so a model can't send words of its own in an address.
 
+### Tools Skink writes for a site
+
+With `SKINK_SITE_LEARNING=1`, the question after the second success can also be answered with a tool: `pages__webpane_tool_save` is the only tool that can be called then, at most twice, and the reply to a refused one says why. It's offered only once, instead of a note, and only for the open site. Nothing is run when it's saved. The chat says "Skink saved a tool for this, so next time should be quicker."
+
+A tool is a WebMCP definition (`name`, `description`, `inputSchema`) with `code`, the body of an async JavaScript function of `input`, and the AI's own word on `readsOnly` and `destructive`, which decides nothing. It gets the same checks as a note: no word the person said or a memory holds. Tools are in `STORE/site-guides`, in a `.tools` file beside the site's notes. A site has 12 at most, and a 13th is refused.
+
+The agent never runs one. It offers them only if the window's pages server says it can, with `_meta.skink.savedTools: true` in its `tools/list` reply, and only on a public site whose level lets Skink act. They join the site's own list as `<host>_page__<name>`, marked as made by Skink. A tool of the site's own with the same name wins.
+
+**Every run asks first**, whatever the site's level, and shows the exact input. A memory can't go into the input. Both `session/request_permission` and `tools/call` carry `_meta.skink.savedTool`: `{origin, name, description, code, inputSchema, readsOnly, destructive, revision}`. The window must run exactly that code, only while that origin is open, and return its result as the site's data. When the tool itself failed, the window returns `isError` with `structuredContent.skink: "saved_tool_failed"`. After three of those in a row it isn't offered again.
+
 ### Suggestions
 
 `STORE/items/suggestions.json` holds what Skink offers that isn't on the list yet. A store nobody has used starts with three. `skink/suggestions` works in a process with a provider, with or without a model file:
