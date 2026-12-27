@@ -1231,6 +1231,28 @@ def _():
         assert r["steps"] == r["replayed"] == want, (later, r["steps"], r["replayed"])
 
 
+@check("a site's own tool keeps the whole address it's on, or claims none")
+def _():
+    # An IPv6 address needs its brackets, or its port reads as part of it.
+    long = ("a" + "-" * 61 + "a.") * 3 + ("a" + "-" * 59 + "a") + ":8443"
+    for host, prefix, want in (("[2001:db8::1]:8443", "2001_db8_1_8443", "[2001:db8::1]:8443"),
+                               # Too long for the task's log, which would cut off its end.
+                               (long, "a_" * 4 + "a_a_a_a_8443", "a page")):
+        name = prefix + "_page__orders"
+        r = run([call(name, id="3"), SHIPPED], tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow",
+                mode="gecko", open_page={"host": host})
+        assert r["steps"] == r["replayed"] == [f"Used a tool on {want}"], (host, r["steps"], r["replayed"])
+
+
+@check("after Hand back a site's own tool is still on its site")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    r = run([buy, {"text": "I haven't bought it yet."}, READ_IT, buy, {"text": "Bought."}], tools=(OPEN, READ, POINT, act),
+            taken=0, then_free=True, recall="allow", question="buy the lamp", then=HANDED, open_page={"host": "shop.example"})
+    assert [c[0] for c in r["calls"]].count("shop_example_page__buy") == 2, r["calls"]
+    assert r["replayed"][-1] == "Used a tool on shop.example", r["replayed"]
+
+
 @check("a saved yes covers only the tool it was given for, on that site")
 def _():
     labels = {"destructiveHint": False}

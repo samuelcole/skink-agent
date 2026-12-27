@@ -102,6 +102,9 @@ private:
     // differently now is never used as the one the model read about.
     json shown;
     std::string shownHost; // the open page's, as of that list
+    // The open page's host for step lines. Unlike openPageHost it isn't
+    // cleared to keep the page out of what the model is told.
+    std::string listedHost;
     bool localTurn = false;
     size_t priorTurns = 0, omittedTurns = 0;
     unsigned long order = 0;  // its message's place in line: see newestMemory

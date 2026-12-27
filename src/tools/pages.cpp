@@ -212,6 +212,7 @@ json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
   turn.openPageHost.clear();
+  turn.listedHost.clear();
   turn.openPagePath.clear();
   turn.openPageTitle.clear();
   if (turn.chat->endpoint.first.empty())
@@ -235,6 +236,12 @@ json Session::tools(Turn &turn) {
       asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
   if (const string host = asString(openPage, "host"); !host.empty()) {
     turn.openPageHost = siteText(host, kOpenPageHostLimit);
+    // For the person, so an IPv6 address keeps its brackets. One too long
+    // for the task's log would read differently after a reload.
+    static const regex ipv6(R"(\[[0-9a-fA-F:.]+\](:[0-9]{1,5})?)");
+    const string listed = regex_match(host, ipv6) ? host : turn.openPageHost;
+    if (listed.size() <= 256)
+      turn.listedHost = listed;
     // Never a query or a fragment, which can hold what someone typed or a key.
     // The browser leaves them out too.
     string path = asString(openPage, "path");
@@ -1301,9 +1308,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // that's still the page the model was shown and the tool belongs to it.
   const string stepSite =
       !siteTool(name) ? site
-      : turn.openPageHost == turn.shownHost &&
-              siteToolFrom(name, turn.openPageHost)
-          ? turn.openPageHost
+      : turn.listedHost == turn.shownHost &&
+              siteToolFrom(name, turn.listedHost)
+          ? turn.listedHost
           : "";
   // What the person watching reads instead of the tool's name.
   const auto describe = [&](json &update, const char *status) {
