@@ -43,23 +43,39 @@ void Session::itemRequest(const json &id, const json &p) {
     // address alone can also mean a popup closed itself. Never store the
     // signal in the item or pass it on to a provider.
     const bool closed = p.contains("closedPage");
-    if (closed)
+    if (closed) {
       require(browserClient && action == "update" && p.size() == 4 &&
               p.at("closedPage") == true && p.at("page").is_null());
+      // As in openChat, lock the original provider's store before touching
+      // its log. A refused close must not clear the item's page either.
+      const auto current = items.branch(p.at("id")).front();
+      if (current.contains("sessionId")) {
+        const string key = current.at("sessionId");
+        if (!live.contains(key) && chatExists(key))
+          storeFor(key);
+      }
+    }
     auto fields = p;
     fields.erase("closedPage");
     auto item = action == "add" ? items.add(fields) : items.update(fields, browserClient);
     describeItem(item);
     if (closed && item.contains("sessionId")) {
       const auto key = item.at("sessionId").get<string>();
-      lock_guard<mutex> stream(taskStream);
+      unique_lock<mutex> stream(taskStream);
       if (auto it = live.find(key); it != live.end()) {
         auto &chat = it->second;
         chat.task.pageClosed();
-        if (turns.count(key) && turns.at(key).running)
+        if (turns.count(key) && turns.at(key).running) {
           chat.discardOffer = true;
-        else
+          if (chat.consideringOffer) {
+            // stop takes approval, which must precede taskStream. The ACP
+            // thread can't start a different turn before handling this one.
+            stream.unlock();
+            stop(turns.at(key));
+          }
+        } else {
           chat.discardHandBack();
+        }
       } else {
         TaskLog log;
         log.open(storeRoot, key);

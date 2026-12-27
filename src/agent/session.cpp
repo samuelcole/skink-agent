@@ -421,6 +421,7 @@ void Session::restoreLeft(const string &key) {
                           {"known", !url.empty()}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;
+      chat.offerWithdrawn = false;
     }
   }
 }

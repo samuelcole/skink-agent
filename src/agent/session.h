@@ -471,10 +471,13 @@ private:
     // Under taskStream. While a turn owns the chat, let it discard the
     // offer itself instead of modifying its working state on the ACP thread.
     bool discardOffer = false;
+    bool consideringOffer = false;
+    bool offerWithdrawn = false;
     void discardHandBack() {
       leftUndone = nullptr;
       leftAsked.clear();
       leftOffered = leftCut = leftTyped = discardOffer = false;
+      offerWithdrawn = true;
       leftNotice = {};
     }
     // The turn that offered it was stopped, failed or reached the limit, so its

@@ -330,6 +330,12 @@ if os.name == "posix":
                 before = log.read_bytes()
                 agent.refuse("session/load", sessionId="codex-1", cwd=str(store), mcpServers=[])
                 assert log.read_bytes() == before, "a refused load wrote to the log"
+            with Agent(store, client="gecko") as agent:
+                ident = agent.item(action="add", text="hello")["identifier"]
+                agent.item(action="update", id=ident, sessionId="codex-1", page="https://example.org/")
+                agent.refuse("skink/items", action="update", id=ident, page=None, closedPage=True)
+                assert log.read_bytes() == before, "a refused close wrote to the log"
+                assert agent.items()[0]["page"] == "https://example.org/"
 
 # A store that can't be opened, or a provider this build doesn't know, blocks
 # the whole removal rather than leaving a transcript behind.

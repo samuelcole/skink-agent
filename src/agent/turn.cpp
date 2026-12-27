@@ -915,6 +915,7 @@ void Session::offerHandBack(Turn &turn, const string &note) {
   auto &chat = *turn.chat;
   auto &left = chat.leftUndone;
   chat.leftOffered = true;
+  chat.offerWithdrawn = false;
   const auto tool = left.at("name").get<string>();
   const auto &args = left.at("arguments");
   // An address can hold a secret anywhere in it, so one from a page isn't
@@ -1382,6 +1383,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       means.clear();
     const bool corrected = change == "yes";
     const bool goesOn = means == "yes" && !corrected;
+    if (undone.is_object()) {
+      lock_guard<mutex> stream(taskStream);
+      require(!chat.discardOffer && !turn.stopped);
+      chat.consideringOffer = goesOn || corrected;
+    }
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then

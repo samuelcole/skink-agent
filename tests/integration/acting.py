@@ -28,6 +28,9 @@ class Window(BaseHTTPRequestHandler):
         s, request = self.server, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         reply = {}
         if request["method"] == "tools/list":
+            if getattr(s, "listing", None):
+                s.listing.set()
+                s.resume.wait(5)
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
                 "webpane_targets", "webpane_tool_run")]))
@@ -1131,7 +1134,23 @@ def a_page_handed_back():
         c.see = see
     with chat(OWN) as c:
         offers(c)
-        item = c.rpc("skink/items", action="add", text="Book")['result']['item']['identifier']
+        item = c.rpc("skink/items", action="add", text="Book")["result"]["item"]["identifier"]
+        assert "result" in c.rpc("skink/items", action="update", id=item, sessionId=c.sid)
+        c.window.results = [dict(structuredContent=dict(ok=True)), taken]
+        assert len(c.act(NEXT, typing)) == 2 and c.offers
+        c.window.listing, c.window.resume = threading.Event(), threading.Event()
+        c.send(id=999, method="session/prompt", params=dict(sessionId=c.sid,
+               prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True)))
+        try:
+            assert c.window.listing.wait(4), "worker did not reach tools/list"
+            assert "result" in c.rpc("skink/items", action="update", id=item, page=None, closedPage=True)
+        finally:
+            c.window.resume.set()
+        reply = next(msg for msg in map(json.loads, c.proc.stdout) if msg.get("id") == 999)
+        assert reply["result"]["stopReason"] == "cancelled", reply
+    with chat(OWN) as c:
+        offers(c)
+        item = c.rpc("skink/items", action="add", text="Book")["result"]["item"]["identifier"]
         update = lambda **fields: c.rpc("skink/items", action="update", id=item, **fields)
         assert "result" in update(sessionId=c.sid)
         c.window.results = [dict(structuredContent=dict(ok=True)), taken]
@@ -1147,10 +1166,13 @@ def a_page_handed_back():
         offers(c)
         c.open(c.sid)
         assert not c.offers, c.offers
-        c.reply = ""
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
-              _meta=dict(skinkHandBack=True))
-        assert "Read the page first" not in c.reply and "You left this step" not in c.reply, c.reply
+        # A queued button press delivered after withdrawal starts no turn.
+        log = next((c.root / "tasks").glob("*.jsonl"))
+        before = log.read_bytes()
+        result = c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
+                       _meta=dict(skinkHandBack=True))
+        assert result["result"]["stopReason"] == "end_turn", result
+        assert log.read_bytes() == before, "stale hand-back started another turn"
     for rebind in (False, True):
         with chat(OWN) as c:
             offers(c)
