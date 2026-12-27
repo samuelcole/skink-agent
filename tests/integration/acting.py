@@ -650,7 +650,7 @@ def chooses_an_entry_by_name():
             assert c.act(step) == [] and c.asked == [] and "password or card" in c.said[0][1], (step, c.said)
         c.window.targets["country"] = dict(PLAIN, role="combobox", name="Country")
         # Nobody is asked about what can't be chosen, and nothing beside it runs.
-        for reason, says in (("same_name", "more than one"), ("already", "already"), ("not_list", "Click it instead"), ("takes_several", "More than one entry"), ("unheard of", "couldn't be checked")):
+        for reason, says in (("same_name", "more than one"), ("already", "already"), ("not_list", "Click it instead"), ("takes_several", "More than one entry"), ("unheard of", "couldn't be checked. Ask the user")):
             c.window.choices["Portugal"] = dict(reason=reason)
             for batch in ([choose()], [NEXT, choose()]):
                 assert c.act(*batch) == [] and c.asked == [], (reason, c.said)

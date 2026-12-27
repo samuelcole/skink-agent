@@ -238,7 +238,8 @@ static string notChosen(const PageStep &step, const json &choice) {
     return "More than one entry can be chosen" + in +
            ". Ask the user to choose there themselves.";
   if (reason != "no_entry")
-    return "The entry" + in + " couldn't be checked.";
+    return "The entry" + in + " couldn't be checked. Ask the user to choose there "
+           "themselves.";
   const json names = choice.value("names", json());
   string listed;
   size_t told = 0;
