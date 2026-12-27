@@ -156,6 +156,9 @@ def agent(root, server, mode="gecko", memory=True):
             a.rpc("initialize", protocolVersion=1)
             if memory and mode == "gecko":
                 assert "result" in a.rpc("_skink/memory", action="enable")
+                # These checks exercise recalled text. A cold first prompt now
+                # goes ahead without recall, even with a fast fixture.
+                assert "result" in a.rpc("_skink/memory", action="connect")
             yield a
         finally:
             proc.stdin.close()
