@@ -179,8 +179,11 @@ void Session::replayTaskLocked(const string &key) {
   // of "" isn't "no status", it's a value that would hide a real
   // earlier one, and "" isn't a toolCallId either. eventField's
   // fallback stays only for the cosmetic fields below (title, kind).
+  const json *lastClose = nullptr;
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
+    if (type == "page_closed")
+      lastClose = &e;
     if (type == "tool_status") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto status = requiredField<string>(e, "status");
@@ -275,7 +278,7 @@ void Session::replayTaskLocked(const string &key) {
               {{"content",
                 {{"type", "text"},
                  {"text", (replied && !text->empty() ? "\n\n" : "") + *text}}},
-               {"_meta", handBackMeta(eventField<string>(e, "tool", ""),
+               {"_meta", lastClose && &e < lastClose ? json::object() : handBackMeta(eventField<string>(e, "tool", ""),
                                      eventField<string>(e, "site", ""),
                                      eventField<string>(e, "page", ""))}});
       replied = true;
@@ -389,6 +392,10 @@ void Session::restoreLeft(const string &key) {
     const auto type = eventField<string>(e, "type", "");
     if (type == "turn_start")
       looked = eventField<bool>(e, "looked", false);
+    if (type == "page_closed") {
+      chat.discardHandBack();
+      continue;
+    }
     if (looked && type != "hand_back")
       continue;
     if (type == "turn_start") {

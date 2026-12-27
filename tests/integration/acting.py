@@ -1129,6 +1129,28 @@ def a_page_handed_back():
             if back is not None:
                 c.offers.append(back)
         c.see = see
+    with chat(OWN) as c:
+        offers(c)
+        item = c.rpc("skink/items", action="add", text="Book")['result']['item']['identifier']
+        update = lambda **fields: c.rpc("skink/items", action="update", id=item, **fields)
+        assert "result" in update(sessionId=c.sid)
+        c.window.results = [dict(structuredContent=dict(ok=True)), taken]
+        assert len(c.act(NEXT, typing)) == 2 and c.offers
+        # Losing a page for any other reason leaves its offer alone.
+        assert "result" in update(page=None)
+        offers(c)
+        c.open(c.sid)
+        assert c.offers
+        for _ in range(2):  # a retry is harmless
+            result = update(page=None, closedPage=True)
+            assert "result" in result, result
+        offers(c)
+        c.open(c.sid)
+        assert not c.offers, c.offers
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
+              _meta=dict(skinkHandBack=True))
+        assert "Read the page first" not in c.reply and "You left this step" not in c.reply, c.reply
     for rebind in (False, True):
         with chat(OWN) as c:
             offers(c)

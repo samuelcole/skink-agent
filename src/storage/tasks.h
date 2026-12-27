@@ -114,6 +114,10 @@ public:
                  bool typed = false);
   void text(const std::string &chunk);
   void flushText();
+  void pageClosed() {
+    flushText();
+    append({{"type", "page_closed"}});
+  }
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
   // No rawInput is logged at all: see the .cpp for why. A live tool_call
   // keeps the original, full title and its rawInput; only what's written

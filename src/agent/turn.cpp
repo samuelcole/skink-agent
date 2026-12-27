@@ -945,6 +945,8 @@ void Session::offerHandBack(Turn &turn, const string &note) {
                      chat.leftAsked.find(url) != string::npos;
   left["known"] = known; // offered again, it's no longer in this turn's search
   lock_guard<mutex> stream(taskStream);
+  if (chat.discardOffer)
+    return;
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
                      left.at("site"), left.value("page", ""));
   update(turn.sid, "agent_message_chunk",
@@ -1234,6 +1236,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // turnRunning re-check, under the same lock) must never see
       // turnRunning still true once this turn is already closed, even
       // though the terminal _skink/task itself hasn't gone out yet.
+      if (chat.discardOffer)
+        chat.discardHandBack();
       turn.running = false;
     }
     // Test-only: taskStream is released here, same as it would be for

@@ -467,6 +467,15 @@ private:
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
+    // Under taskStream. While a turn owns the chat, let it discard the
+    // offer itself instead of modifying its working state on the ACP thread.
+    bool discardOffer = false;
+    void discardHandBack() {
+      leftUndone = nullptr;
+      leftAsked.clear();
+      leftOffered = leftCut = leftTyped = discardOffer = false;
+      leftNotice = {};
+    }
     // The turn that offered it was stopped, failed or reached the limit, so its
     // last words are no answer.
     bool leftCut = false;

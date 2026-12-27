@@ -39,8 +39,33 @@ void Session::itemRequest(const json &id, const json &p) {
     }
     // Only the browser can say that the person typed the words.
     require(browserClient || !p.contains("typed"));
-    auto item = action == "add" ? items.add(p) : items.update(p, browserClient);
+    // Only a deliberate last-page close withdraws a hand-back. A missing
+    // address alone can also mean a popup closed itself. Never store the
+    // signal in the item or pass it on to a provider.
+    const bool closed = p.contains("closedPage");
+    if (closed)
+      require(browserClient && action == "update" && p.size() == 4 &&
+              p.at("closedPage") == true && p.at("page").is_null());
+    auto fields = p;
+    fields.erase("closedPage");
+    auto item = action == "add" ? items.add(fields) : items.update(fields, browserClient);
     describeItem(item);
+    if (closed && item.contains("sessionId")) {
+      const auto key = item.at("sessionId").get<string>();
+      lock_guard<mutex> stream(taskStream);
+      if (auto it = live.find(key); it != live.end()) {
+        auto &chat = it->second;
+        chat.task.pageClosed();
+        if (turns.count(key) && turns.at(key).running)
+          chat.discardOffer = true;
+        else
+          chat.discardHandBack();
+      } else {
+        TaskLog log;
+        log.open(storeRoot, key);
+        log.pageClosed();
+      }
+    }
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});
