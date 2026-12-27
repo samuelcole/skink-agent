@@ -132,7 +132,7 @@ class Agent:
             script = [dict(name=name, arguments=args) for name, args in calls]
             prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                                annotations=dict(audience=["assistant"])))
-        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt, _meta=dict(skinkTyped=True, **meta))
+        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt, _meta={"skinkTyped": True, **meta})
         assert reply["result"]["stopReason"] == ends, reply
         return self.results
 
@@ -237,6 +237,19 @@ def finds_and_reads_one():
             task = a.item(action="add", text="Marrow again")["identifier"]
             a.item(action="update", id=task, sessionId=a.sid, state="archived")
             assert "again" not in a.ask("Marrow FROM BEFORE?", (SEARCH, dict(query="marrow")))[0][1]
+
+
+def only_the_current_request_can_ask():
+    with store() as (root, server), agent(root, server) as a:
+        fill(a)
+        look = (SEARCH, dict(query="marrow"))
+        a.open()
+        assert not a.ask("Notes FROM BEFORE?", look, skinkTyped=False), "not the person's words"
+        a.open()
+        assert a.ask("What did I cook FROM BEFORE?", look)[0][0] == "completed"
+        assert not a.ask("Is this show a spin-off?", look), "previous topic"
+        a.ask("A" * 4100 + " SHOW")
+        assert a.ask("Notes FROM BEFORE?", look)[0][0] == "completed", "previous message hid the question"
 
 
 def a_crash_after_search_keeps_disclosure():
@@ -525,6 +538,6 @@ for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_a
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
               losing_page_tools_does_not_lose_the_archive, only_in_the_new_ui,
-              a_crash_after_search_keeps_disclosure):
+              only_the_current_request_can_ask, a_crash_after_search_keeps_disclosure):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)
