@@ -68,6 +68,8 @@ void Session::draftRequest(const json &id, const json &p) {
     }
     drafts.set(item, p.at("text").get<string>());
     result(id);
+  } catch (const NoSpace &) {
+    errorReply(id, -32603, {{"reason", "no_space"}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});
   } catch (const DraftsUnreadable &) {

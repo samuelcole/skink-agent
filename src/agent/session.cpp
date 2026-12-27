@@ -79,10 +79,15 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
                    "for something shorter.";
   if (stopReason == "max_turn_requests")
     return "Skink stopped here. There may be more to do.";
-  if (stopReason == "memory")
+  if (stopReason == "memory") {
+#ifdef __APPLE__
     return "This Mac ran short of memory. Close some apps and try again.";
+#else
+    return "This device ran short of memory. Close some apps and try again.";
+#endif
+  }
   if (stopReason == "model_missing")
-    return "The local model file is missing, so this turn didn't finish.";
+    return "Skink's AI isn't set up, so this didn't finish.";
   if (stopReason == "model_refused")
     return "The AI service turned this down.";
   if (stopReason == "key_refused")
@@ -91,9 +96,7 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
-  // treated as if nothing went wrong. Which tool, if any, failed is in the
-  // log for whoever reads it, but no longer in what the person sees: naming
-  // it read like blame, not help.
+  // treated as if nothing went wrong. Keep tool names out of the note.
   (void)tool;
   return "Something went wrong, so this didn't finish. Try again.";
 }

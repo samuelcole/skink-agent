@@ -74,6 +74,8 @@ void whenClosed(const std::function<void(std::error_code &)> &change) {
     change(error);
   }
 #endif
+  if (error == std::errc::no_space_on_device)
+    throw NoSpace();
   if (error)
     throw std::runtime_error("Cannot change a stored file");
 }
@@ -155,9 +157,13 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
   HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, &attrs, CREATE_NEW,
                             FILE_ATTRIBUTE_NORMAL, nullptr);
+  const DWORD createError = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
   LocalFree(descriptor);
+  auto full = [](DWORD error) {
+    return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL;
+  };
   if (file == INVALID_HANDLE_VALUE) {
-    if (GetLastError() == ERROR_DISK_FULL)
+    if (full(createError))
       throw NoSpace();
     throw std::runtime_error("Cannot create chat file");
   }
@@ -166,16 +172,20 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   // right after rename() can still leave the file it pointed at holding
   // only whatever the OS had actually written through by then - zero
   // bytes, on a bad day - even though rename() itself succeeded.
-  bool ok = data.size() <= MAXDWORD &&
-            WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
-                      &written, nullptr) &&
-            written == data.size() && FlushFileBuffers(file);
-  // Read before CloseHandle, which can overwrite it.
-  DWORD saveError = ok ? 0 : GetLastError();
-  bool closed = CloseHandle(file);
-  DWORD closeError = closed ? 0 : GetLastError();
-  if (!closed || !ok) {
-    if (saveError == ERROR_DISK_FULL || closeError == ERROR_DISK_FULL)
+  // A short write or an oversized buffer doesn't set the last error.
+  DWORD saveError = ERROR_SUCCESS;
+  if (data.size() > MAXDWORD)
+    saveError = ERROR_FILE_TOO_LARGE;
+  else if (!WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
+                      &written, nullptr))
+    saveError = GetLastError();
+  else if (written != data.size())
+    saveError = ERROR_WRITE_FAULT;
+  else if (!FlushFileBuffers(file))
+    saveError = GetLastError();
+  const DWORD closeError = CloseHandle(file) ? ERROR_SUCCESS : GetLastError();
+  if (saveError || closeError) {
+    if (full(saveError) || full(closeError))
       throw NoSpace();
     throw std::runtime_error("Cannot save chat");
   }
@@ -186,29 +196,28 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
       throw NoSpace();
     throw std::runtime_error("Cannot create chat file");
   }
+  int writeError = 0;
   size_t pos = 0;
   while (pos < data.size()) {
     auto n = write(fd, data.data() + pos, data.size() - pos);
     if (n < 0 && errno == EINTR)
       continue;
-    if (n <= 0)
+    if (n <= 0) {
+      writeError = n < 0 ? errno : EIO;
       break;
+    }
     pos += n;
   }
-  bool wrote = pos == data.size();
-  // Read right after the call that can fail, before close() overwrites it.
-  int writeError = wrote ? 0 : errno;
   // See the Windows branch above: flushed before the rename below, not
   // after, so a power loss can never leave the renamed-to path holding
   // less than what this call reported as saved. fullSync, not a plain
   // fsync: on macOS, fsync alone can return before the drive's own
   // cache has actually written the data out.
-  bool synced = wrote && fullSync(fd);
-  int syncError = (wrote && !synced) ? errno : 0;
-  bool closed = close(fd) == 0;
-  int closeError = closed ? 0 : errno;
-  if (!closed || !synced) {
-    if (writeError == ENOSPC || syncError == ENOSPC || closeError == ENOSPC)
+  if (!writeError && !fullSync(fd))
+    writeError = errno;
+  const int closeError = close(fd) == 0 ? 0 : errno;
+  if (writeError || closeError) {
+    if (writeError == ENOSPC || closeError == ENOSPC)
       throw NoSpace();
     throw std::runtime_error("Cannot save chat");
   }
