@@ -448,7 +448,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         kept = [r["content"] for r in json.loads(kept.read_text(encoding="utf-8"))] if memories else []
         asked_memory = Path(root, "store/memory/queries")
         asked_memory = [json.loads(line) for line in asked_memory.read_text(encoding="utf-8").splitlines()] if asked_memory.exists() else []
-        guides = {p.name: json.loads(p.read_text(encoding="utf-8"))["guide" if learning else "searches"]
+        guides = {p.name: json.loads(p.read_text(encoding="utf-8")).get("guide" if learning else "searches")
                   for p in Path(root, "store/site-guides").glob("*.json")}
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
@@ -4012,6 +4012,25 @@ def _():
     r = run([call("webpane_open", url="https://library.example/roster?am"), READ_IT, FOUND, ANSWER], recall="allow",
             memories=["My work schedule is https://library.example/roster?early"], learning=True, **ask)
     assert not r["guides"], r["guides"]
+
+
+@check("after memory was used, a site's saved search asks before words the person didn't type leave")
+def _():
+    site = "https://library.example"
+    saved = dict(tell=[dict(action="search", site=site, path="/search", key="q")], learns=True)
+    # An online chat has no memories unless learning is on, as in the new window.
+    for where in (dict(saved), dict(saved, learning=True, memories=["Rosa is my sister and a painter"])):
+        for online in (False, True) if "learning" in where else (False,):
+            for words, answer, asks in (("Emma", "deny", False), ("Rosa", "deny", True), ("Rosa", "allow", True), ("Emma+Rosa", "deny", True)):
+                r = run([call("webpane_open", url=f"{site}/search?q={words}"), READ_IT, FOUND, ANSWER], recall=answer, mode="gecko", online=online,
+                        question="does library.example have Emma?", **where)
+                opened = [args for name, args in r["calls"] if name == "webpane_open"]
+                # Only here does the window say that the person typed the question.
+                asks = asks or "learning" not in where
+                assert r["asked"] == ["pages__webpane_open"] * asks and bool(opened) == (not asks or answer == "allow"), (words, answer, online, r["asked"], opened)
+    # Without a memory it opens as before.
+    r = run([call("webpane_open", url=f"{site}/search?q=Rosa"), READ_IT, FOUND, ANSWER], mode="gecko", question="does library.example have Emma?", **saved)
+    assert r["asked"] == [], r["asked"]
 
 
 @check("a site's own llms.txt is shown as its words, and only what it links to can be loaded")

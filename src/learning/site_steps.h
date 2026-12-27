@@ -37,11 +37,13 @@ struct SiteTrace {
 
 // What a trace teaches about one site, before anything personal is taken out:
 // {sections, workflows}. Null if it teaches nothing.
-// `own` is the words that belong to the person: see holdsOwnWord().
+// `own` is the words that belong to the person. They're left out, unless
+// `guide`, what's saved for the site, already has them in the same place.
 nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
                       const PersonalTerms &terms,
-                      const std::set<std::u32string> &own = {});
+                      const std::set<std::u32string> &own = {},
+                      const nlohmann::json &guide = nullptr);
 
-// Whether a site's text holds one of these words, other than a word that sites
-// use for anyone, such as "search" or "hours". Placeholders don't count.
+// Whether a text holds one of these words. A longer one counts inside another
+// word too, as in /anamarlowe. Placeholders don't count.
 bool holdsOwnWord(const std::string &text, const std::set<std::u32string> &own);
