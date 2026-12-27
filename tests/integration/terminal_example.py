@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -162,12 +163,12 @@ class OnlineAI(BaseHTTPRequestHandler):
                          b'"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
 
 
-def browser_task(store, port, agent=binary, model="scripted", env=None):
-    # Start the same provider as the example, but speak the browser protocol
-    # to route just this turn to a stand-in gateway.
-    with subprocess.Popen([agent, "gecko", model, str(store)], text=True, encoding="utf-8", env=env,
+@contextmanager
+def connect(store, agent, model, env, mode):
+    with subprocess.Popen([agent, mode, model, str(store)], text=True, encoding="utf-8", env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
-        assert app.stdout.readline().startswith("skink-agent ")
+        if mode == "gecko":
+            assert app.stdout.readline().startswith("skink-agent ")
 
         def call(method, **params):
             print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
@@ -180,6 +181,15 @@ def browser_task(store, port, agent=binary, model="scripted", env=None):
             raise AssertionError("agent closed before replying")
 
         call("initialize", protocolVersion=1)
+        yield call
+        app.stdin.close()
+        assert app.wait(timeout=15) == 0
+
+
+def browser_task(store, port, agent=binary, model="scripted", env=None):
+    # Start the same provider as the example, but speak the browser protocol
+    # to route just this turn to a stand-in gateway.
+    with connect(store, agent, model, env, "gecko") as call:
         item = call("skink/items", action="add", text="Plan a picnic")["item"]
         sid = call("session/new", cwd=str(store), mcpServers=[])["sessionId"]
         call("skink/items", action="update", id=item["identifier"], sessionId=sid)
@@ -198,8 +208,6 @@ def browser_task(store, port, agent=binary, model="scripted", env=None):
         loaded = call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
         assert loaded["_meta"] == {"workingDir": str(store), "extensionResults": [],
                                    "skinkLastAnswerProvider": "online"}, loaded
-        app.stdin.close()
-        assert app.wait(timeout=15) == 0
 
 
 with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OnlineAI) as server:
@@ -237,12 +245,17 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     # The example must not say the older provider answered last.
     (log,) = (store / "tasks").glob("*.jsonl")
     events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    latest = next(event for event in reversed(events) if event.get("type") == "turn_start")
-    assert latest.pop("provider") == "native"
-    log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-    unknown = run(store, "\n", "scripted", "--last")
-    assert unknown.returncode == 0 and not unknown.stderr, unknown
-    assert "Skink: OK" in unknown.stdout and notice not in unknown.stdout, unknown.stdout
+    latest = max(i for i, event in enumerate(events) if event.get("type") == "turn_start")
+    assert events[latest].pop("provider") == "native"
+    for damage in (events, events[:latest] + events[latest + 1:]):
+        log.write_text("".join(json.dumps(event) + "\n" for event in damage), encoding="utf-8")
+        with connect(store, binary, "scripted", None, "acp") as call:
+            sid = call("skink/items")["items"][0]["sessionId"]
+            loaded = call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+            assert "skinkLastAnswerProvider" not in loaded["_meta"], loaded
+        unknown = run(store, "\n", "scripted", "--last")
+        assert unknown.returncode == 0 and not unknown.stderr, unknown
+        assert "OK" in unknown.stdout and notice not in unknown.stdout, unknown.stdout
     print("PASS an older known answer does not stand in for a newer unknown answer")
 
     codex = run(codex_store, "Then what?\n\n", "--codex", "--last", agent=real, env=codex_env)

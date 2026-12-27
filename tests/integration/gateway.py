@@ -364,6 +364,9 @@ def opens_an_address(server, store):
         before = server.calls
         assert ask("open example.org/a") == "Opened example.org."
         assert server.calls == before + 1 and server.paths == [], server.paths
+        loaded = rpc(p, "session/load", {"sessionId": sid, "cwd": store,
+                                          "mcpServers": [pages]})[0]["result"]
+        assert "skinkLastAnswerProvider" not in loaded["_meta"], loaded
         assert ask("open example.org/a and tell me more").startswith("hello ")
         assert server.calls == before + 2 and len(server.paths) == 1, server.paths
         assert ask("world") == "hello world"

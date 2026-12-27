@@ -94,9 +94,9 @@ The requests apart from `skink/items` are standard [Agent Client Protocol](https
 
 ## Go on with a task from another program
 
-[Skink Gecko](https://github.com/samuelcole/skink-gecko), a browser, runs the same agent. A task started there goes on here, and the new messages are there when it opens again:
+[Skink](https://github.com/samuelcole/skink-gecko), a browser, runs the same agent. A task started there goes on here, and the new messages are there when it opens again:
 
-1. Quit Skink Gecko. Only one agent can use a folder at a time, so the example won't start while the browser is open.
+1. Quit Skink. Only one agent can use a folder at a time, so the example won't start while the browser is open.
 2. Back up its folder. The next step uses your real tasks, not a copy. On a Mac:
 
    ```sh
@@ -109,11 +109,11 @@ The requests apart from `skink/items` are standard [Agent Client Protocol](https
    SKINK_STORE="$HOME/Library/Application Support/Skink/native" python3 examples/terminal/skink.py /path/to/model.gguf
    ```
 
-4. Open the task, write, then quit the example before you open Skink Gecko.
+4. Open the task, write, then quit the example before you open Skink.
 
 This was tried on a Mac with a test copy of the browser, the same version of the agent on both sides, and a model on the same computer on both sides. Other pairs of versions haven't been tried. With a local model, a task started with an online one is listed but may not open.
 
-If the task can go on here but a different AI answered last, the example names the one that will answer next before asking you to type. It doesn't guess when the record doesn't say which kind of AI answered. The example can't use Otari or change which tasks can continue.
+If the task can go on here but a different AI answered last, the example names the one that will answer next before asking you to type. Some tasks won't show this notice: their record may not identify the last AI or may not distinguish an AI answer from a tool confirmation. The example can't use Otari or change which tasks can continue.
 
 ## Settings
 
@@ -126,7 +126,7 @@ If the task can go on here but a different AI answered last, the example names t
 
 - **"There's no agent at …"** Build and install it as above, or set `SKINK_AGENT`.
 - **"Not enough free memory …"** Close something, or use a smaller model.
-- **"Another skink-agent is using this store"** Skink Gecko or another copy of the example has it open. Quit that one, or set `SKINK_STORE` to another folder.
+- **"Another skink-agent is using this store"** Skink or another copy of the example has it open. Quit that one, or set `SKINK_STORE` to another folder.
 - **"Skink agent startup failed"** Check that the model's path is right, or that `codex login` worked. `agent.log` may say more.
 - **"This task won't open"** or **"No answer: {'reason': 'other_provider'}"** The task was started with another model provider. This example doesn't send a conversation from one to another. Run it the way you did when you started the task.
 

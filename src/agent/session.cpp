@@ -233,8 +233,16 @@ string_view Session::replayTaskLocked(const string &key) {
   }
   // Whether the current turn has shown a question, and any reply text.
   bool asked = false, replied = false;
-  bool answerTurn = false;
+  bool receiptTurn = false, showedAnswer = false;
   string_view turnKind, lastAnswerKind;
+  const auto noteAnswer = [&] {
+    // A later answer of unknown origin replaces, not inherits, the
+    // last known kind. Receipts and failure notes aren't AI answers.
+    if (!receiptTurn) {
+      showedAnswer = true;
+      lastAnswerKind = turnKind;
+    }
+  };
   // When an answer came from a page and nothing on it was pointed at, the old
   // window asks for that in one more turn, with no question. It keeps that
   // turn's words off the screen, unless pointing failed and they add
@@ -260,10 +268,10 @@ string_view Session::replayTaskLocked(const string &key) {
         echo = requiredField<bool>(e, "echo").value_or(false);
       const bool looked = eventField<bool>(e, "looked", false);
       asked = question && (!question->empty() || looked) && echo;
-      answerTurn = !e.contains("controlId");
+      receiptTurn = e.contains("controlId");
       turnKind = question ? providerKind(eventField<string>(e, "provider", ""))
                           : string_view{};
-      replied = false;
+      replied = showedAnswer = false;
       pointing = unpointed && question && question->empty() && !looked;
       unpointed = false;
       directions.reset();
@@ -278,10 +286,8 @@ string_view Session::replayTaskLocked(const string &key) {
         if (directions)
           *directions += *text;
       } else if (text) {
-        // A later answer of unknown origin replaces, not inherits, the
-        // last known kind. Receipts and failure notes aren't AI answers.
-        if (answerTurn && text->find_first_not_of(" \t\r\n") != string::npos)
-          lastAnswerKind = turnKind;
+        if (text->find_first_not_of(" \t\r\n") != string::npos)
+          noteAnswer();
         replied = true;
         answer += *text;
         update(key, "agent_message_chunk",
@@ -298,6 +304,11 @@ string_view Session::replayTaskLocked(const string &key) {
                                      eventField<string>(e, "page", ""))}});
       replied = true;
     } else if (type == "tool_call") {
+      // E.g. a typed address can open with a fixed confirmation and no
+      // inference at all. The log doesn't distinguish these words.
+      turnKind = {};
+      if (showedAnswer)
+        lastAnswerKind = {};
       auto toolCallIdField = requiredField<string>(e, "toolCallId");
       if (!toolCallIdField || toolCallIdField->empty())
         continue; // A4
@@ -368,14 +379,14 @@ string_view Session::replayTaskLocked(const string &key) {
           stopReason == "max_turn_requests";
       if (finished && directions && !trimmed(*directions).empty() &&
           trimmed(*directions) != trimmed(answer)) {
-        if (answerTurn)
-          lastAnswerKind = turnKind;
+        noteAnswer();
         update(key, "agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *directions}}}});
       }
       // Only a finished question is followed by that extra turn.
       unpointed = unpointed && asked && finished;
-      asked = pointing = answerTurn = false;
+      asked = pointing = receiptTurn = showedAnswer = false;
+      turnKind = {}; // Orphaned text after a damaged start has no provider.
       directions.reset();
     }
     // tool_status, permission_open and permission_close have no ACP
