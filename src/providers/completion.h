@@ -12,8 +12,10 @@ struct EmptyReply : std::runtime_error {
 struct Refused : std::runtime_error {
   enum class Reason { model, key, limit, credit };
   const Reason reason;
-  explicit Refused(Reason reason)
-      : runtime_error("The service refused the request"), reason(reason) {}
+  const long retryAfter;
+  explicit Refused(Reason reason, long retryAfter = 0)
+      : runtime_error("The service refused the request"), reason(reason),
+        retryAfter(retryAfter) {}
 };
 common_chat_msg chatCompletion(const Generation &step,
                                const std::atomic_bool &stopped,

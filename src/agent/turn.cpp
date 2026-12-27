@@ -1037,9 +1037,10 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       }
       if (!turn.localTurn)
         dropOldLooks(sent);
-      auto reply = provider.generate(
-          {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped, 1024,
-           turn.line ? &held : nullptr});
+      Generation step{turn.sid, sent, tools, chunk, speakOnly, &turn.stopped};
+      if (turn.line)
+        step.held = &held;
+      auto reply = provider.generate(step);
       // A shortened completion can echo a call that already ran. Reject
       // that response before any of its calls enter the action loop. IDs
       // can be reused in other turns, and a fresh ID can mean another step.

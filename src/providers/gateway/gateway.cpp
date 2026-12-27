@@ -44,11 +44,11 @@ public:
       try {
         return chatCompletion(step, stop, api + "/chat/completions", model, key,
                               nullptr, false, &omitTemperature);
-      } catch (const HttpStatus &refused) {
+      } catch (const Refused &refused) {
         const long wait =
             refused.retryAfter ? refused.retryAfter : 1L << (tries - 1);
-        if (refused.status != 429 || !step.held || tries == kTries ||
-            wait > kLongestWait)
+        if (refused.reason != Refused::Reason::limit || !step.held ||
+            tries == kTries || wait > kLongestWait)
           throw;
         (*step.held)(true);
         const auto until =

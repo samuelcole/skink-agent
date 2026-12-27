@@ -38,7 +38,8 @@ def until(check, what, seconds=LIMIT):
 
 def piece(task, n):
     # A short beginning is held back, so the first piece is long.
-    return ("." * 200 if n == 0 else "") + f"{task}-{n}. "
+    # Trailing spaces may stay buffered until the next piece arrives.
+    return ("." * 200 if n == 0 else " ") + f"{task}-{n}."
 
 
 class Server(ThreadingHTTPServer):
@@ -474,11 +475,11 @@ def too_many_requests():
         # Not for ever, and not when it asks for longer than anyone would wait.
         server.refusals["bob"] = ["0"] * 20
         before = server.asked.count("bob")
-        assert client.reply(client.prompt("say", "bob"))["error"]["data"]["reason"] == "turn_failed"
+        assert client.reply(client.prompt("say", "bob"))["error"]["data"]["reason"] == "limit_reached"
         assert server.asked.count("bob") - before == 5, server.asked
         server.refusals["bob"] = ["3600"]
         start = time.monotonic()
-        assert client.reply(client.prompt("say", "bob"))["error"]["data"]["reason"] == "turn_failed"
+        assert client.reply(client.prompt("say", "bob"))["error"]["data"]["reason"] == "limit_reached"
         assert time.monotonic() - start < 3
 
 
@@ -1031,7 +1032,7 @@ def todays_window():
     # A server that has too much to do fails the turn at once.
     with agent(["ann"], together=False) as (client, server):
         server.refusals["ann"] = ["1"]
-        assert client.reply(client.prompt("say", "ann"))["error"]["data"]["reason"] == "turn_failed"
+        assert client.reply(client.prompt("say", "ann"))["error"]["data"]["reason"] == "limit_reached"
         assert server.asked == ["ann"]
 
 

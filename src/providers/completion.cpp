@@ -278,7 +278,8 @@ common_chat_msg chatCompletion(const Generation &step,
         if (refuses(error.status))
           throw Refused(error.status == 401   ? Refused::Reason::key
                         : error.status == 429 ? Refused::Reason::limit
-                                               : Refused::Reason::model);
+                                               : Refused::Reason::model,
+                        error.retryAfter);
         throw;
       }
     }
