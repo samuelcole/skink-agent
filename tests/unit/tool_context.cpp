@@ -43,6 +43,13 @@ int main() {
   auto opaque = toolContext("pages__radio_page__list", list.dump());
   require(opaque.find("36: \"" + std::string(64, 'b') + "\"") != std::string::npos);
   require(opaque.size() <= 12288);
+  json dense = json::array();
+  for (int i = 0; i < 170; ++i)
+    dense.push_back({{"id", std::string(57, 'a') + std::to_string(100 + i)},
+                     {"label", "x"}});
+  auto exact = toolContext("pages__radio_page__list", dense.dump());
+  require(exact.find(std::string(57, 'a') + "269") != std::string::npos);
+  require(exact.size() <= 12288);
   require(toolContext(name, R"({"sections":[{"id":"x"}]})") ==
           R"({"sections":[{"id":"x"}]})");
   require(toolContext(name, "not JSON") == "not JSON");

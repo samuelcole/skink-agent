@@ -252,30 +252,34 @@ inline std::string rowIndex(const std::string &text, size_t limit) {
     return {};
   // Bound the number of cells even when every row has different keys.
   std::map<std::string, size_t> widths;
+  std::string header = "Rows in order, starting at 1. Columns:";
+  size_t size = header.size() + 1, number = 0;
   for (const auto &row : rows) {
+    size += std::to_string(++number).size() + 2; // colon and newline
     if (!row.is_object())
       return {};
     for (const auto &[key, value] : row.items()) {
       if (key.size() > 100 || !value.is_primitive() || value.is_number_float())
         return {};
-      widths[key] += value.dump().size();
+      widths[key] += value.dump().size() - 1; // replace the missing-cell dash
       if (widths.size() > 32)
         return {};
     }
   }
-  std::string header = "Rows in order, starting at 1. Columns:";
-  // Measure once. Allow space for row numbers, separators and missing cells.
+  // Measure once, including a space and dash for each missing cell.
   // Drop whole columns, widest first; never shift a value into another column.
-  size_t size = header.size() + 20 + rows.size() * 6;
   for (auto &[key, bytes] : widths) {
     bytes += rows.size() * 2;
     size += bytes + json(key).dump().size() + 1;
   }
   std::string omitted;
   while (size > limit && !widths.empty()) {
-    auto widest = std::max_element(widths.begin(), widths.end(), [](const auto &a, const auto &b) {
-      return a.second < b.second;
-    });
+    if (omitted.empty())
+      size += std::string_view("\nColumns omitted:").size();
+    auto widest = std::max_element(widths.begin(), widths.end(),
+                                   [](const auto &a, const auto &b) {
+                                     return a.second < b.second;
+                                   });
     size -= widest->second;
     omitted += " " + json(widest->first).dump();
     widths.erase(widest);

@@ -1243,12 +1243,29 @@ def _():
 def _():
     for name in ("linked__open_reader", "linked__select_episode"):
         opts = dict(tools=(OPEN, READ, POINT, tool(name)), answers="allow")
-        for words in ("It is open.", "I opened the page."):
+        for words in ("It is open.", "I opened the page.", "The reader is now open."):
             r = run([call(name), {"text": words, "pieces": True}], question="Open the page.", **opts)
             assert r["calls"] == [(name, {})], r["calls"]
             assert r["said"] == "Skink can't tell from the page if that worked.", r["said"]
+        r = run([call(name), {"text": "I opened the page. Order 3 has shipped."}], question="Open the page.", **opts)
+        assert r["said"] == "Skink can't tell from the page if that worked. Order 3 has shipped.", r["said"]
         r = run([call(name), SHIPPED], question="When did order 3 ship?", **opts)
         assert r["said"] == SHIPPED["text"], r["said"]
+        r = run([call(name), {"text": "It is open."}], question="Is my ticket open?", **opts)
+        assert r["said"] == "It is open.", r["said"]
+
+
+@check("a later look never tells the model to repeat a site action")
+def _():
+    add = "shop_example_page__add"
+    look = call("webpane_snapshot")
+    for again in ([], [look]):
+        r = run([{"text": "Done."}, YES, call(add), *again, ANSWER], question="Add this to my cart.",
+                mode="gecko", tools=(OPEN, READ, POINT, tool(add), tool("webpane_act"), tool("webpane_snapshot")),
+                open_page={"host": "shop.example"}, answers="allow", page=["Product", "In cart"])
+        assert [n for n, _ in r["calls"]] == ["webpane_snapshot", add] + ["webpane_snapshot"] * len(again), r["calls"]
+        seen = [m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
+        assert "nothing is done yet" in seen[0] and "nothing is done yet" not in seen[-1], seen
 
 
 @check("an online model is told when a page's tool may not have worked, and is asked about again")

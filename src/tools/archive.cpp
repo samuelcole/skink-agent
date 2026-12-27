@@ -192,7 +192,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   try {
     if (turn.replied) {
       text = "Not done. The user wrote back instead.";
-    } else if (turn.toolsLost) {
+    } else if (turn.toolsLost || turn.siteFailed) {
       text = "Not done.";
     } else if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;

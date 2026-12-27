@@ -1578,10 +1578,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && ran && failed && !left && siteTool(name)) {
-    // A failure can follow a real action, even for a self-described lookup.
-    // Give the model the error but no tools to try again with.
-    turn.siteFailed = true;
+  } else if (turn.localTurn && ran && !left && siteTool(name)) {
+    // A site call may have acted, whatever the site calls it. Don't tell
+    // the model nothing was done on a later look. On error, let it answer
+    // with the site's words but give it no tools to try again with.
+    turn.didStep = true;
+    turn.siteFailed = failed;
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
