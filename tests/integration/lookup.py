@@ -132,6 +132,8 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": " \u200b "}
                 if ref == "box":
                     return {**plain, "name": "Search", "role": "textbox"}
+                if ref == "search_button":
+                    return {**plain, "name": "Search"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
                 if ref == "entry":
@@ -317,11 +319,12 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     asked.append(m["params"]["toolCall"]["title"])
                     if recall == "nothing" or (answers == "expire second" and len(asked) == 2):
                         continue
-                    if answers == "stop second" and len(asked) == 2:
+                    if ((answers == "stop second" and len(asked) == 2) or
+                            (answers == "stop third" and len(asked) == 3)):
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
                     choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall
-                    if answers in ("stop second", "deny second", "expire second"):
+                    if answers in ("stop second", "stop third", "deny second", "expire second"):
                         choice = "deny" if answers == "deny second" and len(asked) == 2 else "allow"
                     if choice == "allow" and asked[-1].removeprefix("pages__") == freed_by:
                         server.taken = None
@@ -2626,6 +2629,56 @@ def _():
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_snapshot"], r["calls"]
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't press “Review”."), chunks
+
+
+@check("Stop after typing offers only the remaining press on Hand back")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    review = click("deferred")["args"]["actions"]
+    batch["args"]["actions"] += review
+    typing = dict(ref="box", do="type", text="sample", why="Search", effect="none")
+    resumed = call("webpane_act", actions=[typing, *review])
+    how = dict(online=True, mode="gecko", question="Press Next and Review",
+               tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+               taken=0, then_free=True, then=HANDED, answers="stop third")
+    r = run([batch, resumed, ANSWER], **how, again=HANDED)
+    assert r["asked"] == ["pages__webpane_act"] * 3, r["asked"]
+    assert [args for name, args in r["calls"] if name == "webpane_act"] == [
+        {"actions": [{"do": "click", "ref": "e1"}]},
+        {"actions": [{"do": "type", "ref": "box", "text": "sample"}]}], r["calls"]
+    reports = [u.get("_meta", {}).get("skink", {}).get("steps") for u in r["resumed"]]
+    assert [dict(status="completed", text="Typed in “Search”"),
+            dict(status="skipped", text="Left “Review” alone")] in reports, reports
+    assert len(offers(r["resumed"])) == 1 and len(offers(r["replay"])) == 2, offers(r["replay"])
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't press “Review”."), chunks
+    r = run([batch, resumed, click("deferred"), ANSWER], **how, again=HANDED)
+    assert r["asked"] == ["pages__webpane_act"] * 4, r["asked"]
+    assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_act",
+                                               "webpane_snapshot", "webpane_act"], r["calls"]
+    assert r["calls"][-1][1] == {"actions": [{"do": "click", "ref": "deferred"}]}, r["calls"]
+
+    # Taking the page again without a press leaves a generic offer. Stop
+    # after typing must replace that with one for this page's remaining step.
+    r = run([batch, ANSWER, resumed], **how, taken_again=2, again=HANDED)
+    assert len(r["asked"]) == 3 and len(offers(r["replay"])) == 3, r["calls"]
+    assert offers(r["replay"])[-1][0] == offers(r["replay"])[0][0], offers(r["replay"])
+
+    # Next ran, leaving Review. A new proposal after a fresh look adds a
+    # pair of identically named presses. Stop at Review skipped all three.
+    more = call("webpane_act", actions=[*review, *click("chair")["args"]["actions"],
+                                        *click("chair_again")["args"]["actions"]])
+    r = run([batch, batch, call("webpane_snapshot"), more, ANSWER], **how, again=HANDED)
+    assert len(r["asked"]) == 3 and len(offers(r["replay"])) == 2, r["calls"]
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't press “Review”.\n\nNot done yet: “Add a chair”, “Add a chair”."), chunks
+
+    # A field and a button can share a name, but not an action.
+    first = call("webpane_act", actions=[batch["args"]["actions"][0], typing])
+    r = run([batch, first, call("webpane_snapshot"), click("search_button"), ANSWER], **how, again=HANDED)
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't type in “Search”.\n\nNot done yet: “Search”."), chunks
 
 
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
