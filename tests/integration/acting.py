@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-faulthandler.dump_traceback_later(100, exit=True)
+CHECK_SECONDS = 60  # for each check: a busy Mac slows them all, and a hang is still named
 ORIGIN = "https://library.example"
 PLAIN = dict(role="button", name="Next", under="Your visit", secret=False,
              clickAlwaysAsks=False, enterAlwaysAsks=False)
@@ -83,6 +83,9 @@ class Chat:
                 self.see(msg)
             if msg.get("id") == self.serial:
                 return msg
+            # The window guards what was recalled before the AI may hear it.
+            if msg.get("method") == "_skink/recalled":
+                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             if msg.get("method") == "session/request_permission":
                 self.asked.append(msg["params"]["toolCall"])
                 if self.on_ask:
@@ -119,7 +122,7 @@ class Chat:
         assert "result" in reply, reply
         self.sid = sid or reply["result"]["sessionId"]
 
-    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go."):
+    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go.", typed=False):
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
@@ -127,7 +130,8 @@ class Chat:
         self.worded = getattr(self, "worded", [])
         self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
-        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text=words + " CALL " + script)])
+        meta = dict(_meta=dict(skinkTyped=True)) if typed else {}
+        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text=words + " CALL " + script)], **meta)
         assert reply.get("result", {}).get("stopReason") == ended, reply
         # After a step, the agent looks at the page by itself before it answers.
         # That's kept apart, so what's left is what the script did.
@@ -160,7 +164,7 @@ class Chat:
 
 
 @contextmanager
-def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, **more):
+def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, unreadable=False, **more):
     with nullcontext(where) if where else tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
@@ -175,6 +179,12 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, *
         threading.Thread(target=window.serve_forever, args=(0.02,), daemon=True).start()
         env = {k: v for k, v in os.environ.items() if k != "SKINK_BROWSER_APPROVALS"}
         env.update(more)
+        if unreadable:
+            from memory_runtime import make_runtime
+            runtime = Path(folder, "runtime")
+            make_runtime(runtime, "raise SystemExit(3)\n")
+            env["SKINK_MEMORY_RUNTIME"] = str(runtime)
+            Path(folder, "memory-enabled").write_bytes(b"1\n")
         if old_window:
             env["SKINK_BROWSER_APPROVALS"] = "1"
         c = Chat()
@@ -698,7 +708,8 @@ def after_restart(c):
             c.open(c.sid)
             assert "Skink's note" not in c.reply, c.reply
         c.reply = ""
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="HISTORY SHOW")])
+        reply = c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="HISTORY SHOW")])
+        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
         return c.reply
 
 
@@ -1694,6 +1705,40 @@ def the_rest_of_a_list_is_named():
         assert "Not done yet" not in c.reply, c.reply
 
 
+def replying_instead_of_allowing_keeps_the_memory_warning():
+    with chat(unreadable=True) as c:
+        assert c.rpc("_skink/memory", action="connect")["error"]["data"]["reason"] == "unreadable"
+        assert c.act(NEXT, answer="reply", typed=True) == [] and c.reply == "", c.reply
+        assert len(c.asked) == 1
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="wait, the blue one SHOW")],
+              _meta=dict(skinkTyped=True))
+        assert "Begin by saying in one short sentence" in c.reply, c.reply
+
+
+def skinks_own_answer_keeps_the_memory_warning():
+    def warns(c):
+        c.reply = ""
+        reply = c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="what's next? SHOW")], _meta=dict(skinkTyped=True))
+        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
+        return "Begin by saying in one short sentence" in c.reply
+    look, act = ("webpane_snapshot", {}), ("webpane_act", dict(actions=[NEXT]))
+    # It ran out of requests: Skink alone speaks.
+    with chat(OWN, unreadable=True) as c:
+        assert c.rpc("_skink/memory", action="connect")["error"]["data"]["reason"] == "unreadable"
+        c.do(*[act] * 90, ended="max_turn_requests", typed=True)
+        assert c.reply == "Skink stopped here. There may be more to do.", c.reply
+        assert warns(c) and not warns(c), c.reply
+    # A press that changed nothing: Skink's words replace the AI's.
+    with chat(OWN, unreadable=True) as c:
+        assert c.rpc("_skink/memory", action="connect")["error"]["data"]["reason"] == "unreadable"
+        page = dict(content=[dict(type="text", text='button "Next" [ref=e1]')])
+        c.window.results = [page, dict(structuredContent=dict(ok=True)), page]
+        c.do(look, act, look, typed=True)
+        assert "can't see that anything on the page changed" in c.reply, c.reply
+        c.window.results = []
+        assert warns(c) and not warns(c), c.reply
+
+
 # A person closing a task's last page withdraws what was left on it.
 HAND_BACK = dict(prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
 
@@ -1960,7 +2005,9 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_changes_nothing, a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
-for check in closing if "closing" in sys.argv[2:] else (going_further_reads_in_plain_words, asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+for check in closing if "closing" in sys.argv[2:] else (
+              replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
+              going_further_reads_in_plain_words, asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
@@ -1968,6 +2015,9 @@ for check in closing if "closing" in sys.argv[2:] else (going_further_reads_in_p
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
               a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+    # A hang ends the run without flushing, so the name goes out first.
+    print("running", check.__name__, flush=True)
+    faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)
     try:
         check()
         print("ok", check.__name__)
@@ -1975,4 +2025,5 @@ for check in closing if "closing" in sys.argv[2:] else (going_further_reads_in_p
         failures += 1
         print("FAILED", check.__name__, "line", error.__traceback__.tb_next.tb_lineno
               if error.__traceback__.tb_next else "?", repr(error)[:500])
+faulthandler.cancel_dump_traceback_later()
 sys.exit(bool(failures))
