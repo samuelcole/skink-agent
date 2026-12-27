@@ -364,6 +364,17 @@ def opens_an_address(server, store):
         before = server.calls
         assert ask("open example.org/a") == "Opened example.org."
         assert server.calls == before + 1 and server.paths == [], server.paths
+        def load():
+            return rpc(p, "session/load", {"sessionId": sid, "cwd": store,
+                                          "mcpServers": [pages]})[0]["result"]
+
+        loaded = load()
+        assert "skinkLastAnswerProvider" not in loaded["_meta"], loaded
+        log = Path(store) / "tasks" / (sid + ".jsonl")
+        lines = log.read_text(encoding="utf-8").splitlines(keepends=True)
+        log.write_text("".join(line for line in lines if json.loads(line).get("type") != "tool_call"),
+                       encoding="utf-8")
+        assert "skinkLastAnswerProvider" not in load()["_meta"]
         assert ask("open example.org/a and tell me more").startswith("hello ")
         assert server.calls == before + 2 and len(server.paths) == 1, server.paths
         assert ask("world") == "hello world"

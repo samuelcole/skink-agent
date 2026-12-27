@@ -2,7 +2,7 @@
 
 The stand-in window here offers the tools and reports what the page is. It
 never asks or refuses by itself, so every question and refusal is the agent's."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import faulthandler
 import json
@@ -27,10 +27,14 @@ class Window(BaseHTTPRequestHandler):
     def do_POST(self):
         s, request = self.server, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         reply = {}
+        if s.hold and s.hold(request):
+            s.hold = None  # once
+            s.held.set()
+            s.resume.wait(8)
         if request["method"] == "tools/list":
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
-                "webpane_targets", "webpane_tool_run", "library_example_page__save", "library_example_page__lookup")]))
+                "webpane_targets", "webpane_tool_run", "webpane_close", "library_example_page__save", "library_example_page__lookup")]))
             if s.shows:
                 reply["result"]["_meta"] = dict(skink=dict(openPage=s.shows))
         elif request["method"] == "tools/call":
@@ -156,9 +160,10 @@ class Chat:
 
 
 @contextmanager
-def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
-    with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
+def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, **more):
+    with nullcontext(where) if where else tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
+        window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
         window.page = dict(origin=ORIGIN, document="doc-1")
         window.empty, window.shows = {}, None
         window.choices = dict(Portugal=dict(option="Portugal", list="l1"))
@@ -1519,6 +1524,20 @@ def left_steps(count, label="Review"):
         return c.reply.split("\n\n")[-1]
 
 
+TAKEN = dict(isError=True, content=[dict(type="text", text="They are using it.")],
+             structuredContent=dict(skink="page_in_use", site=ORIGIN))
+TYPING = dict(ref="e2", do="type", text="made-up words", **WHY)
+
+
+def watch_offers(c):
+    c.offers = []
+    def see(line):
+        back = line.get("params", {}).get("update", {}).get("_meta", {}).get("skink", {}).get("handBack")
+        if back is not None:
+            c.offers.append(back)
+    c.see = see
+
+
 def a_page_handed_back():
     label = "[Review](https://help.example/) *one* _two_ `three` www.help.example a@help.example"
     escaped = r"\[Review\](https\://help\.example/) \*one\* \_two\_ \`three\` www\.help\.example a\@help\.example"
@@ -1536,16 +1555,7 @@ def a_page_handed_back():
                                    three + "press the down arrow in “Search”, or do the other 2 steps"), 1):
         notice = left_steps(count)
         assert notice == "Skink didn't " + words + ".", (count, notice)
-    taken = dict(isError=True, content=[dict(type="text", text="They are using it.")],
-                 structuredContent=dict(skink="page_in_use", site=ORIGIN))
-    typing = dict(ref="e2", do="type", text="made-up words", **WHY)
-    def offers(c):
-        c.offers = []
-        def see(line):
-            back = line.get("params", {}).get("update", {}).get("_meta", {}).get("skink", {}).get("handBack")
-            if back is not None:
-                c.offers.append(back)
-        c.see = see
+    taken, typing, offers = TAKEN, TYPING, watch_offers
     for rebind in (False, True):
         with chat(OWN) as c:
             offers(c)
@@ -1847,8 +1857,259 @@ def the_rest_of_a_list_is_named():
         assert "Not done yet" not in c.reply, c.reply
 
 
+# A person closing a task's last page withdraws what was left on it.
+HAND_BACK = dict(prompt=[dict(type="text", text="Handed back the page")], _meta=dict(skinkHandBack=True))
+
+
+def task_item(c, sid=None):
+    item = c.rpc("skink/items", action="add", text="Book")["result"]["item"]["identifier"]
+    reply = c.rpc("skink/items", action="update", id=item, sessionId=sid or c.sid, page="https://library.example/")
+    assert "result" in reply, reply
+    return dict(action="update", id=item, page=None)
+
+
+def close_page(c, item):
+    reply = c.rpc("skink/items", closedPage=True, **item)
+    assert "result" in reply, reply
+
+
+def leave_a_step(c, *more):
+    watch_offers(c)
+    c.window.results = [dict(structuredContent=dict(ok=True)), TAKEN]
+    assert len(c.act(NEXT, TYPING, *more)) == 2 and c.offers, (c.said, c.offers)
+
+
+def ask_and_hold(c, hold, **prompt):
+    """Starts a turn, and waits until the page server holds the request."""
+    c.window.held.clear(), c.window.resume.clear()
+    c.window.hold = hold
+    c.reply = ""
+    c.send(id=999, method="session/prompt", params=dict(sessionId=c.sid, **prompt))
+    assert c.window.held.wait(8), "the turn never got there"
+
+
+def let_go(c):
+    c.window.resume.set()
+    for line in c.proc.stdout:
+        msg = json.loads(line)
+        c.see and c.see(msg)
+        update = msg.get("params", {}).get("update", {})
+        if update.get("sessionUpdate") == "agent_message_chunk":
+            c.reply += update["content"]["text"]
+        if msg.get("id") == 999:
+            return msg["result"]["stopReason"]
+    raise AssertionError("agent disconnected")
+
+
+def task_log(c):
+    [log] = (c.root / "tasks").glob("*.jsonl")
+    return log
+
+
+LISTING = lambda request: request["method"] == "tools/list"
+LOOKING = lambda request: request.get("params", {}).get("name") == "webpane_snapshot"
+USED = lambda request: request["method"] == "skink/page_used"
+
+
+def only_an_explicit_close_withdraws_for_good():
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        # Losing a page for any other reason leaves its offer alone.
+        assert "result" in c.rpc("skink/items", **item)
+        watch_offers(c)
+        c.open(c.sid)
+        assert c.offers
+        close_page(c, item)
+        close_page(c, item)  # a retry is harmless
+        watch_offers(c)
+        c.open(c.sid)
+        assert not c.offers, c.offers
+        # A step left later is another one.
+        leave_a_step(c)
+        watch_offers(c)
+        c.open(c.sid)
+        assert c.offers
+
+
+def a_hand_back_stops_wherever_the_close_finds_it():
+    for hold in (LISTING, LOOKING):
+        # The question was too long to keep, so the AI is only told to go on.
+        for long in ("", "x" * 4100):
+            with chat(OWN) as c:
+                item = task_item(c)
+                watch_offers(c)
+                c.window.results = [dict(structuredContent=dict(ok=True)), TAKEN]
+                script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[NEXT, TYPING]))])
+                c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=long + " Go. CALL " + script)])
+                assert c.offers
+                watch_offers(c)
+                ask_and_hold(c, hold, **HAND_BACK)
+                close_page(c, item)
+                assert (ended := let_go(c)) == "cancelled" and not c.offers, (bool(long), ended, c.reply, c.offers)
+
+
+def a_hand_back_goes_on_when_the_page_goes_otherwise():
+    """Skink closed it as a step of the turn, or it was put away."""
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        ask_and_hold(c, LOOKING, **HAND_BACK)
+        assert "result" in c.rpc("skink/items", **item)
+        assert (ended := let_go(c)) == "end_turn" and c.reply, (ended, c.reply)
+
+
+def a_new_question_goes_on_when_the_page_closes():
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        watch_offers(c)
+        ask_and_hold(c, LISTING, prompt=[dict(type="text", text="Something else entirely. " + "words " * 120)])
+        close_page(c, item)
+        ended = let_go(c)
+        assert ended == "end_turn" and c.reply and not c.offers, (ended, c.reply, c.offers)
+
+
+def an_old_close_keeps_a_newer_notice():
+    with chat(OWN) as c:
+        item = task_item(c)
+        close_page(c, item)
+        leave_a_step(c, dict(ref="form", do="click", **WHY))
+        c.open(c.sid)
+        c.reply = ""
+        assert c.rpc("session/prompt", sessionId=c.sid, **HAND_BACK)["result"]["stopReason"] == "end_turn"
+        assert c.reply.endswith("Skink didn't type in “Search” or press “Place hold”."), c.reply
+
+
+def withdrawing_the_offer_keeps_the_answer():
+    with chat(OWN) as c:
+        item = task_item(c)
+        watch_offers(c)
+        c.window.results = [TAKEN]
+        # The second listing comes after the page was refused.
+        seen = []
+        def second(request):
+            seen.append(request["method"])
+            return request["method"] == "tools/list" and "tools/call" in seen
+        ask_and_hold(c, second, prompt=[dict(type="text", text="open https://oak.example/hours")])
+        close_page(c, item)
+        assert let_go(c) == "end_turn" and not c.offers, c.offers
+        said = "Skink stopped before opening oak.example."
+        [turn] = json.loads((c.root / "chats.json").read_text(encoding="utf-8"))[c.sid]["turns"]
+        assert said in turn["assistant"] and said in c.reply, (turn, c.reply)
+        c.reply = ""
+        c.open(c.sid)
+        assert said in c.reply and not c.offers, (c.reply, c.offers)
+
+
+def using_a_page_that_is_closed_offers_nothing():
+    """Only that they used it is known, not when, and it may be from before."""
+    script = json.dumps([dict(name="pages__webpane_point", arguments=dict(text="x")), dict(name="pages__webpane_read", arguments={})])
+    for listing in (1, 2):  # before the first step, and after it
+        with chat(OWN) as c:
+            item = task_item(c)
+            watch_offers(c)
+            c.window.results = [TAKEN]
+            left = [listing]
+            def hold(request):
+                left[0] -= request["method"] == "tools/list"
+                return not left[0]
+            ask_and_hold(c, hold, prompt=[dict(type="text", text="Go. CALL " + script)])
+            close_page(c, item)
+            assert let_go(c) == "end_turn" and [name for name, *_ in c.window.calls] == ["webpane_point", "webpane_read"], c.window.calls
+            assert not c.offers, (listing, c.offers)
+
+
+def a_late_hand_back_changes_nothing():
+    with tempfile.TemporaryDirectory() as where:
+        with chat(OWN, where=where) as c:
+            item = task_item(c)
+            leave_a_step(c)
+            close_page(c, item)
+            c.act(dict(NEXT, effect="pays"), answer="deny")
+            before = task_log(c).read_bytes()
+            assert c.rpc("session/prompt", sessionId=c.sid, **HAND_BACK)["result"]["stopReason"] == "end_turn"
+            # A highlight the window asks for by itself is still no way round a no.
+            quiet = dict(type="text", text="point at it", annotations=dict(audience=["assistant"]))
+            assert c.rpc("session/prompt", sessionId=c.sid, prompt=[quiet])["result"]["stopReason"] == "end_turn"
+            assert task_log(c).read_bytes() == before, "a stale hand-back undid the no"
+            sid = c.sid
+        with chat(where=where, mode="acp") as c:
+            c.open(sid)
+            log = c.root / "tasks" / f"{sid}.jsonl"
+            before = log.read_bytes()
+            assert c.rpc("session/prompt", sessionId=sid, **HAND_BACK)["result"]["stopReason"] == "end_turn"
+            assert log.read_bytes() == before, "another client took it up"
+
+
+def a_close_that_cannot_be_saved_changes_nothing():
+    if os.name != "posix" or os.geteuid() == 0:
+        return print("skipped here: ", end="")
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        page = lambda: c.rpc("skink/items")["result"]["items"][0].get("page")
+        task_log(c).chmod(0o400)
+        assert "error" in c.rpc("skink/items", closedPage=True, **item)
+        assert page() == "https://library.example/", page()
+        task_log(c).chmod(0o600)
+        watch_offers(c)
+        c.open(c.sid)
+        assert c.offers, "withdrawn, though the close was refused"
+        # The answer so far isn't written down yet. It must not go with it.
+        ask_and_hold(c, USED, prompt=[dict(type="text", text="Something else. " + "words " * 120)])
+        task_log(c).chmod(0o400)
+        refused = c.rpc("skink/items", closedPage=True, **item)
+        task_log(c).chmod(0o600)
+        assert "error" in refused, refused
+        assert let_go(c) == "end_turn"
+        [*_, turn] = json.loads((c.root / "chats.json").read_text(encoding="utf-8"))[c.sid]["turns"]
+        c.reply = ""
+        c.open(c.sid)
+        assert turn["assistant"] and turn["assistant"] in c.reply, (turn, c.reply)
+
+
+def a_close_waits_its_turn_for_another_store():
+    """Held with the approval lock, which guards the list of open stores."""
+    if not hasattr(os, "mkfifo"):
+        return print("skipped on Windows: ", end="")
+    with tempfile.TemporaryDirectory() as folder:
+        gate = os.path.join(folder, "gate")
+        os.mkfifo(gate)
+        with chat(SKINK_TEST_GATE_APPROVE=gate) as c:
+            c.act()
+            chats = json.loads((c.root / "chats.json").read_text(encoding="utf-8"))
+            (c.root / "codex").mkdir()
+            (c.root / "codex" / "chats.json").write_text(json.dumps({"codex-1": chats[c.sid]}), encoding="utf-8")
+            (c.root / "tasks" / "codex-1.jsonl").write_bytes(task_log(c).read_bytes())
+            item = task_item(c, "codex-1")
+            order = []
+            def see(msg):
+                if msg.get("method") == "session/request_permission":
+                    c.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+                    c.send(id=998, method="skink/items", params=dict(item, closedPage=True))
+                    def later():
+                        time.sleep(0.7)
+                        with open(gate, "w") as held:
+                            held.write("go")
+                    threading.Thread(target=later).start()
+                if msg.get("id") == 998:
+                    order.append("closed" if "result" in msg else str(msg))
+                if msg.get("method") == "_skink/task" and msg["params"]["task"]["status"] == "running" and c.asked:
+                    order.append("answered")
+            c.see = see
+            c.do(("webpane_act", dict(actions=[NEXT])), answer="nothing")
+            assert order[:2] == ["answered", "closed"], order
+
+
 failures = 0
-for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
+           a_hand_back_goes_on_when_the_page_goes_otherwise,
+           a_new_question_goes_on_when_the_page_closes,
+           an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
+           a_close_that_cannot_be_saved_changes_nothing, a_close_waits_its_turn_for_another_store)
+# A test of its own, "closing", so that neither runs out of time.
+for check in closing if "closing" in sys.argv[2:] else (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, chooses_an_entry_by_name, an_earlier_step_can_make_a_group_too_long_to_show,
