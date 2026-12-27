@@ -83,6 +83,18 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         continue;
       }
+      // Even rollback may have been refused. Don't let a later chat save
+      // be overwritten when the original file can finally be restored.
+      if (removalPending) {
+        try {
+          items.recoverPending();
+          removalPending = false;
+        } catch (const NoSpace &) {
+          if (!id.is_null())
+            errorReply(id, -32603, {{"reason", "no_space"}});
+          continue;
+        }
+      }
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
       if (m == "skink/preview" && id.is_null()) {
@@ -129,7 +141,9 @@ void Session::serve(Provider *provider, const string &modelName) {
                        m == "session/close")) {
         if (busy)
           stop();
-        worker.join();
+        // Removing an item may already have joined the completed sample.
+        if (worker.joinable())
+          worker.join();
         sampling = false;
       }
       if (m == "initialize") {
@@ -618,7 +632,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   string model;
   if (provider) {
     homeId = provider->id;
-    store.open(provider->store.c_str());
+    store.open(provider->store.c_str(), items);
     openMemory(*provider);
     if (backgroundLoadActive) {
       // Local::start() always returns this fixed ID regardless of outcome.
