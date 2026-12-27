@@ -151,7 +151,7 @@ class Chat:
 
 
 @contextmanager
-def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
+def chat(acting=None, old_window=False, mode="gecko", offers=True, several=False, **more):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
@@ -175,7 +175,8 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
             try:
                 if mode == "gecko":
                     assert c.proc.stdout.readline().startswith("skink-agent ")
-                c.rpc("initialize", protocolVersion=1, **(OFFERS if offers else {}))
+                meta = dict(_meta=dict(skink=dict(severalTasks=True))) if several else {}
+                c.rpc("initialize", protocolVersion=1, **meta, **(OFFERS if offers else {}))
                 if acting is not None:
                     c.limit(acting)
                 c.open()
@@ -204,6 +205,17 @@ def asks_unless_the_person_said_otherwise():
         assert c.said == [("failed", "Denied. Do not retry.")], c.said
 
 
+def only_a_yes_can_follow_the_task_into_the_background():
+    for level, asked in [(None, True), (OWN, False)]:
+        with chat(level, several=True) as c:
+            assert c.act(NEXT) == [SENT_NEXT]
+            assert bool(c.asked) == asked
+            meta = c.window.calls[0][2]
+            assert meta.get("finishAfterSwitch", False) == asked, meta
+            # A yes to a list never substitutes for a separate high-risk question.
+            assert meta["approved"] is False
+
+
 def the_question_says_who_says_what():
     with chat() as c:
         typed = dict(ref="e2", do="type", text="ferns", why="To search", effect="none")
@@ -219,8 +231,8 @@ def the_question_says_who_says_what():
                  agent=dict(why="It's free", effect="sends")))], c.asked
         # Each step is tied to the page and the element the person was shown.
         assert [meta for _, _, meta in c.window.calls] == [
-            dict(origin=ORIGIN, document="doc-1", approved=False, expect=c.window.targets["e2"]),
-            dict(origin=ORIGIN, document="doc-1", approved=True, expect=c.window.targets["form"])]
+            dict(origin=ORIGIN, document="doc-1", approved=False, finishAfterSwitch=False, expect=c.window.targets["e2"]),
+            dict(origin=ORIGIN, document="doc-1", approved=True, finishAfterSwitch=False, expect=c.window.targets["form"])]
 
 
 def an_unsure_step_carries_a_guess():
@@ -1409,7 +1421,8 @@ def the_rest_of_a_list_is_named():
 
 
 failures = 0
-for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+for check in (only_a_yes_can_follow_the_task_into_the_background,
+              asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,

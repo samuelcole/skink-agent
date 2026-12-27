@@ -1017,6 +1017,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
              // Only for a step that had a question of its own. A yes to a
              // list never covers one that turns out to need that.
              {"approved", alone},
+             // The window can finish a step the person agreed to even if
+             // they switch tasks. This never upgrades a list's approval.
+             {"finishAfterSwitch", severalTasks && (alone || listAsked)},
              {"expect", step.target}}}}}});
       require(r.is_object());
     } catch (const NotSent &) {
