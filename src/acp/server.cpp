@@ -59,9 +59,11 @@ bool Session::receive(Clients::Request &request) {
   request = {Clients::launcher, json::parse(line, nullptr, false)};
   return true;
 }
-void Session::handOver(json id, const json &params) {
+void Session::handOver(json id, const json &params, const string &phone) {
   if (busy || !words.empty())
-    return errorReply(std::move(id), -32603, {{"reason", "not_sent"}});
+    return errorReply(std::move(id), -32603,
+                      {{"reason", "not_sent"},
+                       {"message", "Skink is still working on something else."}});
   Words said{std::move(id), params.at("sessionId"), ""};
   for (const auto &part : params.at("prompt"))
     said.text += part.at("text").get_ref<const string &>();
@@ -70,7 +72,7 @@ void Session::handOver(json id, const json &params) {
   send({{"id", request},
         {"method", "_skink/words"},
         {"params",
-         {{"sessionId", said.session},
+         {{"sessionId", said.session}, {"phoneId", phone},
           {"prompt", json::array({{{"type", "text"}, {"text", said.text}}})}}}});
   words[request] = std::move(said);
 }
@@ -149,7 +151,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         continue;
       }
-      if (!busy && preview &&
+      const bool removing = m == "session/cancel" &&
+                            p.contains("/_meta/skinkWords"_json_pointer);
+      if (!guest && !removing && !busy && preview &&
           (m.starts_with("session/") || m == "_skink/prompt" ||
            m == "_skink/memory" ||
            m == "skink/discard" || m == "_goose/unstable/providers/complete")) {
@@ -196,7 +200,8 @@ void Session::serve(Provider *provider, const string &modelName) {
                        m == "session/close")) {
         if (busy)
           stop();
-        worker.join();
+        if (worker.joinable())
+          worker.join();
         sampling = false;
       }
       if (m == "initialize") {
@@ -303,6 +308,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
           require(!busy);
           settle();
+          sampling = false;
           p["cwd"] = storeFor(key).info(key, defaults).at("cwd");
         }
         // Decided once, here, and passed in: openChat never re-derives
@@ -345,7 +351,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         turns.erase(key);
         result(id);
       } else if (m == "session/prompt" && guest) {
-        handOver(id, p);
+        handOver(id, p, clients->phone(request.client));
       } else if (m == "session/prompt" || m == "_skink/prompt") {
         const bool routed = m == "_skink/prompt";
         require(!busy && (!routed || browserClient));
@@ -438,6 +444,12 @@ void Session::serve(Provider *provider, const string &modelName) {
                 (said != words.end() && said->second.session == key &&
                  said->second.text == visible && visible == prompt));
         settle();
+        const auto accepted = [&] {
+          if (said == words.end())
+            return;
+          result(said->second.asked, {{"_meta", {{"skink", {{"sent", true}}}}}});
+          words.erase(said);
+        };
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
         auto &chat = live.at(key);
@@ -491,6 +503,7 @@ void Session::serve(Provider *provider, const string &modelName) {
               update(key, "agent_message_chunk",
                      {{"content", {{"type", "text"}, {"text", answer}}}});
           }
+          accepted();
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -506,6 +519,24 @@ void Session::serve(Provider *provider, const string &modelName) {
             p.value("_meta", json::object()).value("skinkHandBack", false);
         turn.retry = browserClient && !looks && !handedBack &&
                      p.value("/_meta/skinkRetry"_json_pointer, json()) == true;
+        // Persist only provenance, never the pairing ID or request ID. A
+        // retry after reopening the chat still needs the same restrictions.
+        if (said != words.end()) {
+          turn.guestWords = from.get<string>();
+          turn.fromGuest = true;
+        } else if (!visible.empty() || looks || handedBack) {
+          turn.guestWords.clear();
+          turn.fromGuest = false;
+          if (turn.retry) {
+            const auto events = chat.task.readEvents();
+            for (auto it = events.rbegin(); it != events.rend(); ++it) {
+              if (eventField<string>(*it, "type", "") != "turn_start")
+                continue;
+              turn.fromGuest = eventField<bool>(*it, "fromGuest", false);
+              break;
+            }
+          }
+        }
         turn.keepPage = turn.retry &&
                         p.value("/_meta/skinkHasPage"_json_pointer, json()) == true;
         // Only browser chrome writes this private method. Public prompts
@@ -546,11 +577,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
         }
         turn.localTurn = target->id == "native";
-        if (said != words.end())
-          turn.guestWords = from.get<string>();
-        else if (!visible.empty() || looks || handedBack)
-          turn.guestWords.clear();
-        const bool typed = userTyped && turn.guestWords.empty() && remembers(*target);
+        const bool typed = userTyped && !turn.fromGuest && remembers(*target);
         turn.quickControl.clear();
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
@@ -569,10 +596,7 @@ void Session::serve(Provider *provider, const string &modelName) {
             run(turn, target, id, prompt, visible, recall, typed, userTyped,
                 handedBack);
           });
-          if (said != words.end()) {
-            result(said->second.asked, {{"_meta", {{"skink", {{"sent", true}}}}}});
-            words.erase(said);
-          }
+          accepted();
         } catch (const system_error &) {
           // No thread to be had. Left as it is, nothing would ever run again.
           turn.running = busy = false;
@@ -717,8 +741,6 @@ void Session::start(const string &source, const string &root, bool gecko) {
   onlineMemory = gecko && environmentVariable("SKINK_ONLINE_MEMORY") == "1";
   auto provider = selectProvider(source, root, stopped);
   const auto share = gecko && provider ? environmentVariable("SKINK_SHARE_SOCKET") : "";
-  if (!share.empty() && provider->store != root)
-    lockStore(nativePath(root));
   // Opt-in, gecko mode with the local provider only; everything else
   // loads exactly as before.
   backgroundLoadActive = gecko && provider && provider->id == "native" &&

@@ -1168,7 +1168,7 @@ void Session::recordUnstarted(Turn &turn, const string &visible,
     auto &chat = *turn.chat;
     const bool alreadyOpened = turn.retry && openedBeforeFailure(
         TaskLog::readEventsFor(storeRoot, turn.sid), visible);
-    chat.task.turnStart(visible, false, turn.looks, "", marked);
+    chat.task.turnStart(visible, false, turn.looks, "", marked, turn.fromGuest);
     if (!visible.empty() || turn.looks)
       sayQuestion(turn.sid, visible, marked);
     chat.task.turnEnd(stopReason, "", alreadyOpened);
@@ -1274,7 +1274,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // known to be.
       const bool marked = userTyped && browserClient && !handedBack;
       chat.task.turnStart(visible, handedBack, turn.looks, provider.who(),
-                          marked);
+                          marked, turn.fromGuest);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
         sayQuestion(turn.sid, handedBack ? "" : visible, marked);

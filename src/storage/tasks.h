@@ -111,7 +111,7 @@ public:
   // typed: the browser said that the person typed the question.
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
-                 bool typed = false);
+                 bool typed = false, bool fromGuest = false);
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).

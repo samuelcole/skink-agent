@@ -240,7 +240,10 @@ bool Clients::joins(uint64_t client, const json &message) {
   if (secret.empty() || message.value("method", json()) != "initialize" ||
       message.value("/params/_meta/skink/key"_json_pointer, json()) != secret)
     return false;
-  joined.insert(client);
+  const auto phone = message.value("/params/_meta/skink/phoneId"_json_pointer, json(""));
+  if (!phone.is_string() || phone.get_ref<const string &>().size() > 128)
+    return false;
+  joined.emplace(client, phone.get<string>());
   return true;
 }
 
@@ -250,27 +253,24 @@ bool Clients::admit(Arrival &arrival, Request &request) {
     joined.erase(client);
     lock_guard lock(guard);
     following.erase(client);
-    erase_if(asked, [&](auto &one) { return one.second.client == client; });
     return false;
   }
   auto message = json::parse(*arrival.line, nullptr, false);
+  if (!message.is_object())
+    return false;
+  const json id = message.value("id", json());
+  if (!id.is_null() && !id.is_string() && !id.is_number())
+    return false;
   if (client != launcher) {
-    if (!message.is_object())
-      return false;
-    const json id = message.value("id", json());
-    if (!id.is_null() && !id.is_string() && !id.is_number_integer())
-      return false;
     if (!joins(client, message) || !allowed(message)) {
       if (!id.is_null())
         refuse(client, id, -32601);
       return false;
     }
-    if (message.contains("method") && !id.is_null()) {
-      lock_guard lock(guard);
-      auto mine = "client-" + to_string(client) + "-" + to_string(++serial);
-      asked[mine] = {client, id, message.at("method")};
-      message["id"] = std::move(mine);
-    }
+    // An array is not a JSON-RPC ID. This tag can't collide with a real
+    // request, and is removed before writing to either transport.
+    if (message.contains("method") && !id.is_null())
+      message["id"] = json::array({client, id, message.at("method")});
   }
   request = {client, std::move(message)};
   return true;
@@ -290,18 +290,12 @@ void Clients::send(const json &message) {
   const string line = message.dump();
   if (!message.contains("method")) {
     const auto &id = message.at("id");
-    const auto found =
-        id.is_string() ? asked.find(id.get<string>()) : asked.end();
-    if (found != asked.end()) {
-      auto reply = answered(found->second.method, message);
-      reply["id"] = found->second.id;
-      listener.send(found->second.client, reply.dump());
-      asked.erase(found);
+    if (id.is_array()) {
+      auto reply = answered(id.at(2), message);
+      reply["id"] = id.at(1);
+      listener.send(id.at(0), reply.dump());
       return;
     }
-    // A reply to a client that has gone.
-    if (id.is_string() && id.get_ref<const string &>().starts_with("client-"))
-      return;
     cout << line << endl;
     return;
   }

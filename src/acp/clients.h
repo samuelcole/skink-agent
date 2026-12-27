@@ -14,8 +14,8 @@
 // stdin and stdout: it may do everything, and the process ends with it. Others
 // come through a socket and may do only what allowed() lets by.
 //
-// Each request of theirs gets a number of our own, so that two clients can use
-// the same one, and its reply goes back to whoever asked. What happens in a
+// Guest request IDs carry their return address internally, so two clients can
+// use the same ID and only the one who asked gets the reply. What happens in a
 // chat goes to the first client and to each one that has loaded it.
 class Clients {
   using json = nlohmann::json;
@@ -38,6 +38,8 @@ public:
   void expect(std::string key);
   // Whether the client has the chat open. The launcher has them all.
   bool follows(std::uint64_t client, const std::string &chat);
+  // Supplied by the window's bridge, never used for authentication.
+  const std::string &phone(std::uint64_t client) const { return joined.at(client); }
   void unfollow(std::uint64_t client, const std::string &chat);
   // Called with taskStream held, just before a replay, so that nothing that
   // happens in the chat is missed or comes twice.
@@ -78,7 +80,7 @@ private:
 
   // Only next()'s thread uses these.
   std::string secret;
-  std::set<std::uint64_t> joined;
+  std::map<std::uint64_t, std::string> joined;
 
   std::mutex arrivals;
   std::condition_variable arrived;
@@ -86,14 +88,7 @@ private:
 
   // Guards what follows, and stdout.
   std::mutex guard;
-  struct Asked {
-    std::uint64_t client;
-    json id;
-    std::string method;
-  };
-  std::map<std::string, Asked> asked;
   std::map<std::uint64_t, std::set<std::string>> following;
-  std::uint64_t serial = 0;
 
   std::thread input;
   LocalListener listener; // last: its thread uses the rest

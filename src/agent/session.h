@@ -87,6 +87,7 @@ private:
   struct Turn {
     // Identifies the accepted message, not just the task, for Remove.
     std::string guestWords;
+    bool fromGuest = false; // stays true for a retry, even after a reload
     std::string sid;
     // Its chat, set as each turn starts, so that the thread that runs it never
     // looks in live: chats can be opened and closed meanwhile.
@@ -606,7 +607,7 @@ private:
   };
   std::map<std::string, Words> words;
   std::uint64_t wordsSerial = 0;
-  void handOver(json id, const json &params);
+  void handOver(json id, const json &params, const std::string &phone);
   bool forAnyClient(const Turn &turn);
   void send(json msg);
   void result(json id, json body = json::object());
