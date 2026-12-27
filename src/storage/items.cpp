@@ -92,9 +92,47 @@ set<string> withDescendants(const json &items, set<string> ids) {
 }
 } // namespace
 
+namespace {
+// The staged list is also the transaction marker. While it exists the old
+// list is still live; once renamed into place only cleanup remains. A second
+// interruption can repeat either operation on the files still in the folder.
+void recover(const filesystem::path &folder) {
+  if (!filesystem::exists(folder))
+    return;
+  require(filesystem::is_directory(filesystem::symlink_status(folder)));
+  const auto list = folder / "list";
+  bool undo = filesystem::exists(list);
+  vector<filesystem::path> backups;
+  for (const auto &entry : filesystem::directory_iterator(folder)) {
+    require(filesystem::is_regular_file(entry.symlink_status()));
+    if (entry.path() != list)
+      backups.push_back(entry.path());
+  }
+  for (const auto &backup : backups) {
+    if (undo) {
+      auto name = utf8Path(backup.filename());
+      static const regex valid(R"((items\+drafts\.json|((codex|gateways\+[0-9a-f]{64})\+)?chats\.json|tasks\+[A-Za-z0-9._:-]{1,128}\.jsonl))");
+      require(regex_match(name, valid) && name.find("..") == string::npos);
+      replace(name.begin(), name.end(), '+', '/');
+      renameFile(backup, folder.parent_path().parent_path() / nativePath(name));
+    } else {
+      removeFile(backup);
+      if (Removal::checkpoint)
+        Removal::checkpoint("cleanup");
+    }
+  }
+  if (undo)
+    removeFile(list);
+  removeFile(folder);
+}
+} // namespace
+
 void Items::open(const string &root) {
   require(!root.empty());
   file = nativePath(root) / "items" / "items.json";
+  auto folder = file.parent_path() / "removing";
+  if (filesystem::exists(folder))
+    withFileLock(file.parent_path(), [&] { recover(folder); });
 }
 
 bool Items::everUsed() const { return filesystem::exists(file); }
@@ -228,17 +266,15 @@ json Items::branch(const string &id) const {
   return chosen;
 }
 
-// Stage every write before touching the originals. A rename can still fail
-// (for instance, a file is open on Windows). Keep the old inodes until the
-// list is replaced, so undo needs no space for another copy of the data.
+// Stage and flush every write before touching the originals. Publication
+// and rollback use only renames, not a second round of writes on a full disk.
 namespace {
 struct Changes {
   struct Change {
-    filesystem::path file, temp, backup;
-    bool applied = false;
+    filesystem::path file, temp;
+    filesystem::path backup;
   };
   vector<Change> files;
-  bool committed = false;
 
   void write(const filesystem::path &file, const string &data) {
     auto &change = files.emplace_back(Change{file, file, {}});
@@ -252,48 +288,60 @@ struct Changes {
   }
 
   void publish() {
-    for (auto &change : files) {
-      if (&change != &files.back()) {
-        auto backup = change.file;
-        backup += ".removing";
-        removeFile(backup);
-        error_code error;
-        filesystem::create_hard_link(change.file, backup, error);
-        if (error == errc::no_space_on_device)
-          throw NoSpace();
-        if (error)
-          throw runtime_error("Cannot back up task file");
-        change.backup = std::move(backup);
+    auto list = std::move(files.back());
+    files.pop_back();
+    auto folder = list.file.parent_path() / "removing";
+    auto marker = folder / "list";
+    try {
+      error_code error;
+      filesystem::create_directory(folder, error);
+      if (error == errc::no_space_on_device)
+        throw NoSpace();
+      require(!error);
+      renameFile(list.temp, marker);
+      if (Removal::checkpoint)
+        Removal::checkpoint("staged");
+      for (auto &change : files) {
+        auto relative = change.file.lexically_relative(folder.parent_path().parent_path());
+        auto name = relative.generic_string();
+        replace(name.begin(), name.end(), '/', '+');
+        change.backup = folder / name;
+        require(filesystem::is_regular_file(filesystem::symlink_status(change.file)));
+        renameFile(change.file, change.backup);
+        if (Removal::checkpoint)
+          Removal::checkpoint("renaming");
+        if (!change.temp.empty())
+          renameFile(change.temp, change.file);
       }
-      if (change.temp.empty())
-        removeFile(change.file);
-      else
-        renameFile(change.temp, change.file);
-      change.applied = true;
+      if (Removal::checkpoint)
+        Removal::checkpoint("before");
+      renameFile(marker, list.file);
+    } catch (...) {
+      removeFile(list.temp);
+      recover(folder);
+      throw;
     }
-    committed = true;
+    if (Removal::checkpoint)
+      Removal::checkpoint("after");
+    try {
+      recover(folder);
+    } catch (...) {
+      // The list is committed. Retry cleanup at startup or next removal.
+    }
   }
 
   ~Changes() {
-    for (auto it = files.rbegin(); it != files.rend(); ++it) {
-      try {
-        if (!it->temp.empty() && !it->applied)
-          removeFile(it->temp);
-        if (!it->backup.empty()) {
-          if (it->applied && !committed)
-            renameFile(it->backup, it->file);
-          else
-            removeFile(it->backup);
-        }
-      } catch (...) {
-        // A second filesystem failure must not prevent the other restores.
-      }
+    for (const auto &change : files) {
+      error_code ignored;
+      if (!change.temp.empty())
+        filesystem::remove(change.temp, ignored);
     }
   }
 };
 } // namespace
 
 void Removal::commit(const filesystem::path &list, const string &data) const {
+  recover(list.parent_path() / "removing");
   Changes changes;
   auto words = drafts.load();
   size_t gone = 0;
@@ -306,10 +354,11 @@ void Removal::commit(const filesystem::path &list, const string &data) const {
   for (const auto &[key, home] : chats) {
     if (home->contains(key))
       next.try_emplace(home, home->sessions).first->second.erase(key);
-    changes.erase(TaskLog::logPath(root, key));
   }
   for (const auto &[home, sessions] : next)
     changes.write(home->storePath, sessions.dump());
+  for (const auto &[key, home] : chats)
+    changes.erase(TaskLog::logPath(root, key));
   changes.write(list, data);
   changes.publish();
   for (auto &[home, sessions] : next)

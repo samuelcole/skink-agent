@@ -17,6 +17,8 @@ class Drafts;
 
 // The chats checked by the caller before removing a branch.
 struct Removal {
+  // Only the scripted provider installs a crash-test checkpoint.
+  static inline void (*checkpoint)(const char *) = nullptr;
   const Drafts &drafts;
   const std::string &root;
   nlohmann::json branch;
