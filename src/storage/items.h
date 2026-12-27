@@ -40,6 +40,8 @@ class Items {
 
 public:
   void open(const std::string &root);
+  // Callers can have a lock that the list's own comes before, so this never
+  // waits for that one. Whoever has the list recovers first, or is the removal.
   void recoverPending() const;
   bool removalPending() const;
   // Recovery and the reads that depend on it share the writers' lock.

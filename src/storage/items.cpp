@@ -5,12 +5,14 @@
 #include "store.h"
 #include "tasks.h"
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <regex>
 #include <set>
+#include <thread>
 using namespace std;
 using json = nlohmann::json;
 
@@ -159,8 +161,13 @@ bool Items::removalPending() const {
 }
 
 void Items::recoverPending() const {
-  if (removalPending())
-    locked([] {});
+  const auto directory = file.parent_path();
+  while (removalPending()) {
+    if (Removal::checkpoint)
+      Removal::checkpoint("unfinished");
+    if (!withFileLock(directory, [&] { recover(directory / "removing"); }, false))
+      this_thread::sleep_for(chrono::milliseconds(5));
+  }
 }
 
 void Items::locked(const function<void()> &operation) const {

@@ -384,8 +384,8 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
 #endif
 }
 
-void withFileLock(const std::filesystem::path &directory,
-                  const std::function<void()> &critical) {
+bool withFileLock(const std::filesystem::path &directory,
+                  const std::function<void()> &critical, bool waits) {
   // The first save may run out of space before there is a file to write.
   std::error_code error;
   std::filesystem::create_directories(directory, error);
@@ -404,8 +404,13 @@ void withFileLock(const std::filesystem::path &directory,
     throw std::runtime_error("Cannot lock preferences");
   }
   OVERLAPPED ov{};
-  if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+  if (!LockFileEx(file,
+                  LOCKFILE_EXCLUSIVE_LOCK | (waits ? 0 : LOCKFILE_FAIL_IMMEDIATELY),
+                  0, MAXDWORD, MAXDWORD, &ov)) {
+    const bool taken = GetLastError() == ERROR_LOCK_VIOLATION;
     CloseHandle(file);
+    if (!waits && taken)
+      return false;
     throw std::runtime_error("Cannot lock preferences");
   }
   try {
@@ -422,9 +427,12 @@ void withFileLock(const std::filesystem::path &directory,
       open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0 && errno == ENOSPC)
     throw NoSpace();
-  if (fd < 0 || flock(fd, LOCK_EX) != 0) {
+  if (fd < 0 || flock(fd, waits ? LOCK_EX : LOCK_EX | LOCK_NB) != 0) {
+    const bool taken = fd >= 0 && errno == EWOULDBLOCK;
     if (fd >= 0)
       close(fd);
+    if (!waits && taken)
+      return false;
     throw std::runtime_error("Cannot lock preferences");
   }
   try {
@@ -437,6 +445,7 @@ void withFileLock(const std::filesystem::path &directory,
   flock(fd, LOCK_UN);
   close(fd);
 #endif
+  return true;
 }
 
 MemoryState memoryState() {
