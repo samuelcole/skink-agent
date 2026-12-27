@@ -171,7 +171,8 @@ private:
     bool wantsDone = false;
     // A small model was told it may press a button to find an answer. It can't
     // tell a question from a request well enough, so each press then asks by
-    // itself, also on another site, at a higher level or once handed back.
+    // itself, also on another site or at a higher level. Only in this turn:
+    // from the next message the site's own setting decides.
     bool asksEachPress = false;
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
@@ -489,9 +490,6 @@ private:
     json leftUndone;
     // Kept across task switches, never reconstructed from the task log.
     LeftNotice leftNotice;
-    // Stays until a message of the person's that is clearly a new one: the last
-    // was finished, and nothing says that this goes on with it.
-    bool asksEachPress = false, finished = true;
     std::string leftAsked;
     // The last look at the whole page, without its refs, and what was pressed
     // since. If it looks the same, the press did nothing to see. Its size and

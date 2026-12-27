@@ -1458,9 +1458,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       return !undone.is_object();
     };
     const bool wasCut = chat.leftCut;
-    const bool finished = chat.finished;
-    if (!visible.empty() && !turn.looks)
-      chat.finished = false;
     const bool hasPages = !chat.endpoint.first.empty();
     if (!visible.empty()) {
       chat.leftCut = false;
@@ -1503,8 +1500,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // All such questions together get ten seconds. After that the message is
     // answered as it was written, with a note, and a hand back goes on.
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
-    // Nothing is asked then, so that "no" says nothing.
-    const bool cantTell = undone.is_object() && chat.leftAsked.empty();
     string means =
         !turn.localTurn || !undone.is_object() || chat.leftAsked.empty() ? "no"
         : handedBack ? "yes"
@@ -1609,27 +1604,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     }
     user.content = turn.localTurn ? hint(turn, asked) : onlineHint(turn);
-    if (!turn.looks) {
-      const bool isNew = !visible.empty() && !handedBack && !turn.retry &&
-                         (!undone.is_object() || (means == "no" && !cantTell));
-      const bool before = chat.asksEachPress;
-      if (isNew && finished)
-        chat.asksEachPress = false;
-      if (turn.localTurn && user.content.find(kMayPress) != string::npos)
-        chat.asksEachPress = true;
-      turn.asksEachPress = turn.localTurn && chat.asksEachPress;
-      if (chat.asksEachPress != before) {
-        lock_guard<mutex> stream(taskStream);
-        try {
-          chat.task.asksEachPress(chat.asksEachPress);
-        } catch (...) {
-          // Lost, a press after a restart could go unasked. The other way
-          // round it only asks once too often.
-          if (chat.asksEachPress)
-            throw;
-        }
-      }
-    }
+    // If a page's title has the same words, it only asks more.
+    turn.asksEachPress = turn.localTurn && user.content.find(kMayPress) != string::npos;
     user.content += memoryNote + recall + note;
     if (hasPages && turn.openedRequest)
       user.content +=
@@ -2588,8 +2564,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     unique_lock lock(approval);
     require(!turn.stopped);
     unlessDone.back = nullptr;
-    if (!visible.empty() && !turn.looks)
-      chat.finished = !stopsHere;
     const string said = !turn.looks        ? visible
                         : turn.onSelection ? kLookedAtSelection
                                            : kLooked;

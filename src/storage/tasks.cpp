@@ -314,11 +314,6 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
   append(std::move(event));
 }
 
-void TaskLog::asksEachPress(bool on) {
-  flushText();
-  append({{"type", "asks_each_press"}, {"on", on}});
-}
-
 void TaskLog::disclosure(bool recalled) {
   flushText();
   append({{"type", "disclosure"}, {"recalled", recalled}});

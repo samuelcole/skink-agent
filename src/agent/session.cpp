@@ -441,20 +441,12 @@ json Session::handBackMeta(const string &tool, const string &site,
 void Session::restoreLeft(const string &key) {
   auto &chat = live.at(key);
   bool looked = false; // a look leaves what was left as it was
-  bool theirs = false;
   for (const auto &e : chat.task.readEvents()) {
     const auto type = eventField<string>(e, "type", "");
     if (type == "turn_start")
       looked = eventField<bool>(e, "looked", false);
     if (type == "page_closed")
       ++chat.closes;
-    // One for the model alone has no words, and says nothing about theirs.
-    if (type == "turn_start" && !looked) {
-      theirs = !eventField<string>(e, "question", "").empty() ||
-               eventField<bool>(e, "handedBack", false);
-      if (theirs)
-        chat.finished = false;
-    }
     if (looked && type != "hand_back")
       continue;
     if (type == "turn_start") {
@@ -463,8 +455,6 @@ void Session::restoreLeft(const string &key) {
       chat.leftOffered = chat.leftCut = false;
     } else if (type == "turn_end") {
       chat.leftCut = eventField<string>(e, "stopReason", "") != "end_turn";
-      if (theirs)
-        chat.finished = !chat.leftCut;
     } else if (type == "hand_back") {
       const auto tool = eventField<string>(e, "tool", "");
       const auto url = eventField<string>(e, "url", "");
@@ -483,9 +473,6 @@ void Session::restoreLeft(const string &key) {
                           {"closes", chat.closes}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;
-    } else if (type == "asks_each_press") {
-      // Anything but a plain no goes on asking.
-      chat.asksEachPress = eventField<bool>(e, "on", true);
     }
   }
 }

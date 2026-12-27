@@ -147,7 +147,6 @@ public:
             const std::string &tool, const std::string &url,
             const std::string &site,
                 const std::string &page = "");
-  void asksEachPress(bool on);
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
