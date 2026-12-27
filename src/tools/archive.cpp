@@ -328,6 +328,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
           chat.task.disclosure(true);
       }
       chat.recalled = true;
+      chat.lookedInCompletedTasks = true;
       noteRecalled(chat, given);
       registerRecall(turn, given);
       chat.sawSite = true; // it can quote a page that asks for another task

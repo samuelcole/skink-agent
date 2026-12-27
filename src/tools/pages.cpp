@@ -589,6 +589,40 @@ void Session::noteRecalled(LiveChat &chat, const vector<string> &texts) {
   if (kept.size() > most)
     kept.erase(kept.begin(), kept.end() - most);
 }
+// Keep accents and whole words. Punctuation can separate typed words, but
+// never silently discard extra characters or search operators in a query.
+static bool typedSearch(const json &args, const set<u32string> &words) {
+  if (args.size() != 1 || !args.contains("query") || !args.at("query").is_string())
+    return false;
+  u32string word;
+  bool any = false;
+  for (auto c : lower(codePoints(args.at("query").get_ref<const string &>()))) {
+    if (c != U' ') {
+      word += c;
+      any = true;
+    } else if (!word.empty()) {
+      if (!words.contains(word))
+        return false;
+      word.clear();
+    }
+  }
+  return any && (word.empty() || words.contains(word));
+}
+
+void Session::LiveChat::noteSearchWords(const string &visible) {
+  u32string word;
+  for (auto c : lower(codePoints(visible))) {
+    if (isWord(c) || isMark(c))
+      word += c;
+    else if (!word.empty()) {
+      searchWords.insert(word);
+      word.clear();
+    }
+  }
+  if (!word.empty())
+    searchWords.insert(word);
+}
+
 void Session::noteUserWords(const string &key, const string &visible,
                             bool typed) {
   constexpr size_t most = 200;
@@ -1303,6 +1337,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
+      if (disclosure && name == kSearchTool) {
+        if (typedSearch(args, chat.searchWords))
+          return false;
+        if (chat.lookedInCompletedTasks)
+          call["_meta"]["skink"]["lookedInCompletedTasks"] = true;
+      }
       const auto ask = [&] {
         permissionOutcome = approve(turn, call);
         return permissionOutcome == "allowed";

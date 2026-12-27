@@ -97,7 +97,7 @@ class Agent:
 
     def rpc(self, method, **params):
         self.serial += 1
-        self.answer, self.tools = "", []
+        self.answer, self.tools, self.questions = "", [], []
         self.send(id=self.serial, method=method, params=params)
         for line in self.proc.stdout:
             msg = json.loads(line)
@@ -106,6 +106,8 @@ class Agent:
             if msg.get("id") == "during":
                 self.meanwhile = msg
                 self.replied.set()
+            if msg.get("method") == "session/request_permission":
+                self.questions.append(msg["params"]["toolCall"])
             if msg.get("method") in ("session/request_permission", "_skink/recalled"):
                 self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             update = msg.get("params", {}).get("update", {})
@@ -180,6 +182,34 @@ def store(facts=(MEMORY,)):
             yield root, server
         finally:
             server.shutdown()
+
+
+def search_permission():
+    def search(words, query, asks, typed=True):
+        call = ("web_search", dict(query=query))
+        assert a.ask(words, call, typed=typed) == [call], a.tools
+        assert len(a.questions) == int(asks), (query, a.questions)
+        if asks:
+            assert not a.questions[0].get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks")
+
+    with store() as (root, server):
+        with agent(root, server) as a:
+            a.open()
+            search("Where is Cupertino?", "California", True)
+            search("The Good Wife universe", "cupertino in the good wife universe", True)
+            search("In which season?", "cupertino in the good wife universe", False)
+            search("Go on", "wife California", True)
+            search("Ferns", "ferns", True, typed=False)
+            search("Go on", "fern", True)
+            sid = a.sid
+        with agent(root, server) as a:
+            a.open(sid)
+            search("Go on", "Cupertino", True)
+    # Enabling memory persists in the store, even across agent restarts.
+    with store() as (root, server):
+        with agent(root, server, memory=False) as a:
+            a.open()
+            search("Where is Cupertino?", "California", False)
 
 
 def memory_stays_away_from_pages():
@@ -410,7 +440,7 @@ def settings_manage_site_searches():
 
 
 failures = 0
-for check in (settings_manage_site_searches, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
+for check in (settings_manage_site_searches, search_permission, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()
