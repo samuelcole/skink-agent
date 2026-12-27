@@ -105,7 +105,7 @@ static void personal() {
   const string text = store.guides.read(shop).dump();
   for (const char *own : {"iranesi", "usanna", "88123"})
     require(text.find(own) == string::npos);
-  require(text.find("/search/site/{value}") != string::npos);
+  require(text.find("/search/site/{name}") != string::npos);
   require(text.find(R"("text":"{text}")") != string::npos && text.find(R"("key":"Enter")") != string::npos);
 }
 
@@ -470,32 +470,108 @@ static void rememberedVisit(const string &asked, const string &shown, const stri
   require(store.guides.learn(visit, {}, anything, {memory}).empty() != learns);
 }
 
-// Words the person said, or a memory holds, aren't saved unless a site would
-// use them for anyone.
+// Words the person said, or a memory holds, aren't saved. The step they were in
+// still is, without them.
 static void ownWords() {
+  const auto holds = [](const Store &store, const char *text) {
+    return store.guides.read(shop).dump().find(text) != string::npos;
+  };
+  for (const bool remembered : {false, true})
+    for (const string path : {"/marlowe", "/anamarlowe", "/team/marlowe"}) {
+      Store store;
+      SiteTrace profile;
+      profile.open(shop + path, "Profile");
+      profile.act(shop, "click", "button", "Message Marlowe");
+      profile.act(shop, "click", "button", "Next");
+      PersonalTerms terms;
+      if (!remembered)
+        terms.hear("Write to Marlowe");
+      const vector<string> recalled{remembered ? "Marlowe is my sister" : "Tea is at four"};
+      require(store.guides.learn(profile, terms, anything, recalled).size() == 1);
+      require(!holds(store, "arlowe") && holds(store, "{button}") && holds(store, "Next"));
+      require(store.guides.learn(profile, terms, anything, recalled).size() == 1);
+      require(!holds(store, "arlowe"));
+    }
+}
+
+// A task on a site, said and shown in one language.
+struct Site {
+  string said, other, path, button, note;
+};
+static SiteTrace visitTo(const Site &site) {
+  SiteTrace visit;
+  visit.open(shop + "/", "");
+  visit.act(shop, "click", "button", site.button);
+  visit.act(shop, "click", "tab", "Info");
+  visit.read(shop + site.path);
+  return visit;
+}
+
+// A word they said is kept once the same steps worked in a task where they
+// didn't say it, whatever the language. Until then the steps are, without it.
+static void learnsAlike() {
+  for (const Site &site : {
+           Site{"Search the hours", "When is it open?", "/hours", "Search", "The table is below the map."},
+           Site{"Suche die Zeiten", "Wann ist offen?", "/zeiten", "Suche", "The table is below the map."},
+           Site{"Etsi ajat", "Milloin on auki?", "/ajat", "Etsi", "The table is below the map."},
+           Site{"予約したい", "何時まで", "/hours", "予約", "The table is below the map."}}) {
+    const auto visit = visitTo(site);
+    Store store;
+    require(store.learn(visit, site.said).at(0).repeated.empty());
+    auto saved = store.guides.read(shop).dump();
+    require(saved.find(site.button) == string::npos && saved.find("{button}") != string::npos && saved.find("Info") != string::npos);
+    // Said again, it's the same steps, and the AI may add a note.
+    const auto id = store.learn(visit, site.said).at(0).repeated;
+    require(!id.empty());
+    require(store.guides.read(shop).dump().find(site.button) == string::npos);
+    PersonalTerms terms;
+    terms.hear(site.said);
+    require(store.guides.takeTopic(shop, id, "Finding it\n" + site.note, terms, anything).empty());
+    // Not said, the word comes back, and the count goes on.
+    store.learn(visit, site.other);
+    auto guide = store.guides.read(shop);
+    saved = guide.dump();
+    require(saved.find(site.button) != string::npos && saved.find("\"" + site.path + "\"") != string::npos);
+    require(guide.at("workflows").size() == 1 && guide.at("/workflows/0/x-skink/runs"_json_pointer) == 3);
+    // It stays when they say it again.
+    store.learn(visit, site.said);
+    guide = store.guides.read(shop);
+    require(guide.dump().find(site.button) != string::npos);
+    require(guide.at("workflows").size() == 1 && guide.at("/workflows/0/x-skink/runs"_json_pointer) == 4);
+  }
+}
+
+// Different steps never stand in for each other.
+static void differentSteps() {
   Store store;
-  SiteTrace profile;
-  profile.open(shop + "/marlowe", "Marlowe");
-  profile.read(shop + "/marlowe", "Marlowe");
-  require(store.learn(profile, "Summarize https://shop.example/marlowe").empty());
-  require(store.guides.learn(profile, {}, anything, {"Marlowe"}).empty());
-  SiteTrace joined;
-  joined.read(shop + "/anamarlowe", "Profile");
-  require(store.learn(joined, "Who is Marlowe?").empty());
-  SiteTrace hours;
-  hours.open(shop + "/hours", "Hours");
-  hours.act(shop, "click", "button", "Message Marlowe");
-  hours.act(shop, "click", "button", "Search");
-  require(store.learn(hours, "Search the opening hours and message Marlowe").size() == 1);
-  const auto id = store.learn(hours, "Search the opening hours and message Marlowe").at(0).repeated;
-  const auto saved = store.guides.read(shop).dump();
-  require(saved.find("arlowe") == string::npos && saved.find("{button}") != string::npos);
-  require(saved.find("/hours") != string::npos && saved.find("Search") != string::npos);
+  store.learn(visitTo({"", "", "/hours", "Search", ""}), "Search the hours");
+  store.learn(visitTo({"", "", "/prices", "Search", ""}), "What does it cost?");
+  auto other = visitTo({"", "", "/hours", "Search", ""});
+  other.act(shop, "click", "button", "More");
+  store.learn(other, "What does it cost?");
+  // /hours was hidden, so /prices could be it. A longer way can't be.
+  const auto guide = store.guides.read(shop);
+  require(guide.at("workflows").size() == 2);
+}
+
+// A note is written by the AI, so a word they said may only be in it if the
+// site's steps showed it without them.
+static void ownNote() {
+  Store store;
+  const Site site{"Search for Marlowe", "", "/hours", "Search", ""};
+  store.learn(visitTo(site), site.said);
+  const auto learned = store.learn(visitTo(site), site.said).at(0);
+  const auto id = learned.repeated;
+  require(learned.request.find("marlowe") != string::npos && learned.request.find("English") != string::npos);
   PersonalTerms terms;
-  terms.hear("message Marlowe");
+  terms.hear(site.said);
   require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", terms, anything).empty());
   require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", {}, anything, {}, {"Marlowe"}).empty());
-  require(store.guides.takeTopic(shop, id, "Messages\nThe search covers messages too.", terms, anything).empty());
+  require(!store.guides.takeTopic(shop, id, "Messages\nThe search covers messages too.", terms, anything).empty());
+  store.learn(visitTo(site), "Is it open?");
+  require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", terms, anything).empty());
+  const auto now = store.guides.read(shop).at("/workflows/0/id"_json_pointer).get<string>();
+  require(store.guides.takeTopic(shop, now, "Messages\nThe search covers messages too.", terms, anything).empty());
 }
 
 // A site only a memory named isn't kept, unless the person named it as well.
@@ -586,6 +662,9 @@ int main(int argc, char **argv) {
   if (on("field")) require(learnsSearch("/search?q=books&title=Violet", "/search?q=books&title=Ferry", "books", {"Violet", "Ferry"}, "/search?title=Dune"));
   if (on("result")) resultTitle();
   if (on("own")) ownWords();
+  if (on("alike")) learnsAlike();
+  if (on("different")) differentSteps();
+  if (on("note")) ownNote();
   if (on("site")) recalledSite();
   if (!which.empty()) return 0;
   recalledAddress("/violet#am");

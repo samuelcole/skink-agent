@@ -43,15 +43,59 @@ string lettersHash(const string &text) {
 // inherit each other's successful visits.
 string sectionId(const string &path) { return "page-" + lettersHash(path); }
 
+vector<string> partsOf(const string &path) {
+  vector<string> parts{""};
+  for (const char c : path.substr(0, path.find('?')))
+    if (c == '/')
+      parts.emplace_back();
+    else
+      parts.back() += c;
+  return parts;
+}
+
+// The person's words, and what the site's notes already name without them. A
+// name gets into the notes only from a task where nobody said it, so saying it
+// later tells nothing new.
+struct Own {
+  const set<u32string> &words;
+  set<pair<string, string>> controls; // role and name
+  vector<vector<string>> paths;
+  Own(const set<u32string> &words, const json &guide) : words(words) {
+    if (!guide.is_object())
+      return;
+    for (const auto &section : guide.at("sections"))
+      for (const char *key : {"url", "urlPattern"})
+        if (section.contains(key))
+          paths.push_back(partsOf(section.at(key)));
+    for (const auto &workflow : guide.at("workflows"))
+      for (const auto &step : workflow.at("steps")) {
+        const auto action = step.value("/x-skink/action"_json_pointer, json::object());
+        if (action.contains("role"))
+          controls.insert({action.value("role", ""), action.value("name", "")});
+      }
+  }
+  // Whether the notes have this part of an address, in the same place.
+  bool named(const vector<string> &parts, size_t at) const {
+    return any_of(paths.begin(), paths.end(), [&](const auto &path) {
+      if (path.size() <= at || path[at] != parts[at])
+        return false;
+      for (size_t i = 0; i < at; ++i)
+        if (path[i] != parts[i] && path[i] != "{name}" && parts[i] != "{name}")
+          return false;
+      return true;
+    });
+  }
+};
+
 // Controls are named by the site's interface. Anything else (a link, a list
 // item, a cell) is named by the page's content, which on a signed-in page is
 // the user's own: their events, files and orders.
-string stepName(const SiteTrace::Entry &step, const set<u32string> &own) {
+string stepName(const SiteTrace::Entry &step, const Own &own) {
   static const set<string> controls{
       "button", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
       "searchbox", "textbox", "combobox", "checkbox", "radio", "switch",
       "slider", "spinbutton"};
-  if (controls.contains(step.role) && !holdsOwnWord(step.name, own))
+  if (controls.contains(step.role) && (!holdsOwnWord(step.name, own.words) || own.controls.contains({step.role, step.name})))
     return step.name;
   const bool word = !step.role.empty() &&
                     all_of(step.role.begin(), step.role.end(),
@@ -147,6 +191,30 @@ optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page,
   return kind;
 }
 
+// The same page, with {name} for each part that holds the person's words.
+// A search keeps its path, which has only words from plainSearchPath().
+bool hideOwn(PageKind &kind, const string &origin, const Own &own) {
+  if (const auto query = kind.path.find('?'); query != string::npos) {
+    if (!holdsOwnWord(kind.path.substr(query + 1), own.words))
+      return false;
+    kind = {kind.path.substr(0, query), false, kind.title, ""};
+    return true;
+  }
+  auto parts = partsOf(kind.path);
+  string path;
+  bool hidden = false;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (holdsOwnWord(parts[i], own.words) && !own.named(parts, i)) {
+      parts[i] = "{name}";
+      hidden = true;
+    }
+    path += (i ? "/" : "") + parts[i];
+  }
+  if (hidden)
+    kind = pageKind(origin, path, "", true, [](const string &) { return false; });
+  return hidden;
+}
+
 json sectionFor(const PageKind &kind) {
   json section = {{"id", sectionId(kind.path)},
                   {"title", kind.title},
@@ -231,75 +299,48 @@ void SiteTrace::read(const string &url, const string &title) {
 }
 
 bool holdsOwnWord(const string &text, const set<u32string> &own) {
-  // Words any site can use. The person will often have said one of them, and it
-  // says nothing about them. Anything else they said could be a name.
-  static const set<u32string> common = wordsOf(
-      "about account accounts add address admin advanced alerts all app apps "
-      "archive archives article articles author authors back bag basket "
-      "billing blog board book booking bookings books branch branches browse "
-      "button buy calendar cancel cart catalog catalogs catalogue categories "
-      "category change chat check checkout clear click close closed closes "
-      "closing collection collections comment comments community company "
-      "compare confirm contact contacts continue copy course courses create "
-      "current customer customers daily dashboard data date dates day days "
-      "default delete delivery departments description details directory "
-      "discover discussion discussions docs document documentation documents "
-      "done download downloads draft drafts ebooks edit email emails enter "
-      "error event events example exhibitions explore export faq faqs "
-      "favorites feature featured features feed feedback field fields file "
-      "files fill filter filters find finder first follow following form "
-      "forms forum forums free friday gallery games general get group groups "
-      "guide guides health help history home hour hours html image images "
-      "import inbox index info information input issue issues item items job "
-      "jobs join keyword keywords label labels language languages last "
-      "latest learn library link links list listing listings lists live load "
-      "local location locations log login logout mail main manage map maps "
-      "members membership menu message messages monday month monthly more "
-      "movies museum music name names new news newest next note notes "
-      "notifications now number numbers offer offers online open opened "
-      "opening opens option options order orders overview page pages park "
-      "parks part parts password pay payment payments people person photo "
-      "photos places plan plans play podcast podcasts popular post posts "
-      "press preview previous price prices pricing print privacy product "
-      "products profile profiles program programs project projects public "
-      "publications query question questions rate rating ratings read recent "
-      "recipes records register related release releases remove reply report "
-      "reports reservations reserve reset resources restaurant result "
-      "results return returns review reviews sale sales saturday save saved "
-      "schedule school score scores search searches section sections "
-      "security see select sell send service services settings share "
-      "shipping shop shopping show sign signin signup site sitemap size sort "
-      "sorted source start status step steps stock stop store stores stories "
-      "story subject subjects submit subscribe summary sunday support switch "
-      "tab table tag tags task tasks team teams terms text thursday ticket "
-      "tickets time times timetable timetables title titles today tomorrow "
-      "tool tools top topic topics total tour tours track training travel "
-      "tuesday type update updated updates upload use used user users "
-      "version video videos view visit visiting visitor visitors watch "
-      "weather web website wednesday week weekend weekly weeks wiki word "
-      "words work works write year years yesterday ");
-  string bare;
+  u32string plain;
   for (size_t i = 0; i < text.size(); ++i) {
     const auto end = text[i] == '{' ? text.find('}', i) : string::npos;
     if (end != string::npos) {
-      bare += ' ';
+      plain += U' ';
       i = end;
-    } else
-      bare += text[i];
+    } else {
+      const auto next = min(text.find('{', i + 1), text.size());
+      plain += codePoints(percentDecoded(text.substr(i, next - i)));
+      i = next - 1;
+    }
   }
-  const auto plain = percentDecoded(bare);
-  const auto found = wordsOf(plain);
-  const auto low = lower(codePoints(plain));
-  return any_of(own.begin(), own.end(), [&](const u32string &word) {
-    // A longer one counts inside another word too, as in /anamarlowe.
-    return !common.contains(word) &&
-           (found.contains(word) || (word.size() >= 5 && low.find(word) != u32string::npos));
-  });
+  plain = lower(plain);
+  u32string word;
+  const auto theirs = [&] {
+    if (word.size() < 2)
+      return false;
+    // Some languages write no space between words, so one can sit inside what
+    // looks like a longer one, on either side.
+    const bool unspaced = any_of(word.begin(), word.end(), [](char32_t c) { return c >= 0x0E00; });
+    return any_of(own.begin(), own.end(), [&](const u32string &said) {
+      return said == word || (said.size() >= 5 && word.find(said) != u32string::npos) ||
+             (unspaced && (said.find(word) != u32string::npos || word.find(said) != u32string::npos));
+    });
+  };
+  for (const char32_t c : plain) {
+    if (isWord(c) || isMark(c)) {
+      word += c;
+      continue;
+    }
+    if (theirs())
+      return true;
+    word.clear();
+  }
+  return theirs();
 }
 
 json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &terms,
-            const set<u32string> &own) {
+            const set<u32string> &words, const json &guide) {
   using Entry = SiteTrace::Entry;
+  const Own own(words, guide);
+  bool hidden = false; // whether the person's words were left out of the steps
   vector<Entry> entries;
   for (const auto &entry : trace.steps) {
     if (entry.origin != origin)
@@ -328,9 +369,10 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
   for (const auto &entry : entries) {
     json action, section;
     if (entry.what == "open") {
-      const auto kind = kindOf(trace, entry, terms);
+      auto kind = kindOf(trace, entry, terms);
       if (!kind)
         return nullptr;
+      hidden = hideOwn(*kind, origin, own) || hidden;
       addSection(*kind);
       lastTitle = kind->title;
       section = sectionId(kind->path);
@@ -341,6 +383,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
       continue;
     } else {
       action = {{"do", entry.what}, {"role", entry.role}, {"name", stepName(entry, own)}};
+      hidden = hidden || (action.at("name") != entry.name && holdsOwnWord(entry.name, words));
       if (entry.what == "type")
         action["text"] = "{text}";
       if (entry.what == "press")
@@ -362,9 +405,10 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
                                 [&](const Entry &r) { return r.origin == origin && r.after == trace.steps.size(); });
   json read;
   if (lastRead != trace.reads.rend()) {
-    const auto kind = kindOf(trace, *lastRead, terms);
+    auto kind = kindOf(trace, *lastRead, terms);
     if (!kind)
       return nullptr;
+    hidden = hideOwn(*kind, origin, own) || hidden;
     addSection(*kind);
     read = {{"id", "learned-read-" + lettersHash(kind->path)},
             {"title", "Read " + kind->title},
@@ -387,6 +431,8 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
                          {"steps", steps}});
   } else if (!read.is_null())
     workflows.push_back(read);
+  for (auto &workflow : workflows)
+    workflow["hidden"] = hidden;
   if (sections.empty() && workflows.empty())
     return nullptr;
   return {{"sections", sections}, {"workflows", workflows}};

@@ -1402,7 +1402,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       const bool disclosure =
           turn.chat->recalled &&
           (!browserClient ||
-           (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
+           (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
+           (guidedSearch && !browserApprovals));
+      // Skink offered this address with a gap for words, so what fills it is
+      // asked about like a web search.
+      if (disclosure && browserClient && guidedSearch) {
+        const string url = args.at("url");
+        string words = url.substr(min(url.find('=', url.find('?')), url.size() - 1) + 1);
+        replace(words.begin(), words.end(), '+', ' ');
+        if (typedSearch(percentDecoded(words), chat.searchWords))
+          return false;
+      }
       if (disclosure && browserClient && !browserApprovals && name == kSearchTool) {
         if (typedSearch(args.at("query").get_ref<const string &>(), chat.searchWords))
           return false;
