@@ -564,6 +564,14 @@ struct Session::Page : Tool {
   }
 
   string execute(const json &args) override {
+    struct End {
+      Session &session;
+      Turn &turn;
+      ~End() {
+        if (turn.endsWithCall)
+          session.stop(turn);
+      }
+    } end{session, turn};
     if (archiveTool(get_name()))
       return session.readArchive(turn, get_name(), args);
     return session.execute(turn, get_name(), args);
