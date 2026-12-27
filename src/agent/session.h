@@ -114,6 +114,9 @@ private:
     // It goes on with a step that was left, so closing the page stops it.
     // Under taskStream.
     bool resuming = false;
+    // The page was closed while this turn waited on a question about something
+    // else. That's still theirs to answer, but the turn ends with that call.
+    std::atomic_bool endsWithCall{false};
     // The chat's count of closes when this turn's latest call began.
     int closes = 0;
     // Joined before a turn is erased: busy clears a moment before it returns.
