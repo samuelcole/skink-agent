@@ -55,11 +55,16 @@ def check(started_first, why):
                 assert "result" in rpc(2, CONTROL, action="enable")
                 if started_first:
                     assert "result" in rpc(3, CONTROL, action="connect")
-                    time.sleep(.3)  # its worker ends
                 sid = rpc(4, "session/new", cwd=str(root), mcpServers=[])["result"]["sessionId"]
                 ask = dict(action="call", name="recall", arguments=dict(query="ferns")) if started_first else dict(action="connect")
                 blocked.write_text(why)
-                assert "error" in rpc(5, CONTROL, **ask)
+                # The last worker can still be at it, and answers what comes meanwhile.
+                deadline = time.monotonic() + 10
+                for number in range(100, 1000):
+                    if "error" in rpc(number, CONTROL, **ask):
+                        break
+                    assert time.monotonic() < deadline, "a worker could still be started"
+                    time.sleep(.05)
                 # What's said meanwhile gets its answer, and is saved once a worker starts.
                 said = rpc(6, "session/prompt", sessionId=sid, _meta=dict(skinkTyped=True),
                            prompt=[dict(type="text", text="My favourite fern is a maidenhair. SHOW")])
