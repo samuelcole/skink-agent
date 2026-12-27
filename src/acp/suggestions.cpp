@@ -47,6 +47,8 @@ void Session::suggestionRequest(const json &id, const json &p) {
     require(action == "dismiss");
     suggestions.dismiss(target);
     result(id);
+  } catch (const NoSpace &) {
+    errorReply(id, -32603, {{"reason", "no_space"}});
   } catch (const SuggestionsUnreadable &) {
     errorReply(id, -32603, {{"reason", "suggestions_unreadable"}});
   } catch (const ItemsUnreadable &) {

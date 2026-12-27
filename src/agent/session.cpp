@@ -53,9 +53,11 @@ string Session::taskStatusForStopReason(const string &stopReason) {
     return "cancelled";
   if (stopReason == "failed" || stopReason == "memory" ||
       stopReason == "model_missing" || stopReason == "model_refused" ||
-      stopReason == "key_refused")
+      stopReason == "context_too_long" || stopReason == "key_refused" ||
+      stopReason == "limit_reached")
     return "failed";
-  if (stopReason == "end_turn" || stopReason == "max_tokens")
+  if (stopReason == "end_turn" || stopReason == "max_tokens" ||
+      stopReason == "max_turn_requests")
     return "idle"; // the agent is free again either way.
   // Anything else - a stopReason idleTaskStatus never found at all
   // (missing or the wrong JSON type), or a string that isn't one of the
@@ -76,19 +78,30 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return spoke ? "This answer was cut short."
                  : "The AI ran out of room before it could answer. Try asking "
                    "for something shorter.";
-  if (stopReason == "memory")
-    return "There wasn't enough memory to run the model for this turn.";
+  if (stopReason == "max_turn_requests")
+    return "Skink stopped here. There may be more to do.";
+  if (stopReason == "memory") {
+#ifdef __APPLE__
+    return "This Mac ran short of memory. Close some apps and try again.";
+#else
+    return "This device ran short of memory. Close some apps and try again.";
+#endif
+  }
   if (stopReason == "model_missing")
-    return "The local model file is missing, so this turn didn't finish.";
+    return "Skink's AI isn't set up, so this didn't finish.";
+  if (stopReason == "context_too_long")
+    return "That was too much for the AI to read at once. Try asking for less.";
   if (stopReason == "model_refused")
     return "The AI service turned this down.";
   if (stopReason == "key_refused")
     return "The AI service didn't accept your key.";
+  if (stopReason == "limit_reached")
+    return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
-  // treated as if nothing went wrong.
-  return tool.empty() ? "Something went wrong, so this turn didn't finish."
-                      : "The " + tool + " tool failed, so this turn didn't finish.";
+  // treated as if nothing went wrong. Keep tool names out of the note.
+  (void)tool;
+  return "Something went wrong, so this didn't finish. Try again.";
 }
 
 json Session::noteUpdate(const string &stopReason, const string &note,
@@ -96,7 +109,8 @@ json Session::noteUpdate(const string &stopReason, const string &note,
   // Clients join a turn's chunks, so keep the note off its partial reply.
   json data = {{"content",
                 {{"type", "text"}, {"text", (spoke ? "\n\n" : "") + note}}}};
-  if (stopReason == "max_tokens" && spoke)
+  if ((stopReason == "max_tokens" && spoke) ||
+      stopReason == "max_turn_requests")
     data["_meta"]["skink"]["goOn"] = true;
   return data;
 }
@@ -327,7 +341,8 @@ void Session::replayTaskLocked(const string &key) {
                noteUpdate(stopReason, note, replied));
       // An answer cut off at the length limit is still an answer there.
       const bool finished =
-          stopReason == "end_turn" || stopReason == "max_tokens";
+          stopReason == "end_turn" || stopReason == "max_tokens" ||
+          stopReason == "max_turn_requests";
       if (finished && directions && !trimmed(*directions).empty() &&
           trimmed(*directions) != trimmed(answer))
         update(key, "agent_message_chunk",
@@ -654,17 +669,14 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     }
   }
   // A reload is the same chat: what the person agreed to in it still holds.
-  decltype(LiveChat::levels) levels;
-  decltype(LiveChat::raisesDenied) raisesDenied;
+  LiveChat bound{std::move(fresh), std::move(restored), false, recalled,
+                 std::move(guard), cwd, provider.id, std::move(task)};
   if (const auto open = live.find(key); open != live.end()) {
-    levels = std::move(open->second.levels);
-    raisesDenied = std::move(open->second.raisesDenied);
+    bound.levels = std::move(open->second.levels);
+    bound.raisesDenied = std::move(open->second.raisesDenied);
+    bound.leftNotice = open->second.leftNotice;
   }
-  live[key] = {std::move(fresh),  std::move(restored), false,
-              recalled,          std::move(guard),     cwd,
-              provider.id,       std::move(task)};
-  live[key].levels = std::move(levels);
-  live[key].raisesDenied = std::move(raisesDenied);
+  live[key] = std::move(bound);
   sid = key;
   for (const auto &addresses : typedBefore)
     live.at(key).noteTyped(addresses);

@@ -45,6 +45,19 @@ std::string siteText(const std::string &text, size_t limit);
 // that isn't plainly a site's name comes back unchanged.
 std::string fullAddress(const std::string &url);
 
+// For retry comparisons only. Browsers supply a slash for an empty HTTP
+// path. Keep every other path, query and fragment byte intact.
+inline std::string withRootPath(std::string url) {
+  if (!url.starts_with("http://") && !url.starts_with("https://"))
+    return url;
+  const auto path = url.find_first_of("/?#", url.find("://") + 3);
+  if (path == std::string::npos)
+    url += '/';
+  else if (url[path] != '/')
+    url.insert(path, "/");
+  return url;
+}
+
 // A message that begins by asking to open an address, such as "open
 // example.org" or "go to https://example.org/a and tell me what it says".
 struct OpenRequest {
