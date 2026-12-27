@@ -34,7 +34,7 @@ void require(bool ok) {
 }
 // Require the documented Otari header (checked by postJson) and body
 // code, never the human-readable detail. In SSE only error.code is required.
-static bool matchesError(const string &body, string_view expected, bool sse = false) {
+static bool matchesError(const string &body, const char *expected, bool sse = false) {
   if (body.empty() || body.find('\0') != string::npos)
     return false;
   // Don't let a second code or error silently overwrite the first.
