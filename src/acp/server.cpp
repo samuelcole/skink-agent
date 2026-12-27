@@ -12,6 +12,8 @@ using namespace agent_cpp;
 using json = nlohmann::json;
 void Session::send(json msg) {
   msg["jsonrpc"] = "2.0";
+  if (clients)
+    return clients->send(msg);
   lock_guard guard(output);
   cout << msg.dump() << endl;
 }
@@ -43,6 +45,35 @@ void Session::startWork(function<void()> work) {
     throw;
   }
 }
+bool Session::forAnyClient(const Turn &turn) {
+  lock_guard guard(pendingPermissionGuard);
+  return turn.pendingPermission &&
+         Clients::ordinary(turn.pendingPermission->message);
+}
+bool Session::receive(Clients::Request &request) {
+  if (clients)
+    return clients->next(request);
+  string line;
+  if (!getline(cin, line))
+    return false;
+  request = {Clients::launcher, json::parse(line, nullptr, false)};
+  return true;
+}
+void Session::handOver(json id, const json &params) {
+  if (busy || !words.empty())
+    return errorReply(std::move(id), -32603, {{"reason", "not_sent"}});
+  Words said{std::move(id), params.at("sessionId"), ""};
+  for (const auto &part : params.at("prompt"))
+    said.text += part.at("text").get_ref<const string &>();
+  require(!said.text.empty());
+  const string request = "words-" + to_string(++wordsSerial);
+  send({{"id", request},
+        {"method", "_skink/words"},
+        {"params",
+         {{"sessionId", said.session},
+          {"prompt", json::array({{{"type", "text"}, {"text", said.text}}})}}}});
+  words[request] = std::move(said);
+}
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
   bool sampling = false;
@@ -51,17 +82,38 @@ void Session::serve(Provider *provider, const string &modelName) {
   json defaults =
       !provider ? json::object()
                 : json{{"providerId", provider->id}, {"modelId", modelName}};
-  string line;
-  while (getline(cin, line)) {
+  Clients::Request request;
+  while (receive(request)) {
     json id;
+    const bool guest = request.client != Clients::launcher;
     try {
-      auto msg = json::parse(line);
+      auto &msg = request.message;
       id = msg["id"];
       if (!msg.contains("method")) {
+        // The window won't send what another client typed. It says so here,
+        // and yes by sending it.
+        if (const auto said = guest || !id.is_string()
+                                  ? words.end()
+                                  : words.find(id.get<string>());
+            said != words.end()) {
+          const auto why = msg.value("/error/message"_json_pointer, json());
+          json data = {{"reason", "not_sent"}};
+          if (why.is_string())
+            data["message"] = why;
+          errorReply(said->second.asked, -32603, std::move(data));
+          words.erase(said);
+          continue;
+        }
         lock_guard lock(approval);
         const auto asked = find_if(turns.begin(), turns.end(), [&](auto &t) {
           return !t.second.pending.empty() && id == t.second.pending;
         });
+        // Only the window can say that it keeps memories off its pages.
+        if (guest && (asked == turns.end() ||
+                      !asked->second.pending.starts_with("approval-") ||
+                      !clients->follows(request.client, asked->first) ||
+                      !forAnyClient(asked->second)))
+          continue;
         if (asked != turns.end() && !asked->second.decision) {
           Turn &turn = asked->second;
           auto outcome = msg["result"]["outcome"];
@@ -85,6 +137,9 @@ void Session::serve(Provider *provider, const string &modelName) {
       }
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
+      if (guest && (m == "session/prompt" || m == "session/cancel" ||
+                    m == "session/close"))
+        require(clients->follows(request.client, p.at("sessionId")));
       if (m == "skink/preview" && id.is_null()) {
         if (localTools && !busy) {
           settle();
@@ -113,9 +168,22 @@ void Session::serve(Provider *provider, const string &modelName) {
         const auto &named = p["sessionId"];
         const auto turn =
             named.is_string() ? turns.find(named.get<string>()) : turns.end();
-        if (turn != turns.end() && turn->second.running)
+        // Remove from the window may only cancel that phone's own work.
+        // A delayed removal must not stop a newer turn in the same task.
+        if (const auto from = p.value("/_meta/skinkWords"_json_pointer, json());
+            !guest && !from.is_null()) {
+          require(from.is_string() && !from.get_ref<const string &>().empty());
+          const auto said = words.find(from.get<string>());
+          if (said != words.end() && named == said->second.session) {
+            errorReply(said->second.asked, -32603, {{"reason", "not_sent"}});
+            words.erase(said);
+          }
+          if (turn != turns.end() && turn->second.running &&
+              from == turn->second.guestWords)
+            stop(turn->second);
+        } else if (turn != turns.end() && turn->second.running)
           stop(turn->second);
-        else if (busy && named == sid)
+        else if (!guest && busy && named == sid)
           stopped = true; // work that belongs to no turn
         if (!id.is_null())
           result(id);
@@ -123,7 +191,7 @@ void Session::serve(Provider *provider, const string &modelName) {
       }
       if (id.is_null())
         continue;
-      if (sampling && (m == "session/new" || m == "session/load" ||
+      if (!guest && sampling && (m == "session/new" || m == "session/load" ||
                        m == "session/prompt" || m == "_skink/prompt" ||
                        m == "session/close")) {
         if (busy)
@@ -132,9 +200,14 @@ void Session::serve(Provider *provider, const string &modelName) {
         sampling = false;
       }
       if (m == "initialize") {
-        offersOnOwn =
-            p.value("/clientCapabilities/_meta/skink/onItsOwn"_json_pointer,
-                    json()) == true;
+        if (!guest) {
+          if (const auto key = p.value("/_meta/skink/shareKey"_json_pointer, json());
+              clients && key.is_string())
+            clients->expect(key);
+          offersOnOwn =
+              p.value("/clientCapabilities/_meta/skink/onItsOwn"_json_pointer,
+                      json()) == true;
+        }
         json body = {{"protocolVersion", 1},
                      {"agentInfo", {{"name", "native"}, {"version", "0.2.0"}}},
                      {"agentCapabilities",
@@ -217,6 +290,21 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         result(id, {{"sessions", sessions}});
       } else if (m == "session/new" || m == "session/load") {
+        optional<Clients::Only> only;
+        if (clients)
+          only.emplace(request.client);
+        if (guest) {
+          const string key = p.at("sessionId");
+          // Don't rebind an open chat: the window owns its page server.
+          if (live.contains(key)) {
+            peekTask(key);
+            result(id);
+            continue;
+          }
+          require(!busy);
+          settle();
+          p["cwd"] = storeFor(key).info(key, defaults).at("cwd");
+        }
         // Decided once, here, and passed in: openChat never re-derives
         // whether this is a peek from busy and sid itself. This
         // allows a read-only peek even while busy is true for reasons
@@ -245,6 +333,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           userWords.erase(key);
         }
         result(id);
+      } else if (m == "session/close" && guest) {
+        clients->unfollow(request.client, p.at("sessionId"));
+        result(id);
       } else if (m == "session/close") {
         require(!busy);
         // A turn that has just ended may not have let go of its state yet.
@@ -253,6 +344,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(live.erase(key) == 1);
         turns.erase(key);
         result(id);
+      } else if (m == "session/prompt" && guest) {
+        handOver(id, p);
       } else if (m == "session/prompt" || m == "_skink/prompt") {
         const bool routed = m == "_skink/prompt";
         require(!busy && (!routed || browserClient));
@@ -337,6 +430,13 @@ void Session::serve(Provider *provider, const string &modelName) {
           continue;
         }
         require(!prompt.empty());
+        // Another client's words, exactly as it sent them.
+        const auto from = p.value("/_meta/skinkWords"_json_pointer, json());
+        const auto said =
+            from.is_string() ? words.find(from.get<string>()) : words.end();
+        require(from.is_null() ||
+                (said != words.end() && said->second.session == key &&
+                 said->second.text == visible && visible == prompt));
         settle();
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
@@ -446,7 +546,11 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
         }
         turn.localTurn = target->id == "native";
-        const bool typed = userTyped && remembers(*target);
+        if (said != words.end())
+          turn.guestWords = from.get<string>();
+        else if (!visible.empty() || looks || handedBack)
+          turn.guestWords.clear();
+        const bool typed = userTyped && turn.guestWords.empty() && remembers(*target);
         turn.quickControl.clear();
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
@@ -465,6 +569,10 @@ void Session::serve(Provider *provider, const string &modelName) {
             run(turn, target, id, prompt, visible, recall, typed, userTyped,
                 handedBack);
           });
+          if (said != words.end()) {
+            result(said->second.asked, {{"_meta", {{"skink", {{"sent", true}}}}}});
+            words.erase(said);
+          }
         } catch (const system_error &) {
           // No thread to be had. Left as it is, nothing would ever run again.
           turn.running = busy = false;
@@ -608,6 +716,9 @@ void Session::start(const string &source, const string &root, bool gecko) {
   browserApprovals = gecko && gate && string(gate) == "1";
   onlineMemory = gecko && environmentVariable("SKINK_ONLINE_MEMORY") == "1";
   auto provider = selectProvider(source, root, stopped);
+  const auto share = gecko && provider ? environmentVariable("SKINK_SHARE_SOCKET") : "";
+  if (!share.empty() && provider->store != root)
+    lockStore(nativePath(root));
   // Opt-in, gecko mode with the local provider only; everything else
   // loads exactly as before.
   backgroundLoadActive = gecko && provider && provider->id == "native" &&
@@ -626,6 +737,8 @@ void Session::start(const string &source, const string &root, bool gecko) {
       require(!model.empty());
     }
   }
+  if (!share.empty())
+    clients = make_unique<Clients>(share);
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
   // Strictly after the ready line: nothing the background load's own

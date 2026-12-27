@@ -1,4 +1,5 @@
 #pragma once
+#include "acp/clients.h"
 #include "learning/site_guides.h"
 #include "memory/service.h"
 #include <functional>
@@ -84,6 +85,8 @@ private:
   // next one reads its tools. Whatever works on a turn is handed it, and never
   // asks which chat is current.
   struct Turn {
+    // Identifies the accepted message, not just the task, for Remove.
+    std::string guestWords;
     std::string sid;
     // Its chat, set as each turn starts, so that the thread that runs it never
     // looks in live: chats can be opened and closed meanwhile.
@@ -594,6 +597,17 @@ private:
   // error closing the turn out) never leaves a half-bound chat behind.
   void closeInterruptedTurn(TaskLog &task);
 
+  std::unique_ptr<Clients> clients;
+  bool receive(Clients::Request &request);
+  // Only the window can choose an AI and consent to sharing with it.
+  struct Words {
+    json asked;
+    std::string session, text;
+  };
+  std::map<std::string, Words> words;
+  std::uint64_t wordsSerial = 0;
+  void handOver(json id, const json &params);
+  bool forAnyClient(const Turn &turn);
   void send(json msg);
   void result(json id, json body = json::object());
   void errorReply(json id, int code, json data = nullptr);

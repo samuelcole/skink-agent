@@ -117,6 +117,18 @@ set_tests_properties(page-safety PROPERTIES TIMEOUT 120)
 add_test(NAME acting COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(acting PROPERTIES TIMEOUT 120)
+if(NOT WIN32)
+  add_executable(local-listener-test unit/local_listener.cpp)
+  target_link_libraries(local-listener-test PRIVATE skink-core)
+  add_executable(clients-test unit/clients.cpp)
+  target_link_libraries(clients-test PRIVATE skink-core)
+  add_dependencies(agent-tests local-listener-test clients-test)
+  add_test(NAME local-listener COMMAND local-listener-test)
+  add_test(NAME clients COMMAND clients-test)
+  add_test(NAME sharing-actions COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/sharing_actions.py" "$<TARGET_FILE:memory-agent>")
+  set_tests_properties(local-listener clients sharing-actions PROPERTIES TIMEOUT 60)
+endif()
 add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")

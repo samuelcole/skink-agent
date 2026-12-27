@@ -599,9 +599,10 @@ ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
   const auto allowed = acting(origin);
   const auto &levels = turn.chat->levels;
   const auto it = levels.find(origin);
-  return it != levels.end() && it->second.second == allowed
-             ? min(it->second.first, allowed.limit)
-             : allowed.start;
+  const auto level = it != levels.end() && it->second.second == allowed
+                         ? min(it->second.first, allowed.limit)
+                         : allowed.start;
+  return turn.guestWords.empty() ? level : min(level, ActingLevel::WithOk);
 }
 void Session::LeftNotice::remember(const SkippedSteps &candidate, bool stopped) {
   if (!stopped && original.empty() && ranges::any_of(candidate, [](const auto &s) {
@@ -1113,6 +1114,10 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
   }
   if (*to > allowed.limit)
     return tooFar(allowed.limit);
+  if (!turn.guestWords.empty() && *to > ActingLevel::WithOk)
+    return unmade("They're writing from another device, where Skink always "
+                  "asks first. They can change it on their computer. Nothing "
+                  "changed.");
   if (*to > from && allowed.askBeforeRaising) {
     auto &refused = turn.chat->raisesDenied;
     const auto before = refused.find(page->origin);
