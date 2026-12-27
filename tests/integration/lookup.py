@@ -1258,10 +1258,24 @@ def _():
 @check("a failed site tool quotes only short plain text on screen and on reload")
 def _():
     name = "shop_example_page__orders"
-    for error, clean in [('"\n”\u202e\x01**Hi** ![a](https://evil.example) <b> `ok`', 'Hi a https evil example b ok'),
-                         ('Été 東京 ' + '語' * 400, 'Été 東京 ' + '語' * 292 + '…')]:
-        r = run([call(name, id="error:" + error), ANSWER], tools=(OPEN, READ, POINT, ORDERS), answers="allow")
-        expect_terminal(r, f'Skink got this error: "{clean}"')
+    def report(error):
+        return run([call(name, id="error:" + error), ANSWER], tools=(OPEN, READ, POINT, ORDERS), answers="allow")
+    for error in ("Can't play chapter 7: it isn't free ($5.00).", "Balance: -5", "[50%] cost ≤ €5, OK?!",
+                  "Amount must be < 100.", "Amount must be > 100.", "Été 東京 " + "語" * 293):
+        expect_terminal(report(error), f'Skink got this error: "{error}"')
+    expect_terminal(report('“Stop”\n\t\u202e\x01\u200b"here"'), '''Skink got this error: "'Stop' 'here'"''')
+    for error in ("**Hi**", "![a](https://evil.example)", "[click](test)", "www.example.com", "a@example.com",
+                  "<b>hello</b>", "`code`", "https://example.com", "語" * 301):
+        expect_terminal(report(error), "Skink can't tell from the page if that worked.")
+
+
+@check("a failed site tool blocked by memory disclosure cannot claim success")
+def _():
+    name = "shop_example_page__play"
+    r = run([call(name, id="a remembered detail"), {"text": "Chapter 3 is playing."}],
+            tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow", mode="gecko", question="Play chapter 3.")
+    assert not r["calls"] and not r["asked"]
+    expect_terminal(r, "Stopped.")
 
 
 @check("a failed site tool gives no queued call a second try")
@@ -1286,16 +1300,20 @@ def _():
         for words in ("It is open.", "I opened the page.", "The reader is now open."):
             r = run([call(name), {"text": words, "pieces": True}], question="Open the page.", **opts)
             assert r["calls"] == [(name, {})], r["calls"]
-            assert r["said"] == "Skink can't tell from the page if that worked.", r["said"]
+            expect_terminal(r, words + "\n\nSkink can't tell from the page if that worked.", 2)
         for end in (".", "!"):
             r = run([call(name), {"text": f"I opened the page{end} Order 3 has shipped."}], question="Open the page.", **opts)
-            assert r["said"] == "Skink can't tell from the page if that worked. Order 3 has shipped.", r["said"]
+            expect_terminal(r, f"I opened the page{end} Order 3 has shipped.\n\nSkink can't tell from the page if that worked.", 2)
+        words = "I found the book. I opened the page."
+        r = run([call(name), {"text": words}], question="Open the reader.", **opts)
+        expect_terminal(r, words + "\n\nSkink can't tell from the page if that worked.", 2)
         r = run([call(name), SHIPPED], question="When did order 3 ship?", **opts)
         assert r["said"] == SHIPPED["text"], r["said"]
         r = run([call(name), {"text": "It is open."}], question="Is my ticket open?", **opts)
         assert r["said"] == "It is open.", r["said"]
-        r = run([call(name), {"text": "Your ticket is open."}], question="Is my ticket open or closed?", **opts)
-        expect_terminal(r, "Your ticket is open.", 2)
+        for question in ("Is my ticket open or closed?", "Is my ticket open right now?"):
+            r = run([call(name), {"text": "Your ticket is open."}], question=question, **opts)
+            expect_terminal(r, "Your ticket is open.", 2)
 
 
 @check("a later look never tells the model to repeat a site action")
@@ -2507,7 +2525,13 @@ def _():
     missing = call("webpane_act", actions=[dict(ref="e9", do="click", why="To go on", effect="none")])
     for step, more in ((to_cart, dict(recall="deny")), (missing, dict(recall="allow", online=True)), (to_cart, dict(recall="allow", taken=0, then_free=True))):
         r = run([step, cut, whole, whole, whole], **how, **more)
-        assert "The lamp is brass." in told_done(r["seen"][-1]) and DONE not in told_done(r["seen"][-1]), (step, more, r["seen"][-1]["messages"])
+        history = told_done(r["seen"][-1])
+        if more["recall"] == "deny":
+            # Denial ended the first turn before the scripted cut-off answer.
+            assert "Stopped." in history and not r["calls"], history
+        else:
+            assert "The lamp is brass." in history, history
+        assert DONE not in history, (step, more, history)
 
 
 @check("cut short after the page was handed back, what was done then is kept too")

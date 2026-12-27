@@ -4,6 +4,7 @@
 #include "disclosure.h"
 #include "net/http.h"
 #include "platform/text.h"
+#include "llama-unicode.h"
 #include "tool_context.h"
 #include "tools/archive.h"
 #include "providers/completion.h"
@@ -86,25 +87,30 @@ string siteError(const string &text) {
   u32string quote;
   bool space = false;
   for (char32_t c : codePoints(text)) {
-    if (!isWord(c) && !(isMark(c) && !quote.empty() && !space)) {
+    if (isSpace(c) || unicode_cpt_flags_from_cpt(c).is_control ||
+        c == 0x034f || c == 0x115f || c == 0x1160 || c == 0x2800 ||
+        c == 0x3164 || c == 0xffa0 || (c >= 0xfe00 && c <= 0xfe0f) ||
+        (c >= 0xe0100 && c <= 0xe01ef)) {
       space = !quote.empty();
       continue;
     }
     if (space)
       quote += U' ';
     space = false;
+    if (u32string_view(U"\"«»“”„‟〝〞〟＂❝❞❮❯⹂「」『』").find(c) != u32string_view::npos)
+      c = U'\'';
     quote += c;
-    if (quote.size() > 300) {
-      quote.resize(299);
-      quote += U'…';
-      break;
-    }
+    if (quote.size() > 300)
+      return kUnconfirmed;
   }
-  if (quote.empty())
+  // The chat renders Markdown on both first display and reload. Never strip
+  // meaningful punctuation (a minus sign, decimal point or comparison).
+  // If it could become formatting, a link or an image, don't quote it.
+  const string line = utf8(quote);
+  static const regex markup(R"([*_`~\\@]|\]\s*[(\[]|://|www\.|<[a-z!/]|&#?\w+;)", regex::icase);
+  if (line.empty() || line == "The page tool failed." || regex_search(line, markup))
     return kUnconfirmed;
-  if (quote.size() < 300 && text.ends_with('.'))
-    quote += U'.';
-  return prefix + utf8(quote) + '"';
+  return prefix + line + '"';
 }
 
 const char *notAllowed(bool unanswered) {
@@ -1351,6 +1357,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Nor is this one made, and no hint should suggest a way around it.
       sentBack = true;
       text = why;
+      if (turn.localTurn && siteTool(name) && why == disclosureRefusal) {
+        turn.siteFailed = true;
+        turn.terminalReply = "Stopped.";
+      }
     } else if (!turn.chat->denied && turn.localTurn && canLookUp(turn) &&
                !turn.sentBackPoint &&
                name == "pages__webpane_point" && args.contains("text") &&
