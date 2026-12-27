@@ -60,6 +60,12 @@ std::string utf8Path(const std::filesystem::path &path) {
 }
 
 namespace {
+#ifdef _WIN32
+bool diskFull(DWORD error) {
+  return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL;
+}
+#endif
+
 // Another program, such as a virus scanner, can be reading a file, and Windows
 // won't replace or delete it until it's closed. Wait up to two seconds.
 void whenClosed(const std::function<void(std::error_code &)> &change) {
@@ -159,11 +165,8 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
                             FILE_ATTRIBUTE_NORMAL, nullptr);
   const DWORD createError = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
   LocalFree(descriptor);
-  auto full = [](DWORD error) {
-    return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL;
-  };
   if (file == INVALID_HANDLE_VALUE) {
-    if (full(createError))
+    if (diskFull(createError))
       throw NoSpace();
     throw std::runtime_error("Cannot create chat file");
   }
@@ -185,7 +188,7 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
     saveError = GetLastError();
   const DWORD closeError = CloseHandle(file) ? ERROR_SUCCESS : GetLastError();
   if (saveError || closeError) {
-    if (full(saveError) || full(closeError))
+    if (diskFull(saveError) || diskFull(closeError))
       throw NoSpace();
     throw std::runtime_error("Cannot save chat");
   }
@@ -353,14 +356,23 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
 
 void withFileLock(const std::filesystem::path &directory,
                   const std::function<void()> &critical) {
-  std::filesystem::create_directories(directory);
+  // The first save may run out of space before there is a file to write.
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error == std::errc::no_space_on_device)
+    throw NoSpace();
+  if (error)
+    throw std::filesystem::filesystem_error("Cannot create store directory", directory, error);
   auto path = directory / "lock";
 #ifdef _WIN32
   HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE)
+  if (file == INVALID_HANDLE_VALUE) {
+    if (diskFull(GetLastError()))
+      throw NoSpace();
     throw std::runtime_error("Cannot lock preferences");
+  }
   OVERLAPPED ov{};
   if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
     CloseHandle(file);
@@ -378,6 +390,8 @@ void withFileLock(const std::filesystem::path &directory,
 #else
   int fd =
       open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0 && errno == ENOSPC)
+    throw NoSpace();
   if (fd < 0 || flock(fd, LOCK_EX) != 0) {
     if (fd >= 0)
       close(fd);

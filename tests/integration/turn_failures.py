@@ -360,14 +360,9 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             )
             history = [m["content"] for m in requests[-1]["messages"]]
             assert "succeed-then-fail" in history
-            # Exactly the generic note: if the successful call had been
-            # blamed, this would instead read "The webpane_open tool
-            # failed...".
             assert FAILED in history
 
-            # A failing tool whose name has disallowed characters, or runs
-            # over the length bound, must fall back to the generic note
-            # rather than putting the raw, unvalidated name in it.
+            # Unusual and long names stay out of the note too.
             for failure in ["break-odd-tool", "break-long-tool"]:
                 odd = rpc(
                     p, "session/new", {"cwd": store, "mcpServers": [pages]}
