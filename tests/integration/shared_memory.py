@@ -284,8 +284,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert not received("first", judging=True)
 
     # Two accounts at one server are two AIs: what one gave no answer about
-    # is never sent to the other.
+    # is never sent to the other. Use a separate store so these messages
+    # don't displace the spoons from the next check's five newest memories.
+    original = root, records
+    root = Path(tmp) / "accounts"
+    records = root / "memory/records"
     with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="enable")[0]
         ann, bob = (dict(route("second"), account=name) for name in ("ann", "bob"))
         def judged(text):
             deadline = time.monotonic() + 10
@@ -305,7 +310,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.requests.clear()
         say(rpc, "I like oat cakes.", route=ann)
         assert judged("I like oat cakes.") == ["Forget the stew.", "I like oat cakes."]
-        assert [f["late"] for f in json.loads(records.read_text())] == [False, False, True, False]
+        assert [f["late"] for f in json.loads(records.read_text())] == [False, True, False]
 
         # An address alone cannot identify the account on a new route. The
         # original provider instance may retry; another one may not.
@@ -318,6 +323,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like violas.", route=dict(route("second"), key=server.route_key))
         assert judged("I like violas.") == ["I like violas."]
         del server.route_key
+    root, records = original
 
     # After a restart, in another task.
     with start("first") as rpc:
