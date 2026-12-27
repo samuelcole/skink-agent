@@ -94,22 +94,33 @@ with tempfile.TemporaryDirectory() as root:
     print("PASS an option it doesn't know is refused")
 
     # A copy with tools would otherwise wait for ever.
-    asks = Path(root) / "asks"
-    asks.write_text(f"""#!{sys.executable}
-import json, sys
+    asks = Path(root) / "asks.py"
+    asks.write_text("""import json, sys
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("method") == "session/prompt":
-        print(json.dumps({{"jsonrpc": "2.0", "id": 1, "method": "session/request_permission", "params": {{"toolCall": {{"title": "Open a page"}}}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session/request_permission", "params": {"toolCall": {"title": "Open a page"}}}), flush=True)
         assert json.loads(sys.stdin.readline())["result"]["outcome"]["outcome"] == "cancelled"
-        result = {{"stopReason": "end_turn"}}
+        result = {"stopReason": "end_turn"}
     else:
-        result = {{"items": [], "item": {{"identifier": "a", "text": "hello"}}, "sessionId": "native-1"}}
-    print(json.dumps({{"jsonrpc": "2.0", "id": message["id"], "result": result}}), flush=True)
+        result = {"items": [], "item": {"identifier": "a", "text": "hello"}, "sessionId": "native-1"}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 """, encoding="utf-8")
-    asks.chmod(0o755)
-    asked = run(Path(root) / "asked", "+\nhello\n\n", "scripted", agent=str(asks))
-    assert asked.returncode == 0 and "[Not allowed: Open a page]" in asked.stdout, asked
+    # Windows cannot start a shebang script as an executable. Run this one
+    # stand-in through Python; keep real pipes and the example's ACP loop.
+    launch = """import os, runpy, subprocess, sys
+popen = subprocess.Popen
+def start(args, **options):
+    assert args[0] == os.environ['SKINK_AGENT'], args
+    return popen([sys.executable, *args], **options)
+subprocess.Popen = start
+runpy.run_path(sys.argv.pop(1), run_name='__main__')
+"""
+    asked = subprocess.run([sys.executable, "-c", launch, str(script), "scripted"],
+                           input="+\nhello\n\n", text=True, encoding="utf-8", capture_output=True,
+                           env=environment(Path(root) / "asked", str(asks)), timeout=60)
+    assert asked.returncode == 0 and not asked.stderr and "[Not allowed: Open a page]" in asked.stdout, asked
+    assert not (Path(root) / "asked" / "agent.log").read_text(encoding="utf-8"), asked
     print("PASS a request for permission is refused, not left waiting")
 
     usage = run(store, "")
