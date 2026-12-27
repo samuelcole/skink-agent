@@ -1223,12 +1223,48 @@ def _():
     for record in (None, {"host": "elsewhere.example"}):
         r = run([ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=record)
         assert r["steps"] == r["replayed"] == ["Used a tool on a page"], (record, r["steps"], r["replayed"])
-    # The page changes under the chat. A later call to the first page's tool
-    # isn't said to be on the new one, even one whose name would read the same.
-    for later in ("elsewhere.example", "old.river-pots.example"):
-        r = run([ask, ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[page, {"host": later}])
-        want = ["Used a tool on old-river.pots.example", "Used a tool on a page"]
-        assert r["steps"] == r["replayed"] == want, (later, r["steps"], r["replayed"])
+
+
+@check("a tool isn't run on another site than the one it was listed with")
+def _():
+    # Two hosts whose tools get the same name, description and schema.
+    own = tool("old_river_pots_example_page__orders", id=STR)
+    ask = call("old_river_pots_example_page__orders", id="3")
+    tools = (OPEN, READ, POINT, own)
+    here, there = {"host": "old-river.pots.example"}, {"host": "old.river-pots.example"}
+    # Swapped while the model answers, or the site is known on one side only:
+    # nothing is asked or sent. The next request is from the new page, and works.
+    for first, later, lines in (
+            (here, there, ["Couldn't use a tool on old-river.pots.example", "Used a tool on old.river-pots.example"]),
+            ({"host": "old-river.pots.example:8443"}, {"host": "old-river.pots.example-8443"}, None),
+            (here, None, ["Couldn't use a tool on old-river.pots.example", "Used a tool on a page"]),
+            (None, here, ["Couldn't use a tool on a page", "Used a tool on old-river.pots.example"])):
+        if lines is None:  # another port, under a name that has it too
+            name = "old_river_pots_example_8443_page__orders"
+            r = run([call(name, id="3"), SHIPPED], tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow",
+                    mode="gecko", open_page=[first, later])
+            assert not r["asked"] and not r["calls"], (first, later, r["asked"], r["calls"])
+            continue
+        r = run([ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[first, later])
+        assert not r["asked"] and not r["calls"], (first, later, r["asked"], r["calls"])
+        told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"]
+        assert "page changed its tools" in told[-1], (first, later, told)
+        r = run([ask, ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[first, later])
+        assert len(r["asked"]) == 1 and len(r["calls"]) == 1 and r["said"] == SHIPPED["text"], (first, later, r["asked"], r["calls"])
+        assert r["steps"] == r["replayed"] == lines, (first, later, r["steps"], r["replayed"])
+    # The same site: another path, a reload, or no record at all both times.
+    for first, later in ((dict(here, path="/a"), dict(here, path="/b")), (here, here), (None, None)):
+        r = run([ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[first, later])
+        assert len(r["asked"]) == 1 and len(r["calls"]) == 1, (first, later, r["asked"], r["calls"])
+    # Asking again, and handing the page back, both work after a refusal.
+    r = run([ask, {"text": "It changed."}, ask, SHIPPED], tools=tools, recall="allow", mode="gecko",
+            open_page=[here, there], then="try again")
+    assert len(r["asked"]) == 1 and len(r["calls"]) == 1, (r["asked"], r["calls"])
+    r = run([ask, ask, {"text": "I haven't done it yet."}, ask, SHIPPED], tools=tools, recall="allow", mode="gecko",
+            open_page=[here, there], taken=0, then_free=True, then=HANDED)
+    # The first to reach the browser is left to the person; the second follows Hand back.
+    assert r["replayed"][-2:] == ["Left the page to you", "Used a tool on old.river-pots.example"], r["replayed"]
+    assert len(r["calls"]) == 2 and len(r["asked"]) == 2, (r["calls"], r["asked"])
 
 
 @check("a site's own tool keeps the whole address it's on, or claims none")

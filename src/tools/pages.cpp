@@ -213,6 +213,7 @@ json Session::tools(Turn &turn) {
   turn.ownSearch = false;
   turn.openPageHost.clear();
   turn.listedHost.clear();
+  turn.listedAddress.clear();
   turn.openPagePath.clear();
   turn.openPageTitle.clear();
   if (turn.chat->endpoint.first.empty())
@@ -236,6 +237,7 @@ json Session::tools(Turn &turn) {
       asObject(asObject(asObject(reply, "_meta"), "skink"), "openPage");
   if (const string host = asString(openPage, "host"); !host.empty()) {
     turn.openPageHost = siteText(host, kOpenPageHostLimit);
+    turn.listedAddress = host;
     // For the person, so an IPv6 address keeps its brackets. One too long
     // for the task's log would read differently after a reload.
     static const regex ipv6(R"(\[[0-9a-fA-F:.]+\](:[0-9]{1,5})?)");
@@ -1411,7 +1413,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                           it->value("inputSchema", json())};
       };
       const json now = in(turn.catalog);
-      return now.is_null() || now != in(turn.shown)
+      // Two sites can give a tool the same name and words. It's used only on
+      // the host that was open when the model was asked.
+      return now.is_null() || now != in(turn.shown) ||
+                     turn.listedAddress != turn.shownAddress
                  ? "The page changed its tools, so this wasn't used. Look at "
                    "the tools it has now."
                  : "";
