@@ -415,6 +415,7 @@ string Session::approve(Turn &turn, json tool) {
     turn.pendingPermission.reset();
   }
   turn.unanswered = outcome == "expired";
+  turn.stoppedAsking = outcome == "cancelled";
   if (opened && chat.task.isOpen()) {
     lock_guard<mutex> stream(taskStream);
     chat.task.permissionClose(requestId, outcome);
@@ -1217,7 +1218,6 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
       const auto ask = [&] {
         permissionOutcome = approve(turn, call);
-        turn.stoppedAsking = permissionOutcome == "cancelled";
         return permissionOutcome == "allowed";
       };
       if (browserApprovals || !siteTool(name))

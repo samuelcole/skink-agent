@@ -226,7 +226,6 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
               });
           const bool held = turn.pageTaken;
           asked = approve(turn, question);
-          turn.stoppedAsking = asked == "cancelled";
           require(!turn.stopped);
           turn.othersShared = asked == "allowed";
           returned = held && !turn.pageTaken;

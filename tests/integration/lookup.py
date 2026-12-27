@@ -125,6 +125,8 @@ class Server(BaseHTTPRequestHandler):
             def target(ref):
                 if ref == "gone":
                     return None
+                if ref == "box":
+                    return {**plain, "name": "Search", "role": "textbox"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
                 if ref in ("deferred", "empty"):
@@ -184,7 +186,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
-        taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None, stop_then=False, fails=False, late=False, archived=False):
+        taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -241,7 +244,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                    SKINK_TEST_SEARCH_URL=base + "/search")
         if stop_then == "before send":
             env["SKINK_TEST_GATE_ACT"] = str(Path(root, "gate"))
-        if recall == "nothing":
+        if recall in ("nothing", "expire second"):
             env["SKINK_TEST_PERMISSION_SECONDS"] = "1"
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
                          ("SKINK_SITE_GUIDES", learns)):
@@ -258,10 +261,11 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 chat_id="another-chat")) for day, words in enumerate(memories, 1)]))
             env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
             meta = dict(_meta=dict(skinkTyped=True))
-        if trusted:
+        if trusted or on_own:
             Path(root, "store/permissions").mkdir(parents=True)
             Path(root, "store/permissions/grants.json").write_text(json.dumps(dict(
-                version=1, revision=1, access=[trusted], acting={}, tools={})))
+                version=1, revision=1, access=[trusted] if trusted else [],
+                acting=dict(ceiling=4) if on_own else {}, tools={})))
         def launch():
             started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                        text=True, encoding="utf-8", env=env)
@@ -294,14 +298,14 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 elif m.get("method") == "session/request_permission":
                     assert recall, "asked for permission: " + line
                     asked.append(m["params"]["toolCall"]["title"])
-                    if recall == "nothing":
+                    if recall == "nothing" or (answers == "expire second" and len(asked) == 2):
                         continue
                     if answers == "stop second" and len(asked) == 2:
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
-                    choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall
-                    if answers == "deny second":
-                        choice = "deny" if len(asked) == 2 else "allow"
+                    choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall
+                    if answers in ("stop second", "deny second", "expire second"):
+                        choice = "deny" if answers == "deny second" and len(asked) == 2 else "allow"
                     if choice == "allow" and asked[-1].removeprefix("pages__") == freed_by:
                         server.taken = None
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
@@ -317,7 +321,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     return m["result"], updates
             raise AssertionError("agent disconnected")
 
-        rpc("initialize", protocolVersion=1)
+        caps = dict(clientCapabilities=dict(_meta=dict(skink=dict(onItsOwn=True)))) if on_own else {}
+        rpc("initialize", protocolVersion=1, **caps)
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
@@ -353,6 +358,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if nudge:
             rpc("session/prompt", sessionId=sid, prompt=[dict(
                 type="text", text=nudge, annotations=dict(audience=["assistant"]))])
+        resumed = []
         if then:
             if then_free:
                 server.taken = taken_again
@@ -367,7 +373,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         time.sleep(0.02)
                     print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                 threading.Thread(target=stop_soon, daemon=True).start()
-            rpc("session/prompt", sessionId=sid, prompt=[part(then)], **handed(then, bool(memories)))
+            _, resumed = rpc("session/prompt", sessionId=sid, prompt=[part(then)], **handed(then, bool(memories)))
+        if restart_after:
+            proc.stdin.close()
+            assert proc.wait(20) == 0
+            proc = launch()
+            rpc("initialize", protocolVersion=1, **caps)
+            _, reopened = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         if again:
             if taken_again is not None:
                 server.taken = None
@@ -390,7 +402,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                   for p in Path(root, "store/site-guides").glob("*.json")}
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
-    return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log,
+    return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log, resumed=resumed,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
                 online=server.online_seen, guides=guides, told=told, reopened=reopened,
                 kept=kept, asked_memory=asked_memory)
@@ -2368,6 +2380,38 @@ def click(ref):
     return call("webpane_act", actions=[dict(ref=ref, do="click", why="To go on", effect="none")])
 
 
+@check("stopping at a press, typing or level question keeps Hand back live and after restart")
+def _():
+    questions = [click("e1"), call("webpane_act", actions=[dict(ref="box", do="type", text="sample", why="Search", effect="none")]),
+                 call("set_site_level", level="act_on_own", reason="To go on")]
+    failures = []
+    for question in questions:
+        for answer in ("stop second", "deny second", "expire second"):
+            r = run([click("e1"), question, ANSWER], online=True, mode="gecko", on_own=True, answers=answer,
+                    tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR), tool("set_site_level")),
+                    question="Press Next", taken=0, then_free=True, then=HANDED, restart_after=True)
+            assert r["asked"] == ["pages__webpane_act", question["tool"]], (question, answer, r["asked"])
+            assert [n for n, _ in r["calls"]] == ["webpane_act", "webpane_snapshot"], r["calls"]
+            wanted = int(answer == "stop second")
+            actual = len(offers(r["resumed"])), len(offers(r["reopened"]))
+            if actual != (wanted, 1 + wanted):
+                failures.append((question, answer, actual))
+    assert not failures, failures
+
+
+@check("stopping at the next question never brings back an already completed press")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    batch["args"]["actions"] += click("deferred")["args"]["actions"]
+    r = run([batch, click("deferred"), ANSWER], online=True, mode="gecko", question="Press Next and Review",
+            tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+            taken=1, then_free=True, then=HANDED, answers="stop second", again=HANDED)
+    assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_snapshot"], r["calls"]
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't press “Review”."), chunks
+
+
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
     press = click("e1")
     if queued:
@@ -2544,6 +2588,7 @@ def _():
     tail = "Skink didn't press “Review”."
     cases = [
         ("redraw", [click("redraw"), ANSWER], {}, [both]),
+        ("stop at approval", [batch, ANSWER], dict(answers="stop second", again=HANDED), [both]),
         ("switch tasks", [ANSWER, ANSWER], dict(other="What time is it?"), [both]),
         ("take it twice", [ANSWER, ANSWER], dict(taken_again=2, again=HANDED), [both, both]),
         ("attempt", [click("covered"), ANSWER], {}, []),
