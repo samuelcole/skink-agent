@@ -1522,11 +1522,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if ((taken || stoppedLater) && !result.leftOn.empty()) {
         left = taken; // Stop isn't a takeover; keep the step report as it was.
         leave();
-      } else if (turn.returning && !turn.stopped && !chat.denied &&
-                 !result.leftOn.empty() && !turn.takingUp.is_object() &&
-                 !chat.leftUndone.is_object()) {
+      } else if (turn.returning && !chat.denied && !result.leftOn.empty() &&
+                 !turn.takingUp.is_object() && !chat.leftUndone.is_object()) {
         // A step before these consumed the offer. They're what's left to take
-        // up now, if Stop comes before the model proposes them again.
+        // up now, if Stop comes before the model proposes them again, or came
+        // during the check above.
         leave();
         turn.takingUp = exchange(chat.leftUndone, json());
         turn.leftNote.clear();

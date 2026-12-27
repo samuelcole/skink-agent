@@ -1792,7 +1792,8 @@ def a_question_about_something_else_outlives_the_close():
 def a_close_withdraws_presses_put_off_on_hand_back():
     """The first press used up the offer, and what was put off after it took its place."""
     form = dict(ref="form", do="click", **WHY)
-    for closed in (False, True):
+    # Held as the page is read after the press, then in the press's own last check.
+    for hold, closed in ((LOOKING, False), (LOOKING, True), (USED, False), (USED, True)):
         with chat(OWN) as c:
             item = task_item(c)
             # A form with an empty field is put off without a question.
@@ -1806,16 +1807,16 @@ def a_close_withdraws_presses_put_off_on_hand_back():
             assert c.offers
             watch_offers(c)
             acts = lambda: [args for name, args, _ in c.window.calls if name == "webpane_act"]
-            ask_and_hold(c, lambda request: LOOKING(request) and len(acts()) == 2, **HAND_BACK)
+            ask_and_hold(c, lambda request: hold(request) and len(acts()) == 2, **HAND_BACK)
             assert acts()[1]["actions"] == [SENT_NEXT], acts()
             if closed:
                 close_page(c, item)
             else:
                 c.send(method="session/cancel", params=dict(sessionId=c.sid))
-            assert let_go(c) == "cancelled" and bool(c.offers) == (not closed), (closed, c.offers)
+            assert let_go(c) == "cancelled" and bool(c.offers) == (not closed), (hold is USED, closed, c.offers)
             watch_offers(c)
             c.open(c.sid)
-            assert bool(c.offers) == (not closed), (closed, "after opening it again", c.offers)
+            assert bool(c.offers) == (not closed), (hold is USED, closed, "after opening it again", c.offers)
 
 
 def a_hand_back_goes_on_when_the_page_goes_otherwise():
