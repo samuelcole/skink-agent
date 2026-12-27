@@ -98,19 +98,21 @@ string literalControls(string_view words) {
 // Whether the person was told that Skink's memories couldn't be opened. Anything
 // not recognized, such as another language, leaves that still to be said.
 bool saysMemoryClosed(const string &said) {
-  static const regex told(
-      R"((my|your|skink('|’)s|saved) memor(y|ies)\b|\bthe memories\b)", regex::icase);
+  // One phrase: separate words would also count "I cannot read your memory
+  // card". Not "save": that it can't save doesn't say what became of the old
+  // ones.
   static const regex cant(
-      R"(\b(can|could|was|were|is|are|did)(n('|’)t|not| not)\b|\bunable\b|\bfailed to\b)",
+      R"(\b((can|could)(n?('|’)t|not| not)|(not able|unable|failed) to) (\w+ )?)"
+      R"((open|access|load|read|reach) (any of )?(my|your|skink('|’)s|the) )"
+      R"((saved |stored )?memor(y|ies)(?=$|[,;:)*]| (right|at|and|or|so|now|just|because|but)\b)|)"
+      R"(\bmemor(y|ies) (can|could)(n?('|’)t|not| not) be )"
+      R"((opened|accessed|loaded|read|reached)\b)",
       regex::icase);
-  // Not "save": that it can't save doesn't say what became of the old ones.
-  static const regex reach(R"(\b(open|access|load|read|reach))", regex::icase);
   // By sentence, and short ones: std::regex recurses on long input.
   for (size_t from = 0; from < said.size();) {
     const size_t to = min(said.find_first_of(".!?\n", from), said.size());
     const string one = said.substr(from, min<size_t>(to - from, 300));
-    if (regex_search(one, told) && regex_search(one, cant) &&
-        regex_search(one, reach))
+    if (regex_search(one, cant))
       return true;
     from = to + 1;
   }

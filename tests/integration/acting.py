@@ -1623,7 +1623,8 @@ def replying_instead_of_allowing_keeps_the_memory_warning():
 def skinks_own_answer_keeps_the_memory_warning():
     def warns(c):
         c.reply = ""
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="what's next? SHOW")], _meta=dict(skinkTyped=True))
+        reply = c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="what's next? SHOW")], _meta=dict(skinkTyped=True))
+        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
         return "Begin by saying in one short sentence" in c.reply
     look, act = ("webpane_snapshot", {}), ("webpane_act", dict(actions=[NEXT]))
     # It ran out of requests: Skink alone speaks.

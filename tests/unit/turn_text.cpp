@@ -107,6 +107,9 @@ int main() {
        {"I couldn't open my memories and can't save anything right now. How can "
         "I help you with blue mugs today?",
         "I couldn\u2019t open my memories.", "The memories couldn't be opened.",
+        "I can't open my memories.", "I can\u2019t open my memories right now.",
+        "I cannot read your saved memories, so I can't save anything.",
+        "Your memory can't be read.",
         "Hello! I'm unable to access my memories right now.",
         "Opened example.org.\n\nSkink's memories could not be opened."})
     require(saysMemoryClosed(told));
@@ -119,7 +122,12 @@ int main() {
         "Memory foam can't be washed. Open the cover first.",
         "The memorial isn't open on Mondays.",
         "I can't save that to my memory right now.",
-        "The memory card can't be read.",
+        "The memory card can't be read.", "I can't read your memory card.",
+        "I cannot read your memory card.",
+        "I couldn't open your saved memory-card photo.",
+        "I couldn't open the memories page.",
+        "I can access my memories but can't save changes.",
+        "I can access my memories but could not save changes.",
         "I couldn't open the page. Your memory of it is right."})
     require(!saysMemoryClosed(other));
   require(startsOnPromise(" Let me try a few more. It closes at 8."));
