@@ -165,10 +165,11 @@ with tempfile.TemporaryDirectory() as root:
 
 
 # Off stays off after a restart, even if the file that says it's on can't be
-# deleted. If it can't be changed at all, that's an error.
+# deleted. If it can't be changed at all, that's an error, and so is one that
+# is also another file: that file isn't Skink's to empty.
 if os.name == "nt" or os.geteuid() != 0:
-    for stuck in (False, True):
-        with tempfile.TemporaryDirectory() as root:
+    for stuck in (False, True, "linked"):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as elsewhere:
             flag, held = Path(root) / "memory-enabled", None
             def start():
                 started = subprocess.Popen([sys.argv[1], "gecko", "local", root], encoding="utf-8", stdin=-1, stdout=-1)
@@ -178,14 +179,17 @@ if os.name == "nt" or os.geteuid() != 0:
             try:
                 rpc("initialize", protocolVersion=1)
                 assert "result" in rpc(control, action="enable")
-                if stuck:
+                if stuck == "linked":
+                    os.link(flag, other := Path(elsewhere) / "theirs")
+                elif stuck:
                     flag.chmod(0o400)
                 if os.name == "nt":
                     held = open(flag, "rb")  # which Windows won't delete
                 else:
                     Path(root).chmod(0o500)
                 answer = rpc(control, action="disable")
-                assert ("error" in answer) == stuck, (stuck, answer)
+                assert stuck != "linked" or other.read_bytes() == b"1\n", "emptied another file"
+                assert ("error" in answer) == bool(stuck), (stuck, answer)
                 assert flag.exists() and not rpc(control, action="status")["result"]["enabled"]
             finally:
                 Path(root).chmod(0o700)
