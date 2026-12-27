@@ -135,6 +135,7 @@ private:
     std::string typedAt;      // when it came
     bool duringStartup = false;
     int waitingSeq = 0;       // see MemoryWork::seq. Only for run()'s thread
+    std::string memoryId;     // see MemoryWork::turn. The same
     std::atomic_bool explicitlyStopped{false};
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
@@ -328,6 +329,7 @@ private:
     bool told = false;       // that it may be lost
     std::string at = {};     // when it was typed, or asked for
     int seq = 0; // its line in its task's log, if it's in waiting: see there
+    std::string turn; // its random ID for the service, the same at every try
     bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;

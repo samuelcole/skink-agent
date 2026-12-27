@@ -39,7 +39,10 @@ def call(req):
     p = req["params"]
     if p["name"] == "retain":
         text, late = p["arguments"]["content"], p["arguments"].get("late", False)
+        turn = p["_meta"].get("skink/turn_id")
         with writes:
+            if turn and any(f["turn"] == turn for f in facts):  # it had this one before
+                return send(id=req["id"], result=dict(structuredContent=dict(stored=True)))
             asked = f"judge {req['id']}"
             answers[asked] = queue.Queue()
             send(id=asked, method="sampling/createMessage", params=dict(
@@ -60,7 +63,7 @@ def call(req):
                     stored=False, reason="Not judged yet: no model answered.")))
             if late and not text.startswith("Forget"):
                 return send(id=req["id"], result=dict(structuredContent=dict(stored=False, reason="Too late: newer.")))
-            facts.append(dict(content=text, late=late, judged=reply["result"]["content"]["text"],
+            facts.append(dict(content=text, turn=turn, late=late, judged=reply["result"]["content"]["text"],
                               provenance=p["_meta"]["skink/provenance"]))
             fresh = records.with_name("records.new")
             fresh.write_text(json.dumps(facts))
@@ -82,7 +85,8 @@ for line in sys.stdin:
         threading.Thread(target=call, args=(req,), daemon=True).start()
     else:
         send(id=req["id"], result={"tools": [
-            {"name": n, "inputSchema": {"properties": {"late": {}} if n == "retain" else {}}}
+            {"name": n, "inputSchema": {"properties": {"late": {}} if n == "retain" else {}},
+             **({"_meta": {"skink/turn_id": True}} if n == "retain" else {})}
             for n in ["retain", "recall", "delete", "consolidate"]]})
 '''
 
@@ -321,10 +325,8 @@ def service_interrupted_before_commit(skink):
     with skink.run() as rpc:
         rpc(CONTROL, action='connect')
         skink.none_wait()
-        # An interrupted service cannot confirm whether it wrote the fact.
-        # A conservative late retry discards it and must warn the person.
         rpc(CONTROL, action='status')
-        assert skink.facts() == [] and rpc.failures == [{'memorySaveFailed': True}]
+        assert skink.facts() == [('I play the cello.', False)] and rpc.failures == []
 
 
 def anonymous_route_cannot_recall_recovered_words(skink):
@@ -523,7 +525,7 @@ def only_its_own_ai_judges_it(skink):
         assert "I like oat bread." not in dict(skink.facts())
         skink.none_wait()
         rpc(CONTROL, action='status')
-        assert rpc.failures == [{'memorySaveFailed': True}], rpc.failures
+        assert rpc.failures == [], "nobody is told of a late fact"
 
 
 def another_account_never_judges_it(skink):
@@ -833,8 +835,7 @@ def killed_while_saving(skink):
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         assert skink.saved("I like lutes.") == [("I like lutes.", False)]
-    # Known limit: the service already stored it, but the agent died before
-    # hearing the answer. Without a replay ID this can store a second copy.
+    # The service already stored it, but the agent died before it heard so.
     with skink.run(kill=True) as rpc:
         rpc(CONTROL, action="connect")
         say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Forget the linger."))
@@ -844,8 +845,7 @@ def killed_while_saving(skink):
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         skink.none_wait()
-        first = [('I like lutes.', False), ('Forget the linger.', False)]
-        assert skink.facts() in (first, first + first[-1:]), skink.facts()
+        assert skink.facts() == [('I like lutes.', False), ('Forget the linger.', False)], skink.facts()
 
 
 def another_agent_forgets_meanwhile(skink):

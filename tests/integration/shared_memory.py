@@ -1,6 +1,7 @@
 """One memory for every AI: local and online ones save to it, use it and judge for it."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -66,7 +67,11 @@ def call(req):
         text = p["arguments"]["content"]
         if "crash" in text:
             os._exit(1)
+        turn = p["_meta"].get("skink/turn_id")
         with writes:
+            if turn and any(f["turn"] == turn for f in facts):  # it had this one before
+                send(id=req["id"], result=dict(structuredContent=dict(stored=True)))
+                return
             reply = ask(req, text)
             wait_while_held('hold-save')
             if "hang up" in text:
@@ -87,7 +92,7 @@ def call(req):
             if "Small talk" in text:
                 send(id=req["id"], result=dict(structuredContent=dict(stored=True, kept=False)))
                 return
-            facts.append(dict(content=text, late=p["arguments"].get("late", False), judged=reply["result"]["content"]["text"],
+            facts.append(dict(content=text, turn=turn, late=p["arguments"].get("late", False), judged=reply["result"]["content"]["text"],
                               provenance=p["_meta"]["skink/provenance"]))
             records.write_text(json.dumps(facts))
             if "went quiet" in text:
@@ -110,12 +115,16 @@ for line in sys.stdin:
         only = p["arguments"].pop("checked_only", False)
         with open(records.with_name("checked-only"), "a") as told:
             told.write(json.dumps([p["name"], only]) + "\\n")
+        if p["name"] == "retain":
+            with open(records.with_name("turns"), "a") as turns:
+                turns.write(json.dumps([p["arguments"]["content"], p["_meta"].get("skink/turn_id")]) + "\\n")
         with open(records.with_name("calls"), "a") as calls:
             calls.write(json.dumps([req["params"]["name"], req["params"]["arguments"]]) + "\\n")
         threading.Thread(target=call, args=(req,), daemon=True).start()
     else:
         send(id=req["id"], result={"tools": [
-            {"name": n, "inputSchema": {"properties": {"late": {}} if n == "retain" and not old.exists() else {}}}
+            {"name": n, "inputSchema": {"properties": {"late": {}} if n == "retain" and not old.exists() else {}},
+             **({"_meta": {"skink/turn_id": True}} if n == "retain" and not old.exists() else {})}
             for n in ["retain", "recall", "delete", "consolidate",
                 "memory_list", "memory_edit", "memory_forget", "memory_restore"]]})
 '''
@@ -341,13 +350,14 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
         # An address alone cannot identify the account on a new route. The
         # original provider instance may retry; another one may not.
+        nameless = {k: v for k, v in route("second").items() if k != "account"}
         server.judge_fails = True
         server.route_key = "first-key"
-        say(rpc, "Forget my trumpet.", route=dict(route("second"), key=server.route_key))
+        say(rpc, "Forget my trumpet.", route=dict(nameless, key=server.route_key))
         server.judge_fails = False
         server.requests.clear()
         server.route_key = "second-key"
-        say(rpc, "I like violas.", route=dict(route("second"), key=server.route_key))
+        say(rpc, "I like violas.", route=dict(nameless, key=server.route_key))
         assert judged("I like violas.") == ["I like violas."]
         del server.route_key
 
@@ -405,7 +415,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like brick walls.", route=route("second"))
         time.sleep(1)
         assert "I like oat bread." not in facts() and "oat bread" not in json.dumps(received("second", judging=True))
-        assert "oat bread" not in "".join(p.read_text() for p in (root / "memory").iterdir() if p.is_file() and p.name != "calls")
+        assert "oat bread" not in "".join(p.read_text() for p in (root / "memory").iterdir() if p.is_file() and p.name not in ("calls", "turns"))
         def saved(text):
             deadline = time.monotonic() + 10
             while text not in facts():
@@ -513,8 +523,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert len(asked_about) == 3 and "I like glass beads." not in facts(), len(asked_about)
         assert losses(rpc, 1) == 1
 
-    # Only so many wait. The oldest goes for each that comes after that.
+    # Only so many wait. The oldest goes for each that comes after that. The
+    # others are still there at the next start, so this has its own store.
+    original = root, records
+    root = Path(tmp) / "hundred"
+    records = root / "memory/records"
     with start("second") as rpc:
+        assert "result" in rpc(CONTROL, action="enable")[0]
         server.judge_fails = True
         for n in range(100):
             say(rpc, f"I like number {n}.")
@@ -522,6 +537,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like number 100.")
         assert losses(rpc, 1) == 1
         server.judge_fails = False
+    root, records = original
 
     # The local AI has the same memory, and what it's told goes in it too.
     checked_only()
@@ -662,6 +678,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # A cancelled lookup can get its refusal after nobody is waiting for it.
     with start("first") as rpc:
         assert "result" in rpc(CONTROL, action="connect")[0]
+        until(lambda: "Which cups?" in facts(), "what couldn't be saved the last time wasn't saved now")
         damaged.touch()
         slow.write_text("0 fail 3")
         held = records.with_name("hold-read")
@@ -917,15 +934,15 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             until(lambda: f"I like jute. {text}" in facts(), "the next one was never saved")
             assert list(facts())[-2:] == [text, f"I like jute. {text}"]
         # Cancelled once its AI has judged it: the service saves it all the
-        # same. It goes again only as late, which does what it asks to forget.
+        # same. It goes again with its ID, and changes nothing.
         for text in ("I like to compare maps.", "Forget to compare globes."):
             server.requests.clear()
             cancel(text, lambda: until(lambda: len(received("first", judging=True)) == 2, "never compared"))
             until(lambda: text in facts(), "the service dropped it")
             say(rpc, f"I like twine. {text}")
             until(lambda: f"I like twine. {text}" in facts(), "the next one was never saved")
-            assert called().count(["retain", {"content": text}]) == 1, "it was sent twice"
-            assert called().count(["retain", {"content": text, "late": True}]) == 1
+            assert called().count(["retain", {"content": text}]) == 2, "the service was never asked what became of it"
+            assert [f["content"] for f in json.loads(records.read_text())].count(text) == 1, "it was saved twice"
 
     # A service that ends is started again for what's left.
     slow.write_text("3")
@@ -936,7 +953,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         until(lambda: "I like onyx pins." in facts(), "what came after it was lost")
         assert "I like jade rings." in facts() and "This will crash it." not in facts()
 
-    # It ends after it saved one, and before it says so: that isn't sent again.
+    # It ends after it saved one, and before it says so: sent again, it's known.
     # What no AI had judged is, once the agent itself is started again: see
     # kept_memory.py.
     with start("first") as rpc:
@@ -945,8 +962,8 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "The line went quiet.")
         say(rpc, "I like opal.")
         until(lambda: "I like opal." in facts(), "what came after it was lost")
-        assert "The line went quiet." in facts() and sent("The line went quiet.") == 1
-        assert called().count(["retain", {"content": "The line went quiet.", "late": True}]) == 1
+        assert "The line went quiet." in facts() and sent("The line went quiet.") == 2
+        assert [f["content"] for f in json.loads(records.read_text())].count("The line went quiet.") == 1, "it was saved twice"
         server.judge_fails = True
         say(rpc, "I like amber.")
         until(lambda: sent("I like amber.") == 1, "it was never sent")
@@ -957,6 +974,27 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like pearls.")
         until(lambda: "I like pearls." in facts(), "it was never saved")
         assert list(facts())[-2:] == ["I like amber.", "I like pearls."] and sent("I like amber.") == 2
+
+    # Each message has a random ID, and keeps it however often it's sent, so
+    # that the service can tell it from the same words said again.
+    sends = {}
+    for line in (root / "memory/turns").read_text().splitlines():
+        text, turn = json.loads(line)
+        if text in ("I like felt hats.", "I like wool hats."):
+            assert turn is None  # the window's own call, passed on as it came
+            continue
+        assert re.fullmatch("[0-9a-f]{32}", turn or ""), (text, turn)
+        sends.setdefault(text, []).append(turn)
+    for text in ("The line went quiet.", "I like to compare maps.", "Forget to compare globes."):
+        assert len(sends[text]) == 2 and len(set(sends[text])) == 1, sends[text]
+    owners = {turn: text for text, turns in sends.items() for turn in turns}
+    assert len(owners) == sum(len(set(turns)) for turns in sends.values()), "two messages share an ID"
+    with start("first") as rpc:
+        for n in (1, 2):
+            say(rpc, "I like jet beads.")
+            until(lambda: sent("I like jet beads.") == n, "it was never sent")
+    said = [turn for text, turn in map(json.loads, (root / "memory/turns").read_text().splitlines()) if "jet beads" in text]
+    assert len(set(said)) == 2, "said twice, it's two messages"
 
     # A service that doesn't know of late messages isn't sent any.
     # What is isn't sent at all then.
@@ -1109,7 +1147,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.requests.clear()
         assert "error" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like glass bowls.")
-        assert starting in json.dumps(received("first"))
+        assert cannot in json.dumps(received("first"))
 
     # A message that waits because no worker could be started for it isn't
     # overtaken by a later one, which would make it too late to save. Asking for
@@ -1121,6 +1159,9 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         with start("first") as rpc:
             assert "result" in rpc(CONTROL, action="enable")[0]
             assert "result" in rpc(CONTROL, action="connect")[0]
+            # What an earlier start left is saved first: that has a worker.
+            until(lambda: not [e for p in root.rglob("memory-waiting.json") for e in json.loads(p.read_text())["waiting"]
+                               if e["ai"].endswith("/first")], "what was left is still waiting")
             held = root / "memory/hold-save"  # the service stays busy with a stopped save
             held.touch()
             server.judge_waits = 2

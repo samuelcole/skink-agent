@@ -17,6 +17,7 @@ struct Waiting {
   std::string ai;     // the one it went to, as Provider::who() says
   bool late = false;  // see Session::MemoryWork
   int failed = 0;
+  std::string id; // the memory service saves what has the same one only once
 };
 
 // What's still to be saved when Skink closes, for the next time it runs. Each

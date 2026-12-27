@@ -20,6 +20,11 @@ bool isTime(const string &at) {
   return regex_match(at, time);
 }
 
+bool isId(const string &id) {
+  return id.size() == 32 &&
+         id.find_first_not_of("0123456789abcdef") == string::npos;
+}
+
 bool same(const Waiting &entry, const string &task, int seq) {
   return entry.task == task && entry.seq == seq;
 }
@@ -43,8 +48,8 @@ vector<Waiting> read(const fs::path &file, bool &damaged, bool &unreadable) {
       try {
         Waiting entry{item.at("task"), item.at("seq"),  item.at("logged"),
                       item.at("at"),   item.at("ai"),   item.at("late"),
-                      item.at("failed")};
-        if (entry.seq > 0 && isTime(entry.at) &&
+                      item.at("failed"), item.at("id")};
+        if (entry.seq > 0 && isTime(entry.at) && isId(entry.id) &&
             none_of(found.begin(), found.end(), [&](const auto &other) {
               return same(other, entry.task, entry.seq);
             }))
@@ -73,7 +78,8 @@ void save(const fs::path &file, const vector<Waiting> &entries) {
                      {"at", entry.at},
                      {"ai", entry.ai},
                      {"late", entry.late},
-                     {"failed", entry.failed}});
+                     {"failed", entry.failed},
+                     {"id", entry.id}});
   saveStore(file, json{{"waiting", std::move(items)}}.dump());
 }
 
@@ -145,7 +151,7 @@ bool WaitingList::gather(const fs::path &root,
         if (erase_if(left, [&](const auto &entry) { return entry.at < since; }))
           expired = true;
         copy_if(left.begin(), left.end(), back_inserter(taken), fits);
-        // Here first. Ended in between, it's in both, and saved twice at worst.
+        // Here first. Ended in between, it's in both, and with the same ID.
         // If this store couldn't save them, leave them where they still are
         // on disk rather than drop them from both: taken is only in memory.
         const bool saved = taken.empty() || add(std::move(taken));

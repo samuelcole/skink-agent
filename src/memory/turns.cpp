@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <random>
 #include <regex>
 
 using namespace std;
@@ -19,6 +20,17 @@ size_t characters(const string &text) {
   // nlohmann has already validated the UTF-8 in the protocol message.
   return count_if(text.begin(), text.end(),
                   [](unsigned char c) { return (c & 0xc0) != 0x80; });
+}
+// Tells a message that's sent again from the same words said again. The number
+// in line can't: it starts over with the agent.
+string newTurnId() {
+  static constexpr char digits[] = "0123456789abcdef";
+  random_device random;
+  string id;
+  while (id.size() < 32)
+    for (auto bits = random(), n = 0u; n < 8; ++n, bits >>= 4)
+      id += digits[bits & 15];
+  return id;
 }
 // UTC, to the millisecond.
 string timestamp(chrono::milliseconds at) {
@@ -51,6 +63,13 @@ bool changedSomething(const string &tool, const json &answer) {
 }
 // Whether the service can be told that a message is late. An app has its own
 // download of it, so only one put together by hand has one that can't.
+// Whether it saves what has the same ID only once.
+bool knowsIds(const MemoryService &service) {
+  for (const auto &tool : service.tools.at("tools"))
+    if (tool.at("name") == "retain")
+      return tool.value("/_meta/skink~1turn_id"_json_pointer, false);
+  return false;
+}
 bool takesLate(const MemoryService &service) {
   for (const auto &tool : service.tools.at("tools"))
     if (tool.at("name") == "retain")
@@ -557,8 +576,9 @@ void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
   if (text.empty() || characters(text) > 4000)
     return;
   turn.waitingSeq = logged.at("seq");
+  turn.memoryId = newTurnId();
   if (!waiting.add({{turn.sid, turn.waitingSeq, logged.at("at"), turn.typedAt,
-                     judge.who()}}))
+                     judge.who(), false, 0, turn.memoryId}}))
     reportMemoryLoss();
 }
 
@@ -566,6 +586,7 @@ void Session::letGo(Turn &turn) {
   if (const int seq = exchange(turn.waitingSeq, 0);
       seq && (!closing || turn.explicitlyStopped))
     waiting.remove(turn.sid, seq);
+  turn.memoryId.clear();
 }
 
 void Session::settled(const MemoryWork &work) {
@@ -618,6 +639,7 @@ void Session::takeUpWaiting(Provider &provider) {
     save.failed = entry.failed;
     save.at = entry.at;
     save.seq = entry.seq;
+    save.turn = entry.id;
     leftOver[save.order] = {*text, entry.at, entry.task, entry.ai, {}};
     memoryWork.push_back(std::move(save));
   }
@@ -1021,6 +1043,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
   save.order = turn.order;
   save.at = turn.typedAt;
   save.seq = exchange(turn.waitingSeq, 0);
+  save.turn = turn.memoryId.empty() ? newTurnId() : exchange(turn.memoryId, "");
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
@@ -1106,9 +1129,10 @@ void Session::giveUp(const MemoryWork &work) {
 // Saves one message, or leaves it for later. Returns false if its AI gave no
 // answer. Throws CallUnsent if the service never got it.
 //
-// The service takes a message it has had before as the person saying it again,
-// which undoes what they have corrected or forgotten since. So one that may
-// have been saved, or that something newer went ahead of, only goes as late.
+// The service takes a message that comes after something newer as the person
+// saying it again, which undoes what they have corrected or forgotten since. So
+// that one only goes as late. One that may have been saved goes as it was if
+// the service knows IDs: it can tell whether it was, and then changes nothing.
 bool Session::saveMessage(MemoryService &service, MemoryWork &save,
                           const atomic_bool &stop, bool inTurn) {
   json words = {{"content", save.text}};
@@ -1132,20 +1156,22 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   json result;
   try {
     result = service.call(*save.judge, stop, "retain", std::move(words),
-                          {{"skink/provenance", save.provenance}}, inTurn);
+                          {{"skink/provenance", save.provenance},
+                           {"skink/turn_id", save.turn}},
+                          inTurn);
   } catch (const CallUnsent &) {
     throw;
   } catch (const CallStopped &stopped) {
-    if (stopped.judged) {
+    if (stopped.judged) { // it may still be saved
       changedMemories(save);
-      save.late = true;
+      save.late = save.late || !knowsIds(service);
     }
     leaveUnjudged(std::move(save));
     throw;
   } catch (...) {
     // It may be this message's doing, so it gets only one more try.
     changedMemories(save);
-    save.late = true;
+    save.late = save.late || !knowsIds(service);
     ++save.failed;
     leaveUnjudged(std::move(save));
     throw;
