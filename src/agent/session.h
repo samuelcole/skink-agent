@@ -289,11 +289,18 @@ private:
   void leaveLine(Turn &turn);
   void showQueued(Turn &turn, bool queued);
   std::mutex output, approval;
-  // The item list's file lock comes before all of these: pageClosed() takes
-  // them inside it, so nothing holding one may ask for the list.
-  // Ordering: approval, then taskStream, then pendingPermissionGuard
-  // (never the reverse of any pair), and always outside output (which
-  // send()/update() takes inside it). Not a leaf itself - it nests
+  // The order of locks, as one rule: take them only downwards, and never wait
+  // for one that stands higher than one already held.
+  //   1. the item list's file lock (Items::locked)
+  //   2. approval
+  //   3. taskStream
+  //   4. pendingPermissionGuard, otherStoresGuard
+  //   5. a ChatStore's own guard
+  //   6. memoryAccess, then memoryGuard
+  //   7. a Line's own lock, output
+  // Items::recoverPending() may be called with 2 to 5 held, because it only
+  // tries the list's lock and never waits for it.
+  // taskStream is not a leaf itself - it nests
   // pendingPermissionGuard - but nothing taskStream-holding code calls
   // ever takes approval or output, so it can never be the middle of a
   // cycle. The worker holds it across logging a task event and sending
@@ -377,6 +384,10 @@ private:
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   void leaveUnjudged(MemoryWork &&work);
+  // A message won't be remembered: its AI gave no answer about it three times,
+  // or too many wait. Every such loss comes here, with memoryGuard held, so
+  // it's the place to tell the person from. Nothing does yet.
+  void giveUp(const MemoryWork &work);
   // Turns that ended while a newer one may still have been saving their words.
   // If those are put off after all, they don't wait for the next message to
   // their AI: nobody may ever say anything more to it.

@@ -1223,8 +1223,10 @@ Session::nextUnjudged(const Provider &judge) {
 void Session::leaveUnjudged(MemoryWork &&work) {
   lock_guard guard(memoryGuard);
   const bool ended = endedMeanwhile.erase(work.order);
-  if (!memoryEnabled || memoryStopped || work.failed >= 2)
+  if (!memoryEnabled || memoryStopped)
     return;
+  if (work.failed >= 2)
+    return giveUp(work);
   if (work.yields || (ended && work.ahead)) {
     work.ahead = work.early = false; // no question waits for it either
     work.yields = true;
@@ -1235,9 +1237,13 @@ void Session::leaveUnjudged(MemoryWork &&work) {
       find_if(unjudged.begin(), unjudged.end(),
               [&](const auto &other) { return other.order > work.order; });
   unjudged.insert(place, std::move(work));
-  if (unjudged.size() > 100)
+  if (unjudged.size() > 100) {
+    giveUp(unjudged.front());
     unjudged.pop_front();
+  }
 }
+
+void Session::giveUp(const MemoryWork &) {}
 
 // Saves one message, or leaves it for later. Returns false if its AI gave no
 // answer. Throws CallUnsent if the service never got it.
@@ -1353,6 +1359,9 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     return true;
   });
   erase_if(unjudged, [&](auto &work) {
-    return work.order == unanswered && ++work.failed >= 2;
+    if (work.order != unanswered || ++work.failed < 2)
+      return false;
+    giveUp(work);
+    return true;
   });
 }

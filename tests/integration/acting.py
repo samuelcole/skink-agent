@@ -1833,23 +1833,25 @@ def a_close_waits_its_turn_for_another_store():
             (c.root / "codex" / "chats.json").write_text(json.dumps({"codex-1": chats[c.sid]}), encoding="utf-8")
             (c.root / "tasks" / "codex-1.jsonl").write_bytes(task_log(c).read_bytes())
             item = task_item(c, "codex-1")
-            order = []
+            order, let_go = [], threading.Event()
             def see(msg):
                 if msg.get("method") == "session/request_permission":
                     c.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
                     c.send(id=998, method="skink/items", params=dict(item, closedPage=True))
                     def later():
                         time.sleep(0.7)
+                        let_go.set()
                         with open(gate, "w") as held:
                             held.write("go")
                     threading.Thread(target=later).start()
                 if msg.get("id") == 998:
-                    order.append("closed" if "result" in msg else str(msg))
+                    order.append(("closed" if let_go.is_set() else "closed too early") if "result" in msg else str(msg))
                 if msg.get("method") == "_skink/task" and msg["params"]["task"]["status"] == "running" and c.asked:
                     order.append("answered")
             c.see = see
             c.do(("webpane_act", dict(actions=[NEXT])), answer="nothing")
-            assert order[:2] == ["answered", "closed"], order
+            # Once the lock is free, either of the two can have it first.
+            assert sorted(order[:2]) == ["answered", "closed"], order
 
 
 failures = 0

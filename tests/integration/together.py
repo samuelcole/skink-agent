@@ -54,6 +54,7 @@ class Server(ThreadingHTTPServer):
         self.now = self.most = 0
         self.refusals = {}  # task: [Retry-After, ...] still to be given
         self.mute = {}  # task: set once the AI may say whether to keep its words
+        self.listing = {}  # task: [set once its tools are asked for, set to answer]
         self.vague = {}  # task: how many times more it gives no answer to that
         self.base = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -140,6 +141,9 @@ class Handler(BaseHTTPRequestHandler):
     def pages(self, task, request):
         result = {}
         if request["method"] == "tools/list":
+            if task in self.server.listing:
+                asked, answer = self.server.listing[task]
+                asked.set(), answer.wait(LIMIT)
             result = {"tools": [{"name": "test_page__search", "description": "search",
                                  "inputSchema": {"type": "object"}}]}
         elif request["method"] == "tools/call":
@@ -326,6 +330,67 @@ def a_delete_that_fails_beside_an_ending_answer():
         assert client.reply(removed)["error"]["data"] == {"reason": "no_space"}
 
     removing_beside({"SKINK_TEST_REMOVAL_PAUSE": "{pause}", "SKINK_TEST_REMOVAL_CRASH": "full"}, finish)
+
+
+def with_a_page(client, task):
+    """The change that says the person closed this task's last page."""
+    item = client.ask("skink/items", action="add", text=task)["item"]["identifier"]
+    client.ask("skink/items", action="update", id=item, sessionId=client.sessions[task], page="https://library.example/")
+    return dict(action="update", id=item, page=None, closedPage=True)
+
+
+def closing_a_page_beside_an_ending_answer():
+    """It stops its own task, if that was handed the page back, and no other."""
+    with agent(["ann", "bob", "cat"]) as (client, server):
+        for task in ("ann", "bob", "cat"):
+            client.new(task)
+        closes = {task: with_a_page(client, task) for task in ("ann", "cat")}
+        for n in range(6):
+            # Handed back, ann's turn hasn't got to its AI. Cat's isn't about the page.
+            server.listing["ann"] = [threading.Event(), threading.Event()]
+            for task in ("bob", "cat"):
+                server.gates.pop(task, None)
+            if not n:
+                a = client.prompt("say", "ann", skinkHandBack=True)
+                assert server.listing["ann"][0].wait(LIMIT)
+            b, c = client.prompt("hold", "bob"), client.prompt("hold", "cat")
+            until(lambda: server.now == 2, "bob and cat at work")
+            before = {task: client.said(task) for task in ("bob", "cat")}
+            threading.Thread(target=server.gate("bob").set).start()
+            ids = [client.begin("skink/items", **closes[task]) for task in ("cat", "ann")]
+            for id_ in ids:
+                assert "result" in client.reply(id_), client.reply(id_)
+            server.gate("cat").set(), server.listing["ann"][1].set()
+            if not n:
+                client.ended(a, "cancelled")
+            for task, id_ in (("bob", b), ("cat", c)):
+                client.ended(id_)
+                assert client.said(task).endswith(f"{task}-2.") and client.said(task) != before[task], client.said(task)
+
+
+def closing_a_page_after_a_failed_delete():
+    """An answer is saved, which first finishes undoing a deletion, just as the
+    page of a chat that isn't open is closed. Neither waits for the other for
+    good."""
+    with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
+        gate, saving = Path(folder, "gate"), Path(folder, "saving")
+        env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving)}
+        with agent(["ann", "bob", "cat"], native=True, env=env) as (client, _):
+            client.ended(client.prompt("say", "bob")), client.ended(client.prompt("say", "cat"))
+            gone, closes = with_a_page(client, "bob")["id"], with_a_page(client, "cat")
+            client.ask("session/close", sessionId=client.sessions["cat"])
+            a = client.prompt("gate-please", "ann")
+            until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
+            assert "error" in client.reply(client.begin("skink/items", action="remove", id=gone))
+            gate.touch()
+            until(lambda: Path(f"{saving}.reached").exists(), "her answer to find the deletion")
+            closed = client.begin("skink/items", **closes)
+            time.sleep(0.5)
+            saving.touch()
+            assert "result" in client.reply(closed, 5)
+            client.ended(a)
+            chats = json.loads(Path(client.store, "chats.json").read_text())
+            assert len(chats) == 3 and len(chats[client.sessions["ann"]]["turns"]) == 1, chats
 
 
 def deleting_a_task_as_it_ends():
@@ -1231,6 +1296,8 @@ failed = []
 for name, check in [
     ("words never cross", words_never_cross),
     ("a delete that fails beside an ending answer", a_delete_that_fails_beside_an_ending_answer),
+    ("closing a page beside an ending answer", closing_a_page_beside_an_ending_answer),
+    ("closing a page after a failed delete", closing_a_page_after_a_failed_delete),
     *([("deleting a task as it ends", deleting_a_task_as_it_ends)] if os.name == "posix" else []),
     ("answers find their task", answers_find_their_task),
     ("a fifth waits", a_fifth_waits),

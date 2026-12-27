@@ -192,6 +192,13 @@ public:
 unique_ptr<Provider> selectProvider(const string &, const string &root,
                                     const atomic_bool &stop) {
   Removal::checkpoint = [](const char *point) {
+    // The first to find an unfinished removal.
+    static atomic_bool found = false;
+    if (const char *pause = getenv("SKINK_TEST_UNDO_PAUSE");
+        pause && string(point) == "unfinished" && !found.exchange(true)) {
+      ofstream(string(pause) + ".reached") << point;
+      waitFor(pause);
+    }
     if (const char *pause = getenv("SKINK_TEST_REMOVAL_PAUSE");
         pause && string(point) == "staged") {
       ofstream(string(pause) + ".reached") << point;
