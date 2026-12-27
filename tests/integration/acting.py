@@ -1727,6 +1727,30 @@ def closing_it_itself_does_not_stop_the_turn():
         close_page(c, item)
         ended = let_go(c)
         assert ended == "cancelled" and not c.window.results, (ended, c.reply)
+    # It didn't close: the close that came while it tried was the person's.
+    with chat(OWN) as c:
+        item = task_item(c)
+        watch_offers(c)
+        c.window.results = [TAKEN]
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
+        c.window.results = [{}, {}, dict(isError=True)]
+        ask_and_hold(c, closing, **HAND_BACK)
+        close_page(c, item)
+        ended = let_go(c)
+        assert ended == "cancelled" and not c.window.results, (ended, c.reply)
+    # It did, and went on to another page. Closing that one still stops it.
+    with chat(OWN) as c:
+        item = task_item(c)
+        watch_offers(c)
+        c.window.results = [TAKEN]
+        steps = json.loads(script) + [dict(name="pages__webpane_open", arguments=dict(url="https://elm.example/")),
+                                      dict(name="pages__webpane_read", arguments={})]
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + json.dumps(steps))])
+        c.window.calls.clear()
+        ask_and_hold(c, lambda request: request.get("params", {}).get("name") == "webpane_read", **HAND_BACK)
+        assert [name for name, *_ in c.window.calls][-2:] == ["webpane_close", "webpane_open"], c.window.calls
+        close_page(c, item)
+        assert (ended := let_go(c)) == "cancelled", (ended, c.reply)
 
 
 def an_old_close_keeps_a_newer_notice():
@@ -1759,6 +1783,23 @@ def withdrawing_the_offer_keeps_the_answer():
         c.reply = ""
         c.open(c.sid)
         assert said in c.reply and not c.offers, (c.reply, c.offers)
+
+
+def using_a_page_that_is_closed_offers_nothing():
+    """Only that they used it is known, not when, and it may be from before."""
+    with chat(OWN) as c:
+        item = task_item(c)
+        watch_offers(c)
+        c.window.results = [TAKEN]
+        script = json.dumps([dict(name="pages__webpane_point", arguments=dict(text="x")), dict(name="pages__webpane_read", arguments={})])
+        seen = []
+        def second(request):
+            seen.append(request["method"])
+            return request["method"] == "tools/list" and "tools/call" in seen
+        ask_and_hold(c, second, prompt=[dict(type="text", text="Go. CALL " + script)])
+        close_page(c, item)
+        assert let_go(c) == "end_turn" and [name for name, *_ in c.window.calls] == ["webpane_point", "webpane_read"], c.window.calls
+        assert not c.offers, c.offers
 
 
 def a_late_hand_back_changes_nothing():
@@ -1846,7 +1887,7 @@ def a_close_waits_its_turn_for_another_store():
 failures = 0
 closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
            a_new_question_goes_on_when_the_page_closes, closing_it_itself_does_not_stop_the_turn,
-           an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, a_late_hand_back_changes_nothing,
+           an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_changes_nothing, a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
 for check in closing if "closing" in sys.argv[2:] else (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,

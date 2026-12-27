@@ -474,6 +474,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where busy
         // is already true for this turn but its running mark still isn't.
+        turn.closing = false;
         turn.resuming = handedBack; // typed words may mean it too: see run()
         turn.running = true;
         turn.plan = std::exchange(preview, nullopt);

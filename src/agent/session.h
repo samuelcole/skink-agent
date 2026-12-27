@@ -94,9 +94,10 @@ private:
     // it, under taskStream, before the last status is sent. Other work can
     // keep the process busy without any turn running.
     std::atomic_bool running{false};
-    // It goes on with a step that was left, so closing the page stops it.
-    // closes is the chat's count when its latest call began. Under taskStream.
-    bool resuming = false;
+    // It goes on with a step that was left, so closing the page stops it,
+    // unless its latest call is what closes it. closes is the chat's count when
+    // that call began. Under taskStream.
+    bool resuming = false, closing = false;
     int closes = 0;
     // Joined before a turn is erased: busy clears a moment before it returns.
     std::thread worker;
@@ -235,6 +236,8 @@ private:
   // time, a turn or other work.
   std::atomic_bool stopped{false}, busy{false};
   std::mutex output, approval;
+  // The item list's file lock comes before all of these: pageClosed() takes
+  // them inside it, so nothing holding one may ask for the list.
   // Ordering: approval, then taskStream, then pendingPermissionGuard
   // (never the reverse of any pair), and always outside output (which
   // send()/update() takes inside it). Not a leaf itself - it nests

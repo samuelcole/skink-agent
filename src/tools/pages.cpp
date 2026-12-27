@@ -1226,18 +1226,21 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       "The person chose to keep the page open. Do not ask again this turn.";
   if (turn.keptOpen && name == "pages__webpane_close")
     return keptMessage;
-  // Closing the page itself is a step of the turn, not the end of it. Until
-  // it's known to be closed, a close by the person still is.
-  bool resumes = false;
+  // Closing the page itself is a step of the turn, not the end of it.
+  const bool closing = name == "pages__webpane_close";
   {
     lock_guard<mutex> stream(taskStream);
     turn.closes = turn.chat->closes;
-    if (name == "pages__webpane_close")
-      resumes = exchange(turn.resuming, false);
+    turn.closing = closing;
   }
-  const auto stillOpen = [&] {
-    lock_guard<mutex> stream(taskStream);
-    turn.resuming |= resumes;
+  // It didn't, so a close that came meanwhile was the person's.
+  const auto notClosed = [&] {
+    unique_lock<mutex> stream(taskStream);
+    turn.closing = false;
+    const bool theirs = turn.resuming && turn.closes != turn.chat->closes;
+    stream.unlock();
+    if (theirs)
+      stop(turn);
   };
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
@@ -1619,7 +1622,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // note. A successful call earlier in the same turn must never be
     // blamed for an unrelated failure that comes after it.
     turn.lastToolName = name;
-    stillOpen();
+    if (closing)
+      notClosed();
     json failedUpdate = {{"toolCallId", key}, {"status", "failed"}};
     if (!permissionOutcome.empty())
       failedUpdate["_meta"]["skink"]["permission"] = permissionOutcome;
@@ -1634,8 +1638,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     throw;
   }
-  if (failed || kept)
-    stillOpen();
+  if (closing && (failed || kept))
+    notClosed();
   if (failed || left || sentBack)
     turn.answerAt.reset();
   done["status"] = failed ? "failed" : "completed";

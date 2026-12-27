@@ -1421,9 +1421,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (!exchange(chat.leftOffered, false))
         undone = json();
     }
+    int closesBefore;
     {
       lock_guard<mutex> stream(taskStream);
-      turn.closes = chat.closes;
+      closesBefore = turn.closes = chat.closes;
       withdrawn();
     }
     // Stopped, or failed, what was left can still be handed back: always before
@@ -2463,7 +2464,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                            {"arguments", json::object()},
                            {"site", openSite(turn)},
                            {"shown", ""},
-                           {"closes", turn.closes}};
+                           // Not known when, so a close since may be later.
+                           {"closes", closesBefore}};
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.
