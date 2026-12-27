@@ -1247,8 +1247,9 @@ def _():
             r = run([call(name), {"text": words, "pieces": True}], question="Open the page.", **opts)
             assert r["calls"] == [(name, {})], r["calls"]
             assert r["said"] == "Skink can't tell from the page if that worked.", r["said"]
-        r = run([call(name), {"text": "I opened the page. Order 3 has shipped."}], question="Open the page.", **opts)
-        assert r["said"] == "Skink can't tell from the page if that worked. Order 3 has shipped.", r["said"]
+        for end in (".", "!"):
+            r = run([call(name), {"text": f"I opened the page{end} Order 3 has shipped."}], question="Open the page.", **opts)
+            assert r["said"] == "Skink can't tell from the page if that worked. Order 3 has shipped.", r["said"]
         r = run([call(name), SHIPPED], question="When did order 3 ship?", **opts)
         assert r["said"] == SHIPPED["text"], r["said"]
         r = run([call(name), {"text": "It is open."}], question="Is my ticket open?", **opts)

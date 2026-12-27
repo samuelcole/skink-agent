@@ -1902,9 +1902,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   return;
                 // Keep the rest of the answer, including facts returned by
                 // the service. A dot in an address isn't a sentence break.
-                const auto end = answer.content.find_first_of("\n");
-                const auto stop = min(end, answer.content.find(". "));
-                const string first = answer.content.substr(0, stop == string::npos ? stop : stop + 1);
+                const auto &text = answer.content;
+                const auto stop = min({text.find('\n'), text.find(". "),
+                                       text.find("! "), text.find("? ")});
+                const string first = text.substr(0, stop == string::npos ? stop : stop + 1);
                 if (claimsOpened(visible, first) || regex_search(first, opened))
                   answer.content.replace(0, first.size(), kUnconfirmed);
               };
