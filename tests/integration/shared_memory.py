@@ -596,6 +596,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             for text in (first, second, other):
                 assert "can't save that change right now" in text
                 assert "Never say or imply that you noted it" in text
+            # A browser receipt isn't a model reply. The next question still
+            # needs the first warning, but not the question after that.
+            server.requests.clear()
+            server.searches.clear()
+            sid = rpc("session/new", cwd="/", mcpServers=[pages])[0]["result"]["sessionId"]
+            say(rpc, "Open https://example.org/", sid=sid)
+            assert server.searches and not received("first"), server.searches
+            say(rpc, "Which mugs?", sid=sid)
+            assert begin in received("first")[-1]["messages"][-1]["content"], "browser receipt consumed the warning"
+            say(rpc, "Which bowls?", sid=sid)
+            assert begin not in received("first")[-1]["messages"][-1]["content"]
             # One that was stopped before its answer never said it.
             server.requests.clear()
             server.chat_waits = 2

@@ -1671,6 +1671,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               return reply;
             }
             if (turn.leftOnly || !turn.terminalReply.empty()) {
+              // The browser's receipt can't carry the model's memory warning.
+              turn.saysNoMemory = false;
               common_chat_msg reply;
               reply.role = "assistant";
               reply.content = literalControls(turn.terminalReply);
