@@ -561,6 +561,14 @@ struct Session::Page : Tool {
   }
 
   string execute(const json &args) override {
+    struct End {
+      Session &session;
+      Turn &turn;
+      ~End() {
+        if (turn.endsWithCall)
+          session.stop(turn);
+      }
+    } end{session, turn};
     if (archiveTool(get_name()))
       return session.readArchive(turn, get_name(), args);
     return session.execute(turn, get_name(), args);
@@ -790,6 +798,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
   }
+  for (auto &step : steps)
+    step.asksAlone = turn.asksEachPress && step.act != "type";
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
@@ -802,10 +812,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
-  for (const auto &step : steps)
-    if (const string which = step.role + "\n" + step.name + "\n" + step.under;
-        !turn.misfitTold.contains(which) && notAskedFor(turn, *page, step)) {
+  for (auto &step : steps) {
+    const string which = step.role + "\n" + step.name + "\n" + step.under;
+    step.doubted = turn.misfitTold.contains(which);
+    if (!step.doubted && notAskedFor(turn, *page, step)) {
       turn.misfitTold.insert(which);
+      // A press may well lead to an answer. That's for them to say.
+      if (step.act != "type" && onlyAsking(turn)) {
+        step.doubted = true;
+        continue;
+      }
       return unmade("They didn't ask for " + step.words() + ". " +
                     (turn.chat->inParts
                          ? "What they asked for may be in another part of the page. "
@@ -813,6 +829,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                            "them it isn't on this page. ") +
                     "Never use something else instead, and never say it's done.");
     }
+  }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.

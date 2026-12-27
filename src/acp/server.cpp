@@ -375,7 +375,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         Turn &turn = turns[key];
         turn.sid = key;
         turn.chat = &chat;
-        stopped = turn.stopped = false;
+        stopped = turn.stopped = turn.endsWithCall = false;
         turn.looks = looks;
         turn.onSelection =
             looks &&
