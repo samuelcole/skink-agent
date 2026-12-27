@@ -23,12 +23,31 @@ struct Limit : Callback {
   bool &moved;
   const json &catalog;
   const atomic_bool &stopped;
+  const bool &leftOnly;
+  bool &takenThisReply;
+  bool (*onPage)(const string &);
+  static constexpr auto unavailable =
+      "Not done: this tool isn't available now. Use another one you're offered, "
+      "or answer from what you have.";
   json initial = catalog;
   Limit(int &n, int &asked, bool &moved, const json &catalog,
-        const atomic_bool &stopped)
+        const atomic_bool &stopped, const bool &leftOnly,
+        bool &takenThisReply, bool (*onPage)(const string &))
       : left(n), asked(asked), moved(moved), catalog(catalog),
-        stopped(stopped) {}
+        stopped(stopped), leftOnly(leftOnly), takenThisReply(takenThisReply),
+        onPage(onPage) {}
+  // The engine finishes a reply's calls before it refreshes the catalog.
+  // A lookup can still answer, but not act on the page the person took.
+  void before_tool_execution(string &name, string &) override {
+    if (leftOnly)
+      throw ToolExecutionSkipped("Not done.");
+    if (takenThisReply && onPage(name))
+      throw ToolExecutionSkipped(unavailable);
+  }
   void before_llm_call(vector<common_chat_msg> &) override {
+    // Even a yes returning the page can't release calls queued before it.
+    // Only the next response gets a fresh chance to ask.
+    takenThisReply = false;
     require(!stopped);
     if (initial != catalog)
       throw Refresh{};
@@ -43,10 +62,35 @@ struct Limit : Callback {
     if (result.has_error() && !stopped &&
         none_of(initial.begin(), initial.end(),
                 [&](const auto &t) { return t.at("name") == name; }))
-      result = ToolResult("Not done: this tool isn't available now. Use another "
-                          "one you're offered, or answer from what you have.");
+      result = ToolResult(unavailable);
   }
 };
+
+// Only the answer is Markdown. Skink's quoted control names have already
+// been shortened and stripped of inner quotes. Keep them literal here,
+// including bare addresses, without changing any tool result or step line.
+string literalControls(string_view words) {
+  constexpr string_view open = "“", close = "”";
+  string out;
+  for (;;) {
+    const auto start = words.find(open);
+    if (start == words.npos)
+      break;
+    out += words.substr(0, start + open.size());
+    words.remove_prefix(start + open.size());
+    const auto end = words.find(close);
+    if (end == words.npos)
+      break;
+    for (char c : words.substr(0, end)) {
+      if (string_view("\\`*_[]~<>.:@|").find(c) != words.npos)
+        out += '\\';
+      out += c;
+    }
+    words.remove_prefix(end);
+  }
+  out += words;
+  return out;
+}
 
 bool silent(const string &text) {
   return text.find_first_not_of(" \t\r\n") == string::npos ||
@@ -912,7 +956,7 @@ string Session::openSite(const Turn &turn) const {
   return siteOf("https://" + turn.openPageHost);
 }
 // Whether the person has used the page since their message, or their last yes.
-bool Session::pageUsed(Turn &turn) {
+bool Session::pageUsed(Turn &turn, bool reporting) {
   if (turn.pageTaken)
     return true;
   if (browserApprovals || turn.chat->endpoint.first.empty())
@@ -920,7 +964,8 @@ bool Session::pageUsed(Turn &turn) {
   try {
     return mcp(turn, "skink/page_used", json::object()).value("used", false);
   } catch (const exception &) {
-    require(!turn.stopped);
+    // A stop during the poll must not discard the partial action report.
+    require(reporting || !turn.stopped);
     return false; // a browser that can't say
   }
 }
@@ -1302,10 +1347,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         corrected || more ? chat.leftAsked + "\n" + visible
         : goesOn          ? chat.leftAsked
                           : visible;
-    // Nothing was refused by name, so the answer may have been whole.
+    // The previous answer says nothing about what the person changed.
+    // Older clients without snapshots can still resume a lookup.
+    const bool returning = (handedBack || goesOn) && undone.is_object();
+    const bool hadNotice = returning && !chat.leftNotice.empty();
+    bool readOnReturn = returning &&
+        (undone.at("name") == "pages__webpane_act" ||
+         any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+           return t.at("name") == "pages__webpane_snapshot";
+         }));
     const bool nothingLeft =
-        goesOn && !wasCut && undone.at("name") == "" && !next.empty() &&
-        next.back().role == "assistant" &&
+        !readOnReturn && goesOn && !wasCut && undone.at("name") == "" &&
+        !next.empty() && next.back().role == "assistant" &&
         answeredAll(turn, provider, asked, next.back().content);
     // Not known what they meant, what was left stays for them to hand back.
     if (means.empty())
@@ -1444,6 +1497,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         offerHandBack(turn, "");
       };
     }
+    if (!visible.empty() && !handedBack && !goesOn && !means.empty())
+      chat.leftNotice.clear();
     // The window goes by the last answer, so a look says it again, however it
     // ends.
     const bool stillLeft =
@@ -1474,7 +1529,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneShown.clear();
     turn.emptyTold.clear();
     turn.misfitTold.clear();
-    turn.wantsDone = turn.unseenStep = turn.didStep = false;
+    turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     // Pressed for an earlier message and never looked at: this answer isn't
     // about that.
     if (!chat.pressedSince.empty()) {
@@ -1526,7 +1581,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         pages.push_back(page(turn, t));
       vector<unique_ptr<Callback>> callbacks;
       callbacks.push_back(make_unique<Limit>(
-          left, requests, turn.movedOn, turn.catalog, turn.stopped));
+          left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly,
+          turn.takenThisReply, [](const string &name) {
+            return needsPage(name) || siteTool(name);
+          }));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
@@ -1561,20 +1619,31 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               reply.content = turn.askedFirst;
               return reply;
             }
-            if (turn.leftOnly) {
+            if (turn.leftOnly || !turn.terminalReply.empty()) {
               common_chat_msg reply;
               reply.role = "assistant";
-              return reply;
-            }
-            if (!turn.terminalReply.empty()) {
-              common_chat_msg reply;
-              reply.role = "assistant";
-              reply.content = turn.terminalReply;
+              reply.content = literalControls(turn.terminalReply);
               if (chunk)
                 chunk(reply.content);
               return reply;
             }
             common_chat_msg reply;
+            // A model can answer from the old selection even when told to
+            // read first. Use the ordinary tool path before either model sees
+            // the question. Never replay the action or reuse its approval.
+            if (readOnReturn && messages.back().role == "user") {
+              require(offers("pages__webpane_snapshot"));
+              reply.role = "assistant";
+              auto &call = reply.tool_calls.emplace_back();
+              call.id = "look-on-return";
+              call.name = "pages__webpane_snapshot";
+              call.arguments = "{}";
+              return reply;
+            }
+            // A missing or failed snapshot leaves the step available for
+            // another hand-back, just like any other interrupted turn.
+            if (exchange(readOnReturn, false))
+              require(turn.unpointedRead);
             // The person has the page and there's nothing left to look with.
             // Asked to go on from its own calls, a small model wrote another
             // one, twice. So it's asked afresh, with only what it read.
@@ -2215,6 +2284,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (chat.denied) {
         turn.leftNote.clear();
         chat.leftUndone = nullptr;
+        chat.leftNotice.clear();
       } else if (!turn.looks && !chat.leftUndone.is_object() && pageUsed(turn)) {
         // Reading isn't refused, and nothing says a refused highlight or words
         // still being written were the last thing to do. So whenever they used
@@ -2226,10 +2296,20 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.
-      string shown = turn.undoneShown;
+      // A read can show the person finished the step themselves. Say only
+      // what Skink didn't do, even if they took the page again meanwhile.
+      const bool notice = returning && turn.takingUp.is_object() &&
+                          !turn.triedStep && !turn.replied &&
+                          turn.terminalReply.empty() &&
+                          (hadNotice || turn.undoneShown.empty()) &&
+                          !chat.leftNotice.empty();
+      string shown = notice ? chat.leftNotice.text()
+                            : notDoneYet(turn.undoneShown);
       if (!turn.yours.empty())
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
-      if (!shown.empty() && !chat.denied && !chat.leftUndone.is_object()) {
+      if (!shown.empty() && !chat.denied &&
+          (notice || !chat.leftUndone.is_object())) {
+        shown = literalControls(shown);
         auto &said = next.back().content;
         said += (said.empty() ? "" : "\n\n") + shown;
         const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;
