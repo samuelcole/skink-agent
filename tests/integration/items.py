@@ -326,7 +326,7 @@ def restart(store):
         pass
 
 
-points = ["staged", "renaming", "before", "after", "cleanup", "full"]
+points = ["staging", "staged", "renaming", "before", "after", "cleanup", "full"]
 if os.name == "posix" and os.geteuid() != 0:
     points.append("denied")
 for point in points:
@@ -380,7 +380,7 @@ for point in points:
             with Agent(store) as agent:
                 assert not (store / "items/removing").exists()
                 assert not list(store.rglob("*.tmp"))
-                if point in ("staged", "renaming", "before"):
+                if point in ("staging", "staged", "renaming", "before"):
                     assert [file.read_bytes() for file in files] == before, point
                     assert len(agent.items()) == 3
                 else:

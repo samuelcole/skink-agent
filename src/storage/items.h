@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -39,8 +40,8 @@ class Items {
 public:
   void open(const std::string &root);
   void recoverPending() const;
-  // Caller already holds the common items/drafts lock.
-  static void recoverLocked(const std::filesystem::path &directory);
+  // Recovery and the reads that depend on it share the writers' lock.
+  void locked(const std::function<void()> &operation) const;
   // True once the list has been written, not merely opened.
   bool everUsed() const;
   // Items on the list, or, with archived, those off it. An item under an
@@ -50,8 +51,10 @@ public:
   json add(const json &request) const;
   // id; text, url, page, state, sessionId. Text that isn't byPerson is no
   // longer what they typed.
-  json update(const json &request, bool byPerson) const;
+  json update(const json &request, bool byPerson,
+              const std::function<void(const json &)> &checkChat) const;
   // The item and everything nested under it.
   json branch(const std::string &id) const;
-  void remove(const std::string &id, const Removal *removal = nullptr) const;
+  void remove(const std::string &id) const;
+  void removeLocked(const std::string &id, const Removal *removal) const;
 };

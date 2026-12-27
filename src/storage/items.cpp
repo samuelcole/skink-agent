@@ -157,11 +157,14 @@ void Items::open(const string &root) {
 void Items::recoverPending() const {
   const auto directory = file.parent_path();
   if (filesystem::exists(directory / "removing"))
-    withFileLock(directory, [&] { recoverLocked(directory); });
+    locked([] {});
 }
 
-void Items::recoverLocked(const filesystem::path &directory) {
-  recover(directory / "removing");
+void Items::locked(const function<void()> &operation) const {
+  withFileLock(file.parent_path(), [&] {
+    recover(file.parent_path() / "removing");
+    operation();
+  });
 }
 
 bool Items::everUsed() const { return filesystem::exists(file); }
@@ -231,8 +234,7 @@ json Items::add(const json &request) const {
     if (request.at("typed").get<bool>())
       item["typed"] = true;
   }
-  withFileLock(file.parent_path(), [&] {
-    recoverLocked(file.parent_path());
+  locked([&] {
     auto doc = load();
     if (request.contains("parent")) {
       auto parent = request.at("parent").get<string>();
@@ -245,14 +247,14 @@ json Items::add(const json &request) const {
   return item;
 }
 
-json Items::update(const json &request, bool byPerson) const {
+json Items::update(const json &request, bool byPerson,
+                   const function<void(const json &)> &checkChat) const {
   onlyFields(request,
              {"action", "id", "text", "url", "page", "state", "sessionId"});
   require(request.size() > 2);
   auto id = request.at("id").get<string>();
   json result;
-  withFileLock(file.parent_path(), [&] {
-    recoverLocked(file.parent_path());
+  locked([&] {
     auto doc = load();
     auto &item = find(doc.at("items"), id);
     if (request.contains("text")) {
@@ -273,6 +275,7 @@ json Items::update(const json &request, bool byPerson) const {
         item["finished_at"] = now();
     }
     if (request.contains("sessionId")) {
+      checkChat(item);
       auto session = request.at("sessionId").get<string>();
       for (const auto &other : doc.at("items"))
         require(other.at("identifier") == id ||
@@ -317,12 +320,15 @@ struct Changes {
   }
 
   void write(const filesystem::path &file, const string &data) {
-    auto &change = files.emplace_back(Change{file, file});
-    change.temp += ".tmp";
-    prepareStore(change.temp, data);
+    // Reclaim any stale temporary from an earlier single-file save.
+    auto stale = file;
+    stale += ".tmp";
+    removeFile(stale);
     auto staged = folder / ("new-" + to_string(files.size()));
-    renameFile(change.temp, staged);
-    change.temp = std::move(staged);
+    prepareStore(staged, data);
+    if (Removal::checkpoint)
+      Removal::checkpoint("staging");
+    files.push_back({file, staged});
   }
 
   void erase(const filesystem::path &file) {
@@ -363,11 +369,6 @@ struct Changes {
   }
 
   ~Changes() {
-    for (const auto &change : files) {
-      error_code ignored;
-      if (!change.temp.empty() && change.temp.extension() == ".tmp")
-        filesystem::remove(change.temp, ignored);
-    }
     try {
       recover(folder);
     } catch (...) {
@@ -401,25 +402,22 @@ void Removal::commit(const filesystem::path &list, const string &data) const {
     home->sessions.swap(sessions);
 }
 
-void Items::remove(const string &id, const Removal *removal) const {
-  withFileLock(file.parent_path(), [&] {
-    recoverLocked(file.parent_path());
-    auto doc = load();
-    auto &items = doc.at("items");
-    find(items, id);
-    auto ids = withDescendants(items, {id});
-    json kept = json::array(), removed = json::array();
-    for (auto &item : items) {
-      auto &dest = ids.contains(item.at("identifier").get<string>()) ? removed : kept;
-      dest.push_back(std::move(item));
-    }
-    // Another writer could have changed the branch during provider checks.
-    if (removal)
-      require(removed == removal->branch);
-    items = std::move(kept);
-    if (removal)
-      removal->commit(file, doc.dump());
-    else
-      saveStore(file, doc.dump());
-  });
+void Items::remove(const string &id) const {
+  locked([&] { removeLocked(id, nullptr); });
+}
+
+void Items::removeLocked(const string &id, const Removal *removal) const {
+  auto doc = load();
+  auto &items = doc.at("items");
+  find(items, id);
+  auto ids = withDescendants(items, {id});
+  json kept = json::array();
+  for (auto &item : items)
+    if (!ids.contains(item.at("identifier").get<string>()))
+      kept.push_back(std::move(item));
+  items = std::move(kept);
+  if (removal)
+    removal->commit(file, doc.dump());
+  else
+    saveStore(file, doc.dump());
 }

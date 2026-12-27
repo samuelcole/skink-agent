@@ -1,5 +1,4 @@
 #include "drafts.h"
-#include "items.h"
 #include "agent/check.h"
 #include "platform/platform.h"
 #include <fstream>
@@ -36,21 +35,17 @@ json Drafts::read() const {
   return words;
 }
 
-void Drafts::set(const string &id, const string &text) const {
+void Drafts::setLocked(const string &id, const string &text) const {
   // Longer than an item's own text may be: a reply can hold a pasted page.
   require(text.size() <= 65536 && text.find('\0') == string::npos);
-  withFileLock(file.parent_path(), [&] {
-    // Another provider may have exited partway through removing a task.
-    Items::recoverLocked(file.parent_path());
-    auto doc = load();
-    auto &box = id.empty() ? doc : doc.at("items");
-    const string key = id.empty() ? "new" : id;
-    if (box.value(key, "") == text)
-      return;
-    if (text.empty())
-      box.erase(key);
-    else
-      box[key] = text;
-    saveStore(file, doc.dump());
-  });
+  auto doc = load();
+  auto &box = id.empty() ? doc : doc.at("items");
+  const string key = id.empty() ? "new" : id;
+  if (box.value(key, "") == text)
+    return;
+  if (text.empty())
+    box.erase(key);
+  else
+    box[key] = text;
+  saveStore(file, doc.dump());
 }

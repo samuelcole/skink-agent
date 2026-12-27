@@ -8,39 +8,44 @@ using json = nlohmann::json;
 // to the list or change it.
 void Session::itemRequest(const json &id, const json &p) {
   try {
-    items.recoverPending();
     if (!p.contains("action")) {
       const bool search = p.contains("query");
       require(p.empty() ||
               (p.size() == (search ? 2 : 1) && p.at("archived").is_boolean()));
       require(!search || (p.at("archived") == true && p.at("query").is_string()));
-      auto list = items.list(p.value("archived", false));
-      if (search)
-        list = findItems(list, p.at("query").get<string>(), storeRoot);
-      for (auto &item : list)
-        describeItem(item);
+      json list;
+      items.locked([&] {
+        list = items.list(p.value("archived", false));
+        if (search)
+          list = findItems(list, p.at("query").get<string>(), storeRoot);
+        for (auto &item : list)
+          describeItem(item);
+      });
       result(id, {{"items", std::move(list)}});
       return;
     }
     const auto &action = p.at("action");
     if (action == "remove") {
       require(p.size() == 2);
-      removeItem(id, p.at("id"));
+      require(!busy);
+      // Join the previous turn before locking the list it may still read.
+      settle();
+      if (preview)
+        discardPreview();
+      items.locked([&] { removeItem(id, p.at("id")); });
       return;
     }
     require(action == "add" || action == "update");
-    if (p.contains("sessionId")) {
-      // The chat must exist, and an item keeps the one it has: its
-      // transcript would otherwise be left with nothing pointing to it.
+    // Validate the existing link under the same lock as its replacement.
+    auto checkChat = [&](const json &item) {
       auto session = p.at("sessionId").get<string>();
       require(TaskLog::readHeaderFor(storeRoot, session).is_object());
-      auto item = items.branch(p.at("id")).front();
-      describeItem(item);
-      require(item.value("sessionId", session) == session);
-    }
+      auto previous = item.value("sessionId", "");
+      require(previous.empty() || previous == session || !chatExists(previous));
+    };
     // Only the browser can say that the person typed the words.
     require(browserClient || !p.contains("typed"));
-    auto item = action == "add" ? items.add(p) : items.update(p, browserClient);
+    auto item = action == "add" ? items.add(p) : items.update(p, browserClient, checkChat);
     describeItem(item);
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
@@ -56,19 +61,22 @@ void Session::itemRequest(const json &id, const json &p) {
 // they go nowhere else: no turn, log or model is given them.
 void Session::draftRequest(const json &id, const json &p) {
   try {
-    items.recoverPending();
     if (p.empty()) {
-      result(id, drafts.read());
+      json words;
+      items.locked([&] { words = drafts.read(); });
+      result(id, words);
       return;
     }
     const bool reply = p.contains("id");
     require(p.at("action") == "set" && p.size() == (reply ? 3 : 2));
-    string item;
-    if (reply) {
-      item = p.at("id").get<string>();
-      items.branch(item); // throws unless it's there
-    }
-    drafts.set(item, p.at("text").get<string>());
+    items.locked([&] {
+      string item;
+      if (reply) {
+        item = p.at("id").get<string>();
+        items.branch(item); // throws unless it's still there
+      }
+      drafts.setLocked(item, p.at("text").get<string>());
+    });
     result(id);
   } catch (const NoSpace &) {
     errorReply(id, -32603, {{"reason", "no_space"}});
@@ -110,7 +118,6 @@ void Session::describeItem(json &item) {
 }
 
 void Session::removeItem(const json &id, const string &target) {
-  require(!busy);
   drafts.read(); // throws before anything goes, if its words couldn't
   Removal removal{drafts, storeRoot, items.branch(target), {}};
   for (const auto &item : removal.branch) {
@@ -128,12 +135,8 @@ void Session::removeItem(const json &id, const string &target) {
       return;
     }
   }
-  // A turn that has just ended may not have let go of its state yet.
-  settle();
-  if (preview)
-    discardPreview();
   removalPending = true;
-  items.remove(target, &removal);
+  items.removeLocked(target, &removal);
   removalPending = false;
   for (const auto &[key, home] : removal.chats) {
     live.erase(key);
