@@ -125,9 +125,10 @@ void Session::serve(Provider *provider, const string &modelName) {
         const auto &named = p["sessionId"];
         const auto turn =
             named.is_string() ? turns.find(named.get<string>()) : turns.end();
-        if (turn != turns.end() && turn->second.running)
+        if (turn != turns.end() && turn->second.running) {
+          turn->second.explicitlyStopped = true;
           stop(turn->second);
-        else if (busy && named == sid)
+        } else if (busy && named == sid)
           stopped = true; // work that belongs to no turn
         if (!id.is_null())
           result(id);
@@ -375,6 +376,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         Turn &turn = turns[key];
         turn.sid = key;
         turn.chat = &chat;
+        turn.explicitlyStopped = false;
         stopped = turn.stopped = false;
         turn.looks = looks;
         turn.onSelection =
@@ -607,6 +609,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         errorReply(id, -32602);
     }
   }
+  closing = true;
   stop();
   stopFrames();
   settle();
@@ -647,6 +650,8 @@ void Session::start(const string &source, const string &root, bool gecko) {
   }
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
+  if (waitingLost)
+    reportMemoryLoss();
   // Strictly after the ready line: nothing the background load's own
   // completion sends may ever precede it on stdout.
   if (backgroundLoadActive)

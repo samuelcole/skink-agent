@@ -176,7 +176,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
     def route(name):
         return dict(api=f"http://127.0.0.1:{server.server_port}/{name}/v1",
-                    model="stand-in", key="key-" + name)
+                    model="stand-in", key="key-" + name, account=name)
 
     @contextmanager
     def start(online=None, allowed="1", mode="gecko"):
@@ -358,6 +358,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # After a restart, in another task.
     with start("first") as rpc:
         assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
+        assert "result" in rpc(CONTROL, action="connect")[0]
         server.requests.clear()
         sid, _ = say(rpc, "What spoons do I like?")
         assert "I like birch spoons." in json.dumps(received("first"))
@@ -518,6 +519,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # The local AI has the same memory, and what it's told goes in it too.
     checked_only()
     with start() as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         server.requests.clear()
         answer = say(rpc, "What do I like? SHOW")[1]
         assert "I like cork." in answer and "I like felt." in answer
@@ -528,12 +530,14 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "What spoons do I like?", route=route("first"))
         assert checked_only() == {("retain", True), ("recall", True)}
     with start("second") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         say(rpc, "What shelves do I like?")
         assert "I like cedar shelves." in json.dumps(received("second"))
 
     # Once a chat has recalled something, a search asks before it leaves, with
     # an online AI too.
     with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         pages = dict(name="pages", url=f"http://127.0.0.1:{server.server_port}/mcp",
                      headers=[dict(name="Authorization", value="Bearer fixture")])
         for typed, answer, asks, searches in ((False, "allow", 0, 1), (True, "deny", 1, 0), (True, "allow", 1, 1)):
@@ -548,6 +552,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # people it stays private. Only the local AI has it then, also when a
     # message goes online from the local AI's own agent.
     with start(allowed=None) as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like pewter mugs.")
         assert "I like pewter mugs." in say(rpc, "What mugs do I like? SHOW")[1]
         server.requests.clear()
@@ -834,9 +839,11 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         until(lambda: "I like onyx pins." in facts(), "what came after it was lost")
         assert "I like jade rings." in facts() and "This will crash it." not in facts()
 
-    # It ends after it saved one, and before it says so: that isn't sent again,
-    # nor is anything from before the agent itself was started again.
+    # It ends after it saved one, and before it says so: that isn't sent again.
+    # What no AI had judged is, once the agent itself is started again: see
+    # kept_memory.py.
     with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         sent = lambda text: called().count(["retain", {"content": text}])
         say(rpc, "The line went quiet.")
         say(rpc, "I like opal.")
@@ -852,7 +859,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert "result" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like pearls.")
         until(lambda: "I like pearls." in facts(), "it was never saved")
-        assert sent("I like amber.") == 1 and "I like amber." not in facts()
+        assert list(facts())[-2:] == ["I like amber.", "I like pearls."] and sent("I like amber.") == 2
 
     # A service that doesn't know of late messages isn't sent any.
     # What is isn't sent at all then.
@@ -904,9 +911,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     now = dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)
     listing = [("memory_list", dict(query="hats", limit=2)), ("memory_edit", dict(id="m1", content="I like straw hats.")),
                ("memory_forget", dict(id="m1")), ("memory_restore", dict(id="m1"))]
+    def caught_up():
+        """Waits for what was left from before the agent was started again."""
+        deadline = time.monotonic() + 10
+        while left := list(root.rglob("memory-waiting.json")):  # an empty one is deleted
+            assert time.monotonic() < deadline, left
+            time.sleep(.05)
+
     for online in ("first", None):
         with start(online) as rpc:
             assert "result" in rpc(CONTROL, action="connect")[0]
+            caught_up()
             server.requests.clear()
             (root / "memory/checked-only").unlink(missing_ok=True)
             for name, arguments in listing:
@@ -941,6 +956,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # that save can't bring it back.
     with start("first") as rpc:
         assert "result" in rpc(CONTROL, action="connect")[0]
+        caught_up()
         (root / "memory/calls").unlink()
         slow_save = dict(action="call", name="retain", arguments=dict(content="I like wool hats."),
                          _meta={"skink/provenance": now})
@@ -996,7 +1012,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.requests.clear()
         assert "error" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like glass bowls.")
-        assert starting not in json.dumps(received("first"))
+        assert starting in json.dumps(received("first"))
 
     # A message that waits because no worker could be started for it isn't
     # overtaken by a later one, which would make it too late to save. Asking for

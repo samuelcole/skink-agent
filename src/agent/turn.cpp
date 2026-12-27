@@ -1275,6 +1275,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turnEnded)
       return;
     turnEnded = true;
+    letGo(turn); // unless retainTurn has it
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
     bool logged = true;
     {
@@ -1282,7 +1283,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         const bool failedOpenRequest =
             turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
-        chat.task.turnEnd(stopReason, tool, failedOpenRequest);
+        chat.task.turnEnd(stopReason, tool, failedOpenRequest, turn.explicitlyStopped);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -1354,8 +1355,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // A button's words aren't the person's, and another program's aren't
       // known to be.
       const bool marked = userTyped && browserClient && !handedBack;
-      chat.task.turnStart(visible, handedBack, turn.looks, provider.who(),
-                          marked, priorTurns);
+      const json logged = chat.task.turnStart(visible, handedBack, turn.looks,
+                                              provider.who(), marked, priorTurns);
+      if (typed && memoryEnabled)
+        keepWaiting(turn, provider, visible, logged);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
         sayQuestion(turn.sid, handedBack ? "" : visible, marked);
@@ -1497,6 +1500,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
+    if (goesOn && !more)
+      letGo(turn); // only "go on", which isn't remembered: see below
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then
     // it's part of the question. Only in a note, a small model passed over it.
     const string asked =

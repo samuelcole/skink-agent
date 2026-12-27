@@ -347,6 +347,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         rpc("initialize", protocolVersion=1, **caps)
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
+        if memories and mode == "gecko":
+            rpc("_skink/memory", action="connect")
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
         if archived:
             item = rpc("skink/items", action="add", text="Library hours")[0]["item"]

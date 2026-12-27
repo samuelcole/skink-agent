@@ -73,11 +73,11 @@ class TaskLog {
   // kept up to date by receiptTurn itself), so hasReceipt is a lookup,
   // never a fresh whole-log scan per shortcut or per imported item.
   std::set<std::string> receiptIds;
-  void append(json event);
+  json append(json event); // as it was written
   // One write for every event given, each still getting its own seq/at:
   // used where more than one event must never be split across two
   // separate appendStore calls (see receiptTurn).
-  void appendAll(std::vector<json> events);
+  std::vector<json> appendAll(std::vector<json> events);
 
 public:
   std::string identifier;
@@ -110,7 +110,8 @@ public:
   // looked: they pressed it on a page, with no question at all.
   // provider: the AI it goes to, as Provider::who() says. Empty if none.
   // typed: the browser said that the person typed the question.
-  void turnStart(const std::string &question, bool handedBack = false,
+  // Returns the event as it was written.
+  json turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
                  bool typed = false, std::optional<size_t> priorTurns = {});
   void disclosure(bool recalled);
@@ -155,7 +156,7 @@ public:
   // A failed request may already have opened the address in its question.
   // Keep that fact, never another copy of the address or tool arguments.
   void turnEnd(const std::string &stopReason, const std::string &tool = "",
-               bool openedRequest = false);
+               bool openedRequest = false, bool stoppedByUser = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact

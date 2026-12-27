@@ -262,8 +262,8 @@ void TaskLog::open(const string &root, const string &session) {
   sequence = maxSeq;
 }
 
-void TaskLog::append(json event) {
-  appendAll({std::move(event)});
+json TaskLog::append(json event) {
+  return appendAll({std::move(event)}).front();
 }
 
 // One write for every event given: a crash between them (the OS writing
@@ -271,7 +271,7 @@ void TaskLog::append(json event) {
 // the newline guard already handles, but a multi-event receipt can never
 // be split by two separate append() calls landing on either side of a
 // concurrent reader's own read, the way receiptTurn relies on.
-void TaskLog::appendAll(vector<json> events) {
+vector<json> TaskLog::appendAll(vector<json> events) {
   lock_guard lock(*guard);
   string lines;
   for (auto &event : events) {
@@ -280,6 +280,7 @@ void TaskLog::appendAll(vector<json> events) {
     lines += dumpSafe(event) + "\n";
   }
   appendStore(path, lines);
+  return events;
 }
 
 void TaskLog::text(const string &chunk) {
@@ -297,7 +298,7 @@ void TaskLog::flushText() {
     append({{"type", "text"}, {"text", pending}});
 }
 
-void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
+json TaskLog::turnStart(const string &question, bool handedBack, bool looked,
                         const string &provider, bool typed, optional<size_t> priorTurns) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
@@ -311,7 +312,7 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
     event["looked"] = true;
   if (typed)
     event["typed"] = true;
-  append(std::move(event));
+  return append(std::move(event));
 }
 
 void TaskLog::disclosure(bool recalled) {
@@ -400,13 +401,15 @@ void TaskLog::permissionClose(const string &requestId,
 }
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
-                      bool openedRequest) {
+                      bool openedRequest, bool stoppedByUser) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
     event["tool"] = tool;
   if (openedRequest)
     event["openedRequest"] = true;
+  if (stoppedByUser)
+    event["stoppedByUser"] = true;
   append(std::move(event));
 }
 

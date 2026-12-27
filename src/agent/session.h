@@ -3,6 +3,7 @@
 #include "memory/service.h"
 #include <functional>
 #include "memory/site_privacy.h"
+#include "memory/waiting.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
 #include "storage/drafts.h"
@@ -129,6 +130,9 @@ private:
     size_t priorTurns = 0, omittedTurns = 0;
     unsigned long order = 0;  // its message's place in line: see newestMemory
     std::string typedAt;      // when it came
+    bool duringStartup = false;
+    int waitingSeq = 0;       // see MemoryWork::seq. Only for run()'s thread
+    std::atomic_bool explicitlyStopped{false};
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
@@ -290,6 +294,8 @@ private:
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false;
   std::atomic_bool memoryEnabled{false};
+  bool waitingLost = false; // found before the ready line
+  void reportMemoryLoss();
   // The service, once it has started. memoryAccess is held only to copy, set
   // or drop it, never during a call. Taken before memoryGuard, never the
   // reverse.
@@ -308,6 +314,9 @@ private:
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
     int failed = 0;          // how often it came to nothing by itself
+    bool told = false;       // that it may be lost
+    std::string at = {};     // when it was typed, or asked for
+    int seq = 0; // its line in its task's log, if it's in waiting: see there
     bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;
@@ -324,15 +333,38 @@ private:
   // did something. The service is told that anything older is late: it only
   // does what that asks to forget. Both under memoryGuard.
   unsigned long memoryOrder = 0, newestMemory = 0;
-  // Whether some of what was typed while the service started isn't saved yet,
-  // unless the Mac is too short of memory for that. Call with memoryGuard.
+  void changedMemories(const MemoryWork &work);
+  std::chrono::milliseconds lastTime{}; // the last nextTime(), same guard
+  std::string nextTime();
+  void keepClock();
+  bool newerThan(const std::string &at) const;
+  // The same messages on disk, but for those nobody typed or that are too long
+  // to save: from before their AI is asked until they're judged or given up.
+  WaitingList waiting;
+  // Those from before startup or left over from the last run, in order. One
+  // can be a "Forget ...", so nothing is recalled without them: the AI they
+  // were typed to is given their words too, and another gets no memories.
+  // Under memoryGuard.
+  struct LeftOver {
+    std::string words, at, task, ai;
+    std::weak_ptr<Provider> original; // only this instance for anonymous online routes
+  };
+  std::map<unsigned long, LeftOver> leftOver;
+  std::atomic_bool closing{false}; // a turn it stops is remembered later
+  void keepWaiting(Turn &turn, const Provider &judge, const std::string &text,
+                   const json &logged);
+  void letGo(Turn &turn); // nothing of it is to be remembered
+  void settled(const MemoryWork &work); // with memoryGuard
+  void takeUpWaiting(Provider &provider);
+  // Whether some of what was typed while the service started, or before Skink
+  // was last closed, isn't saved yet. Not while the Mac is too short of memory
+  // for that. Call with memoryGuard.
   bool catchingUp() const;
   bool savingEarly = false, savesHeldBack = false;
   bool waitedInVain = false; // for these: no question waits for them again
-  void changedMemories(unsigned long order);
   void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it
-  // could hold a password, so it's only here, and gone once the agent closes.
+  // could hold a password, so its words are only here and in the task's log.
   // Also what may or may not have been saved, as late. In order.
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
@@ -354,7 +386,7 @@ private:
   // online. Set once in start().
   bool onlineMemory = false;
   bool remembers(const Provider &provider) const;
-  void openMemory(const Provider &provider);
+  void openMemory(Provider &provider);
   std::function<void()> memoryRequest(const std::shared_ptr<Provider> &provider,
                                       const json &id, const json &params);
   json memoryCall(MemoryService &service, const MemoryWork &work);
@@ -362,7 +394,8 @@ private:
   std::string recallTurn(Turn &turn, Provider &provider,
                          const std::string &text, std::string &note);
   std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
-                       const std::string &text);
+                       const std::string &text,
+                       const std::vector<LeftOver> &unsaved);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
   bool saveMessage(MemoryService &service, MemoryWork &save,

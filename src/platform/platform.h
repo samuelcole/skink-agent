@@ -21,6 +21,10 @@ void lockStore(const std::filesystem::path &directory,
 struct StoreInUse : std::runtime_error {
   StoreInUse() : std::runtime_error("Another process is using this store") {}
 };
+// Runs critical() with that same lock, and lets go of it. Throws StoreInUse at
+// once if any process has it, this one included.
+void withStoreLock(const std::filesystem::path &directory,
+                   const std::function<void()> &critical);
 // Deletes a file if it exists.
 void removeFile(const std::filesystem::path &path);
 void renameFile(const std::filesystem::path &from, const std::filesystem::path &to);
