@@ -124,12 +124,14 @@ class Agent:
             assert "result" in self.rpc("session/load", sessionId=sid, **params)
         self.sid = sid or self.rpc("session/new", **params)["result"]["sessionId"]
 
-    def ask(self, words, *calls, ends="end_turn", **meta):
+    def ask(self, words, *calls, ends="end_turn", says=None, **meta):
         """One turn that makes exactly these calls. Returns each one's result."""
         self.server.calls.clear()
         prompt = [dict(type="text", text=words)]
         if calls:
             script = [dict(name=name, arguments=args) for name, args in calls]
+            if says:
+                script[-1]["answer"] = says
             prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                                annotations=dict(audience=["assistant"])))
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt, _meta={"skinkTyped": True, **meta})
@@ -252,6 +254,60 @@ def only_the_current_request_can_ask():
         assert a.ask("Notes FROM BEFORE?", look)[0][0] == "completed", "previous message hid the question"
         # A saved request can be 4000 bytes before a correction is appended.
         assert a.ask("A" * 4000 + "\nWhat did I do FROM BEFORE?", look)[0][0] == "completed"
+
+
+def an_answer_to_a_question_keeps_the_request():
+    look, read = (SEARCH, dict(query="marrow")), ("pages__webpane_read", {})
+    asks, tells = "I found two. **Which one do you mean?**", "It took an hour."
+    with store() as (root, server):
+        with agent(root, server) as a:
+            fill(a)
+            a.open()
+            a.ask("How long did it roast FROM BEFORE?", look, says=asks)
+            found = a.ask("The stuffed one", look)
+            assert found and found[0][0] == "completed", "an answer to Skink's question lost the request"
+            # Nor does Skink's own note, after they took the page while it asked.
+            server.site_tools = [SITE_TOOL]
+            meanwhile, server.meanwhile = server.meanwhile, lambda: setattr(server, "still_used", True)
+            a.open()
+            a.ask("How long FROM BEFORE?", ("pages__" + SITE_TOOL, {}), says=asks)
+            assert server.calls, "the site's tool didn't run"
+            server.site_tools, server.meanwhile = [], meanwhile
+            del server.still_used
+            found = a.ask("The stuffed one", look)
+            assert found and found[0][0] == "completed", "a note after the question hid it"
+            # Not a new topic, a request nobody typed, or one further back.
+            for first, typed, between, then in (
+                    ("How long FROM BEFORE?", True, None, "And is this long message about something else entirely now?"),
+                    ("How long FROM BEFORE?", True, None, "NEW SUBJECT, please"),
+                    ("How long FROM BEFORE?", False, None, "The stuffed one"),
+                    ("How long FROM BEFORE?", True, "Hello.", "The stuffed one"),
+                    ("Is this a spin-off?", True, None, "The stuffed one")):
+                a.open()
+                a.ask(first, read, says=asks, skinkTyped=typed)
+                if between:
+                    a.ask(between, read, says=asks)
+                assert not a.ask(then, look), (first, typed, between, then)
+            # Skink answered, so the next message stands alone. And what Skink
+            # said is never taken for the person's words.
+            for said in (tells, "Shall I look FROM BEFORE?"):
+                a.open()
+                a.ask("How long FROM BEFORE?" if said == tells else "What's this page?", read, says=said)
+                assert not a.ask("The stuffed one", look), said
+            # What Skink asks after a look at a page isn't about their last request.
+            a.open()
+            a.ask("How long FROM BEFORE?", read, says=tells)
+            a.rpc("session/prompt", sessionId=a.sid, _meta=dict(skinkLook=True),
+                  prompt=[dict(type="text", text="Page text: LOOK ASKS", annotations=dict(audience=["assistant"]))])
+            assert not a.ask("Yes.", look), "a question after a look brought back an earlier request"
+        with agent(root, server, ai="codex") as a:
+            a.open()
+            others = (SEARCH, dict(query="marrow", others=True))
+            a.share = "reply"
+            a.ask("What did I do with marrow FROM BEFORE?", others)
+            assert a.asked == 1, a.asked
+            a.share = True
+            assert "stuffed" in (a.ask("Yes, go ahead", others) or [("", "refused")])[0][1] and a.asked == 1, a.results
 
 
 def a_crash_after_search_keeps_disclosure():
@@ -591,6 +647,6 @@ for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_a
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
               losing_page_tools_does_not_lose_the_archive,
               terminal_turn_retires_a_page_step_without_blocking_later_recall, only_in_the_new_ui,
-              only_the_current_request_can_ask, a_crash_after_search_keeps_disclosure):
+              only_the_current_request_can_ask, an_answer_to_a_question_keeps_the_request, a_crash_after_search_keeps_disclosure):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)
