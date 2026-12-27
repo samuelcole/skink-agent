@@ -339,6 +339,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         return dict(stopReason="failed", error=m["error"]), updates
                     if "error" in m and fails and method == "session/prompt" and m["error"].get("data") == dict(reason="turn_failed"):
                         return dict(stopReason="failed"), updates
+                    if unreadable and method == "_skink/memory" and m.get("error", {}).get("data") == dict(reason="unreadable"):
+                        return dict(failed=True), updates
                     if "error" in m:
                         # Windows can't clear the folder away while the agent runs.
                         proc.kill()
@@ -351,8 +353,10 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         rpc("initialize", protocolVersion=1, **caps)
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
-        if memories and mode == "gecko":
-            rpc("_skink/memory", action="connect")
+        if (memories or unreadable) and mode == "gecko":
+            # As the window does: its messages never wait for memory to start.
+            started, _ = rpc("_skink/memory", action="connect")
+            assert ("failed" in started) == unreadable, started
         sid = rpc("session/new", cwd=root, mcpServers=pages)[0]["sessionId"]
         if archived:
             item = rpc("skink/items", action="add", text="Library hours")[0]["item"]
