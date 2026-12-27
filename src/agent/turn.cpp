@@ -1421,14 +1421,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     if (!recall.empty())
       chat.recalled = chat.sawSite = true; // a memory can quote a page
-    if (!visible.empty()) {
-      lock_guard<mutex> stream(taskStream);
-      try {
-        chat.task.disclosure(chat.recalled);
-      } catch (...) {
-        // Recovery requires disclosure unless it reads an explicit false.
-      }
-    }
     catalogSession = turn.sid;
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
@@ -1452,6 +1444,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         undone.at("arguments").at("url").is_string();
     if (goesOn || corrected)
       turn.openPageHost.clear(); // the question is about more than this page
+    if (!visible.empty()) {
+      lock_guard<mutex> stream(taskStream);
+      try {
+        chat.task.disclosure(chat.recalled);
+      } catch (...) {
+        // Recovery requires disclosure unless it reads an explicit false.
+      }
+    }
     user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
                    memoryNote + recall + note;
     if (turn.openedRequest)
