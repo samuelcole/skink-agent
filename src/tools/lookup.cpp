@@ -778,6 +778,9 @@ string stepText(const string &tool, const string &site, const string &status) {
                 "Looked for the passage");
   if (tool == "pages__webpane_act")
     return pick("Using the page", "Used the page", "Couldn't use the page");
+  if (tool == "pages__set_site_level")
+    return pick("Changing how far Skink may go", "Changed how far Skink may go",
+                "Didn't change how far Skink may go");
   // A site's own tool. The site chose its name, so it's never shown.
   if (isSiteTool(tool))
     return pick("Using a tool on ", "Used a tool on ",
