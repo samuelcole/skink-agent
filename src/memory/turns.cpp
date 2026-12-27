@@ -779,7 +779,9 @@ static json newerThan(MemoryService &service, const atomic_bool &stop,
       continue;
     }
     const auto score = found[i].value("score", json());
-    while (i && found[i - 1].value("forgotten", false))
+    // What says the same isn't news either, whoever said it.
+    while (i && (found[i - 1].value("forgotten", false) ||
+                 found[i - 1].at("content") == memory.at("content")))
       --i;
     if (i == 0)
       return nullptr;

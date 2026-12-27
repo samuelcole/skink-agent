@@ -233,6 +233,7 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         assert note(ask(rpc, origin, diet)[0]) == ["I own a rowboat."]
         (root / "memory/outranked").write_text(json.dumps(dict(content="I own a rowboat.", provenance=dict(
             source="observed", chat_id="native-9", at="2020-01-01T00:00:00Z", site="https://a.test", fragment=None))))
+        assert note(ask(rpc, origin, diet)[0]) == ["I own a rowboat."]
         (root / "memory/race").touch()
         said, _ = ask(rpc, origin, diet)
         assert not (root / "memory/race").exists() and not note(said), said
