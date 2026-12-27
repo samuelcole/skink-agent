@@ -115,14 +115,14 @@ class Chat:
         assert "result" in reply, reply
         self.sid = sid or reply["result"]["sessionId"]
 
-    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn"):
+    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go."):
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
         self.asked, self.said, self.updates, self.answer, self.on_ask, self.lines = [], [], [], answer, on_ask, []
         self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
-        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
+        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text=words + " CALL " + script)])
         assert reply.get("result", {}).get("stopReason") == ended, reply
         # After a step, the agent looks at the page by itself before it answers.
         # That's kept apart, so what's left is what the script did.
@@ -894,6 +894,31 @@ def something_they_did_not_ask_for_is_not_pressed():
         assert c.do(act, act, answer="deny") == [] and len(c.asked) == 1, c.asked
         c.window.targets = {"e1": dict(PLAIN, name="Broken")}  # no answer decides nothing
         assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1
+
+
+def a_doubted_press_is_the_persons_to_decide():
+    """A small model can't always tell that a button leads to the answer. Asked
+    for information, Skink refused "This month" without a word to the person."""
+    act = ("webpane_act", dict(actions=[NEXT]))
+    third = dict(ref="e3", do="click", **WHY)
+    for acting in (None, OWN):
+        with chat(acting) as c:
+            c.window.targets = {"e1": dict(PLAIN, name="Something else"), "e3": PLAIN}
+            # The usual question, for that press alone, and only a yes presses it.
+            assert c.act(NEXT, words="JUST ASKING.") == [SENT_NEXT] and len(c.asked) == 1, (acting, c.asked, c.said)
+            step, = c.asked[0]["_meta"]["skink"]["ask"]["steps"]
+            assert step["page"]["name"] == "Something else" and step["agent"] == WHY and step["browser"] == dict(alwaysAsks=[]), step
+            c.act(third, NEXT, words="JUST ASKING.")
+            assert [s["page"]["name"] for s in c.asked[-1]["_meta"]["skink"]["ask"]["steps"]] == ["Something else"], c.asked
+            assert len(c.asked) == (1 if acting else 2), c.asked
+            # A no ends it: neither pressed nor asked about again.
+            assert c.do(act, act, words="JUST ASKING.", answer="deny") == [] and len(c.asked) == 1, c.asked
+            # Asked for something to be done, or nobody can tell: refused as
+            # before. If the model insists, the person decides, always.
+            for words in ("Go.", "NOT CLEAR."):
+                assert c.act(NEXT, words=words) == [] and c.asked == [] and "They didn't ask for" in c.said[-1][1], (words, c.said)
+                assert c.do(act, act, words=words) == [SENT_NEXT] and len(c.asked) == 1, (acting, words, c.asked)
+                assert c.do(act, act, words=words, answer="deny") == [] and len(c.asked) == 1, (acting, words, c.asked)
 
 
 def asked_to_do_something_it_looks_at_the_buttons_first():
@@ -1853,7 +1878,7 @@ for check in closing if "closing" in sys.argv[2:] else (asks_unless_the_person_s
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

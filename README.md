@@ -203,6 +203,7 @@ What the agent knows, it says itself instead of leaving it to the model:
 - **Each step has a line in the chat**, in `_meta.skink.steps` on `tool_call_update`: `{"text", "status"}`, with status `completed`, `failed` or `skipped`. It names what was pressed, never what was typed. The whole list is sent each time, and again on replay.
 - **When the page looks the same after a press**, the answer ends with what Skink pressed and says it couldn't see a change. The local model judges which sentences answer a separate question, such as which item costs least. Only those go before the notice. It can misjudge a sentence, especially one that also describes the press.
 - **Steps that weren't reached** are repeated to the model with its next look at the page, and if it stops there the answer ends with "Not done yet: …".
+- **A press the local model doubts** isn't sent right away. Before each one it's asked whether that is a step in what the person wants. On a no, it hears so once and nothing is pressed. If it clearly judges that they only want to know something, the person gets the usual question instead. It recognizes about three in four such messages. A doubted press always asks, also on a second try and at "Do it for me".
 - **A box left empty beside a button** is told to the model once, before the press, and shown in the question. Whether it matters is for them to judge.
 - **A password, code or card field** is named as the person's to fill in.
 - **Text to be typed** loses every character that nobody can see, so it's what the question showed.

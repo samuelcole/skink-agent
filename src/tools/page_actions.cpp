@@ -258,7 +258,7 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
 }
 bool effectAsks(const string &effect) { return effect != "none"; }
 bool alwaysAsks(const PageStep &step) {
-  return effectAsks(step.effect) || !step.alwaysAsks.empty();
+  return step.doubted || effectAsks(step.effect) || !step.alwaysAsks.empty();
 }
 
 bool neverTypes(const PageStep &step) {
