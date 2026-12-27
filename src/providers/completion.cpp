@@ -34,15 +34,16 @@ void require(bool ok) {
 }
 // Require the documented Otari header (checked by postJson) and body
 // code, never the human-readable detail. In SSE only error.code is required.
-static bool otariError(const string &body, string_view expected, bool sse = false) {
+static bool matchesError(const string &body, string_view expected, bool sse = false) {
   if (body.empty() || body.find('\0') != string::npos)
     return false;
   // Don't let a second code or error silently overwrite the first.
-  int codes = 0, errors = 0, nestedCodes = 0;
+  int codes = 0, errors = 0, nestedCodes = 0, statuses = 0;
   auto keys = [&](int depth, json::parse_event_t event, json &key) {
     if (event == json::parse_event_t::key) {
       if (depth == 1 && key == "code") ++codes;
       if (depth == 1 && key == "error") ++errors;
+      if (depth == 1 && key == "status") ++statuses;
       if (depth == 2 && key == "code") ++nestedCodes;
     }
     return true;
@@ -51,6 +52,11 @@ static bool otariError(const string &body, string_view expected, bool sse = fals
   if (codes > 1 || errors > 1 || nestedCodes > 1 || !reply.is_object() ||
       (codes && reply["code"] != expected) || (!sse && !codes))
     return false;
+  if (sse && statuses && (statuses != 1 || !reply["status"].is_number_integer() ||
+                          reply["status"] != 400))
+    return false;
+  if (sse && reply["error"] == "ChatGPT unavailable")
+    return codes == 1 && statuses == 1;
   const auto error = reply.find("error");
   if (error == reply.end())
     return !sse;
@@ -106,7 +112,7 @@ struct Stream {
     // postJson returns: curl's write callback can't propagate exceptions.
     if (frame.contains("error")) {
       require(msg.content.empty() && msg.tool_calls.empty() && !done && reason.empty());
-      if (otariError(s, "context_length_exceeded", true)) {
+      if (matchesError(s, "context_length_exceeded", true)) {
         refusal = 400;
         tooLong = true;
         return;
@@ -115,7 +121,6 @@ struct Stream {
               frame["status"].is_number_integer() && frame["status"] >= 400 &&
               frame["status"] < 500);
       refusal = frame["status"].get<long>();
-      tooLong = refusal == 400 && frame["code"] == "context_length_exceeded";
       return;
     }
     if (!frame.contains("choices") && frame.contains("usage"))
@@ -258,13 +263,13 @@ common_chat_msg chatCompletion(const Generation &step,
         break;
       } catch (const HttpStatus &error) {
         if (error.status == 400 && !stopped) {
-          if (error.otariCode && otariError(refusal, "context_length_exceeded"))
+          if (error.otariCode && matchesError(refusal, "context_length_exceeded"))
             throw ContextTooLong{};
           if (rejectsTemperature(refusal) && request.erase("temperature"))
             continue;
         }
         if (error.status == 402 && error.otariCode &&
-            otariError(refusal, "insufficient_funds"))
+            matchesError(refusal, "insufficient_funds"))
           throw Refused(Refused::Reason::credit);
         if (refuses(error.status))
           throw Refused(error.status == 401   ? Refused::Reason::key

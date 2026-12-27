@@ -187,6 +187,27 @@ class Agent:
         self.proc.wait(timeout=10)
 
 
+with tempfile.TemporaryDirectory() as root:
+    agent = Agent(root)
+    try:
+        def ask(method, **params):
+            agent.request(1, method, **params)
+            while (reply := agent.recv()).get("id") != 1:
+                pass
+            return reply
+
+        ask("initialize", protocolVersion=1)
+        sid = ask("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
+        assert "result" in ask("session/prompt", sessionId=sid, prompt=[dict(type="text", text="hello")])
+        quick = ask("session/prompt", sessionId=sid, prompt=[dict(type="text", text="tiny-context zoom")],
+                    _meta=dict(skinkQuick="zoom_in"))
+        silent = ask("session/prompt", sessionId=sid, prompt=[dict(type="text", text="tiny-context silent")])
+        assert quick.get("result", {}).get("stopReason") == "end_turn", (quick, silent)
+        assert silent["error"]["data"]["reason"] == "context_too_long", silent
+    finally:
+        agent.close()
+
+
 def save_transcript(name, transcript):
     (EVIDENCE / name).write_text("\n".join(transcript) + "\n", encoding="utf-8", newline="")
 

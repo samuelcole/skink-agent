@@ -992,8 +992,18 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       }
       if (!turn.localTurn)
         dropOldLooks(sent);
-      return provider.generate(
+      auto reply = provider.generate(
           {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped});
+      // A shortened completion can echo a call that already ran. Reject
+      // that response before any of its calls enter the action loop. IDs
+      // can be reused in other turns, and a fresh ID can mean another step.
+      if (turn.omittedTurns && !reply.tool_calls.empty()) {
+        for (auto m = sent.rbegin(); m != sent.rend() && m->role != "user"; ++m)
+          for (const auto &call : reply.tool_calls)
+            require(find(m->tool_calls.begin(), m->tool_calls.end(), call) ==
+                    m->tool_calls.end());
+      }
+      return reply;
     } catch (const ContextTooLong &) {
       if (turn.omittedTurns == turn.priorTurns)
         throw;
@@ -1249,6 +1259,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.priorTurns = count_if(next.begin(), next.end(),
                                [](const auto &m) { return m.role == "user"; });
     turn.omittedTurns = 0;
+    turn.answerAt.reset();
     common_chat_msg user;
     user.role = "user";
     auto &guard = turn.chat->restoreGuard;
@@ -1941,6 +1952,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     try {
                       rest = generate(turn, provider, again,
                                       canAct ? tools : decltype(tools){});
+                    } catch (const ContextTooLong &) {
+                      throw;
                     } catch (...) {
                       // An empty or cut-off reply. What's left is below.
                       rest = {};
@@ -2181,7 +2194,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // the real user request and all normal tool checks.
                 vector<common_chat_msg> retry{messages.front(),
                                               messages.back()};
-                reply = generate(turn, provider, retry, tools);
+                // This replan already excludes all history.
+                reply = provider.generate(
+                    {turn.sid, retry, tools, {}, false, &turn.stopped});
                 require(!turn.stopped);
                 if (!matchesControl(reply.tool_calls, turn.quickControl))
                   reply.tool_calls.clear();

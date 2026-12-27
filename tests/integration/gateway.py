@@ -92,7 +92,10 @@ class Fixture(BaseHTTPRequestHandler):
                     self.end_headers()
                     if text == "partial":
                         self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}]}\n\n')
-                    self.wfile.write(b'data: {"error":{"code":"context_length_exceeded"}}\n\n')
+                    if text == "conflict":
+                        self.wfile.write(b'data: {"status":429,"error":{"code":"context_length_exceeded"}}\n\n')
+                    else:
+                        self.wfile.write(b'data: {"error":{"code":"context_length_exceeded"}}\n\n')
                 elif self.server.bridge == "chatgpt":
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -146,8 +149,9 @@ class Fixture(BaseHTTPRequestHandler):
         if text == "before silence" or (prompt["role"] == "tool" and hasattr(self.server, "steps")):
             if self.server.steps:
                 words, tool, args = self.server.steps.pop(0)
+                call_id = getattr(self.server, "call_id", f"call{len(self.server.steps)}")
                 event({"content": words})
-                event({"tool_calls": [{"id": f"call{len(self.server.steps)}", "index": 0,
+                event({"tool_calls": [{"id": call_id, "index": 0,
                        "function": {"name": "pages__" + tool, "arguments": json.dumps(args)}}]},
                       "tool_calls")
             else:
@@ -383,8 +387,9 @@ def long_task(server, store):
         # The click fits; its result takes the next generation over the
         # limit. Only the generation may repeat, never the click.
         server.room = len(full) + 2
-        server.steps = [("The next page lists freesias.", "webpane_act", {"actions": [
-            {"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]})]
+        click = ("The next page lists freesias.", "webpane_act", {"actions": [
+            {"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]})
+        server.steps = [click]
         before = server.calls
         reply, chunks = ask("before silence")
         assert "result" in reply and server.calls == before + 1, reply
@@ -393,7 +398,19 @@ def long_task(server, store):
         user, call, result = server.seen[2][-3:]
         assert user["content"] == "before silence"
         assert call["tool_calls"][0]["id"] == result["tool_call_id"]
-        del server.steps
+        # An empty answer on a new turn must not claim the previous action.
+        server.room = 2
+        empty, _ = ask("before silence")
+        assert "error" in empty, empty
+        # Even if the shorter completion echoes the call, it must not run.
+        server.call_id = "same"
+        server.room = len(server.seen[0]) + 2
+        server.steps = [click, click]
+        before = server.calls
+        repeated, _ = ask("before silence")
+        assert len(server.seen) == 3 and not server.steps
+        assert "error" in repeated and server.calls == before + 1, repeated
+        del server.steps, server.call_id
         server.room = 0
         reply, chunks = ask("alone")
         assert not chunks and reply["error"]["data"]["reason"] == "context_too_long"
@@ -403,6 +420,8 @@ def long_task(server, store):
         reply, chunks = ask("partial")
         assert len(server.seen) == 1, "replayed after streaming text"
         assert "error" in reply and chunks == "Part.", (reply, chunks)
+        conflict, _ = ask("conflict")
+        assert len(server.seen) == 1 and conflict["error"]["data"]["reason"] == "turn_failed"
 
 
 def temperature(server, store):
