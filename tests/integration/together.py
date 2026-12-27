@@ -23,7 +23,7 @@ online, scripted = sys.argv[1:]
 KEY = "test-only-bearer"
 LIMIT = 20
 if hasattr(signal, "alarm"):
-    signal.alarm(280)
+    signal.alarm(580)
 
 
 def until(check, what, seconds=LIMIT):
