@@ -582,6 +582,48 @@ void Session::noteRecalled(LiveChat &chat, const vector<string> &texts) {
   if (kept.size() > most)
     kept.erase(kept.begin(), kept.end() - most);
 }
+static bool validSearch(const json &args) {
+  if (args.size() != 1 || !args.contains("query") || !args.at("query").is_string())
+    return false;
+  // Ignore whitespace and controls only for this emptiness check.
+  return !foldText(args.at("query").get_ref<const string &>()).empty();
+}
+
+// Keep accents and whole words. Punctuation can separate typed words, but
+// never silently discard extra characters or search operators in a query.
+static bool typedSearch(const string &query, const set<u32string> &words) {
+  // Search clips at 400. A cut through a word could send a different word.
+  if (query.size() > 400)
+    return false;
+  u32string word;
+  bool any = false;
+  for (auto c : lower(codePoints(query))) {
+    if (c != U' ') {
+      word += c;
+      any = true;
+    } else if (!word.empty()) {
+      if (!words.contains(word))
+        return false;
+      word.clear();
+    }
+  }
+  return any && (word.empty() || words.contains(word));
+}
+
+void Session::LiveChat::noteSearchWords(const string &visible) {
+  u32string word;
+  for (auto c : lower(codePoints(visible))) {
+    if (isWord(c) || isMark(c))
+      word += c;
+    else if (!word.empty()) {
+      searchWords.insert(word);
+      word.clear();
+    }
+  }
+  if (!word.empty())
+    searchWords.insert(word);
+}
+
 void Session::noteUserWords(const string &key, const string &visible,
                             bool typed) {
   constexpr size_t most = 200;
@@ -1307,8 +1349,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
-           // A site's own search tells that site what's looked for.
+           // A site's own search tells that site what's looked for. It asks
+           // even about words the person typed: a web search doesn't.
            (siteSearch && !browserApprovals));
+      if (disclosure && browserClient && !browserApprovals && name == kSearchTool) {
+        if (typedSearch(args.at("query").get_ref<const string &>(), chat.searchWords))
+          return false;
+        if (chat.lookedInCompletedTasks)
+          call["_meta"]["skink"]["lookedInCompletedTasks"] = true;
+      }
       const auto ask = [&] {
         permissionOutcome = approve(turn, call);
         return permissionOutcome == "allowed";
@@ -1394,6 +1443,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         turn.siteFailed = true;
         turn.terminalReply = "Stopped.";
       }
+    } else if (!chat.denied && browserClient && !browserApprovals &&
+               name == kSearchTool && !validSearch(args)) {
+      sentBack = failed = true;
+      text = "Give only a nonempty query string to search for.";
     } else if (!turn.chat->denied && turn.localTurn && canLookUp(turn) &&
                !turn.sentBackPoint &&
                name == "pages__webpane_point" && args.contains("text") &&
