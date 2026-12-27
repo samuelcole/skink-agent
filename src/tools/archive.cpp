@@ -128,23 +128,22 @@ bool Session::offersArchive(const Turn &turn) const {
   }
 }
 
-// Whether the person's own words ask for something from before. A page can tell
-// a model to look, so once a site's words are in the chat, the model is asked
-// this alone, with nothing in front of it but what the person wrote.
+// A model can decide to look on its own, or a page can tell it to. Ask
+// separately, with nothing in front of it but what the person wrote.
 bool Session::wantsArchive(Turn &turn, Provider &provider) {
   if (turn.asked.empty())
     return false;
-  if (!turn.chat->sawSite)
-    return true;
   if (!turn.archiveWanted) {
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
+    // Allow the whole saved request, newline and correction (meansGoOn).
+    constexpr size_t questionLimit = 4000 + 1 + 600;
     turn.archiveWanted =
         yesOrNo(turn, provider,
                 "A user wrote this to an assistant:\n" +
-                    siteText(turn.excerptQuestion, 4000) +
-                    "\n\nDo these words refer to the past: to an earlier task "
-                    "or conversation, or to something the user or the "
-                    "assistant did, said, found or decided?") == "yes";
+                    siteText(turn.asked, questionLimit) +
+                    "\n\nIs the user asking about earlier work with the "
+                    "assistant, such as a past task or conversation, something "
+                    "they found or decided, or a task they want to continue?") == "yes";
   }
   return *turn.archiveWanted;
 }
@@ -152,6 +151,13 @@ bool Session::wantsArchive(Turn &turn, Provider &provider) {
 string Session::readArchive(Turn &turn, const string &name, const json &args) {
   require(!turn.stopped && args.is_object());
   auto &chat = *turn.chat;
+  // A declined suggestion is only feedback to the model. Don't start a step
+  // in the window or the task log for work we won't attempt.
+  if (!turn.replied && !turn.toolsLost && !turn.siteFailed &&
+      turn.terminalReply.empty() && !chat.denied &&
+      !wantsArchive(turn, *turn.judge))
+    return "Not done: the user's own words don't ask about an earlier task. "
+           "Answer without it.";
   const bool reading = name == kTaskRead;
   const size_t number = reading ? taskNumber(args) : 0;
   const json chosen = number && number <= turn.foundTasks.size()
@@ -208,9 +214,6 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       text = turn.terminalReply;
     } else if (chat.denied) {
       text = "Denied. Do not retry.";
-    } else if (!wantsArchive(turn, *turn.judge)) {
-      text = "Not done: the user's own words don't ask about an earlier task. "
-             "Answer without it.";
     } else if (!reading) {
       const auto wanted = args.value("query", json(""));
       const string query =
@@ -341,7 +344,6 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       chat.recalled = true;
       noteRecalled(chat, given);
       registerRecall(turn, given);
-      chat.sawSite = true; // it can quote a page that asks for another task
     }
   } catch (const MemoryRefusal &) {
     ends = current_exception(); // the turn does, and says why
