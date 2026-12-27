@@ -264,7 +264,17 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             # Otari uses 402 for a missing price too. Neither prose nor a
             # contradictory code should send someone looking for credit.
             funds, price = "insufficient_funds", "pricing_required"
+            length = "context_length_exceeded"
             for status, header, code, nested, reason in (
+                (400, length, length, length, "context_too_long"),
+                (400, length, "absent", length, "model_refused"),
+                (400, "absent", length, length, "model_refused"),
+                (400, length, length, price, "model_refused"),
+                (400, price, length, length, "model_refused"),
+                (400, length, length, "large", "model_refused"),
+                (400, length + "," + length, length, length, "model_refused"),
+                (400, length, "all_candidates_rejected", length, "model_refused"),
+                (413, "request_too_large", "request_too_large", length, "model_refused"),
                 (402, funds, funds, funds, "otari_credit"),
                 (402, price, price, price, "model_refused"),
                 (402, price, funds, funds, "model_refused"),
@@ -284,7 +294,10 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 reply, live, again, _ = ended(f"billing {status} {header} {code} {nested}")
                 assert len(requests) == before + 1, "retried a refusal"
                 data = reply["error"]["data"]
-                if reason == "otari_credit":
+                if reason == "context_too_long":
+                    assert data == {"reason": reason}, reply
+                    assert again == "That was too much for the AI to read at once. Try asking for less."
+                elif reason == "otari_credit":
                     # Older windows check only reason. Keep their recovery action.
                     assert data == {"reason": "model_refused", "refusal": reason}, reply
                     assert again == "The AI service turned this down.", again

@@ -82,6 +82,30 @@ class Fixture(BaseHTTPRequestHandler):
         assert request["stream"]
         prompt = request["messages"][-1]
         text = prompt["content"]
+        if self.path == "/short/chat/completions":
+            messages = request["messages"]
+            self.server.seen.append(messages)
+            if len(messages) > self.server.room:
+                if self.server.bridge == "otari-stream":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    if text == "partial":
+                        self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}]}\n\n')
+                    self.wfile.write(b'data: {"error":{"code":"context_length_exceeded"}}\n\n')
+                elif self.server.bridge == "chatgpt":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"error":"ChatGPT unavailable","status":400,'
+                                     b'"code":"context_length_exceeded"}\n\n')
+                else:
+                    self.send_response(400)
+                    self.send_header("Otari-Error-Code", "context_length_exceeded")
+                    self.end_headers()
+                    self.wfile.write(b'{"code":"context_length_exceeded",'
+                                     b'"error":{"code":"context_length_exceeded"}}')
+                return
         if self.path == "/sampling/chat/completions":
             self.server.bodies.append(raw)
             if self.server.errors:
@@ -328,6 +352,57 @@ def opens_an_address(server, store):
         assert ask("world") == "hello world"
         assert rpc(p, "session/delete", {"sessionId": sid})[0]["result"] is not None
     server.paths.clear()
+
+
+def long_task(server, store):
+    server.room = 4  # system, previous question and answer, newest question
+    server.seen = []
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    with agent(base + "/short", store, mode="acp") as p:
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+
+        def ask(text):
+            server.seen.clear()
+            return rpc(p, "session/prompt", {
+                "sessionId": sid, "prompt": [{"type": "text", "text": text}],
+            }, allow=True)
+
+        for text in ("first", "second", "third", "fourth", "fifth"):
+            server.bridge = {"fourth": "otari-stream", "fifth": "chatgpt"}.get(text)
+            reply, chunks = ask(text)
+            assert chunks == "hello " + text, (text, reply, chunks)
+        full, short = server.seen[0], server.seen[-1]
+        assert full[0]["role"] == "system" and full[0]["content"]
+        assert short[0]["content"].startswith(full[0]["content"])
+        assert "Earlier messages are missing" in short[0]["content"]
+        assert short[1:] == full[-(len(short)-1):] and short[1]["role"] == "user"
+        assert [m["content"] for m in full if m["role"] == "user"] == [
+            "first", "second", "third", "fourth", "fifth"]
+        # The click fits; its result takes the next generation over the
+        # limit. Only the generation may repeat, never the click.
+        server.room = len(full) + 2
+        server.steps = [("The next page lists freesias.", "webpane_act", {"actions": [
+            {"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]})]
+        before = server.calls
+        reply, chunks = ask("before silence")
+        assert "result" in reply and server.calls == before + 1, reply
+        assert len(server.seen) == 3
+        assert server.seen[1][-3:] == server.seen[2][-3:]
+        user, call, result = server.seen[2][-3:]
+        assert user["content"] == "before silence"
+        assert call["tool_calls"][0]["id"] == result["tool_call_id"]
+        del server.steps
+        server.room = 0
+        reply, chunks = ask("alone")
+        assert not chunks and reply["error"]["data"]["reason"] == "context_too_long"
+        assert [m["role"] for m in server.seen[-1]] == ["system", "user"]
+        assert server.seen[-1][-1]["content"] == "alone"
+        server.bridge = "otari-stream"
+        reply, chunks = ask("partial")
+        assert len(server.seen) == 1, "replayed after streaming text"
+        assert "error" in reply and chunks == "Part.", (reply, chunks)
 
 
 def temperature(server, store):
@@ -644,6 +719,8 @@ with (
         with tempfile.TemporaryDirectory() as other:
             server.paths.clear()
             opens_an_address(server, other)
+        with tempfile.TemporaryDirectory() as other:
+            long_task(server, other)
         with tempfile.TemporaryDirectory() as other:
             temperature(server, other)
         with tempfile.TemporaryDirectory() as other:

@@ -32,9 +32,9 @@ void require(bool ok) {
   if (!ok)
     throw runtime_error("Invalid or interrupted response");
 }
-// Otari also uses 402 for missing prices. Require the documented header
-// (checked by postJson) and body code, never the human-readable detail.
-static bool insufficientFunds(const string &body) {
+// Require the documented Otari header (checked by postJson) and body
+// code, never the human-readable detail. In SSE only error.code is required.
+static bool otariError(const string &body, string_view expected, bool sse = false) {
   if (body.empty() || body.find('\0') != string::npos)
     return false;
   // Don't let a second code or error silently overwrite the first.
@@ -48,13 +48,14 @@ static bool insufficientFunds(const string &body) {
     return true;
   };
   auto reply = json::parse(body, keys, false);
-  if (codes != 1 || errors > 1 || nestedCodes > 1 || !reply.is_object() ||
-      reply["code"] != "insufficient_funds")
+  if (codes > 1 || errors > 1 || nestedCodes > 1 || !reply.is_object() ||
+      (codes && reply["code"] != expected) || (!sse && !codes))
     return false;
   const auto error = reply.find("error");
-  return error == reply.end() ||
-         (error->is_object() && (!error->contains("code") ||
-                                 error->at("code") == "insufficient_funds"));
+  if (error == reply.end())
+    return !sse;
+  return error->is_object() && (error->contains("code")
+                                   ? error->at("code") == expected : !sse);
 }
 
 // Only replay a request the gateway says no candidate ran. A mention of
@@ -83,6 +84,7 @@ struct Stream {
   string reason;
   bool done = false;
   long refusal = 0;
+  bool tooLong = false;
   common_chat_msg msg;
   void line(string s) {
     if (refusal)
@@ -103,11 +105,17 @@ struct Stream {
     // that case the HTTP status is already 200. Keep the refusal until
     // postJson returns: curl's write callback can't propagate exceptions.
     if (frame.contains("error")) {
+      require(msg.content.empty() && msg.tool_calls.empty() && !done && reason.empty());
+      if (otariError(s, "context_length_exceeded", true)) {
+        refusal = 400;
+        tooLong = true;
+        return;
+      }
       require(frame["error"] == "ChatGPT unavailable" &&
               frame["status"].is_number_integer() && frame["status"] >= 400 &&
-              frame["status"] < 500 && msg.content.empty() &&
-              msg.tool_calls.empty() && !done);
+              frame["status"] < 500);
       refusal = frame["status"].get<long>();
+      tooLong = refusal == 400 && frame["code"] == "context_length_exceeded";
       return;
     }
     if (!frame.contains("choices") && frame.contains("usage"))
@@ -237,22 +245,26 @@ common_chat_msg chatCompletion(const Generation &step,
       string refusal;
       try {
         HttpOptions options;
-        options.insufficientFunds = &refusal;
+        options.refusal = &refusal;
         // A slow memory judgement must not keep a task waiting indefinitely.
         if (step.session == "memory" || step.session == "memory-turn" ||
             step.session == "memory-behind")
           options.timeoutSeconds = 120;
-        if (request.contains("temperature"))
-          options.badRequest = &refusal;
         postJson(url, "Bearer " + key, request, &stopped, line, options);
+        if (stream.tooLong)
+          throw ContextTooLong{};
         if (stream.refusal)
           throw HttpStatus(stream.refusal);
         break;
       } catch (const HttpStatus &error) {
-        if (error.status == 400 && !stopped && rejectsTemperature(refusal) &&
-            request.erase("temperature"))
-          continue;
-        if (error.status == 402 && insufficientFunds(refusal))
+        if (error.status == 400 && !stopped) {
+          if (error.otariCode && otariError(refusal, "context_length_exceeded"))
+            throw ContextTooLong{};
+          if (rejectsTemperature(refusal) && request.erase("temperature"))
+            continue;
+        }
+        if (error.status == 402 && error.otariCode &&
+            otariError(refusal, "insufficient_funds"))
           throw Refused(Refused::Reason::credit);
         if (refuses(error.status))
           throw Refused(error.status == 401   ? Refused::Reason::key

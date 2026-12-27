@@ -960,19 +960,46 @@ void Session::pointAtAnswer(Turn &turn, Provider &provider,
 }
 
 // The only way a turn asks its model, so that stopping it always works.
-common_chat_msg Session::generate(const Turn &turn, Provider &provider,
+common_chat_msg Session::generate(Turn &turn, Provider &provider,
                                   const vector<common_chat_msg> &messages,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
-  if (!turn.localTurn) {
-    auto sent = messages;
-    dropOldLooks(sent);
-    return provider.generate(
-        {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped});
+  // Retry just this generation, never the loop that executes page actions.
+  // Count user boundaries before this turn, not backwards from the end:
+  // Skink can append its own user-role reminders after a tool result.
+  for (;;) {
+    require(!turn.stopped);
+    try {
+      if (turn.localTurn && !turn.omittedTurns)
+        return provider.generate(
+            {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
+      auto sent = messages;
+      if (turn.omittedTurns) {
+        require(!sent.empty() && sent.front().role == "system");
+        auto first = sent.begin() + 1;
+        for (size_t i = 0; i < turn.omittedTurns; ++i) {
+          require(first != sent.end() && first->role == "user");
+          first = find_if(first + 1, sent.end(), [](const auto &m) {
+            return m.role == "user" || m.role == "system";
+          });
+        }
+        require(first != sent.end() && first->role == "user");
+        sent.erase(sent.begin() + 1, first);
+        sent.front().content +=
+            "\nEarlier messages are missing. Do not assume an action happened "
+            "or repeat one. If you need that history, ask the user.";
+      }
+      if (!turn.localTurn)
+        dropOldLooks(sent);
+      return provider.generate(
+          {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped});
+    } catch (const ContextTooLong &) {
+      if (turn.omittedTurns == turn.priorTurns)
+        throw;
+      turn.omittedTurns += (turn.priorTurns - turn.omittedTurns + 1) / 2;
+    }
   }
-  return provider.generate(
-      {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
 }
 
 // Preview only the local provider. No transport, agent loop, callbacks or
@@ -1219,6 +1246,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     }
     const auto userIndex = next.size();
+    turn.priorTurns = count_if(next.begin(), next.end(),
+                               [](const auto &m) { return m.role == "user"; });
+    turn.omittedTurns = 0;
     common_chat_msg user;
     user.role = "user";
     auto &guard = turn.chat->restoreGuard;
@@ -2361,6 +2391,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     bool credit = false;
     try {
       throw;
+    } catch (const ContextTooLong &) {
+      failure = "context_too_long";
     } catch (const Refused &error) {
       credit = error.reason == Refused::Reason::credit;
       failure = error.reason == Refused::Reason::key    ? "key_refused"
