@@ -1510,9 +1510,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.contains("structuredContent") &&
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
-      // The old window asks after dispatch. Only its own webpane_act
-      // refusal replies count, never error text from a site's tool.
-      const bool declined = browserApprovals && failed && name == "pages__webpane_act" &&
+      // The old window asks after dispatch. Match its exact No/Talk replies
+      // on its gated built-ins only, never errors from a page's own tool.
+      const bool declined = browserApprovals && failed &&
+          (name == "pages__webpane_act" || name == "pages__set_site_level" ||
+           name == "pages__webpane_tool_run") &&
           (text == "The user said no. Nothing was done." ||
            text == "The user wants to talk this over first. Nothing was done. "
                    "Ask them what they'd like changed, then propose again.");

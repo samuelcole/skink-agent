@@ -729,16 +729,19 @@ def disclosure_after_a_crash():
 
 def only_steps_that_could_have_run_survive():
     for outcome in ("covered", "unconfirmed", "page_in_use", "deny", "committed", "tool",
-                    "browser_denied", "missing_writes"):
-        with chat(old_window=outcome in ("tool", "browser_denied")) as c:
+                    "webpane_act", "set_site_level", "webpane_tool_run", "missing_writes"):
+        gated = {"webpane_act": dict(actions=[NEXT]), "set_site_level": dict(level="act", reason="Requested"),
+                 "webpane_tool_run": dict(name="find", input={})}
+        with chat(old_window=outcome == "tool" or outcome in gated) as c:
             if outcome in ("covered", "unconfirmed", "page_in_use"):
                 facts = dict(skink=outcome) if outcome == "page_in_use" else dict(ok=False, reason=outcome)
                 c.window.results = [dict(isError=True, structuredContent=facts)]
             if outcome == "tool":
                 c.do(("webpane_tool_run", dict(name="find", input={})))
-            elif outcome == "browser_denied":
+            elif outcome in gated:
                 c.window.results = [dict(isError=True, content=[dict(type="text", text="The user said no. Nothing was done.")])]
-                c.act(NEXT)
+                c.do((outcome, gated[outcome]))
+                assert c.window.calls[0][0] == outcome
             elif outcome == "missing_writes":
                 c.window.results = [dict(structuredContent=dict(ok=True)),
                                     dict(isError=True, structuredContent=dict(ok=False, reason="covered"))]
