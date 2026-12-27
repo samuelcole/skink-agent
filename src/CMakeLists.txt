@@ -38,6 +38,9 @@ add_library(skink-core STATIC
   ${engine_SOURCE_DIR}/src/model.cpp
 )
 target_compile_features(skink-core PUBLIC cxx_std_20)
+if(BUILD_TESTING)
+  set_property(SOURCE agent/turn.cpp APPEND PROPERTY COMPILE_DEFINITIONS SKINK_TESTING)
+endif()
 # The source holds text in several scripts.
 target_compile_options(skink-core PUBLIC
   $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>)

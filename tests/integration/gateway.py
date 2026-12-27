@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,7 +15,7 @@ KEY = "test-only-bearer"
 PAGE = "test-only-page-token"
 TOOL = "tale_fyi_page__search_tales"
 if hasattr(signal, "alarm"):
-    signal.alarm(60)
+    signal.alarm(300 if "--idle" in sys.argv else 60)
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -22,7 +23,8 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        request = json.loads(raw)
         auth = self.headers.get("Authorization")
         if self.path == "/mcp":
             assert auth == "Bearer " + PAGE
@@ -40,6 +42,7 @@ class Fixture(BaseHTTPRequestHandler):
                         for name in (
                             TOOL,
                             "webpane_snapshot",
+                            "webpane_point",
                             "webpane_act",
                             "set_site_level",
                             "webpane_execute",
@@ -55,6 +58,8 @@ class Fixture(BaseHTTPRequestHandler):
                 if request["params"]["name"] == "webpane_open":
                     text = json.dumps({"url": request["params"]["arguments"]["url"], "title": "A page"})
                 result = {"content": [{"type": "text", "text": text}]}
+                if request["params"]["arguments"].get("actions") == []:
+                    result["isError"] = True
             self.send_response(200)
             self.end_headers()
             self.wfile.write(
@@ -65,7 +70,10 @@ class Fixture(BaseHTTPRequestHandler):
             return
         self.server.paths.append(self.path)
         assert PAGE not in str(request) and KEY not in str(request)
-        if self.path == "/other/chat/completions":
+        if self.path == "/independent/chat/completions":
+            assert request["model"] == "another-model"
+            self.server.bodies.append(raw)
+        elif self.path == "/other/chat/completions":
             assert request["model"] == "other-model"
             assert "freesia" not in str(request) and "tool_call_id" not in str(request)
             assert "hello approved" in str(request)
@@ -74,6 +82,47 @@ class Fixture(BaseHTTPRequestHandler):
         assert request["stream"]
         prompt = request["messages"][-1]
         text = prompt["content"]
+        if self.path == "/short/chat/completions":
+            messages = request["messages"]
+            self.server.seen.append(messages)
+            if len(messages) > self.server.room:
+                if self.server.bridge == "otari-stream":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    if text == "partial":
+                        self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}]}\n\n')
+                    if text == "mixed":
+                        self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}],'
+                                         b'"error":{"code":"context_length_exceeded"}}\n\n')
+                    elif text == "conflict":
+                        self.wfile.write(b'data: {"status":429,"error":{"code":"context_length_exceeded"}}\n\n')
+                    else:
+                        self.wfile.write(b'data: {"error":{"code":"context_length_exceeded"}}\n\n')
+                        if text == "late":
+                            self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}]}\n\n')
+                elif self.server.bridge == "chatgpt":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"error":"ChatGPT unavailable","status":400,'
+                                     b'"code":"context_length_exceeded"}\n\n')
+                else:
+                    self.send_response(400)
+                    self.send_header("Otari-Error-Code", "context_length_exceeded")
+                    self.end_headers()
+                    self.wfile.write(b'{"code":"context_length_exceeded",'
+                                     b'"error":{"code":"context_length_exceeded"}}')
+                return
+        if self.path == "/sampling/chat/completions":
+            self.server.bodies.append(raw)
+            if self.server.errors:
+                status, body, *length = self.server.errors.pop(0)
+                self.send_response(status)
+                self.send_header("Content-Length", str(length[0] if length else len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
         if text == "check-history":
             assert [m["content"] for m in request["messages"][-3:]] == [
                 "erase-me", "hello erase-me", "check-history"
@@ -102,7 +151,31 @@ class Fixture(BaseHTTPRequestHandler):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
-        if text == "echo":
+        if text == "before silence" or (prompt["role"] == "tool" and hasattr(self.server, "steps")):
+            if self.server.steps:
+                words, tool, args = self.server.steps.pop(0)
+                call_id = getattr(self.server, "call_id", f"call{len(self.server.steps)}")
+                event({"content": words})
+                event({"tool_calls": [{"id": call_id, "index": 0,
+                       "function": {"name": "pages__" + tool, "arguments": json.dumps(args)}}]},
+                      "tool_calls")
+            else:
+                event({"content": ""}, "stop")
+        elif text == "check answer":
+            self.server.history = request["messages"]
+            event({"content": "ok"}, "stop")
+        elif text in ("steady", "silent"):
+            event({"content": "hello "})
+            if text == "silent":
+                time.sleep(10)
+                event({"content": "still here "})
+                self.server.release.wait(140)
+                return
+            for _ in range(5):
+                time.sleep(25)
+                event({"content": "more "})
+            event({"content": "finished"}, "stop")
+        elif text == "echo":
             event({"content": KEY[:6]})
             event({"content": KEY[6:]}, "stop")
         elif text == "oversize":
@@ -118,9 +191,11 @@ class Fixture(BaseHTTPRequestHandler):
                 "tool_calls",
             )
         elif text == "search":
-            assert {t["function"]["name"] for t in request["tools"]} == {
-                "pages__" + TOOL,
+            self.server.site_offered = any(t["function"]["name"] == "pages__" + TOOL for t in request["tools"])
+            own = {"pages__" + TOOL} if self.server.new_ui else set()
+            assert {t["function"]["name"] for t in request["tools"]} == own | {
                 "pages__webpane_snapshot",
+                "pages__webpane_point",
                 "pages__webpane_act",
                 "pages__set_site_level",
                 "pages__webpane_open",
@@ -250,20 +325,27 @@ def shared_permissions(server, directory):
 
             def run(info, expected, allow=False):
                 server.descriptor = info
+                server.site_offered = None
                 before = server.calls
                 rpc(client, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "search"}]}, allow=allow)
+                assert server.site_offered is False, info
                 assert server.calls == before + expected, info
 
-            run(descriptor, 1)
+            # Even a matching saved grant can't offer a page tool here.
+            # The local model exercises the grant itself in lookup.py.
+            run(descriptor, 0)
+            run(descriptor, 0, allow=True)
             run({}, 0)
             run({**descriptor, "_meta": {"skink": {"documentBound": True}}}, 0)
             run({**descriptor, "description": "different"}, 0)
             run({**descriptor, "annotations": {"destructiveHint": True}}, 0)
             run({**descriptor, "_meta": {"skink": {**identity, "origin": "https://other.example"}}}, 0)
             if api == "/api/v1":
+                assert settings(moved)["result"]["tools"][origin]["page:search_tales"] == revision
                 assert "result" in settings(moved, revision=1, access=[])
                 run(descriptor, 0)
                 assert "result" in settings(moved, revision=2, access=[origin])
+                assert settings(moved)["result"]["tools"] == {}
                 run(descriptor, 0)
                 assert "result" in settings(moved, revision=3, acting={"ceiling": 1})
                 run(descriptor, 0, allow=True)
@@ -287,6 +369,213 @@ def opens_an_address(server, store):
         assert ask("world") == "hello world"
         assert rpc(p, "session/delete", {"sessionId": sid})[0]["result"] is not None
     server.paths.clear()
+
+
+def long_task(server, store):
+    server.room = 4  # system, previous question and answer, newest question
+    server.seen = []
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    with agent(base + "/short", store, mode="acp") as p:
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+
+        def ask(text):
+            server.seen.clear()
+            return rpc(p, "session/prompt", {
+                "sessionId": sid, "prompt": [{"type": "text", "text": text}],
+            }, allow=True)
+
+        for text in ("first", "second", "third", "fourth", "fifth"):
+            server.bridge = {"fourth": "otari-stream", "fifth": "chatgpt"}.get(text)
+            reply, chunks = ask(text)
+            assert chunks == "hello " + text, (text, reply, chunks)
+        full, short = server.seen[0], server.seen[-1]
+        assert full[0]["role"] == "system" and full[0]["content"]
+        assert short[0]["content"].startswith(full[0]["content"])
+        assert "Earlier messages in this task are missing" in short[0]["content"]
+        assert "Earlier messages in this task are missing" not in full[0]["content"]
+        assert short[1:] == full[-(len(short)-1):] and short[1]["role"] == "user"
+        assert [m["content"] for m in full if m["role"] == "user"] == [
+            "first", "second", "third", "fourth", "fifth"]
+        # The click fits; its result takes the next generation over the
+        # limit. Only the generation may repeat, never the click.
+        server.room = len(full) + 2
+        click = ("The next page lists freesias.", "webpane_act", {"actions": [
+            {"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]})
+        server.steps = [click]
+        before = server.calls
+        reply, chunks = ask("before silence")
+        assert "result" in reply and server.calls == before + 1, reply
+        assert len(server.seen) == 3
+        assert server.seen[1][-3:] == server.seen[2][-3:]
+        user, call, result = server.seen[2][-3:]
+        assert user["content"] == "before silence"
+        assert call["tool_calls"][0]["id"] == result["tool_call_id"]
+        # An empty answer on a new turn must not claim the previous action.
+        server.room = 2
+        empty, _ = ask("before silence")
+        assert "error" in empty, empty
+        # Even if the shorter completion echoes the call, it must not run.
+        server.call_id = "same"
+        server.room = len(server.seen[0]) + 2
+        reordered = {"actions": [{"do": "click", "ref": "e1", "effect": "none", "why": "Next"}]}
+        server.steps = [click, (*click[:2], reordered)]
+        before = server.calls
+        repeated, _ = ask("before silence")
+        assert len(server.seen) == 3 and not server.steps
+        assert "error" in repeated and server.calls == before + 1, repeated
+        del server.steps, server.call_id
+        server.room = 0
+        reply, chunks = ask("alone")
+        assert not chunks and reply["error"]["data"]["reason"] == "context_too_long"
+        assert [m["role"] for m in server.seen[-1]] == ["system", "user"]
+        assert server.seen[-1][-1]["content"] == "alone"
+        server.bridge = "otari-stream"
+        reply, chunks = ask("partial")
+        assert len(server.seen) == 1, "replayed after streaming text"
+        assert "error" in reply and chunks == "Part.", (reply, chunks)
+        conflict, _ = ask("conflict")
+        assert len(server.seen) == 1 and conflict["error"]["data"]["reason"] == "turn_failed"
+        for text in ("mixed", "late"):
+            mixed, _ = ask(text)
+            assert len(server.seen) == 1 and mixed["error"]["data"]["reason"] == "turn_failed", text
+
+
+def temperature(server, store):
+    reason = "This model doesn't support the temperature field. Remove temperature and try again."
+    message = "No model accepted the request (2 attempts): " + reason
+    rejected = json.dumps({"error": {"code": "all_candidates_rejected", "message": message}}).encode()
+    with agent(f"http://127.0.0.1:{server.server_port}/sampling", store) as p:
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": []})[0]["result"]["sessionId"]
+
+        def ask(*errors):
+            server.bodies = []
+            server.errors = list(errors)
+            return rpc(p, "session/prompt", {
+                "sessionId": sid, "prompt": [{"type": "text", "text": "sample"}],
+            })
+
+        for failure in [
+            (400, rejected.replace(b"all_candidates_rejected", b"other")),
+            (400, rejected.replace(b"temperature field", b"tools field")),
+            (400, rejected[:-1]),
+            (400, rejected + b"\x00garbage"),
+            (400, rejected, len(rejected) + 1),  # valid JSON but interrupted transfer
+            (400, rejected + b" " * 4096),
+            (503, rejected),
+        ]:
+            reply, chunks = ask(failure)
+            assert "error" in reply and not chunks and len(server.bodies) == 1
+            assert json.loads(server.bodies[0])["temperature"] == 0
+
+        refusal = (400, rejected)
+        # Only retry the temperature refusal. The second status ends the turn.
+        for status, reason in [(401, "key_refused"), (429, "limit_reached")]:
+            reply, chunks = ask(refusal, (status, b"{}"))
+            assert not chunks and len(server.bodies) == 2, (status, len(server.bodies))
+            first, retry = server.bodies
+            assert json.loads(first)["temperature"] == 0
+            assert "temperature" not in json.loads(retry)
+            assert reply["error"]["data"] == {"reason": reason}, (status, reply)
+        reply, chunks = ask(refusal, refusal)
+        assert "error" in reply and not chunks and len(server.bodies) == 2, len(server.bodies)
+        assert ask(refusal)[1] == "hello sample"
+        first, retry = server.bodies
+        assert b',"temperature":0' in first
+        assert retry == first.replace(b',"temperature":0', b'', 1)
+        assert ask()[1] == "hello sample"
+        assert len(server.bodies) == 1 and "temperature" not in json.loads(server.bodies[0])
+
+        route = {"api": f"http://127.0.0.1:{server.server_port}/independent",
+                 "model": "another-model", "key": KEY}
+        server.bodies.clear()
+        assert rpc(p, "_skink/prompt", {
+            "sessionId": sid, "prompt": [{"type": "text", "text": "next"}], "route": route,
+        })[1] == "hello next"
+        assert len(server.bodies) == 1 and json.loads(server.bodies[0])["temperature"] == 0
+
+
+def empty_followup(server, store):
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    params = {"cwd": store, "mcpServers": [pages]}
+    point = {"text": "freesia"}
+    press = {"actions": [{"ref": "e1", "do": "click", "why": "Next", "effect": "none"}]}
+    answer = ("The flower is a freesia.", "webpane_point", point)
+    unavailable = [("Submitted.", "webpane_act", press)]
+    for steps, finished in [
+        ([], False),
+        ([("Opening the page.", "webpane_open", {"url": "https://example.org/"})], False),
+        ([("I'll check.", "webpane_point", point)], False),
+        ([answer, ("I'll look again.", "webpane_open", {"url": "https://example.org/"})], False),
+        ([("I'll click Next to check.", "webpane_act", press)], False),
+        ([("Submitted.", "webpane_act", {"actions": []})], False),
+        (unavailable, False),
+        ([answer], True),
+        ([("The next page lists freesias.", "webpane_act", press)], True),
+        ([answer, ("It is yellow.", "webpane_point", point), ("", "webpane_point", point)], True),
+    ]:
+        server.steps = steps.copy()
+        # An unlisted call returns a tool result without reaching the page.
+        servers = dict(params, mcpServers=[]) if steps is unavailable else params
+        words = "\n\n".join(text for text, _, _ in steps if text)
+
+        def ask(text):
+            return rpc(p, "session/prompt", {"sessionId": sid,
+                       "prompt": [{"type": "text", "text": text}]}, allow=True)
+
+        with agent(base + "/v1", store, mode="acp") as p:
+            sid = rpc(p, "session/new", servers)[0]["result"]["sessionId"]
+            before = server.calls
+            result, shown = ask("before silence")
+            assert server.calls == before + (0 if steps is unavailable else len(steps)), steps
+            assert shown == words, (steps, shown)
+            if finished:
+                assert result.get("result", {}).get("stopReason") == "end_turn", (steps, result)
+            else:
+                assert result["error"]["data"]["reason"] == "turn_failed", result
+            expected = words if finished else "Something went wrong, so this didn't finish. Try again."
+            assert ask("check answer")[1] == "ok"
+            saved = server.history[-2]["content"]
+            if finished:
+                assert [m["content"] for m in server.history if m["role"] == "assistant"
+                        and m["content"]] == [words], server.history[-2]
+            else:
+                # A press may also leave a note for the AI about what was tried.
+                assert saved.startswith(expected), saved
+        with agent(base + "/v1", store, mode="acp") as p:
+            replay = words if finished else "\n\n".join(filter(None, (words, expected)))
+            assert rpc(p, "session/load", dict(servers, sessionId=sid))[1] == replay + "ok"
+            assert ask("check answer")[1] == "ok"
+            assert server.history[-4]["role"] == "assistant"
+            assert server.history[-4]["content"] == saved, server.history[-4]
+    del server.steps
+
+
+# Run gateway.py <agent> --idle separately: use the real production clocks.
+def idle(server, store):
+    with agent(f"http://127.0.0.1:{server.server_port}/v1", store) as p:
+        for text in ("steady", "silent", "wait"):
+            sid = rpc(p, "session/new", {"cwd": store, "mcpServers": []})[0]["result"]["sessionId"]
+            start = time.monotonic()
+            reply, chunks = rpc(p, "session/prompt", {
+                "sessionId": sid, "prompt": [{"type": "text", "text": text}],
+            }, cancel=text == "wait")
+            elapsed = time.monotonic() - start
+            print(text, round(elapsed, 1), reply, chunks, flush=True)
+            if text == "steady":
+                assert reply["result"]["stopReason"] == "end_turn"
+                assert chunks.endswith("finished") and elapsed >= 125
+            elif text == "silent":
+                server.release.set()
+                # The last chunk arrived ten seconds after the first.
+                assert "error" in reply and 129 <= elapsed < 145
+                server.release.clear()
+            else:
+                server.release.set()
+                assert reply["result"]["stopReason"] == "cancelled" and elapsed < 5
 
 
 def exercise(server, store):
@@ -359,7 +648,7 @@ def exercise(server, store):
         ] == sessions[:1]
     files = list(Path(store).rglob("chats.json"))
     assert len(files) == 2
-    note = "Something went wrong, so this turn didn't finish."
+    note = "Something went wrong, so this didn't finish. Try again."
     for file in files:
         text = file.read_text()
         # A failed turn is recorded now, but never with a credential or any
@@ -458,12 +747,21 @@ with (
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         server.new_ui = True
+        if "--idle" in sys.argv:
+            idle(server, store)
+            sys.exit(0)
         exercise(server, store)
         server.new_ui = False  # a plain ACP client
         shared_permissions(server, store)
         with tempfile.TemporaryDirectory() as other:
             server.paths.clear()
             opens_an_address(server, other)
+        with tempfile.TemporaryDirectory() as other:
+            long_task(server, other)
+        with tempfile.TemporaryDirectory() as other:
+            temperature(server, other)
+        with tempfile.TemporaryDirectory() as other:
+            empty_followup(server, other)
         print(
             "PASS streaming, cancellation, recovery, tool approvals, isolation and invalid destinations"
         )
