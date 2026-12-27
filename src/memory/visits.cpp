@@ -210,8 +210,7 @@ string Session::visited(Turn &turn, const string &text) {
   if (yesOrNo(turn, *turn.judge,
               "Skink keeps a list of the websites the user visited and when. "
               "The user says: " + json(siteText(text, 600)).dump() +
-                  "\nIs that about websites they visited before, or how often "
-                  "or when they visit them?",
+                  "\nWould the assistant have to look in that list to answer?",
               true) != "yes")
     return {};
   vector<string> sites;
