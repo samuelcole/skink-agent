@@ -808,8 +808,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         slow.unlink()
 
     # The person's own list of what Skink remembers. Only the window can see it
-    # or change it: no AI is offered these or told of them. The AI in use is asked
-    # about the new words of an edit, and nothing else.
+    # or change it. Even if an older service asks, no AI judges an edit.
     slow.unlink(missing_ok=True)
     now = dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)
     listing = [("memory_list", dict(query="hats", limit=2)), ("memory_edit", dict(id="m1", content="I like straw hats.")),
@@ -822,22 +821,10 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             for name, arguments in listing:
                 meta = {"skink/provenance": now} if name == "memory_edit" else {}
                 reply = rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
-                looked = dict(checked=True) if name == "memory_edit" else {}
+                looked = dict(checked=False) if name == "memory_edit" else {}
                 assert {k: v for k, v in reply.get("result", {}).items() if k not in ("memory", "forgotten")} == dict(did=name, given=arguments, meta=meta, **looked), (online, reply)
-            asked = [r["messages"][-1]["content"] for r in received("first", judging=True)]
-            assert len(server.requests) == len(asked) and asked == (["I like straw hats."] if online else []), asked
-            assert ("memory_edit", bool(online)) in checked_only()
-            if online:
-                # Without an answer it's saved all the same, and a slow one
-                # doesn't end the service.
-                edit = dict(action="call", name="memory_edit", arguments=listing[1][1], _meta={"skink/provenance": now})
-                server.judge_fails = True
-                assert rpc(CONTROL, **edit)[0]["result"]["checked"] is False
-                server.judge_fails = False
-                server.judge_waits = 6
-                assert rpc(CONTROL, **edit)[0]["result"]["checked"] is True
-                server.judge_waits = 0
-                server.requests.clear()
+            assert not server.requests
+            assert ("memory_edit", False) in checked_only()
             assert "error" in rpc(CONTROL, action="call", name="consolidate", arguments={})[0]
             if online:
                 pages = dict(name="pages", url=f"http://127.0.0.1:{server.server_port}/mcp",

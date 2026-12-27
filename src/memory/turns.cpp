@@ -350,9 +350,8 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(action == "call");
   const string tool = p.at("name");
-  // The memory_ ones are the person's own list of what Skink remembers. Only
-  // memory_edit asks the model anything: whether the new words tell a password.
-  // It saves them without an answer too. None goes ahead of an earlier save,
+  // The memory_ ones are the person's own list. They never ask the model
+  // anything. None goes ahead of an earlier save,
   // which could undo them. Only when the computer is short of memory do they
   // go first, as every request does: such a save can wait a long time.
   static const set<string> allowed{
@@ -730,26 +729,31 @@ string Session::beginCorrection(const json &before, const json &arguments,
   }
 }
 
-// What the person has said since about the same thing: the memory service puts
-// that right ahead of a memory it knows it to be news about, with at least its
-// score. Null when there's nothing newer.
+// What the person has said since about the same thing, null if nothing. The
+// memory service puts that right ahead of a memory it knows it to be news
+// about, with the same score. What's older than it, such as a message that was
+// saved late, isn't news. Anything else that's ahead only resembles it: then
+// there's no telling, and this throws.
 static json newerThan(MemoryService &service, const atomic_bool &stop,
                       const json &memory, chrono::milliseconds most) {
   const auto found =
       service.look(stop, "recall",
                    {{"query", memory.at("content")}, {"top_k", 10}}, most)
           .at("memories");
-  for (size_t i = 1; i < found.size(); ++i) {
+  for (size_t i = 0; i < found.size(); ++i) {
     if (found[i].at("content") != memory.at("content"))
       continue;
+    if (i == 0)
+      return nullptr;
     const auto &ahead = found[i - 1];
     const auto &p = ahead.at("provenance");
-    if (p.at("source") == "user_turn" &&
-        moment(p.at("at")) > moment(memory.at("provenance").at("at")))
-      return ahead;
-    break;
+    require(p.at("source") == "user_turn");
+    if (moment(p.at("at")) < moment(memory.at("provenance").at("at")))
+      return nullptr;
+    require(ahead.value("score", json()) == found[i].value("score", json()));
+    return ahead;
   }
-  return nullptr;
+  throw runtime_error("the memory isn't in its own recall");
 }
 
 string Session::correctedSince(Turn &turn, Provider &provider) {
@@ -806,8 +810,14 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
         deadline - chrono::steady_clock::now());
     if (left <= 0ms)
       break;
-    // Unsure whether something newer was said, nothing is.
-    const auto newer = newerThan(*service, turn.stopped, look.memory, left);
+    // Unsure whether something newer was said, this one isn't told.
+    json newer;
+    try {
+      newer = newerThan(*service, turn.stopped, look.memory, left);
+    } catch (...) {
+      require(!turn.stopped);
+      continue;
+    }
     const auto &memory = newer.is_null() ? look.memory : newer;
     const auto &p = memory.at("provenance");
     const string content = memory.at("content");
@@ -816,9 +826,13 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
         memory.value("forgotten", false) ||
         content.starts_with("The user asked to forget") ||
         characters(content) > 1000 ||
-        (provider.id != "native" && !memory.value("checked", false)))
+        (provider.id != "native" && !memory.value("checked", false) &&
+         !memory.value("edited", false)))
       continue;
-    memories.push_back({{"content", content}, {"provenance", p}});
+    // Two corrections can lead to the same newer one.
+    if (none_of(memories.begin(), memories.end(),
+                [&](const auto &one) { return one.at("content") == content; }))
+      memories.push_back({{"content", content}, {"provenance", p}});
   }
   if (memories.empty())
     return {};

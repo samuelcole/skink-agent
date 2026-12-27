@@ -24,7 +24,7 @@ log("start")
 facts = json.loads(store.read_text()) if store.exists() else []
 words = lambda text: {w for w in "".join(c if c.isalnum() else " " for c in text.lower()).split() if len(w) > 3} - {"show", "call", "what", "user"}
 shown = lambda f: not f.get("gone") and not f.get("forgotten")
-view = lambda f: {k: f[k] for k in ("id", "content", "provenance", "checked") if k in f}
+view = lambda f: {k: f[k] for k in ("id", "content", "provenance", "checked", "edited") if k in f}
 def add(content, provenance):
     facts.append({"id": f"m{len(facts)}", "content": content, "provenance": provenance,
                   **({} if "unchecked" in content else {"checked": True})})
@@ -51,14 +51,17 @@ for line in sys.stdin:
                 add(args["content"], meta["skink/provenance"])["news"] = old
             answer = {"stored": True, "kept": "?" not in args["content"]}
         elif name == "recall":
-            found = [f for f in facts if shown(f) and words(f["content"]) & words(args["query"])
-                     and (f.get("checked") or not args.get("checked_only"))][-5:]
+            found = [f for f in facts if shown(f) and (words(f["content"]) & words(args["query"]) or f["content"] == args["query"])
+                     and (f.get("checked") or f.get("edited") or not args.get("checked_only"))][-5:]
             found.sort(key=lambda f: f["content"] != args["query"])
             placed = []
             for f in found:
                 newer = [n for n in facts if f["id"] in n.get("news", []) and shown(n) and n["provenance"]["at"] > f["provenance"]["at"]]
-                placed += [g for g in newer[-1:] + [f] if g not in placed]
-            answer = {"memories": [{k: v for k, v in view(f).items() if k != "id"} for f in placed]}
+                score = 1.0 if f["content"] == args["query"] else 0.5
+                placed += [dict(view(g), score=score) for g in newer[-1:] + [f] if all(g["id"] != one["id"] for one in placed)]
+            if (outranked := store.with_name("outranked")).exists():
+                placed.insert(0, dict(json.loads(outranked.read_text()), id="", score=1.5))
+            answer = {"memories": [{k: v for k, v in f.items() if k != "id"} for f in placed]}
         elif name == "memory_list":
             log("list")
             if (slow := store.with_name("slow")).exists():
@@ -74,7 +77,12 @@ for line in sys.stdin:
             answer = {"memory": None}
             if fact and shown(fact):
                 fact["gone"] = True
-                answer = {"memory": view(add(args["content"], meta["skink/provenance"]))}
+                replacement = add(args["content"], meta["skink/provenance"])
+                replacement.pop("checked", None)
+                # An older service did not identify direct edits.
+                if "unchecked" not in args["content"]:
+                    replacement["edited"] = True
+                answer = {"memory": view(replacement)}
         elif name == "memory_forget":
             fact["forgotten"] = True
             answer = {"forgotten": True}
@@ -268,6 +276,18 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         call(rpc, "retain", content="The user asked to forget their diet.", at="2034-01-01T00:00:00Z")
         assert not note(ask(rpc, told, diet)[0])
         call(rpc, "memory_forget", id=find("asked to forget"))
+        # Something newer that only resembles it is never told as the fact.
+        stranger = dict(content="The boat is vegan.", checked=True, provenance=dict(
+            source="user_turn", chat_id="native-9", at="2034-02-01T00:00:00Z", site=None, fragment=None))
+        for other in (stranger, dict(stranger, provenance=None)):
+            (root / "memory/outranked").write_text(json.dumps(other))
+            assert not note(ask(rpc, told, diet)[0])
+        # Something older isn't news, such as a message that was saved late.
+        late = dict(stranger, provenance=dict(stranger["provenance"], at="2020-01-01T00:00:00Z"))
+        (root / "memory/outranked").write_text(json.dumps(late))
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
+        (root / "memory/outranked").unlink()
+        assert note(ask(rpc, told, diet)[0]) == ["The user is a vegan."]
         # Forgotten, and typed again in the same words: it's back.
         call(rpc, "memory_forget", id=vegan)
         assert not note(ask(rpc, told, diet)[0])
@@ -289,7 +309,7 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         call(rpc, "memory_edit", id=vegan, content="The user is unchecked.")
         assert note(ask(rpc, told, diet)[0]) == ["The user is unchecked."]
 
-    # An online AI: only what was checked, in its own tasks.
+    # An online AI gets direct edits, but not unmarked words from an older service.
     online = "gateway-" + "a" * 64
     with start(root, runtime, online) as rpc:
         sid = new(rpc)
@@ -299,6 +319,16 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         call(rpc, "memory_edit", id=find("flute"), content="The user has an unchecked flute.")
         said, _ = ask(rpc, sid, diet)
         assert not note(said) and "unchecked" not in said, said
+
+    # Back in the list since, though Skink quit before it could look.
+    saved = root / "memory-corrections.json"
+    items = json.loads(saved.read_text())
+    for item in items["items"]:
+        item["gone"] = True
+    saved.write_text(json.dumps(items))
+    with start(root, runtime) as rpc:
+        rpc("session/load", sessionId=told, cwd="/", mcpServers=[])
+        assert note(ask(rpc, told, diet)[0]) == ["The user is unchecked."]
 
     # A deleted task leaves nothing behind.
     with start(root, runtime) as rpc:

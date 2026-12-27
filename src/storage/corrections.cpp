@@ -46,6 +46,9 @@ string Corrections::begin(const string &memory, const string &at,
           all.insert(task.get<string>());
     if (all.empty())
       return;
+    // Sent again, because the service ended before it got there.
+    for (auto it = items.begin(); it != items.end();)
+      it = it->at("memory") == edit ? items.erase(it) : it + 1;
     items.push_back({{"memory", edit},
                      {"replaces", memory},
                      {"at", at},

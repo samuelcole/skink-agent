@@ -208,7 +208,7 @@ json MemoryService::sample(Provider &judge, const json &params,
 
 // During these the service may ask the AI in use to judge.
 static bool asksModel(const string &tool) {
-  return tool == "retain" || tool == "delete" || tool == "memory_edit";
+  return tool == "retain" || tool == "delete";
 }
 
 json MemoryService::request(const string &method, json params,
