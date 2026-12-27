@@ -1230,7 +1230,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   turn.judge = &provider;
   auto &chat = *turn.chat;
   noteUserWords(turn.sid, visible, userTyped);
-  if (browserClient && userTyped && !handedBack)
+  if (browserClient && userTyped && !handedBack && !turn.looks && !turn.retry)
     chat.noteSearchWords(visible);
   if (!recall.empty())
     noteRecalled(chat, {recall});

@@ -279,6 +279,8 @@ def what_it_read_stays_off_pages():
             a.guard = False
             result = a.ask("Where's the key?", look[0])[0]
             assert result[0] == "failed" and "Allotment" not in result[1], result
+            a.ask("And?", ("pages__web_search", dict(query="allotment hours")))
+            assert a.asked == 1 and not a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks"), a.question
 
 
 def a_page_cannot_ask_for_it():

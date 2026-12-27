@@ -121,7 +121,7 @@ class Agent:
     def send(self, **msg):
         print(json.dumps(dict(jsonrpc="2.0", **msg)), file=self.proc.stdin, flush=True)
 
-    def ask(self, words, *calls, typed=True):
+    def ask(self, words, *calls, typed=True, retry=False):
         """One turn that makes exactly these calls. Returns what reached the pages server."""
         self.server.calls.clear()
         # Each action says why and what it does. That's for the person, so the page isn't sent it.
@@ -132,7 +132,7 @@ class Agent:
         prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                            annotations=dict(audience=["assistant"])))
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt,
-                         _meta=dict(skinkTyped=typed))
+                         _meta=dict(skinkTyped=typed, skinkRetry=retry))
         assert reply["result"]["stopReason"] == "end_turn", reply
         return list(self.server.calls)
 
@@ -205,11 +205,23 @@ def search_permission():
         with agent(root, server) as a:
             a.open(sid)
             search("Go on", "Cupertino", True)
+            a.ask("Where is Cupertino?", ("web_search", dict(query="Cupertino")), retry=True)
+            assert len(a.questions) == 1, a.questions
     # Enabling memory persists in the store, even across agent restarts.
     with store() as (root, server):
         with agent(root, server, memory=False) as a:
             a.open()
             search("Where is Cupertino?", "California", False)
+
+
+def search_limit():
+    with store() as (root, server), agent(root, server) as a:
+        a.open()
+        for word, asks in (("play", 0), ("playground", 1), ("café", 1)):
+            query = "sun " * 99 + word
+            call = ("web_search", dict(query=query))
+            assert a.ask("sun " + word, call) == [call]
+            assert len(a.questions) == asks, (word, a.questions)
 
 
 def memory_stays_away_from_pages():
@@ -440,7 +452,7 @@ def settings_manage_site_searches():
 
 
 failures = 0
-for check in (settings_manage_site_searches, search_permission, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
+for check in (settings_manage_site_searches, search_permission, search_limit, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()

@@ -594,9 +594,13 @@ void Session::noteRecalled(LiveChat &chat, const vector<string> &texts) {
 static bool typedSearch(const json &args, const set<u32string> &words) {
   if (args.size() != 1 || !args.contains("query") || !args.at("query").is_string())
     return false;
+  const auto &query = args.at("query").get_ref<const string &>();
+  // Search clips at 400. A cut through a word could send a different word.
+  if (query.size() > 400)
+    return false;
   u32string word;
   bool any = false;
-  for (auto c : lower(codePoints(args.at("query").get_ref<const string &>()))) {
+  for (auto c : lower(codePoints(query))) {
     if (c != U' ') {
       word += c;
       any = true;
