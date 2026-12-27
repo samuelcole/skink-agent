@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-faulthandler.dump_traceback_later(100, exit=True)
+CHECK_SECONDS = 60  # for each check: a busy Mac slows them all, and a hang is still named
 ORIGIN = "https://library.example"
 PLAIN = dict(role="button", name="Next", under="Your visit", secret=False,
              clickAlwaysAsks=False, enterAlwaysAsks=False)
@@ -77,6 +77,9 @@ class Chat:
                 self.see(msg)
             if msg.get("id") == self.serial:
                 return msg
+            # The window guards what was recalled before the AI may hear it.
+            if msg.get("method") == "_skink/recalled":
+                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             if msg.get("method") == "session/request_permission":
                 self.asked.append(msg["params"]["toolCall"])
                 if self.on_ask:
@@ -695,7 +698,8 @@ def after_restart(c):
             c.open(c.sid)
             assert "Skink's note" not in c.reply, c.reply
         c.reply = ""
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="HISTORY SHOW")])
+        reply = c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="HISTORY SHOW")])
+        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
         return c.reply
 
 
@@ -1591,7 +1595,6 @@ def the_rest_of_a_list_is_named():
         assert "Not done yet" not in c.reply, c.reply
 
 
-failures = 0
 def replying_instead_of_allowing_keeps_the_memory_warning():
     with chat(unreadable=True) as c:
         assert c.rpc("_skink/memory", action="connect")["error"]["data"]["reason"] == "unreadable"
@@ -1602,6 +1605,7 @@ def replying_instead_of_allowing_keeps_the_memory_warning():
         assert "Begin by saying in one short sentence" in c.reply, c.reply
 
 
+failures = 0
 for check in (replying_instead_of_allowing_keeps_the_memory_warning,
               asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
@@ -1611,6 +1615,9 @@ for check in (replying_instead_of_allowing_keeps_the_memory_warning,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
               a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+    # A hang ends the run without flushing, so the name goes out first.
+    print("running", check.__name__, flush=True)
+    faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)
     try:
         check()
         print("ok", check.__name__)
@@ -1618,4 +1625,5 @@ for check in (replying_instead_of_allowing_keeps_the_memory_warning,
         failures += 1
         print("FAILED", check.__name__, "line", error.__traceback__.tb_next.tb_lineno
               if error.__traceback__.tb_next else "?", repr(error)[:500])
+faulthandler.cancel_dump_traceback_later()
 sys.exit(bool(failures))
