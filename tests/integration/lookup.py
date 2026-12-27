@@ -133,6 +133,8 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": "Search"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
+                if ref == "entry":
+                    return {**plain, "name": "Read [today’s entry]"}
                 if ref in ("chair", "chair_again"):
                     return {**plain, "name": "Add a chair"}
                 if ref in ("long", "empty_long"):
@@ -2792,6 +2794,20 @@ def _():
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot"], r["calls"]
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't press “Next”."), chunks
+
+
+@check("descriptions of unchanged pages keep the control's wording")
+def _():
+    snapshot = call("webpane_snapshot")
+    for online in (False, True):
+        r = run([snapshot, click("entry"), snapshot, ANSWER],
+                online=online, mode="gecko", question="Press the Read button", recall="allow",
+                page="Your reading list",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act", "webpane_snapshot"], r["calls"]
+        notes = [m["content"] for request in r["seen"] for m in request["messages"]
+                 if m["role"] == "tool" and "looks exactly as it did before" in m["content"]]
+        assert notes and all("before “Read today’s entry” was pressed" in note for note in notes), notes
 
 
 @check("using the page while the resumed answer is written keeps the notice")

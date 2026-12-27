@@ -230,6 +230,28 @@ def finds_and_reads_one():
             assert "again" not in a.ask("Marrow FROM BEFORE?", (SEARCH, dict(query="marrow")))[0][1]
 
 
+def a_crash_after_search_keeps_disclosure():
+    with store() as (root, server):
+        with agent(root, server) as a:
+            fill(a)
+            a.open()
+            sid = a.sid
+            result = a.ask("What did I cook FROM BEFORE?", (SEARCH, dict(query="marrow")))
+            assert result[0][0] == "completed" and "stuffed marrow" in result[0][1]
+        # Stop the record just before the transcript commit.
+        path = root / "tasks" / (sid + ".jsonl")
+        lines = path.read_bytes().splitlines(keepends=True)
+        assert json.loads(lines[-1])["type"] == "turn_end"
+        path.write_bytes(b"".join(lines[:-1]))
+        chats = root / "chats.json"
+        data = json.loads(chats.read_bytes())
+        assert data[sid]["turns"].pop()["recalled"]
+        chats.write_text(json.dumps(data), encoding="utf-8")
+        with agent(root, server) as a:
+            a.open(sid)
+            assert json.loads(chats.read_bytes())[sid]["turns"][0].get("recalled")
+
+
 def what_it_read_stays_off_pages():
     with store() as (root, server):
         with agent(root, server) as a:
@@ -494,6 +516,7 @@ def a_prompt(a):
 for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
-              losing_page_tools_does_not_lose_the_archive, only_in_the_new_ui):
+              losing_page_tools_does_not_lose_the_archive, only_in_the_new_ui,
+              a_crash_after_search_keeps_disclosure):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)
