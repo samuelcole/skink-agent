@@ -489,7 +489,9 @@ private:
     json leftUndone;
     // Kept across task switches, never reconstructed from the task log.
     LeftNotice leftNotice;
-    bool asksEachPress = false; // the last message's, for when it's resumed
+    // Stays until a message of the person's that is clearly a new one: the last
+    // was finished, and nothing says that this goes on with it.
+    bool asksEachPress = false, finished = true;
     std::string leftAsked;
     // The last look at the whole page, without its refs, and what was pressed
     // since. If it looks the same, the press did nothing to see. Its size and

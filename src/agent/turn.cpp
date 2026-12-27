@@ -543,8 +543,10 @@ constexpr const char *kMayPress =
     "signs in or changes anything.";
 bool Session::asksBeforePress(const Turn &turn) const {
   try {
+    // The window doesn't say which of the two it is.
     return !turn.openPageHost.empty() &&
-           actingLevel(turn, "https://" + turn.openPageHost) == ActingLevel::WithOk;
+           actingLevel(turn, "https://" + turn.openPageHost) == ActingLevel::WithOk &&
+           actingLevel(turn, "http://" + turn.openPageHost) == ActingLevel::WithOk;
   } catch (...) {
     return false; // settings that can't be read
   }
@@ -1042,7 +1044,7 @@ void Session::offerHandBack(Turn &turn, const string &note) {
     return;
   }
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
-                     left.at("site"), left.value("page", ""), chat.asksEachPress);
+                     left.at("site"), left.value("page", ""));
   update(turn.sid, "agent_message_chunk",
          {{"content", {{"type", "text"}, {"text", note}}},
           {"_meta", handBackMeta(tool, left.at("site"), left.value("page", ""))}});
@@ -1456,6 +1458,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       return !undone.is_object();
     };
     const bool wasCut = chat.leftCut;
+    const bool finished = chat.finished;
+    if (!visible.empty() && !turn.looks)
+      chat.finished = false;
     const bool hasPages = !chat.endpoint.first.empty();
     if (!visible.empty()) {
       chat.leftCut = false;
@@ -1498,6 +1503,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // All such questions together get ten seconds. After that the message is
     // answered as it was written, with a note, and a hand back goes on.
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
+    // Nothing is asked then, so that "no" says nothing.
+    const bool cantTell = undone.is_object() && chat.leftAsked.empty();
     string means =
         !turn.localTurn || !undone.is_object() || chat.leftAsked.empty() ? "no"
         : handedBack ? "yes"
@@ -1603,13 +1610,25 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     user.content = turn.localTurn ? hint(turn, asked) : onlineHint(turn);
     if (!turn.looks) {
-      // Going on with a message goes on asking, and so does one that may be.
-      turn.asksEachPress =
-          turn.localTurn &&
-          (user.content.find(kMayPress) != string::npos ||
-           (chat.asksEachPress && (handedBack || goesOn || corrected ||
-                                   undone.is_object())));
-      chat.asksEachPress = turn.asksEachPress;
+      const bool isNew = !visible.empty() && !handedBack && !turn.retry &&
+                         (!undone.is_object() || (means == "no" && !cantTell));
+      const bool before = chat.asksEachPress;
+      if (isNew && finished)
+        chat.asksEachPress = false;
+      if (turn.localTurn && user.content.find(kMayPress) != string::npos)
+        chat.asksEachPress = true;
+      turn.asksEachPress = turn.localTurn && chat.asksEachPress;
+      if (chat.asksEachPress != before) {
+        lock_guard<mutex> stream(taskStream);
+        try {
+          chat.task.asksEachPress(chat.asksEachPress);
+        } catch (...) {
+          // Lost, a press after a restart could go unasked. The other way
+          // round it only asks once too often.
+          if (chat.asksEachPress)
+            throw;
+        }
+      }
     }
     user.content += memoryNote + recall + note;
     if (hasPages && turn.openedRequest)
@@ -2569,6 +2588,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     unique_lock lock(approval);
     require(!turn.stopped);
     unlessDone.back = nullptr;
+    if (!visible.empty() && !turn.looks)
+      chat.finished = !stopsHere;
     const string said = !turn.looks        ? visible
                         : turn.onSelection ? kLookedAtSelection
                                            : kLooked;

@@ -314,6 +314,11 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
   append(std::move(event));
 }
 
+void TaskLog::asksEachPress(bool on) {
+  flushText();
+  append({{"type", "asks_each_press"}, {"on", on}});
+}
+
 void TaskLog::disclosure(bool recalled) {
   flushText();
   append({{"type", "disclosure"}, {"recalled", recalled}});
@@ -351,7 +356,7 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status,
 
 void TaskLog::handBack(const string &text, const string &asked, const string &tool,
                    const string &url, const string &site,
-                   const string &page, bool asksEachPress) {
+                   const string &page) {
   flushText();
   json event = {{"type", "hand_back"},
                 {"text", text},
@@ -363,8 +368,6 @@ void TaskLog::handBack(const string &text, const string &asked, const string &to
     event["site"] = utf8SafeTruncate(site, kMaxTitle);
   if (!page.empty())
     event["page"] = utf8SafeTruncate(page, kMaxTitle);
-  if (asksEachPress)
-    event["asksEachPress"] = true;
   append(std::move(event));
 }
 
