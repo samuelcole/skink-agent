@@ -23,6 +23,9 @@ struct Generation {
   int maxTokens = 1024;
 };
 
+// The provider rejected the input before producing any output. Distinct
+// from a reply that ran out of tokens after generation began.
+struct ContextTooLong {};
 struct Truncated {};
 
 // The outcome of a startup background load, reported once to onDone. memory

@@ -53,7 +53,8 @@ string Session::taskStatusForStopReason(const string &stopReason) {
     return "cancelled";
   if (stopReason == "failed" || stopReason == "memory" ||
       stopReason == "model_missing" || stopReason == "model_refused" ||
-      stopReason == "key_refused" || stopReason == "limit_reached")
+      stopReason == "context_too_long" || stopReason == "key_refused" ||
+      stopReason == "limit_reached")
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens" ||
       stopReason == "max_turn_requests")
@@ -88,6 +89,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
   }
   if (stopReason == "model_missing")
     return "Skink's AI isn't set up, so this didn't finish.";
+  if (stopReason == "context_too_long")
+    return "That was too much for the AI to read at once. Try asking for less.";
   if (stopReason == "model_refused")
     return "The AI service turned this down.";
   if (stopReason == "key_refused")
