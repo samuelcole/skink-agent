@@ -58,7 +58,7 @@ public:
       if (words.find("Should we keep this sentence?") != string::npos) {
         const bool fact = words.find("\"The cheapest is the oak lamp at $9.50.\"") != string::npos ||
                           (words.find("\"The library saved your list.\"") != string::npos &&
-                           words.find("Later site result:") != string::npos);
+                           words.find("Later site result: \"The library saved your list.") != string::npos);
         reply.content = fact ? "Yes." : "No.";
         return reply;
       }

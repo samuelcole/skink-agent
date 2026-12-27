@@ -30,7 +30,7 @@ class Window(BaseHTTPRequestHandler):
         if request["method"] == "tools/list":
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
-                "webpane_targets", "webpane_tool_run", "library_example_page__save")]))
+                "webpane_targets", "webpane_tool_run", "library_example_page__save", "library_example_page__lookup")]))
             if s.shows:
                 reply["result"]["_meta"] = dict(skink=dict(openPage=s.shows))
         elif request["method"] == "tools/call":
@@ -866,6 +866,8 @@ def the_answer_survives_an_unchanged_page():
             ("**Sort**", "It's sorted now.", False, warning.replace("Sort", r"\*\*Sort\*\*")),
             ("Sort", saved, True, saved + "\n\n" + warning),
             ("Save", saved, False, warning.replace("Sort", "Save")),
+            ("Save", saved, "before look", saved + "\n\n" + warning.replace("Sort", "Save")),
+            ("Save", saved, "then lookup", saved + "\n\n" + warning.replace("Sort", "Save")),
             ("Save", saved, True, saved + "\n\n" + warning.replace("Sort", "Save"))):
         with chat() as c:
             c.window.targets["e1"] = dict(PLAIN, name=label)
@@ -874,8 +876,12 @@ def the_answer_survives_an_unchanged_page():
             look = dict(name="pages__webpane_snapshot", arguments={})
             script = [look, dict(name="pages__webpane_act", arguments=dict(actions=[NEXT])), look.copy()]
             if save:
-                script.append(dict(name="pages__library_example_page__save", arguments={}))
-                c.window.results.append(dict(content=[dict(type="text", text=saved)]))
+                at = 2 if save == "before look" else 3
+                script.insert(at, dict(name="pages__library_example_page__save", arguments={}))
+                c.window.results.insert(at, dict(content=[dict(type="text", text=saved)]))
+                if save == "then lookup":
+                    script.append(dict(name="pages__library_example_page__lookup", arguments={}))
+                    c.window.results.append(page)
             script[-1]["answer"] = answer
             text = "Press Sort and tell me the cheapest. CALL " + json.dumps(script)
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text)])
