@@ -1315,13 +1315,18 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // (caught by this function's own catch-all below, same as any other
     // failure), rather than run a turn with no record of it ever having
     // started.
+    size_t priorTurns;
+    {
+      lock_guard lock(approval);
+      priorTurns = storeFor(turn.sid).turns(turn.sid, chat.cwd).size();
+    }
     {
       lock_guard<mutex> stream(taskStream);
       // A button's words aren't the person's, and another program's aren't
       // known to be.
       const bool marked = userTyped && browserClient && !handedBack;
       chat.task.turnStart(visible, handedBack, turn.looks, provider.who(),
-                          marked);
+                          marked, priorTurns);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
         sayQuestion(turn.sid, handedBack ? "" : visible, marked);
@@ -1502,6 +1507,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         undone.at("arguments").at("url").is_string();
     if (goesOn || corrected)
       turn.openPageHost.clear(); // the question is about more than this page
+    if (!visible.empty()) {
+      lock_guard<mutex> stream(taskStream);
+      try {
+        chat.task.disclosure(chat.recalled);
+      } catch (...) {
+        // Recovery requires disclosure unless it reads an explicit false.
+      }
+    }
     user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
                    memoryNote + recall + note;
     if (turn.openedRequest)
@@ -2449,7 +2462,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       chat.leftCut = true; // handed the page back, it isn't asked if that was all
       next.back().content += (next.back().content.empty() ? "" : "\n\n") +
                              noteForStopReason("max_turn_requests") +
-                             alreadyDone(turn);
+                             alreadyDone(turn.done);
     }
     // Before the lock, as in the last catch below. The first pass above has
     // always used the preview up, so there's nothing to wait for today.
@@ -2525,7 +2538,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       const bool spoke = !cancelled && !turn.said.empty();
       record(turn, visible,
              (spoke ? turn.said + "\n\n" : "") +
-                 noteForStopReason(reason, "", spoke) + alreadyDone(turn));
+                 noteForStopReason(reason, "", spoke) + alreadyDone(turn.done));
     } catch (...) {
     }
     closeTurn(reason);
@@ -2539,7 +2552,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("memory") + alreadyDone(turn));
+      record(turn, visible, noteForStopReason("memory") + alreadyDone(turn.done));
     } catch (...) {
     }
     closeTurn("memory");
@@ -2550,7 +2563,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     lock_guard lock(approval);
     try {
-      record(turn, visible, noteForStopReason("model_missing") + alreadyDone(turn));
+      record(turn, visible, noteForStopReason("model_missing") + alreadyDone(turn.done));
     } catch (...) {
     }
     closeTurn("model_missing");
@@ -2591,7 +2604,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (!turnEnded) {
         try {
           record(turn, visible,
-                 noteForStopReason("cancelled") + alreadyDone(turn));
+                 noteForStopReason("cancelled") + alreadyDone(turn.done));
         } catch (...) {
         }
       }
@@ -2612,7 +2625,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (!turnEnded) {
         try {
           record(turn, visible,
-                 noteForStopReason(failure, tool) + alreadyDone(turn));
+                 noteForStopReason(failure, tool) + alreadyDone(turn.done));
         } catch (...) {
         }
       }
