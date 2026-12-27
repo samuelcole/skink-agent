@@ -46,6 +46,8 @@ void Session::itemRequest(const json &id, const json &p) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});
   } catch (const DraftsUnreadable &) {
     errorReply(id, -32603, {{"reason", "drafts_unreadable"}});
+  } catch (const NoSpace &) {
+    errorReply(id, -32603, {{"reason", "no_space"}});
   }
 }
 
