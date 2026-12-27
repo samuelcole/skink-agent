@@ -856,20 +856,24 @@ def the_answer_survives_an_unchanged_page():
     fact = "The cheapest is the oak lamp at $9.50."
     saved = "The library saved your list."
     warning = "Skink pressed “Sort”, but can't see that anything on the page changed."
-    cases = [("Sort", "It's sorted now. " + fact, fact + "\n\n" + warning),
-             ("Sort", fact + " The page will load soon.", fact + "\n\n" + warning),
-             ("Sort", saved, saved + "\n\n" + warning),
-             ("Sort", "Broken", warning),  # The judge didn't answer.
-             ("**Sort**", "It's sorted now.", warning.replace("Sort", r"\*\*Sort\*\*"))]
     failures = []
-    for label, answer, expected in cases:
+    for label, answer, save, expected in (
+            ("Sort", "It's sorted now. " + fact, False, fact + "\n\n" + warning),
+            ("Sort", fact + " The page will load soon.", False, fact + "\n\n" + warning),
+            ("Sort", "**Sorted!** " + fact, False, fact + "\n\n" + warning),
+            ("Sort", "Sorted。" + fact, False, fact + "\n\n" + warning),
+            ("Sort", "Broken", False, warning),  # The judge didn't answer.
+            ("**Sort**", "It's sorted now.", False, warning.replace("Sort", r"\*\*Sort\*\*")),
+            ("Sort", saved, True, saved + "\n\n" + warning),
+            ("Save", saved, False, warning.replace("Sort", "Save")),
+            ("Save", saved, True, saved + "\n\n" + warning.replace("Sort", "Save"))):
         with chat() as c:
             c.window.targets["e1"] = dict(PLAIN, name=label)
             page = dict(content=[dict(type="text", text="Oak lamp $9.50")])
             c.window.results = [page, dict(structuredContent=dict(ok=True)), page]
             look = dict(name="pages__webpane_snapshot", arguments={})
             script = [look, dict(name="pages__webpane_act", arguments=dict(actions=[NEXT])), look.copy()]
-            if answer == saved:
+            if save:
                 script.append(dict(name="pages__library_example_page__save", arguments={}))
                 c.window.results.append(dict(content=[dict(type="text", text=saved)]))
             script[-1]["answer"] = answer
@@ -882,6 +886,18 @@ def the_answer_survives_an_unchanged_page():
             if live != expected:
                 failures.append((answer, live))
     assert not failures, failures
+
+
+def an_unfinished_answer_after_a_press():
+    with chat() as c:
+        page = dict(content=[dict(type="text", text="Lamps")])
+        c.window.results = [page, dict(structuredContent=dict(ok=True)), page, page]
+        look = dict(name="pages__webpane_snapshot", arguments={})
+        script = [look, dict(name="pages__webpane_act", arguments=dict(actions=[NEXT])), look,
+                  dict(name="pages__webpane_point", arguments=dict(text="Lamps"),
+                       answer="It worked. " * 50, truncate=True)]
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + json.dumps(script))])
+        assert not c.window.results and "It worked" not in c.reply and "Skink pressed" in c.reply, c.reply
 
 
 def a_long_page_is_never_said_to_be_unchanged():
@@ -1445,7 +1461,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)

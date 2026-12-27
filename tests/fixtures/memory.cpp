@@ -57,7 +57,8 @@ public:
         throw runtime_error("no answer");
       if (words.find("Should we keep this sentence?") != string::npos) {
         const bool fact = words.find("\"The cheapest is the oak lamp at $9.50.\"") != string::npos ||
-                          words.find("\"The library saved your list.\"") != string::npos;
+                          (words.find("\"The library saved your list.\"") != string::npos &&
+                           words.find("Later site result:") != string::npos);
         reply.content = fact ? "Yes." : "No.";
         return reply;
       }
@@ -126,6 +127,8 @@ public:
           reply.content = script.empty() ? "OK" : script.back().value("answer", "OK");
         if (step.chunk)
           step.chunk(reply.content);
+        if (!script.empty() && script.back().value("truncate", false))
+          throw Truncated{};
       }
     } else if (step.messages.back().role == "user" && !step.tools.empty()) {
       for (auto id : {"first", "second"}) {
