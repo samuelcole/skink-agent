@@ -196,7 +196,9 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         call(rpc, "memory_edit", id=find("not live"), content="I live in London.")
         leaked = note(ask(rpc, unrelated, diet)[0])
         used = json.loads((root / "chats.json").read_text())[reader]["turns"][0].get("memoryIds")
-        assert negative == ["I do not live in Paris."] and not leaked and used == [place], (negative, leaked, used)
+        # Both the geography question and the residence match Paris.
+        assert negative == ["I do not live in Paris."] and not leaked, (negative, leaked)
+        assert set(used) == {find("Is Paris in France?"), place}, used
         call(rpc, "retain", content="I live in Lisbon.", at="2035-01-01T00:00:00Z")
         assert note(ask(rpc, origin, diet)[0]) == ["I live in Lisbon."]
         call(rpc, "memory_forget", id=find("I live in Lisbon."))
