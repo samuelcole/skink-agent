@@ -101,7 +101,9 @@ static void forgotten() {
     if (entry.is_regular_file()) {
       ifstream input(entry.path());
       const string text{istreambuf_iterator<char>(input), {}};
-      require(++files && (entry.path().string() + text).find("shop.example") == string::npos);
+      require((entry.path().string() + text).find("shop.example") == string::npos);
+      if (entry.path().filename() != "lock")
+        ++files;
     }
   require(files == 1 && !store.guides.searches(wiki).empty());
 }
@@ -127,9 +129,13 @@ static void damaged() {
 static void together() {
   for (int round = 0; round < 20; ++round) {
     Store store;
+    SiteGuides other;
+    other.open(store.root.string()); // separate Settings and chat instances
     vector<thread> tasks;
-    for (const string path : {"/search", "/find", "/shop", "/books", "/store"})
-      tasks.emplace_back([&store, path] { store.guides.keepSearch(shop, path, "q"); });
+    for (const string path : {"/search", "/find", "/shop", "/books", "/store"}) {
+      auto &writer = tasks.size() % 2 ? other : store.guides;
+      tasks.emplace_back([&writer, path] { writer.keepSearch(shop, path, "q"); });
+    }
     for (auto &task : tasks)
       task.join();
     require(store.guides.searches(shop).size() == 5);
@@ -178,6 +184,8 @@ static void listed() {
   // The cursor named a site that's since been forgotten; paging still resumes
   // right after where it was, not from the start.
   require(store.guides.forget(sorted[49]));
+  auto full = store.guides.list("");
+  require(full.at("sites").size() == 50 && !full.at("more"));
   auto resumed = store.guides.list(sorted[49]);
   require(resumed.at("total") == 50 && resumed.at("sites").size() == 1 &&
           resumed.at("sites")[0].at("origin") == sorted[50]);

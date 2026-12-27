@@ -213,6 +213,7 @@ private:
     std::optional<bool> othersShared;
     bool othersUnanswered = false; // asked, and nobody said yes or no
     std::string guidedSite; // the last site this turn's model saw a guide for
+    std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
   };
   std::map<std::string, Turn> turns;
   // Runs what belongs to no turn. Only the thread that reads requests uses it,

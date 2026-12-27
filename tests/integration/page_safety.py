@@ -375,16 +375,21 @@ def settings_manage_site_searches():
                 assert a.rpc(control, **listing)["result"] == one
 
             # Hold a real turn open until Settings has its answer.
-            a.replied = threading.Event()
+            for params, expected in ((listing, one), (removal, dict(removed=True))):
+                a.replied = threading.Event()
 
-            def during():
-                server.during = None
-                a.send(id="during", method=control, params=listing)
-                server.answered = a.replied.wait(10)
+                def during():
+                    server.during = None
+                    a.send(id="during", method=control, params=params)
+                    server.answered = a.replied.wait(10)
 
-            server.during = during
-            a.ask("Look.", ("webpane_read", {}))
-            assert server.answered and a.meanwhile["result"] == one
+                server.answered = False
+                server.during = during
+                a.ask("Look.", ("webpane_read", {}))
+                assert server.answered and a.meanwhile["result"] == expected
+            assert a.rpc(control, **listing)["result"] == empty
+            assert a.rpc("skink/site-guides", action="search", site=ORIGIN,
+                         path="/search", key="q")["result"] == {"kept": True}
 
         with agent(root, server, mode="acp", memory=False) as a:
             for params in (listing, removal):
@@ -396,7 +401,12 @@ def settings_manage_site_searches():
             assert a.rpc(control, **removal)["result"] == {"removed": True}
             assert a.rpc(control, **listing)["result"] == empty
             assert a.rpc(control, **removal)["result"] == {"removed": False}
-            assert not list((root / "site-guides").glob("*.json"))
+            notes = root / "site-guides"
+            assert not list(notes.glob("*.json"))
+            # An unavailable directory must not look like a successful empty list.
+            notes.rename(root / "saved-notes")
+            notes.touch()
+            assert "error" in a.rpc(control, **listing)
 
 
 failures = 0

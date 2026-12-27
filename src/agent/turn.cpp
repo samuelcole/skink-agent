@@ -2420,6 +2420,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     } else {
       next.at(userIndex).content = turn.looks ? said : question;
+      // Online chats keep tool results. A guide belongs to this turn only:
+      // the person may forget it before the next one. Keep the page itself.
+      for (size_t i = userIndex + 1; i < next.size(); ++i) {
+        if (next[i].role != "tool")
+          continue;
+        for (const auto &guide : turn.guideSuffixes)
+          if (next[i].content.ends_with(guide)) {
+            next[i].content.resize(next[i].content.size() - guide.size());
+            break;
+          }
+      }
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;

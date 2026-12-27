@@ -195,7 +195,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
+        other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
@@ -370,6 +370,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("session/prompt", sessionId=sid, prompt=[dict(
                 type="text", text=nudge, annotations=dict(audience=["assistant"]))])
         resumed = []
+        if forget_after:
+            assert rpc("_skink/memory", action="site_search_remove", origin=forget_after)[0] == dict(removed=True)
         if then:
             if then_free:
                 server.taken = taken_again
@@ -3283,6 +3285,11 @@ def _():
         # A site nobody named is told of only once it's open.
         r = run([GOOD, READ_IT, FOUND, ANSWER], tell=[search], online=online, **{**ask, "question": "when does the library close today?"})
         assert "saved notes" not in str(r["seen"][0]) and note in str(r["seen"][1]["messages"]), r["seen"][1]
+    # Online chats keep tool results, but not the guide attached to an open.
+    r = run([GOOD, READ_IT, FOUND, ANSWER, ANSWER], tell=[search], online=True,
+            mode="gecko", learns=True, forget_after=site, then="Thanks, when is that?")
+    assert note in str(r["seen"][1]["messages"]) and not r["guides"]
+    assert note not in str(r["seen"][-1]["messages"])
     # Off, naming a site opens its front page first, as it did before guides.
     r = run([call("webpane_open", url=site + "/search?q=Emma"), READ_IT, FOUND, ANSWER], tell=[search], **{**ask, "learns": False})
     assert opened(r) == [site], r["calls"]

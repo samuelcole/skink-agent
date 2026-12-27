@@ -180,41 +180,47 @@ bool SiteGuides::keepSearch(const string &origin, const string &path, const stri
   if (folder.empty() || !publicSite(origin) || !plainSearchPath(path) || !plainKey(key))
     return false;
   lock_guard<mutex> guard(changing);
-  auto known = searches(origin);
-  // It worked for one person, who may have been signed in.
-  const json search = {{"path", path}, {"key", key}, {"misses", 0}, {"checkedForOthers", false}};
-  if (find(known.begin(), known.end(), search) != known.end())
-    return true;
-  erase_if(known.get_ref<json::array_t &>(), [&](const json &one) { return one.at("path") == path && one.at("key") == key; });
-  // A shop's search and its box for finding a store look alike from here. Each
-  // address says what it's for, so the model chooses, and the oldest goes first.
-  known.push_back(search);
-  while (known.size() > kMostSearches)
-    known.erase(known.begin());
-  save(origin, known);
+  // Settings can forget a site from another process. Hold the same lock
+  // from reading to replacing the file so an update can't bring it back.
+  withFileLock(folder, [&] {
+    auto known = searches(origin);
+    // It worked for one person, who may have been signed in.
+    const json search = {{"path", path}, {"key", key}, {"misses", 0}, {"checkedForOthers", false}};
+    if (find(known.begin(), known.end(), search) != known.end())
+      return;
+    erase_if(known.get_ref<json::array_t &>(), [&](const json &one) { return one.at("path") == path && one.at("key") == key; });
+    // A shop's search and its box for finding a store look alike from here. Each
+    // address says what it's for, so the model chooses, and the oldest goes first.
+    known.push_back(search);
+    while (known.size() > kMostSearches)
+      known.erase(known.begin());
+    save(origin, known);
+  });
   return true;
 }
 
 void SiteGuides::checkSearch(const string &asked, const string &landed) const try {
   const string origin = siteOrigin(asked);
-  if (!publicSite(origin))
+  if (folder.empty() || !publicSite(origin) || !filesystem::exists(file(origin)))
     return;
   lock_guard<mutex> guard(changing);
-  const auto known = searches(origin);
-  json kept = json::array();
-  for (auto search : known) {
-    if (searchesAt(search, asked)) {
-      if (siteOrigin(landed) == origin && searchesAt(search, landed))
-        search["misses"] = 0;
-      else if (const int misses = search.at("misses").get<int>() + 1; misses < kMostMisses)
-        search["misses"] = misses;
-      else
-        continue;
+  withFileLock(folder, [&] {
+    const auto known = searches(origin);
+    json kept = json::array();
+    for (auto search : known) {
+      if (searchesAt(search, asked)) {
+        if (siteOrigin(landed) == origin && searchesAt(search, landed))
+          search["misses"] = 0;
+        else if (const int misses = search.at("misses").get<int>() + 1; misses < kMostMisses)
+          search["misses"] = misses;
+        else
+          continue;
+      }
+      kept.push_back(search);
     }
-    kept.push_back(search);
-  }
-  if (kept != known)
-    save(origin, kept);
+    if (kept != known)
+      save(origin, kept);
+  });
 } catch (...) {
   // It couldn't be written. The page still opened.
 }
@@ -224,11 +230,11 @@ bool SiteGuides::searching(const string &url) const {
   return any_of(known.begin(), known.end(), [&](const json &one) { return searchesAt(one, url); });
 }
 
-json SiteGuides::list(const string &after) const try {
+json SiteGuides::list(const string &after) const {
   vector<string> origins;
-  if (!folder.empty() && filesystem::is_directory(folder))
+  if (!folder.empty() && filesystem::exists(folder))
     for (const auto &entry : filesystem::directory_iterator(folder)) {
-      if (!entry.is_regular_file() || entry.path().extension() != ".json")
+      if (entry.path().extension() != ".json")
         continue;
       // originFromFile reads the name; searches() checks the content agrees,
       // so a damaged file or one copied under another site's name drops out
@@ -244,17 +250,20 @@ json SiteGuides::list(const string &after) const try {
   for (; at != origins.end() && sites.size() < kMostListed; ++at)
     sites.push_back({{"origin", *at}});
   return {{"sites", sites}, {"total", origins.size()}, {"more", at != origins.end()}};
-} catch (...) {
-  return {{"sites", json::array()}, {"total", 0}, {"more", false}};
 }
 
 bool SiteGuides::forget(const string &origin) const {
   if (folder.empty() || !publicSite(origin))
     return false;
   lock_guard<mutex> guard(changing);
-  auto path = file(origin);
-  const bool removed = filesystem::remove(path);
-  filesystem::remove(path += ".tmp");
+  if (!filesystem::exists(folder))
+    return false;
+  bool removed = false;
+  withFileLock(folder, [&] {
+    auto path = file(origin);
+    removed = filesystem::remove(path);
+    filesystem::remove(path += ".tmp");
+  });
   return removed;
 }
 
