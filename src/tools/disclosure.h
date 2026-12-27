@@ -24,6 +24,10 @@ bool disclosesMemory(const nlohmann::json &value,
 // fragment either has. A site's home page says nothing, so it never counts.
 bool namesRecalledPage(const std::string &url, const std::vector<std::string> &recalled);
 
+// Whether a recalled text names any page of this site, or of the site this one
+// is part of.
+bool namesRecalledSite(const std::string &url, const std::vector<std::string> &recalled);
+
 inline constexpr const char *disclosureRefusal =
     "Refused: this call would send something from your memory to a page or a "
     "search service.";

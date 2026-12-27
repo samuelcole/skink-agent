@@ -119,10 +119,30 @@ json *workflowIn(json &guide, const string &id) {
         return &workflow;
   return nullptr;
 }
+
+// Whether what the site calls its pages and controls holds a word of the
+// person's. The rest of a guide is Skink's own wording.
+bool holdsOwn(const json &map, const set<u32string> &own) {
+  const auto in = [&](const json &from, initializer_list<const char *> keys) {
+    return any_of(keys.begin(), keys.end(),
+                  [&](const char *key) { return holdsOwnWord(from.value(key, ""), own); });
+  };
+  for (const auto &section : map.at("sections"))
+    if (in(section, {"url", "urlPattern", "title"}))
+      return true;
+  for (const auto &workflow : map.at("workflows"))
+    for (const auto &step : workflow.at("steps"))
+      if (in(step.value("/x-skink/action"_json_pointer, json::object()), {"url", "name"}))
+        return true;
+  return false;
+}
+
+string requestFor(json guide, const string &origin, const string &workflow);
 } // namespace
 
 vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerms &terms,
-                                      const Check &mayKeep, const vector<string> &recalled) const {
+                                      const Check &mayKeep, const vector<string> &recalled,
+                                      bool keep) const {
   vector<LearnedSite> learned;
   // A visit that followed a remembered address teaches nothing, even if the
   // site sent it somewhere else: where it led can say as much as the address.
@@ -134,12 +154,24 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
           return !entry.observed.empty() && namesRecalledPage(entry.observed, recalled);
         }))
       return learned;
+  // Nor are the person's own words saved, or a memory's.
+  auto own = terms.said;
+  for (const auto &text : recalled)
+    own.merge(wordsOf(text));
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
     for (const auto &entry : *list)
       if (find(origins.begin(), origins.end(), entry.origin) == origins.end())
         origins.push_back(entry.origin);
   for (const auto &origin : origins) {
+    // A site that only a memory named says what the memory does. One the person
+    // named as well is theirs to have notes about.
+    if (namesRecalledSite(origin, recalled)) {
+      const auto host = wordsOf(origin.substr(origin.starts_with("https://www.") ? 12 : 8));
+      if (host.empty() || !all_of(host.begin(), host.end(),
+                                  [&](const auto &word) { return terms.said.contains(word); }))
+        continue;
+    }
     // The guide separates origin from path and drops query values. Check
     // the original addresses first, before that transformation can hide a
     // match against a recalled URL.
@@ -156,7 +188,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (disclosesMemory(addresses, recalled, {}))
         continue;
     }
-    const auto taught = induce(trace, origin, terms);
+    const auto taught = induce(trace, origin, terms, own);
     if (!publicSite(origin) || taught.is_null())
       continue;
     const json who = {{"source", "learned"}, {"at", milliseconds()}};
@@ -188,6 +220,8 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         incoming["workflows"].push_back(one);
     }
     generalizeMap(incoming, terms);
+    if (holdsOwn(incoming, own))
+      continue;
     // Screening can take seconds. Don't hold the file lock while waiting or
     // recreate notes another window removed in the meantime.
     // Compare the actual string values, before JSON escaping changes
@@ -239,14 +273,20 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
             section["blank"] = old.at("blank");
       guide["sections"] = byId(guide.at("sections"), incoming.at("sections"), kMostSections);
       guide["workflows"] = byId(guide.at("workflows"), incoming.at("workflows"), kMostWorkflows);
+      if (!site.repeated.empty())
+        site.request = requestFor(guide, origin, site.repeated);
       learned.push_back(std::move(site));
-    });
+    }, keep);
   }
   return learned;
 }
 
 string SiteGuides::topicRequest(const string &origin, const string &workflow) const {
-  auto guide = read(origin);
+  return requestFor(read(origin), origin, workflow);
+}
+
+namespace {
+string requestFor(json guide, const string &origin, const string &workflow) {
   const auto *found = workflowIn(guide, workflow);
   // The second success, and not before. A read alone has nothing to explain.
   if (!found || workflow.starts_with("learned-read-") ||
@@ -271,6 +311,8 @@ string SiteGuides::topicRequest(const string &origin, const string &workflow) co
          (topics.empty() ? "" : "\nYour guide topics for this site:" + topics) + "]";
 }
 
+} // namespace
+
 string normalizedTopicTitle(const string &line) {
   string title = oneLine(line);
   while (!title.empty() && string_view("#*\"").find(title.front()) != string_view::npos)
@@ -281,7 +323,8 @@ string normalizedTopicTitle(const string &line) {
 }
 
 string SiteGuides::takeTopic(const string &origin, const string &workflow, const string &reply,
-                             const PersonalTerms &terms, const Check &mayKeep, const string &started) const {
+                             const PersonalTerms &terms, const Check &mayKeep, const string &started,
+                             const vector<string> &recalled) const {
   const size_t from = reply.find_first_not_of(" \t\r\n");
   const string said = from == string::npos ? "" : reply.substr(from);
   const size_t end = said.find('\n');
@@ -305,6 +348,11 @@ string SiteGuides::takeTopic(const string &origin, const string &workflow, const
       {{"title", title}, {"text", text}});
   generalizeMap(added, terms);
   auto &safe = added.at("/x-skink/guide/topics/0"_json_pointer);
+  auto own = terms.said;
+  for (const auto &memory : recalled)
+    own.merge(wordsOf(memory));
+  if (holdsOwnWord(safe.at("title").get<string>() + "\n" + safe.at("text").get<string>(), own))
+    return "not safe to keep";
   safe["name"] = slug(safe.at("title").get<string>().substr(0, 40));
   if (!mayKeep || !mayKeep(added.dump()))
     return "not safe to keep";

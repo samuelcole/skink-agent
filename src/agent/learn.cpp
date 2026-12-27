@@ -29,8 +29,9 @@ json guideTool() {
           {"part", {{"type", "integer"}, {"minimum", 1}}}}}}}};
 }
 
-// The window fetches it from the open page's own site: no cookies, no
-// redirects. It's kept for this chat only, so its parts stay the same.
+// The window fetches it from the open page's own site, and only if that's still
+// `origin`: no cookies, no redirects. It's kept for this chat only, so its parts
+// stay the same.
 string Session::siteFile(Turn &turn, const string &origin, const string &path) {
   constexpr size_t most = 1 << 20, files = 12;
   auto &kept = turn.chat->siteFiles;
@@ -39,7 +40,7 @@ string Session::siteFile(Turn &turn, const string &origin, const string &path) {
     return it->second;
   string text;
   try {
-    const auto got = mcp(turn, "skink/site_file", {{"path", path}});
+    const auto got = mcp(turn, "skink/site_file", {{"origin", origin}, {"path", path}});
     if (got.is_object() && got.value("origin", json()) == origin && got.value("text", json()).is_string() &&
         got.at("text").get_ref<const string &>().size() <= most)
       text = got.at("text");
@@ -47,6 +48,11 @@ string Session::siteFile(Turn &turn, const string &origin, const string &path) {
     // Most sites have none, and an older window can't fetch it.
     require(!turn.stopped);
   }
+  // The page may have moved on for now. A site without a guide isn't asked again.
+  if (text.empty() && path != "/llms.txt")
+    return {};
+  if (!text.empty())
+    turn.chat->sawSiteText = true;
   if (kept.size() >= files)
     kept.clear();
   return kept[address] = text;
@@ -97,7 +103,8 @@ string Session::readGuide(Turn &turn, const json &args) {
 
 // After a turn that finished, with its answer already saved. The first time
 // steps work, nothing is asked. The second time the same AI is asked once for
-// what the steps don't show. It's this turn's own provider, so the account is
+// what the steps don't show, and only then is anything saved: Stop before that
+// keeps nothing of the turn. It's this turn's own provider, so the account is
 // the chat's too. Nothing it says is run: its words can only become a topic.
 void Session::learnSites(Turn &turn, Provider &provider) {
   if (!turn.siteTrace)
@@ -106,7 +113,9 @@ void Session::learnSites(Turn &turn, Provider &provider) {
   turn.siteTrace.reset();
   const auto mayKeep = [&] { return !turn.stopped && memoryEnabled && !asksForPerson(turn.sid); };
   auto &chat = *turn.chat;
-  if (!mayKeep() || chat.denied || turn.pageTaken || !turn.terminalReply.empty() ||
+  if (!mayKeep() || chat.denied || turn.pageTaken || chat.leftUndone.is_object() ||
+      !trace.failed.empty() || !turn.undoneShown.empty() || !turn.yours.empty() ||
+      !turn.terminalReply.empty() ||
       chat.history.empty() || chat.history.back().role != "assistant" ||
       chat.history.back().content.empty())
     return;
@@ -116,15 +125,16 @@ void Session::learnSites(Turn &turn, Provider &provider) {
     terms = userWords[turn.sid].terms;
   }
   const auto check = [&](const string &) { return mayKeep(); };
-  for (const auto &site : siteGuides.learn(trace, terms, check, chat.recalledTexts)) {
-    const auto request = site.repeated.empty() ? "" : siteGuides.topicRequest(site.origin, site.repeated);
-    if (request.empty())
-      continue;
+  const auto learned = siteGuides.learn(trace, terms, check, chat.recalledTexts, false);
+  // At most one question after a turn.
+  const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
+  string said;
+  if (site != learned.end() && !chat.sawSiteText) try {
     common_chat_msg system, note;
     system.role = "system";
     system.content = instructions(turn);
     note.role = "user";
-    note.content = request;
+    note.content = site->request;
     auto asked = chat.history;
     asked.insert(asked.begin(), system);
     compactResults(asked);
@@ -136,20 +146,23 @@ void Session::learnSites(Turn &turn, Provider &provider) {
       for (const auto &tool : turn.catalog)
         tools.push_back(page(turn, tool)->get_definition());
     const auto reply = generate(turn, provider, asked, tools, {}, true);
-    if (!mayKeep() || !reply.tool_calls.empty())
-      return;
-    const auto refused = siteGuides.takeTopic(
-        site.origin, site.repeated, reply.content, terms,
-        [&](const string &words) {
-          return mayKeep() && !disclosesMemory(json::parse(words), chat.recalledTexts, {});
-        },
-        trace.generation);
-    if (refused.empty()) {
-      const string saved = "\n\nSkink saved notes about this site for next time.";
-      lock_guard<mutex> stream(taskStream);
-      chat.task.text(saved);
-      update(turn.sid, "agent_message_chunk", {{"content", {{"type", "text"}, {"text", saved}}}});
-    }
-    return; // at most one question after a turn
+    if (reply.tool_calls.empty())
+      said = reply.content;
+  } catch (...) {
+    // The steps still worked, unless this was Stop.
+  }
+  if (!mayKeep() || siteGuides.learn(trace, terms, check, chat.recalledTexts).empty() || said.empty())
+    return;
+  const auto refused = siteGuides.takeTopic(
+      site->origin, site->repeated, said, terms,
+      [&](const string &words) {
+        return mayKeep() && !disclosesMemory(json::parse(words), chat.recalledTexts, {});
+      },
+      trace.generation, chat.recalledTexts);
+  if (refused.empty()) {
+    const string saved = "\n\nSkink saved notes about this site for next time.";
+    lock_guard<mutex> stream(taskStream);
+    chat.task.text(saved);
+    update(turn.sid, "agent_message_chunk", {{"content", {{"type", "text"}, {"text", saved}}}});
   }
 }

@@ -2518,6 +2518,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                            {"shown", ""},
                            // Not known when, so a close since may be later.
                            {"closes", closesBefore}};
+        turn.siteTrace.reset(); // part of it may be theirs
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.

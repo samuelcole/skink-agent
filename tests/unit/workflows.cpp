@@ -384,8 +384,9 @@ static void quotedMemory() {
   visit.open(shop + "/", "Home");
   visit.act(shop, "click", "button", name);
   visit.act(shop, "click", "button", "Next");
-  require(store.guides.learn(visit, {}, anything, {name}).empty());
-  require(!filesystem::exists(store.guides.file(shop)));
+  require(store.guides.learn(visit, {}, anything, {name}).size() == 1);
+  const auto saved = store.guides.read(shop).dump();
+  require(saved.find("iolet") == string::npos && saved.find("roster") == string::npos && saved.find("{button}") != string::npos);
 }
 
 static void recalledAddress(const string &suffix = "/roster/violet") {
@@ -469,6 +470,51 @@ static void rememberedVisit(const string &asked, const string &shown, const stri
   require(store.guides.learn(visit, {}, anything, {memory}).empty() != learns);
 }
 
+// Words the person said, or a memory holds, aren't saved unless a site would
+// use them for anyone.
+static void ownWords() {
+  Store store;
+  SiteTrace profile;
+  profile.open(shop + "/marlowe", "Marlowe");
+  profile.read(shop + "/marlowe", "Marlowe");
+  require(store.learn(profile, "Summarize https://shop.example/marlowe").empty());
+  require(store.guides.learn(profile, {}, anything, {"Marlowe"}).empty());
+  SiteTrace joined;
+  joined.read(shop + "/anamarlowe", "Profile");
+  require(store.learn(joined, "Who is Marlowe?").empty());
+  SiteTrace hours;
+  hours.open(shop + "/hours", "Hours");
+  hours.act(shop, "click", "button", "Message Marlowe");
+  hours.act(shop, "click", "button", "Search");
+  require(store.learn(hours, "Search the opening hours and message Marlowe").size() == 1);
+  const auto id = store.learn(hours, "Search the opening hours and message Marlowe").at(0).repeated;
+  const auto saved = store.guides.read(shop).dump();
+  require(saved.find("arlowe") == string::npos && saved.find("{button}") != string::npos);
+  require(saved.find("/hours") != string::npos && saved.find("Search") != string::npos);
+  PersonalTerms terms;
+  terms.hear("message Marlowe");
+  require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", terms, anything).empty());
+  require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", {}, anything, {}, {"Marlowe"}).empty());
+  require(store.guides.takeTopic(shop, id, "Messages\nThe search covers messages too.", terms, anything).empty());
+}
+
+// A site only a memory named isn't kept, unless the person named it as well.
+static void recalledSite() {
+  const string portal = "https://marlowe.example";
+  for (const string memory : {"My portal is " + portal + "/", "I sign in at " + portal + "/account/start"}) {
+    Store store;
+    SiteTrace visit;
+    visit.asked = {portal};
+    visit.open(portal + "/", "Home");
+    visit.read(portal + "/", "Home");
+    require(store.guides.learn(visit, {}, anything, {memory}).empty());
+    require(!filesystem::exists(store.guides.file(portal)));
+    PersonalTerms named;
+    named.hear("Open marlowe.example");
+    require(store.guides.learn(visit, named, anything, {memory}).size() == 1);
+  }
+}
+
 static string snapshot(const string &path, const string &title) {
   return "Untrusted.\n\nURL: " + shop + path + (title.empty() ? "\n\nPart 2 of 3" : "\n\nTitle: " + json(title).dump()) + "\n\nOutline:\nMore";
 }
@@ -531,7 +577,7 @@ int main(int argc, char **argv) {
   if (on("redirect")) rememberedVisit(shop + "/violet?am", shop + "/violet", shop + "/violet?am");
   if (on("elsewhere")) rememberedVisit(shop + "/violet?am", shop + "/roster", shop + "/violet?am");
   if (on("embedded")) rememberedVisit(shop + "/violet", shop + "/violet", "My work schedule is " + shop + "/violet");
-  if (on("home")) rememberedVisit(shop + "/", shop + "/hours", "I like buying things at " + shop + "/", true);
+  if (on("home")) rememberedVisit(shop + "/", shop + "/hours", "I like buying things at " + shop + "/");
   if (on("part")) partTitle(true);
   if (on("untitled")) partTitle(false);
   if (on("sort")) require(!learnsSearch("/search?q=Up&s=rating", "/search?q=It&s=rating", "rating", {"Up", "It"}, "/search?s=Dune"));
@@ -539,6 +585,8 @@ int main(int argc, char **argv) {
   if (on("sortdirect")) require(!learnsSearch("/search?q=Up&s=rating", "/search?q=It&s=rating", "rating", {"Up", "It"}, "/search?s=Dune", true));
   if (on("field")) require(learnsSearch("/search?q=books&title=Violet", "/search?q=books&title=Ferry", "books", {"Violet", "Ferry"}, "/search?title=Dune"));
   if (on("result")) resultTitle();
+  if (on("own")) ownWords();
+  if (on("site")) recalledSite();
   if (!which.empty()) return 0;
   recalledAddress("/violet#am");
   snapshotResult("/catalog");

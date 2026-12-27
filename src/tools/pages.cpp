@@ -1481,6 +1481,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Nor is this one made, and no hint should suggest a way around it.
       sentBack = true;
       text = why;
+      turn.siteTrace.reset();
       if (turn.localTurn && siteTool(name) && why == disclosureRefusal) {
         turn.siteFailed = true;
         turn.terminalReply = "Stopped.";
@@ -1987,6 +1988,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       args.contains("url") && args.at("url").is_string() &&
       !asksForPerson(turn.sid))
     siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
+  if (turn.siteTrace && !turn.stopped &&
+      (name == "pages__webpane_open" || name == "pages__webpane_act")) {
+    if (failed || sentBack || unmade)
+      turn.siteTrace->failed.insert(name);
+    else
+      turn.siteTrace->failed.erase(name);
+  }
   if (turn.siteTrace && !failed && !turn.stopped) {
     // A site's own tool, or a linked service, can supply the answer. What's
     // left isn't a set of steps that another task can repeat.

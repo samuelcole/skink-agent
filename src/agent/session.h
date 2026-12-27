@@ -486,6 +486,9 @@ private:
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
     std::map<std::string, std::string> siteFiles; // llms.txt and what it links to, never saved
+    // A site's own guide may be in what the AI was shown or said here, so
+    // nothing the AI writes in this chat goes into a saved guide.
+    bool sawSiteText = false;
     // Only live, browser-confirmed messages. Never populated from history.
     std::set<std::u32string> searchWords;
     void noteSearchWords(const std::string &visible);

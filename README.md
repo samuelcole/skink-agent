@@ -312,8 +312,8 @@ If the person only named the site, a search from its guide opens as it is. A pag
 
 What's learned, in the same file for each site:
 
-- A turn that finished saves the pages it opened and the buttons it used, by name. Nothing is asked of the AI. What was typed is never saved, numbers and names in addresses become `{n}` and `{name}`, and the person's own words are taken out. A turn that failed, was stopped or refused, used the site's own tools, met a bot check, was taken over, or opened an address from a memory teaches nothing.
-- The second time the same steps work, the same AI is asked once, before the turn ends, for what the steps don't show. It can't call a tool then. Its words can only become a topic of the guide, after the same checks. If one is saved, the chat says "Skink saved notes about this site for next time."
+- A turn that finished saves the pages it opened and the buttons it used, by name. Nothing is asked of the AI. What was typed is never saved, numbers and names in addresses become `{n}` and `{name}`, and the person's own words are taken out. A page or note that still holds a word they said, or one from a memory, isn't saved, unless it's a word any site uses, such as "search" or "hours" (`holdsOwnWord`). The site's own address is kept. A turn that failed, was stopped or refused, ended on a page step that didn't work, used the site's own tools, met a bot check, was taken over, or opened an address from a memory teaches nothing. Nor does a site that only a memory named.
+- The second time the same steps work, the same AI is asked once, before the turn ends, for what the steps don't show. Stop before it answers saves nothing of that turn. It isn't asked in a chat where a site's own guide was shown, or in one reopened after a restart, since that guide's words could end up in the note. It can't call a tool then. Its words can only become a topic of the guide, after the same checks. If one is saved, the chat says "Skink saved notes about this site for next time."
 
 The shape follows WebMCP's proposed site guides (webmcp#340), with Skink's own fields under `x-skink`.
 

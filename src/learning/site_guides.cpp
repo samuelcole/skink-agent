@@ -203,9 +203,14 @@ void SiteGuides::save(const string &origin, const json &searches, const json &gu
   saveStore(file(origin), data);
 }
 
-void SiteGuides::changeGuide(const string &origin, const function<void(json &)> &change) const {
+void SiteGuides::changeGuide(const string &origin, const function<void(json &)> &change, bool keep) const {
   if (folder.empty() || !publicSite(origin))
     return;
+  if (!keep) {
+    auto guide = read(origin);
+    change(guide);
+    return;
+  }
   lock_guard<mutex> guard(changing);
   withFileLock(folder, [&] {
     // Memory may have been turned off while waiting for another window.
