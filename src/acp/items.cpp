@@ -102,10 +102,11 @@ void Session::pageClosed(const string &key) {
       return;
   }
   {
-    // A question about something else isn't withdrawn with the page.
+    // A question about something else isn't withdrawn with the page. One that
+    // was never sent is nobody's to answer.
     lock_guard<mutex> guard(pendingPermissionGuard);
     const auto &asked = turn->second.pendingPermission;
-    if (asked && !asked->resolved &&
+    if (asked && asked->sent && !asked->resolved &&
         (asked->title == kSearchTool || archiveTool(asked->title))) {
       turn->second.endsWithCall = true;
       return;
