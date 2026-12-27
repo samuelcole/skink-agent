@@ -306,7 +306,7 @@ A site's name, search path or box name can itself contain a word the person type
 
 Guides are in `STORE/site-guides`, one file for each site, shared by every task. A model sees a site's guide when the person's message names the site by its address, or when the site opens. That includes online models. The guide is marked as untrusted hints, and it approves nothing.
 
-If the person only named the site, a search from its guide opens as it is. A page they typed on that site still comes first (see `asTyped`). If the site has no such page (404 or 410), the model is told to open the typed address. If the search fails in any other way and that's the only site they named, the turn ends, so nothing opens another site instead. A search that fails three times in a row is dropped. In a chat that used a memory, opening one asks first, unless every word in it was typed by the person there.
+If the person only named the site, a search or a page from its guide opens as it is. A page they typed on that site still comes first (see `asTyped`). If the site has no such page (404 or 410), the model is told to open the typed address. If the search fails in any other way and that's the only site they named, the turn ends, so nothing opens another site instead. A search that fails three times in a row is dropped. In a chat that used a memory, opening one asks first, unless every word in it was typed by the person there.
 
 ### Learning how a site works
 

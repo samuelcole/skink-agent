@@ -3987,6 +3987,21 @@ def _():
     assert SAVED in str(r["resumed"]) and r["seen"][12]["tools"], len(r["seen"])
 
 
+@check("a page from a site's guide opens as it is when the person only named the site")
+def _():
+    def after(question, path, online):
+        # Started again: in the same chat, a page it opened before opens anyway.
+        r = run([*ROUTE], mode="gecko", learning=True, page=HOURS_PAGE, online=online, then=question,
+                restart=[call("webpane_open", url="https://library.example" + path), READ_IT, FOUND, ANSWER])
+        assert "Timetable is at /timetable" in str(r["seen"][6]["messages"]), r["seen"][6]
+        return [args["url"] for name, args in r["calls"] if name == "webpane_open"][3].removeprefix("https://library.example")
+    for online in (False, True):
+        for path, opens in (("/timetable", "/timetable"), ("/timetable?for=Ana", ""), ("/rooms", "")):  # its guide has only the first
+            assert after("Does library.example open on Sunday?", path, online).rstrip("/") == opens, (online, path)
+        # A page they typed comes first all the same.
+        assert after("Does library.example/hours say if it opens on Sunday?", "/timetable", online) == "/hours"
+
+
 @check("a site is learned only with the setting and memory on, outside private windows, and from a turn that finished")
 def _():
     ask = dict(mode="gecko", page=HOURS_PAGE)

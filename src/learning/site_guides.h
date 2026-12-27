@@ -66,6 +66,8 @@ public:
   void checkSearch(const std::string &asked, const std::string &landed) const;
   // Whether this address is one of the site's saved searches, whatever the words.
   bool searching(const std::string &url, bool steps = false) const;
+  // Whether this is a page the site's guide names, exactly as it names it.
+  bool names(const std::string &url) const;
   // Sites with notes, sorted by origin, 50 after the one named ("" for the
   // first page): {sites:[{origin}], total, more}. Skip damaged or misfiled notes.
   json list(const std::string &after) const;
