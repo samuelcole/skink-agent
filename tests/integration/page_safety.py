@@ -99,7 +99,7 @@ class Agent:
 
     def rpc(self, method, **params):
         self.serial += 1
-        self.answer, self.tools, self.steps = "", [], []
+        self.answer, self.tools, self.questions, self.steps = "", [], [], []
         self.send(id=self.serial, method=method, params=params)
         for line in self.proc.stdout:
             msg = json.loads(line)
@@ -108,6 +108,8 @@ class Agent:
             if msg.get("id") == "during":
                 self.meanwhile = msg
                 self.replied.set()
+            if msg.get("method") == "session/request_permission":
+                self.questions.append(msg["params"]["toolCall"])
             if msg.get("method") in ("session/request_permission", "_skink/recalled"):
                 self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
             update = msg.get("params", {}).get("update", {})
@@ -123,7 +125,7 @@ class Agent:
     def send(self, **msg):
         print(json.dumps(dict(jsonrpc="2.0", **msg)), file=self.proc.stdin, flush=True)
 
-    def ask(self, words, *calls, typed=True):
+    def ask(self, words, *calls, typed=True, retry=False):
         """One turn that makes exactly these calls. Returns what reached the pages server."""
         self.server.calls.clear()
         # Each action says why and what it does. That's for the person, so the page isn't sent it.
@@ -134,7 +136,7 @@ class Agent:
         prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                            annotations=dict(audience=["assistant"])))
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt,
-                         _meta=dict(skinkTyped=typed))
+                         _meta=dict(skinkTyped=typed, skinkRetry=retry))
         assert reply["result"]["stopReason"] == "end_turn", reply
         return list(self.server.calls)
 
@@ -184,6 +186,68 @@ def store(facts=(MEMORY,)):
             yield root, server
         finally:
             server.shutdown()
+
+
+def search_permission():
+    def search(words, query, asks, typed=True):
+        call = ("web_search", dict(query=query))
+        assert a.ask(words, call, typed=typed) == [call], a.tools
+        assert len(a.questions) == int(asks), (query, a.questions)
+        if asks:
+            assert not a.questions[0].get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks")
+
+    with store() as (root, server):
+        with agent(root, server) as a:
+            a.open()
+            search("Where is Cupertino?", "California", True)
+            search("The Good Wife universe", "cupertino in the good wife universe", True)
+            search("In which season?", "cupertino in the good wife universe", False)
+            search("Go on", "wife California", True)
+            search("Ferns", "ferns", True, typed=False)
+            search("Go on", "fern", True)
+            sid = a.sid
+            a.open()
+            search("Another task", "Cupertino", True)
+            a.open(sid)
+            search("Go on", "Cupertino", False)
+        with agent(root, server) as a:
+            a.open(sid)
+            search("Go on", "Cupertino", True)
+            a.ask("Where is Cupertino?", ("web_search", dict(query="Cupertino")), retry=True)
+            assert len(a.questions) == 1, a.questions
+    # Enabling memory persists in the store, even across agent restarts.
+    with store() as (root, server):
+        with agent(root, server, memory=False) as a:
+            a.open()
+            search("Where is Cupertino?", "California", False)
+
+
+def malformed_search():
+    with store() as (root, server), agent(root, server) as a:
+        for args in ({}, dict(query=7), dict(query=""), dict(query="  "), dict(query="\0"),
+                     dict(query="\u0085"), dict(query="ferns", extra="other")):
+            a.open()
+            sent = a.ask("Check ferns", ("web_search", args))
+            assert not sent and not a.questions, (args, sent, a.questions)
+            assert a.tools[0][0] == "failed" and "query" in a.tools[0][1], a.tools
+
+
+def legacy_search():
+    from unittest.mock import patch
+    with patch.dict(os.environ, SKINK_BROWSER_APPROVALS="1"), store() as (root, server), agent(root, server) as a:
+        a.open()
+        call = ("web_search", dict(query="ferns", max_results=3))
+        assert a.ask("Check ferns", call) == [call], a.tools
+
+
+def search_limit():
+    with store() as (root, server), agent(root, server) as a:
+        a.open()
+        for word, asks in (("play", 0), ("playground", 1), ("café", 1)):
+            query = "sun " * 99 + word
+            call = ("web_search", dict(query=query))
+            assert a.ask("sun " + word, call) == [call]
+            assert len(a.questions) == asks, (word, a.questions)
 
 
 def memory_stays_away_from_pages():
@@ -443,7 +507,7 @@ def settings_manage_site_searches():
 
 
 failures = 0
-for check in (closing_a_page, settings_manage_site_searches, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
+for check in (closing_a_page, settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()
