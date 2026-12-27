@@ -479,7 +479,9 @@ static string quoted(const string &words, size_t limit = 120) {
 }
 
 static string quoted(const PageStep &step) {
-  const string name = quoted(step.name);
+  // A list to choose in has a name of at most 80 characters, shown in full:
+  // that may take more than 120 bytes.
+  const string name = quoted(step.name, step.act == "choose" ? kMostEntry : 120);
   if (name.empty()) {
     // The page can say this too, so only one plain word of it is repeated.
     static const regex plain("[a-z]{1,20}");

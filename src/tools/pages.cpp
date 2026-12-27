@@ -799,7 +799,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       return;
     remaining(from);
     for (size_t j = from; j < steps.size(); ++j)
-      turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
+      turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words(false);
     turn.undoneShown = skippedSteps(steps, from);
     if (!turn.stopped)
       turn.chat->leftNotice.defer(turn.undoneShown);

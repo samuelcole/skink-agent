@@ -780,6 +780,27 @@ def what_was_chosen_stays_out_of_later_chats():
         kept = json.dumps(json.loads((c.root / "chats.json").read_text(encoding="utf-8")), ensure_ascii=False)
         assert "this was done on pages: " in kept and "something in “Country”" in kept and "Portugal" not in kept, kept
 
+    # Nor in the reminder of what's still to be done, later in the same turn.
+    with chat() as c:
+        c.window.choices["Today"] = dict(option="Today", group="Cancel my order", list="l1")
+        script = json.dumps([
+            dict(name="pages__webpane_act", arguments=dict(actions=[
+                dict(ref="form", do="click", **WHY), dict(ref="country", do="choose", option="Today", **WHY)])),
+            dict(name="pages__webpane_read", arguments={})])
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="TELL CALL " + script)])
+        assert "Still not done: choose an entry in combobox Country" in c.reply, c.reply
+        note = c.reply.split("Still not done: ", 1)[1].split("]", 1)[0]
+        assert "Today" not in note and "Cancel my order" not in note, note
+    # Two long names that differ only at the end are still told apart afterwards.
+    for end in "\u7532\u4e59":
+        with chat() as c:
+            c.window.targets["country"] = dict(c.window.targets["country"], name="\u56fd" * 60 + end)
+            c.act(dict(ref="country", do="choose", option="Portugal", **WHY))
+            assert c.lines[-1]["text"].endswith("\u56fd" + end + "\u201d"), c.lines
+            saved = (c.root / "tasks" / f"{c.sid}.jsonl").read_text(encoding="utf-8")
+            assert "\u56fd" + end + "\u201d" in saved, "the saved line cuts the list's name"
+
 
 def the_chat_says_what_was_done():
     done = lambda text: dict(text=text, status="completed")
