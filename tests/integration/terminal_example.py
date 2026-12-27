@@ -7,7 +7,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 if hasattr(signal, "alarm"):
     signal.alarm(100)
@@ -20,9 +23,10 @@ def environment(store, agent=binary):
     return dict(os.environ, SKINK_AGENT=agent, SKINK_STORE=str(store), PYTHONIOENCODING="utf-8")
 
 
-def run(store, typed, *args, agent=binary):
+def run(store, typed, *args, agent=binary, env=None):
     return subprocess.run([sys.executable, str(script), *args], input=typed, text=True,
-                          encoding="utf-8", capture_output=True, env=environment(store, agent), timeout=60)
+                          encoding="utf-8", capture_output=True,
+                          env=dict(environment(store, agent), **(env or {})), timeout=60)
 
 
 with tempfile.TemporaryDirectory() as root:
@@ -144,6 +148,179 @@ runpy.run_path(sys.argv.pop(1), run_name='__main__')
     assert torn.returncode and "items_unreadable" in torn.stderr, torn
     assert "Traceback" not in torn.stderr, torn
     print("PASS a refused request is reported, not a crash")
+
+class OnlineAI(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        assert self.path == "/v1/chat/completions", self.path
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b'data: {"choices":[{"delta":{"content":"Pack a blanket."},'
+                         b'"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+
+
+@contextmanager
+def connect(store, agent, model, env, mode):
+    with subprocess.Popen([agent, mode, model, str(store)], text=True, encoding="utf-8", env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        if mode == "gecko":
+            assert app.stdout.readline().startswith("skink-agent ")
+
+        def call(method, **params):
+            print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
+                  file=app.stdin, flush=True)
+            for line in app.stdout:
+                reply = json.loads(line)
+                if reply.get("id") == 1:
+                    assert "result" in reply, reply
+                    return reply["result"]
+            raise AssertionError("agent closed before replying")
+
+        call("initialize", protocolVersion=1)
+        yield call
+        app.stdin.close()
+        assert app.wait(timeout=15) == 0
+
+
+def browser_task(store, port, agent=binary, model="scripted", env=None):
+    # Start the same provider as the example, but speak the browser protocol
+    # to route just this turn to a stand-in gateway.
+    with connect(store, agent, model, env, "gecko") as call:
+        item = call("skink/items", action="add", text="Plan a picnic")["item"]
+        sid = call("session/new", cwd=str(store), mcpServers=[])["sessionId"]
+        call("skink/items", action="update", id=item["identifier"], sessionId=sid)
+        result = call("_skink/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "Plan a picnic"}],
+                      route={"api": f"http://127.0.0.1:{port}/v1", "model": "test-online",
+                             "key": "fixture-bearer", "account": "fixture-account"})
+        assert result["stopReason"] == "end_turn", result
+        if model == "scripted":
+            call("session/prompt", sessionId=sid,
+                 prompt=[{"type": "text", "text": "Zoom in"}],
+                 _meta={"skinkControl": "zoom_in",
+                        "skinkControlId": "1c9c7d44-f13f-4441-b1a5-615f17335412"})
+        # A shortcut receipt isn't an AI answer, and the raw gateway/account
+        # identity must not leak in the load result.
+        loaded = call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
+        assert loaded["_meta"] == {"workingDir": str(store), "extensionResults": [],
+                                   "skinkLastAnswerProvider": "online"}, loaded
+
+
+with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OnlineAI) as server:
+    store = Path(root) / "store"
+    codex_store = Path(root) / "codex-store"
+    fixture = Path(real).resolve().parent / "fixture"
+    assert (fixture / ("codex.exe" if os.name == "nt" else "codex")).is_file()
+    codex_env = dict(PATH=str(fixture), HOME=root, USERPROFILE=root,
+                     ACCOUNT="chatgpt", CONFIG='{"mcp_servers": {}}')
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        browser_task(store, server.server_port)
+        browser_task(codex_store, server.server_port, real, "--codex",
+                     dict(os.environ, **codex_env))
+    finally:
+        server.shutdown()
+        thread.join()
+
+    resumed = run(store, "Then what?\n\n", "scripted", "--last")
+    assert resumed.returncode == 0 and not resumed.stderr, resumed
+    old_answer = resumed.stdout.index("Skink: Pack a blanket.")
+    prompt = resumed.stdout.index("Message (Enter to quit):", old_answer)
+    assert resumed.stdout.index("Skink: OK", prompt) > prompt, resumed.stdout
+    notice = "Your next message will be answered by the model on this computer."
+    assert resumed.stdout.count(notice) == 1 and notice in resumed.stdout[old_answer:prompt], resumed.stdout
+    print("PASS a gateway-to-local continuation names the next AI before the prompt")
+
+    same = run(store, "\n", "scripted", "--last")
+    assert same.returncode == 0 and not same.stderr, same
+    assert "Skink: OK" in same.stdout and notice not in same.stdout, same.stdout
+    print("PASS the same AI doesn't get a switch notice")
+
+    # An older answer still has a provider, but the last answer doesn't.
+    # The example must not say the older provider answered last.
+    (log,) = (store / "tasks").glob("*.jsonl")
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    latest = max(i for i, event in enumerate(events) if event.get("type") == "turn_start")
+    assert events[latest].pop("provider") == "native"
+    malformed = events[:latest] + [dict(events[latest], controlId=None)] + events[latest + 1:]
+    def fixed(words):
+        return [dict(event, provider="native") if i == latest else
+                dict(event, text=words) if i > latest and event.get("type") == "text" else event
+                for i, event in enumerate(events)]
+
+    def action_record(kind):
+        history = fixed("I clicked the button.")
+        history.insert(latest + 1, {"type": kind, "action": 1})
+        return history
+
+    guessed = {}
+    for case, history in (("missing provider", events),
+                          ("missing turn start", events[:latest] + events[latest + 1:]),
+                          ("malformed receipt", malformed),
+                          ("fixed reply", fixed("That didn't work. Try asking again.")),
+                          ("empty fallback", fixed("Nothing to add.")),
+                          ("page fallback", fixed("That didn't work. Check the page before trying again.")),
+                          ("action correction", fixed("That isn't done. Skink didn't press or type anything on this page.")),
+                          ("action start only", action_record("action_start")),
+                          ("action end only", action_record("action_end")),
+                          ("length fallback", fixed("The AI ran out of room before it could answer. Try asking for something shorter."))):
+        log.write_text("".join(json.dumps(event) + "\n" for event in history), encoding="utf-8")
+        with connect(store, binary, "scripted", None, "acp") as call:
+            sid = call("skink/items")["items"][0]["sessionId"]
+            meta = call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])["_meta"]
+            if "skinkLastAnswerProvider" in meta:
+                guessed[case] = meta["skinkLastAnswerProvider"]
+        unknown = run(store, "\n", "scripted", "--last")
+        assert unknown.returncode == 0 and not unknown.stderr, unknown
+        assert "Skink: Pack a blanket." in unknown.stdout, unknown.stdout
+        if notice in unknown.stdout:
+            guessed[case + " notice"] = True
+    if not guessed:
+        print("PASS an older known answer does not stand in for a newer unknown answer")
+
+    codex = run(codex_store, "Then what?\n\n", "--codex", "--last", agent=real, env=codex_env)
+    assert codex.returncode == 0 and not codex.stderr, codex
+    old_answer = codex.stdout.index("Skink: Pack a blanket.")
+    prompt = codex.stdout.index("Message (Enter to quit):", old_answer)
+    codex_notice = "Your next message will be answered by OpenAI through Codex."
+    assert codex_notice in codex.stdout[old_answer:prompt], codex.stdout
+    assert "Skink: marigold" in codex.stdout[prompt:], codex.stdout
+    print("PASS a gateway-to-Codex continuation names the next AI before the prompt")
+
+    system = Path(root) / "system.txt"
+    page = run(store, "Show me that passage.\n\n", "scripted", "--last",
+               env={"SKINK_TEST_SYSTEM_PROMPT": str(system)})
+    assert page.returncode == 0 and "Skink: OK" in page.stdout, page
+    instructions = system.read_text(encoding="utf-8")
+    assert "cannot browse the web, open pages, or highlight passages" in instructions, instructions
+    assert "ask which page to open before controlling it" not in instructions, instructions
+    assert "pages__" not in instructions, instructions
+    print("PASS the instructions for a resumed terminal task don't offer browser actions")
+
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert events[-1]["type"] == "turn_end"
+    events.insert(-1, {"type": "hand_back", "tool": "pages__webpane_open",
+                       "url": "https://library.example/hours", "asked": "When does the library close?",
+                       "text": ""})
+    log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    page = run(store, "Write a birthday greeting.\n\n", "scripted", "--last",
+               env={"SKINK_TEST_SYSTEM_PROMPT": str(system)})
+    assert page.returncode == 0 and "Skink: OK" in page.stdout, page
+    instructions = system.read_text(encoding="utf-8")
+    page_promise = ("The page you hadn't opened yet is being opened now" in instructions
+                    or "search, open its page and read it" in instructions
+                    or "Write a birthday greeting." not in instructions)
+    assert not guessed and not page_promise, (guessed, instructions if page_promise else "")
+    new_events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()][len(events):]
+    assert new_events and new_events[-1]["type"] == "turn_end", new_events
+    assert not any(event["type"] == "hand_back" for event in new_events), new_events
+    print("PASS a terminal message neither promises nor re-offers a saved browser step")
+
 
 def children(pid):
     found = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True)

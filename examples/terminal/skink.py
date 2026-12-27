@@ -37,6 +37,7 @@ class Agent:
             [AGENT, "acp", model, STORE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=self.log, text=True, encoding="utf-8", start_new_session=True)
         self.last_id = 0
+        self.provider = "codex" if model == "--codex" else "local"
         self.speaker, self.reopening = None, False
         try:
             self.call("initialize", protocolVersion=1)
@@ -106,12 +107,22 @@ def open_task(agent, task, leave="go back"):
         folders = {chat["sessionId"]: chat["cwd"] for chat in agent.call("session/list")["sessions"]}
         # It opens only with the folder it was started in, maybe by another program.
         try:
-            agent.call("session/load", sessionId=session, cwd=folders.get(session, STORE), mcpServers=[])
+            loaded = agent.call("session/load", sessionId=session,
+                                cwd=folders.get(session, STORE), mcpServers=[])
         except RuntimeError:
             if session in folders:
                 raise
             raise RuntimeError("This task won't open. It was probably started with another model") from None
         print()
+        previous = loaded.get("_meta", {}).get("skinkLastAnswerProvider")
+        # The current provider must own this conversation to answer without
+        # sharing it. If the agent doesn't know who answered last, don't guess.
+        if (session in folders and previous in ("local", "codex", "online")
+                and previous != agent.provider):
+            if agent.provider == "codex":
+                print("Your next message will be answered by OpenAI through Codex.")
+            else:
+                print("Your next message will be answered by the model on this computer.")
     else:
         session = agent.call("session/new", cwd=STORE, mcpServers=[])["sessionId"]
         agent.call("skink/items", action="update", id=task["identifier"], sessionId=session)

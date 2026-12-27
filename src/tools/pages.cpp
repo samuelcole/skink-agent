@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -496,7 +497,8 @@ void Session::leavePage(Turn &turn, const string &name, const json &args,
       {"arguments", args},
       {"site", site},
       {"page", page},
-      {"shown", siteText(shown.size() > 600 ? name : shown, 600)}};
+      {"shown", siteText(shown.size() > 600 ? name : shown, 600)},
+      {"closes", turn.closes}};
 }
 void Session::pageReturned(Turn &turn) {
   turn.hasRead = turn.searchedWhileTaken = false;
@@ -694,13 +696,19 @@ void Session::LeftNotice::remember(const SkippedSteps &candidate, bool stopped) 
 void Session::LeftNotice::defer(const SkippedSteps &steps) {
   if (original.empty())
     return;
+  // Match each earlier control at most once. Two controls in the same
+  // proposal can have the same name, and both were skipped.
+  map<pair<string, string>, size_t> known;
+  for (const auto *list : {&original, &deferred})
+    for (const auto &step : *list)
+      ++known[{step.name, step.action}];
   for (const auto &step : steps) {
-    // Two unnamed buttons aren't necessarily the same button. Nor are two
-    // names that look the same only after cutting them to fit the answer.
-    if (!step.name.empty() &&
-        (ranges::find(original, step.name, &SkippedControl::name) != original.end() ||
-         ranges::find(deferred, step.name, &SkippedControl::name) != deferred.end()))
+    // Match the action and full name, never a shortened or missing label.
+    auto &count = known[{step.name, step.action}];
+    if (!step.name.empty() && count) {
+      --count;
       continue;
+    }
     deferred.push_back(step);
   }
 }
@@ -1004,6 +1012,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         }
         if ((alone || listAsked) && !ask(shown)) {
           tellLeft(i);
+          // Dispatch consumed the old offer. Stop at a later question leaves
+          // only this step and the ones after it, never the completed prefix.
+          if (turn.stoppedAsking && turn.returning && turn.didStep) {
+            remaining(i);
+            // A fresh proposal may add to an earlier unattempted list.
+            turn.chat->leftNotice.defer(out.leftNotice);
+          }
           if (permission == "replied") {
             string rest;
             for (size_t j = i; j < min(steps.size(), i + 10); ++j)
@@ -1264,6 +1279,14 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
+  constexpr auto keptMessage =
+      "The person chose to keep the page open. Do not ask again this turn.";
+  if (turn.keptOpen && name == "pages__webpane_close")
+    return keptMessage;
+  {
+    lock_guard<mutex> stream(taskStream);
+    turn.closes = turn.chat->closes;
+  }
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
   bool siteSearch = false;   // looks for something with a site's own search
@@ -1332,6 +1355,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     update(turn.sid, "tool_call", call);
   }
   string text;
+  bool kept = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1478,16 +1502,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             {"level", levelName(result.level->second)}};
       // Keep deferred steps through the final page-use check too. A later
       // dispatch clears this, and without a hand-back it isn't shown.
-      chat.leftNotice.remember(result.leftNotice, turn.stopped);
+      const bool stoppedLater = turn.stoppedAsking && !result.leftOn.empty();
+      chat.leftNotice.remember(result.leftNotice, turn.stopped && !stoppedLater);
       // The person can take the page before even the first target check.
-      if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
-          pageUsed(turn, /* reporting */ true)) {
-        if (!result.leftOn.empty()) {
-          left = true;
-          leavePage(turn, name, json::object(), siteOf(result.leftOn),
-                    result.leftSteps,
-                    toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
-        }
+      const bool taken = name == "pages__webpane_act" && !chat.denied &&
+                         !turn.stopped && pageUsed(turn, /* reporting */ true);
+      if ((taken || stoppedLater) && !result.leftOn.empty()) {
+        left = taken; // Stop isn't a takeover; keep the step report as it was.
+        leavePage(turn, name, json::object(), siteOf(result.leftOn),
+                  result.leftSteps,
+                  toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+      }
+      if (taken) {
         turn.takePage();
         turn.leftOnly = true;
         turn.unpointedRead = false;
@@ -1572,6 +1598,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
       // Said by the browser beside the text, where a page can't put it.
+      kept = !failed && name == "pages__webpane_close" &&
+             r.contains("structuredContent") &&
+             r.at("structuredContent").is_object() &&
+             r.at("structuredContent").value("skink", json()) == "page_kept";
+      if (kept) {
+        turn.keptOpen = true;
+        text = keptMessage;
+      }
       left = failed && !browserApprovals &&
              (name == "pages__webpane_open" ||
                         name == "pages__webpane_point" || siteTool(name)) &&
@@ -1688,7 +1722,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     done["_meta"]["skink"]["steps"] = turn.stepLines;
   if (!capturedPassage.is_null())
     done["_meta"]["skink"]["passage"] = capturedPassage;
-  describe(done, left ? "left" : failed ? "failed" : "completed");
+  describe(done, kept ? "kept" : left ? "left" : failed ? "failed" : "completed");
   if (left) // not a failure, though its status says so: the window shows it
     done["_meta"]["skink"]["left"] = true;
   {
@@ -1696,7 +1730,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     try {
       if (chat.task.isOpen())
         chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage,
-                             left);
+                             left, kept);
     } catch (...) {
       // It's done, whether or not that could be saved.
     }

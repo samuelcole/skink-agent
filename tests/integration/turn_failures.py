@@ -582,6 +582,12 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                         "sessionId": sid, "route": "local", "_meta": {"skinkRetry": True},
                         "prompt": [{"type": "text", "text": question}]})
                     assert failed_start["error"]["data"]["reason"] == "turn_failed"
+                    # Closing the page is not a new turn. Try again still
+                    # mustn't repeat an already successful open after restart.
+                    item = rpc(p, "skink/items", dict(action="add", text=question))[0]["result"]["item"]
+                    fields = dict(action="update", id=item["identifier"])
+                    assert "result" in rpc(p, "skink/items", dict(fields, sessionId=sid))[0]
+                    assert "result" in rpc(p, "skink/items", dict(fields, page=None, closedPage=True))[0]
                 else:
                     assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
                     assert "result" in ask(question, True)
