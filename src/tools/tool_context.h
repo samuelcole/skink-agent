@@ -253,6 +253,8 @@ inline std::string rowIndex(const std::string &text, size_t limit) {
   // Bound the number of cells even when every row has different keys.
   std::map<std::string, size_t> widths;
   std::string header = "Rows in order, starting at 1. Columns:";
+  if (data.is_object())
+    header = json(data.begin().key()).dump() + ":\n" + header;
   size_t size = header.size() + 1, number = 0;
   for (const auto &row : rows) {
     size += std::to_string(++number).size() + 2; // colon and newline
@@ -304,6 +306,7 @@ inline std::string rowIndex(const std::string &text, size_t limit) {
 }
 
 // The transcript keeps the full tool result.
+inline constexpr const char *kUnconfirmed = "Skink can't tell from the page if that worked.";
 inline constexpr size_t kContextBytes = 12288;
 inline std::string toolContext(const std::string &name,
                                const std::string &text,

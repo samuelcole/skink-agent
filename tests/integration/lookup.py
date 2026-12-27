@@ -173,6 +173,8 @@ class Server(BaseHTTPRequestHandler):
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
+        elif "_page__" in name and str(args.get("id", "")).startswith("error:"):
+            text, failed = args["id"][6:], True
         elif "_page__" in name and args.get("id") == "broken":
             text, failed = "Something went wrong.", True
         elif "_page__" in name and args.get("id") == "long":
@@ -727,7 +729,7 @@ def _():
     act = tool("site_page__save", id=STR)
     for last in ({"text": PROMISE}, {"text": ""}):
         r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="deny")
-        assert r["said"] == "Stopped." and len(r["seen"]) == 2, r["said"]
+        expect_terminal(r, "Stopped.")
 
 
 NOT_DONE = "Not done: the user didn't answer in time. They didn't say no."
@@ -743,7 +745,11 @@ def _():
     act = tool("site_page__save", id=STR)
     for where in ({}, dict(mode="gecko"), ONLINE):
         r = run([call("site_page__save", id="3"), {"text": "I will save it."}], tools=(OPEN, READ, POINT, act), recall="nothing", **where)
-        assert len(r["asked"]) == 1 and r["calls"] == [] and told_last(r).startswith(NOT_DONE), (where, r["asked"], told_last(r))
+        assert len(r["asked"]) == 1 and r["calls"] == [], (where, r["asked"])
+        if where == ONLINE:
+            assert told_last(r).startswith(NOT_DONE), told_last(r)
+        else:
+            expect_terminal(r, LEFT_IT)
 
 
 @check("no answer about a search isn't a no")
@@ -759,7 +765,7 @@ def _():
     act = tool("site_page__save", id=STR)
     for last in ({"text": PROMISE}, {"text": ""}):
         r = run([call("site_page__save", id="3"), last, ANSWER], tools=(OPEN, READ, POINT, act), recall="nothing")
-        assert r["said"] == LEFT_IT and len(r["seen"]) == 2, (last, r["said"])
+        expect_terminal(r, LEFT_IT)
 
 
 @check("nor does one that keeps trying until the turn is over")
@@ -1222,7 +1228,43 @@ def _():
     assert len(told.encode()) < 30_100 and told.endswith("[The rest of the result is left out.]"), (len(told), told[-60:])
 
 
-@check("a failed site tool gives the local model the site's error but no second try")
+def expect_terminal(r, answer, requests=1):
+    replay = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
+    assert r["said"] == replay == answer, (r["said"], replay)
+    assert len(r["seen"]) == requests and r["stop"] == "end_turn", (len(r["seen"]), r["stop"])
+
+
+@check("a failed site tool stops without letting the model contradict it")
+def _():
+    for name in ("shop_example_page__play", "radio_example_page__select_episode", "tale_fyi_page__go_to"):
+        opts = dict(tools=(OPEN, READ, POINT, tool(name, id=STR)), mode="gecko")
+        claim = {"text": "Chapter 7 is playing. " * 20, "cut": True}
+        for error, answer in (("Stopped", "Stopped."), ("No such chapter.", 'Skink got this error: "No such chapter."'),
+                              (" \n\t", "Skink can't tell from the page if that worked."),
+                              ("The page tool failed.", "Skink can't tell from the page if that worked.")):
+            r = run([call(name, id="error:" + error), claim], answers="allow", **opts)
+            expect_terminal(r, answer)
+        r = run([call(name, id="3"), {"text": "Chapter 7 is playing."}], answers="deny", **opts)
+        assert not r["calls"]
+        expect_terminal(r, "Stopped.")
+    r = run([call("webpane_read"), call(name, id="broken"), claim], answers="allow", **opts)
+    expect_terminal(r, 'Skink got this error: "Something went wrong."', 2)
+    assert len(r["calls"]) == 2 and r["steps"] == r["replayed"] == ["Read the page", None], r["steps"]
+    r = run([GOOD, READ_IT, FOUND, call(name, id="broken"), claim], answers="allow", **opts)
+    expect_terminal(r, 'Skink got this error: "Something went wrong."', 4)
+    assert r["steps"] == r["replayed"] == ["Opened library.example", "Read the page", "Pointed out the passage", None], r["steps"]
+
+
+@check("a failed site tool quotes only short plain text on screen and on reload")
+def _():
+    name = "shop_example_page__orders"
+    for error, clean in [('"\n”\u202e\x01**Hi** ![a](https://evil.example) <b> `ok`', 'Hi a https evil example b ok'),
+                         ('Été 東京 ' + '語' * 400, 'Été 東京 ' + '語' * 292 + '…')]:
+        r = run([call(name, id="error:" + error), ANSWER], tools=(OPEN, READ, POINT, ORDERS), answers="allow")
+        expect_terminal(r, f'Skink got this error: "{clean}"')
+
+
+@check("a failed site tool gives no queued call a second try")
 def _():
     for name in ("shop_example_page__orders", "tale_fyi_page__go_to"):
         attempt = call(name, id="broken")
@@ -1231,9 +1273,7 @@ def _():
             first = dict(attempt, also=extra) if extra else attempt
             r = run([first, attempt, ANSWER], tools=tools, answers="allow")
             assert r["calls"] == [(name, {"id": "broken"})], r["calls"]
-            assert not r["seen"][1]["tools"]
-            told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][0]
-            assert "site's words" in told and "Something went wrong." in told and "may or may not have worked" in told, told
+            expect_terminal(r, 'Skink got this error: "Something went wrong."')
         # The old browser reports refusal and execution errors alike.
         r = run([attempt, attempt], tools=tools, mode="gecko", old_ui=True)
         assert len(r["calls"]) == 1 and len(r["seen"]) == 1, r["calls"]
@@ -1254,6 +1294,8 @@ def _():
         assert r["said"] == SHIPPED["text"], r["said"]
         r = run([call(name), {"text": "It is open."}], question="Is my ticket open?", **opts)
         assert r["said"] == "It is open.", r["said"]
+        r = run([call(name), {"text": "Your ticket is open."}], question="Is my ticket open or closed?", **opts)
+        expect_terminal(r, "Your ticket is open.", 2)
 
 
 @check("a later look never tells the model to repeat a site action")
@@ -2384,12 +2426,15 @@ def told_done(request):
 def _():
     add, act = tool("shop_example_page__add_to_cart"), tool("webpane_act", id=STR)
     to_cart = call("shop_example_page__add_to_cart", item="lamp")
-    broken = call("shop_example_page__add_to_cart", id="broken")
+    # A failed site action now ends the turn before a cut-off claim can stream.
+    r = run([call("shop_example_page__add_to_cart", id="broken"), {"text": "I put the lamp in your cart. " * 9, "cut": True}],
+            mode="gecko", tools=(OPEN, READ, POINT, add, act), recall="allow")
+    expect_terminal(r, 'Skink got this error: "Something went wrong."')
     press = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
     whole = {"text": "It's in your cart."}
     used = "Used \u201cshop_example_page__add_to_cart\u201d"
     # The old window asks before a press itself, so the agent only passes it on.
-    for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")), (broken, used + ", which answered with an error", dict(mode="gecko")),
+    for step, done, how in ((to_cart, used, {}), (to_cart, used, dict(mode="gecko")),
                             (press, "Clicked \u201cNext\u201d", dict(mode="gecko")), (press, "Used \u201cwebpane_act\u201d", dict(mode="gecko", old_ui=True))):
         # Only a small model is offered a site's own tools.
         for online in (False, True) if step is press else (False,):

@@ -3,6 +3,7 @@
 #include "bot_check.h"
 #include "disclosure.h"
 #include "net/http.h"
+#include "platform/text.h"
 #include "tool_context.h"
 #include "tools/archive.h"
 #include "providers/completion.h"
@@ -74,6 +75,38 @@ const char *const kToolsLost =
     "have. If that isn't enough, say you couldn't finish.]";
 // What the AI is told. Told "denied" when nobody answered, it could tell the
 // person that they had said no.
+// The browser and the site share one error channel. Quote neither as Skink's
+// own words. Keep this a single plain sentence even in a Markdown renderer.
+string siteError(const string &text) {
+  if (text == "Stopped")
+    return "Stopped.";
+  if (text == "The page tool failed.")
+    return kUnconfirmed;
+  constexpr auto prefix = "Skink got this error: \"";
+  u32string quote;
+  bool space = false;
+  for (char32_t c : codePoints(text)) {
+    if (!isWord(c) && !(isMark(c) && !quote.empty() && !space)) {
+      space = !quote.empty();
+      continue;
+    }
+    if (space)
+      quote += U' ';
+    space = false;
+    quote += c;
+    if (quote.size() > 300) {
+      quote.resize(299);
+      quote += U'…';
+      break;
+    }
+  }
+  if (quote.empty())
+    return kUnconfirmed;
+  if (quote.size() < 300 && text.ends_with('.'))
+    quote += U'.';
+  return prefix + utf8(quote) + '"';
+}
+
 const char *notAllowed(bool unanswered) {
   return unanswered ? "Not done: the user didn't answer in time. They didn't "
                       "say no. Don't try it again now. Tell them it wasn't "
@@ -1304,9 +1337,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     };
     if (turn.replied) {
       text = "Not done. The user wrote back instead.";
+    } else if (turn.siteFailed) {
+      sentBack = failed = true;
+      text = "Not done.";
     } else if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;
-    } else if (turn.toolsLost || turn.siteFailed) {
+    } else if (turn.toolsLost) {
       // Another call in the same reply, after a lost catalog or an uncertain action.
       sentBack = failed = true;
       text = "Not done.";
@@ -1578,12 +1614,17 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && ran && !left && siteTool(name)) {
-    // A site call may have acted, whatever the site calls it. Don't tell
-    // the model nothing was done on a later look. On error, let it answer
-    // with the site's words but give it no tools to try again with.
-    turn.didStep = true;
-    turn.siteFailed = failed;
+  } else if (turn.localTurn && siteTool(name) && !turn.replied &&
+             turn.terminalReply.empty() && (ran || chat.denied)) {
+    // The tool may have acted. Do not let a later call or the model
+    // contradict a refusal or a failure, even on a truncated turn.
+    if (ran)
+      turn.didStep = true;
+    if (failed || chat.denied) {
+      turn.siteFailed = true;
+      turn.terminalReply = chat.denied ? (turn.unanswered ? kNoAnswerReply : "Stopped.")
+                                       : siteError(text);
+    }
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
@@ -1744,15 +1785,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     turn.searchedWhileTaken = true;
   string context;
   if (turn.localTurn) {
-    // Keep error details, not just an index of the rows they refer to.
-    if (ran && !failed && (siteTool(name) || name.starts_with("pages__linked__")))
+    if (turn.siteFailed)
+      context = turn.terminalReply;
+    else if (ran && !failed && (siteTool(name) || name.starts_with("pages__linked__")))
       context = siteContext(name, text);
     else
       context = toolContext(failed ? "" : name, text, turn.excerptQuestion);
-    if (turn.siteFailed && ran)
-      context = siteWords + context +
-                "\n[Skink's note: That may or may not have worked. Tell the "
-                "user what the site said. Don't claim success or try again.]";
     if (looked && !failed) {
       turn.hasRead = true;
       // Later it's part of a message, not a tool's result, so a page mustn't

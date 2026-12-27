@@ -490,7 +490,6 @@ const char *const kOnlineLookUp =
     "before paying. Don't describe your steps, or end on a promise to do "
     "something: do it. Answer greetings, feelings, opinions and requests to "
     "write something directly.";
-const char *const kUnconfirmed = "Skink can't tell from the page if that worked.";
 // Said once, whatever the page offers. Each description says it's the site's
 // words too.
 const char *const kOnlineSiteTools =
@@ -1894,7 +1893,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   return;
                 // “Is my ticket open?” asks for a status, not navigation.
                 static const regex navigate(
-                    R"(\b(open|go to|take me to|bring up|pull up|visit|load)\s+\S)",
+                    R"(\b(open(?!\s+or\b)|go to|take me to|bring up|pull up|visit|load)\s+\S)",
                     regex::icase);
                 static const regex opened(
                     R"(\b(is|'s|’s) (now )?open(ed)?[.!]?$)", regex::icase);
@@ -2228,11 +2227,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (chunk)
                   chunk(reply.content);
               }
-            }
-            if (turn.siteFailed && reply.tool_calls.empty() && !turn.chat->denied) {
-              const string note = (reply.content.empty() ? ""s : "\n\n"s) + kUnconfirmed;
-              reply.content += note;
-              chunk(note);
             }
             if (left != 11 || reply.tool_calls.size() != 1 ||
                 reply.tool_calls.front().name != "pages__browser_control")

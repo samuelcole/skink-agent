@@ -22,6 +22,11 @@ int main() {
                         {"url", std::string(240, 'x')}});
   auto outline = json{{"sections", sections}}.dump();
   auto index = toolContext(name, outline);
+  for (auto field : {"available", "unavailable"}) {
+    auto wrapped = siteContext(name, json{{field, sections}}.dump());
+    require(wrapped.starts_with(json(field).dump() + ":\nRows in order"));
+    require(wrapped.size() <= 12288);
+  }
   require(index.size() < 12288);
   require(index == toolContext("pages__radio_page__episode_list", outline));
   require(index.find("chapter-1-1-300") != std::string::npos);
