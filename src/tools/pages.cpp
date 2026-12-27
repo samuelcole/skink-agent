@@ -1069,6 +1069,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         turn.chat->pressedSince = quotedName(step);
       turn.unseenStep = turn.localTurn;
       turn.changedNothing.clear();
+      turn.laterSiteResult.clear();
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
@@ -1682,6 +1683,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (ran && !left && siteTool(name))
     turn.undoneSteps.clear();
   if (turn.localTurn && ran && !failed) {
+    // A site can answer before the next look, and a later lookup shouldn't
+    // erase its confirmation. Bound both each excerpt and their total.
+    if (!left && siteTool(name) &&
+        (!turn.chat->pressedSince.empty() || !turn.changedNothing.empty()) &&
+        turn.laterSiteResult.size() < 1200) {
+      const auto excerpt = siteText(text, 300);
+      if (!excerpt.empty())
+        turn.laterSiteResult = siteText(turn.laterSiteResult + " " + excerpt, 1200);
+    }
     if (name.starts_with("pages__linked__"))
       turn.remoteOnly = true;
     else if (name == "pages__webpane_open")

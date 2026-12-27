@@ -153,7 +153,7 @@ private:
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
     bool unseenStep = false, didStep = false, triedStep = false;
-    std::string changedNothing;
+    std::string changedNothing, laterSiteResult;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
     std::string said; // everything this turn has shown so far
@@ -631,6 +631,7 @@ private:
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
+  std::string afterUnchangedPress(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,
                  const std::string &site, const std::string &shown,
                  const std::string &page = "");
