@@ -34,7 +34,7 @@ if slow.exists():
     wait, *fails = slow.read_text().split()
     time.sleep(float(wait))
     if fails:
-        sys.exit(1)
+        sys.exit(int(fails[1]) if fails[1:] else 1)
 records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
 old = records.with_name("old")  # one that knows of no late messages
 facts = json.loads(records.read_text()) if records.exists() else []
@@ -51,6 +51,10 @@ def ask(req, text):
     return answers[asked].get()
 def call(req):
     p = req["params"]
+    if records.with_name("damaged").exists():
+        wait_while_held('hold-read')
+        send(id=req["id"], result=dict(isError=True, structuredContent=dict(reason="unreadable")))
+        return
     if p["name"].startswith("memory_"):
         did = dict(did=p["name"], given=p["arguments"], meta=p.get("_meta"))
         did.update(memory={} if p["arguments"].get("id") == "m1" else None, forgotten=p["arguments"].get("id") == "m1")
@@ -139,6 +143,8 @@ class Online(BaseHTTPRequestHandler):
         self.end_headers()
         delta, reason = {"content": name if judging else "OK"}, "stop"
         last = request["messages"][-1]
+        if not judging and self.server.obeys and "Begin by saying in one short sentence" in last["content"]:
+            delta = {"content": "I couldn't open my memories and can't save anything right now. OK"}
         if not judging and last["role"] == "user" and last["content"].endswith("Look it up."):
             call = dict(name="pages__web_search", arguments=json.dumps(dict(query="opening hours")))
             delta, reason = {"tool_calls": [dict(index=0, id="search", type="function", function=call)]}, "tool_calls"
@@ -165,6 +171,7 @@ class Online(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.obeys = True
     server.requests, server.judge_fails, server.judge_skips, server.judge_waits, server.chat_waits, server.searches = [], False, None, 0, 0, []
     asked, answers, ignored = [], ["allow"], []
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
@@ -542,7 +549,97 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert not save.exists(), "the agent never echoed the question"
         sent, = received("first")
         assert "I like silver rings." in json.dumps(sent), sent
-    # But not when it doesn't start, as while its download is still running.
+    # When it can't start, the AI is told so once in each chat, and not that it's
+    # starting. After that it only hears not to deny it. The window hears why.
+    begin, cannot = "Begin by saying in one short sentence", "memories of earlier chats couldn't be opened"
+    # A running service can discover damage during a lookup, without exiting.
+    damaged = records.with_name("damaged")
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        damaged.touch()
+        slow.write_text("0 fail 3")
+        server.requests.clear()
+        say(rpc, "Which cups?")
+        assert begin in received("first")[0]["messages"][-1]["content"]
+        assert rpc(CONTROL, action="connect")[0]["error"]["data"] == dict(reason="unreadable")
+        damaged.unlink()
+        slow.write_text("0")
+        assert "result" in rpc(CONTROL, action="connect")[0]
+    # A cancelled lookup can get its refusal after nobody is waiting for it.
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        damaged.touch()
+        slow.write_text("0 fail 3")
+        held = records.with_name("hold-read")
+        held.touch()
+        before = len(called())
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        rpc.write(id=3, method="session/prompt", params=dict(
+            sessionId=sid, prompt=[dict(type="text", text="Which cups?")], _meta=dict(skinkTyped=True)))
+        until(lambda: len(called()) > before, "no lookup")
+        rpc.write(method="session/cancel", params=dict(sessionId=sid))
+        assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+        held.unlink()
+        until(lambda: rpc(CONTROL, action="connect")[0].get("error", {}).get("data") == dict(reason="unreadable"),
+              "the cached tools still say the store works")
+        damaged.unlink()
+    for code, reason in ((3, "unreadable"), (1, "start")):
+        slow.write_text(f"3 fail {code}")
+        with start("first") as rpc:
+            assert rpc(CONTROL, action="connect")[0]["error"]["data"] == dict(reason=reason)
+            server.requests.clear()
+            began = time.monotonic()
+            sid, _ = say(rpc, "What mugs do I like?")
+            say(rpc, "And bowls?", sid=sid)
+            say(rpc, "Which spoons?" + "a" * 1001)
+            assert time.monotonic() - began < 4, "messages waited for memory"
+            first, second, other = [sent["messages"][-1]["content"] for sent in received("first")]
+            assert all(cannot in text and starting not in text for text in (first, second, other))
+            assert begin in first and begin in other and begin not in second, (first, second, other)
+            for text in (first, second, other):
+                assert "can't save that change right now" in text
+                assert "Never say or imply that you noted it" in text
+            # A browser receipt isn't a model reply. The next question still
+            # needs the first warning, but not the question after that.
+            server.requests.clear()
+            server.searches.clear()
+            sid = rpc("session/new", cwd="/", mcpServers=[pages])[0]["result"]["sessionId"]
+            say(rpc, "Open https://example.org/", sid=sid)
+            assert server.searches and not received("first"), server.searches
+            say(rpc, "Which mugs?", sid=sid)
+            assert begin in received("first")[-1]["messages"][-1]["content"], "browser receipt consumed the warning"
+            say(rpc, "Which bowls?", sid=sid)
+            assert begin not in received("first")[-1]["messages"][-1]["content"]
+            # An AI that leaves it out is asked again.
+            server.obeys = False
+            sid, _ = say(rpc, "Which plates?")
+            server.obeys = True
+            for due in (True, False):
+                say(rpc, "Which trays?", sid=sid)
+                assert (begin in received("first")[-1]["messages"][-1]["content"]) == due, due
+            # One that was stopped before its answer never said it.
+            server.requests.clear()
+            server.chat_waits = 2
+            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            rpc.write(id=3, method="session/prompt", params=dict(
+                sessionId=sid, prompt=[dict(type="text", text="Which forks?")], _meta=dict(skinkTyped=True)))
+            deadline = time.monotonic() + 10
+            while not received("first"):
+                assert time.monotonic() < deadline, "it was never asked"
+                time.sleep(.05)
+            rpc.write(method="session/cancel", params=dict(sessionId=sid))
+            assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+            server.chat_waits = 0
+            say(rpc, "Which knives?", sid=sid)
+            assert begin in received("first")[-1]["messages"][-1]["content"]
+            # Once it works again, nobody hears of it.
+            slow.write_text("0")
+            assert rpc(CONTROL, action="connect")[0]["result"]["tools"]
+            server.requests.clear()
+            say(rpc, "Which spoons do I like?", sid=sid)
+            assert cannot not in received("first")[0]["messages"][-1]["content"]
+
+    # It doesn't wait for one that doesn't start.
     slow.write_text("0 fail")
     with start("first") as rpc:
         server.judge_waits = 2
