@@ -191,11 +191,18 @@ private:
     // it may be meant to be empty.
     std::set<std::string> emptyTold;
     // What a small model heard isn't what they asked for. Once: if it still
-    // means it, the person decides.
+    // means it, the person decides, however far it may go by itself.
     std::set<std::string> misfitTold;
+    // Whether they clearly want only to know something. Asked at most once.
+    std::optional<bool> onlyAsking;
     // They asked for something to be done on the page, and a small model was
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
+    // A small model was told it may press a button to find an answer. It can't
+    // tell a question from a request well enough, so each press then asks by
+    // itself, also on another site or at a higher level. Only in this turn:
+    // from the next message the site's own setting decides.
+    bool asksEachPress = false;
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
     bool unseenStep = false, didStep = false, triedStep = false;
@@ -781,6 +788,8 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool onlyAsking(Turn &turn);
+  bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);

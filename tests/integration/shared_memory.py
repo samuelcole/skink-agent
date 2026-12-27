@@ -128,7 +128,7 @@ class Online(BaseHTTPRequestHandler):
         if self.path == "/mcp":
             return self.pages(request)
         name = self.path.split("/")[1]
-        assert self.headers["Authorization"] == "Bearer key-" + name
+        assert self.headers["Authorization"] == "Bearer " + getattr(self.server, "route_key", "key-" + name)
         self.server.requests.append((name, request))
         judging = request["messages"][0]["content"] == JUDGE
         if judging:
@@ -290,6 +290,58 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "A page said this.", typed=False)
         assert len(facts()) == 1 and "birch" not in json.dumps(received("first"))
         assert not received("first", judging=True)
+
+    # Two accounts at one server are two AIs: what one gave no answer about
+    # is never sent to the other. Use a separate store so these messages
+    # don't displace the spoons from the next check's five newest memories.
+    original = root, records
+    root = Path(tmp) / "accounts"
+    records = root / "memory/records"
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        ann, bob = (dict(route("second"), account=name) for name in ("ann", "bob"))
+        def judged(text):
+            deadline = time.monotonic() + 10
+            while text not in facts():
+                assert time.monotonic() < deadline, f"never saved: {text}"
+                time.sleep(.1)
+            return [r["messages"][1]["content"] for r in received("second", judging=True)]
+
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        server.judge_fails = True
+        say(rpc, "Forget the stew.", route=ann)
+        server.judge_fails = False
+        server.requests.clear()
+        say(rpc, "I like tin trays.", route=bob)
+        assert judged("I like tin trays.") == ["I like tin trays."]
+        # Its own account is still asked again. It's late by then.
+        server.requests.clear()
+        say(rpc, "I like oat cakes.", route=ann)
+        assert judged("I like oat cakes.") == ["Forget the stew.", "I like oat cakes."]
+        assert [f["late"] for f in json.loads(records.read_text())] == [False, True, False]
+
+        # An address alone cannot identify the account on a new route. The
+        # original provider instance may retry; another one may not.
+        server.judge_fails = True
+        server.route_key = "first-key"
+        say(rpc, "Forget my trumpet.", route=dict(route("second"), key=server.route_key))
+        server.judge_fails = False
+        server.requests.clear()
+        server.route_key = "second-key"
+        say(rpc, "I like violas.", route=dict(route("second"), key=server.route_key))
+        assert judged("I like violas.") == ["I like violas."]
+        del server.route_key
+
+        # What waits for one account makes the other's older message late, also
+        # before either was saved.
+        server.judge_fails = True
+        say(rpc, "Forget the kale.", route=ann)
+        say(rpc, "Forget the leeks.", route=bob)
+        server.judge_fails = False
+        say(rpc, "I like figs.", route=ann)
+        judged("I like figs.")
+        assert {f["content"]: f["late"] for f in json.loads(records.read_text())}["Forget the kale."] is True
+    root, records = original
 
     # After a restart, in another task.
     with start("first") as rpc:
