@@ -47,13 +47,15 @@ class Server(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, body, then=None):
+    def reply(self, status, body, then=None, *, code=None):
         if then is not None:
             self.server.tools = list(then)
         data = json.dumps(body).encode()
         # Deeper than Python itself can write.
         data = data.replace(b'"NESTED"', b'{"a":' * 20_000 + b"1" + b"}" * 20_000)
         self.send_response(status)
+        if code:
+            self.send_header("Otari-Error-Code", code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -71,7 +73,8 @@ class Server(BaseHTTPRequestHandler):
             s.searching.set()
             s.online_release.wait(30)
         if "refuse" in turn:
-            return self.reply(turn["refuse"], {})
+            code = turn.get("code")
+            return self.reply(turn["refuse"], {"code": code, "detail": "raw service words"}, code=code)
         if "text" in turn:
             delta["content"] = turn["text"]
         if "tool" in turn:
@@ -131,6 +134,8 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": "Search", "role": "textbox"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
+                if ref == "entry":
+                    return {**plain, "name": "Read [today’s entry]"}
                 if ref in ("chair", "chair_again"):
                     return {**plain, "name": "Add a chair"}
                 if ref in ("long", "empty_long"):
@@ -197,7 +202,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(),
+        other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
@@ -323,6 +328,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
                         outcome="selected", optionId=choice)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
+                    if "error" in m and fails and method == "_skink/prompt":
+                        return dict(stopReason="failed", error=m["error"]), updates
                     if "error" in m and fails and method == "session/prompt" and m["error"].get("data") == dict(reason="turn_failed"):
                         return dict(stopReason="failed"), updates
                     if "error" in m:
@@ -341,7 +348,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if archived:
             item = rpc("skink/items", action="add", text="Library hours")[0]["item"]
             rpc("skink/items", action="update", id=item["identifier"], state="archived")
-        told = [rpc("skink/site-guides", **what)[0] for what in tell]
+        told = [rpc("_skink/memory" if what["action"].startswith("site_search_") else
+                    "skink/site-guides", **what)[0] for what in tell]
         prompt = [part(question)]
         meta = {**meta, **handed(question, bool(memories))}
         if recall and answers is None:
@@ -371,6 +379,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("session/prompt", sessionId=sid, prompt=[dict(
                 type="text", text=nudge, annotations=dict(audience=["assistant"]))])
         resumed = []
+        if forget_after:
+            assert rpc("_skink/memory", action="site_search_remove", origin=forget_after)[0] == dict(removed=True)
         if then:
             if then_free:
                 server.taken = taken_again
@@ -416,7 +426,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log, resumed=resumed,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
-                online=server.online_seen, guides=guides, told=told, reopened=reopened,
+                online=server.online_seen, error=ended.get("error"), guides=guides, told=told, reopened=reopened,
                 kept=kept, asked_memory=asked_memory)
 
 
@@ -1540,6 +1550,17 @@ def _():
         r = ask(plan, again, ANSWER)
         assert r["said"] == GAVE_UP and len(r["online"]) == 13, (again, r["said"], len(r["online"]))
         assert [c[0] for c in r["calls"]] == opened, (again, r["calls"])
+    # A key, limit or credit refusal needs the same recovery as earlier in the turn.
+    for refusal, expected in (
+        ({"refuse": 401}, {"reason": "key_refused"}),
+        ({"refuse": 429}, {"reason": "limit_reached"}),
+        ({"refuse": 402, "code": "insufficient_funds"}, {"reason": "model_refused", "refusal": "otari_credit"}),
+    ):
+        r = ask(plan, refusal, ANSWER, fails=True)
+        assert len(r["online"]) == 13 and "tools" not in r["online"][-1], refusal
+        assert [c[0] for c in r["calls"]] == opened, r["calls"]
+        assert r["error"] and r["error"]["data"] == expected, (refusal, r["error"], r["said"])
+        assert not r["said"] and "raw service words" not in json.dumps([r["error"], r["updates"], r["replay"], r["log"]])
     # An answer, or silence, isn't asked again.
     for last, said in ((found, found["text"]), ({"text": ""}, GAVE_UP)):
         r = ask(last, ANSWER)
@@ -2738,6 +2759,20 @@ def _():
     assert chunks[-1].endswith("\n\nSkink didn't press “Next”."), chunks
 
 
+@check("descriptions of unchanged pages keep the control's wording")
+def _():
+    snapshot = call("webpane_snapshot")
+    for online in (False, True):
+        r = run([snapshot, click("entry"), snapshot, ANSWER],
+                online=online, mode="gecko", question="Press the Read button", recall="allow",
+                page="Your reading list",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act", "webpane_snapshot"], r["calls"]
+        notes = [m["content"] for request in r["seen"] for m in request["messages"]
+                 if m["role"] == "tool" and "looks exactly as it did before" in m["content"]]
+        assert notes and all("before “Read today’s entry” was pressed" in note for note in notes), notes
+
+
 @check("using the page while the resumed answer is written keeps the notice")
 def _():
     r = returned_without_pressing(click("e1"), taken=0, taken_again=2)
@@ -3467,6 +3502,11 @@ def _():
         # A site nobody named is told of only once it's open.
         r = run([GOOD, READ_IT, FOUND, ANSWER], tell=[search], online=online, **{**ask, "question": "when does the library close today?"})
         assert "saved notes" not in str(r["seen"][0]) and note in str(r["seen"][1]["messages"]), r["seen"][1]
+    # Online chats keep tool results, but not the guide attached to an open.
+    r = run([GOOD, READ_IT, FOUND, ANSWER, ANSWER], tell=[search], online=True,
+            mode="gecko", learns=True, forget_after=site, then="Thanks, when is that?")
+    assert note in str(r["seen"][1]["messages"]) and not r["guides"]
+    assert note not in str(r["seen"][-1]["messages"])
     # Off, naming a site opens its front page first, as it did before guides.
     r = run([call("webpane_open", url=site + "/search?q=Emma"), READ_IT, FOUND, ANSWER], tell=[search], **{**ask, "learns": False})
     assert opened(r) == [site], r["calls"]
@@ -3500,6 +3540,10 @@ def _():
         r = run([call("webpane_open", url=site + "/search?q=" + page), ANSWER], tell=[search], **ask)
         assert r["guides"]["https-library.example.json"][0]["misses"] == 1 and r["said"], r["guides"]
     r = run([ANSWER], tell=[search, dict(action="forget", site=site)], **ask)
+    assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
+    r = run([ANSWER], tell=[search, dict(action="site_search_remove", origin=site),
+                            dict(action="site_search_list")], **ask)
+    assert r["told"][1:] == [dict(removed=True), dict(sites=[], total=0, more=False)]
     assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
     # Off, nothing is kept.
     r = run([ANSWER], tell=[search], **{**ask, "learns": False})

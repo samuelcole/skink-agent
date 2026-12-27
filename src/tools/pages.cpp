@@ -527,9 +527,13 @@ void Session::pageReturned(Turn &turn) {
     undone = nullptr;
   }
 }
+static string noteText(const string &text) {
+  static const regex noteMarks("\\[|\\]|\uFF3B|\uFF3D");
+  return regex_replace(text, noteMarks, "");
+}
 string Session::repliedInstead(Turn &turn, const string &proposed,
                                const string &done) {
-  turn.chat->proposed = proposed;
+  turn.chat->proposed = noteText(proposed);
   turn.askedFirst = done.empty()
                         ? "Skink asked first, and hasn't done it."
                         : "Skink did the first part, asked about the rest, "
@@ -663,6 +667,17 @@ void Session::LeftNotice::defer(const SkippedSteps &steps) {
          ranges::find(deferred, step.name, &SkippedControl::name) != deferred.end()))
       continue;
     deferred.push_back(step);
+  }
+}
+
+void Session::logPageAction(Turn &turn, const string &key, const string &line,
+                            bool starting) {
+  lock_guard<mutex> stream(taskStream);
+  try {
+    if (auto &task = turn.chat->task; task.isOpen())
+      task.pageAction(key, line, starting, turn.stepLines.size());
+  } catch (...) {
+    // Best effort like toolStep: keep reporting the live outcome on a full disk.
   }
 }
 
@@ -806,7 +821,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       }
       try {
         if (auto &task = turn.chat->task; task.isOpen())
-          task.toolStep(key, noted.empty() ? line : noted, status);
+          task.toolStep(key, noted.empty() ? line : noted, status, end == StepEnd::Unknown,
+                        turn.stepLines.size() - 1);
       } catch (...) {
         // The step has happened. Not being able to save a line about it, on a
         // full disk, must not end the turn as if it hadn't.
@@ -816,12 +832,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       shown["_meta"]["skink"]["steps"] = turn.stepLines;
     update(turn.sid, "tool_call_update", shown);
   };
+  // Only the live step names the entry and group, not the saved task or later messages.
+  const auto noted = [](PageStep step, StepEnd end) {
+    step.entry.clear();
+    step.group.clear();
+    return stepLine(step, end);
+  };
   const auto tell = [&](const PageStep &step, StepEnd end) {
-    // Only the live step names the entry and group, not the saved task or later messages.
-    PageStep noted = step;
-    noted.entry.clear();
-    noted.group.clear();
-    tellLine(stepLine(step, end), end, stepLine(noted, end));
+    tellLine(stepLine(step, end), end, noted(step, end));
   };
   constexpr const char *partly =
       "Skink did part of that, then stopped. Look at the page before going "
@@ -1033,6 +1051,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         *undone = nullptr;
     tell(step, StepEnd::Doing);
     testGate("SKINK_TEST_GATE_ACT");
+    logPageAction(turn, key, noted(step, StepEnd::Unknown), true);
     json r;
     bool sent = true;
     try {
@@ -1103,6 +1122,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         turn.chat->pressedSince = quotedName(step);
       turn.unseenStep = turn.localTurn;
       turn.changedNothing.clear();
+      turn.laterSiteResult.clear();
       tell(step, StepEnd::Done);
       if (alone && i + 1 < steps.size()) {
         lookFirst = true;
@@ -1504,11 +1524,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // which cuts it for the local model only.
         if (name == "pages__webpane_snapshot" && !turn.localTurn)
           asked["_meta"]["skink"]["online"] = true;
+        if (does)
+          logPageAction(turn, key, turn.done.back(), true);
         try {
           r = mcp(turn, "tools/call", asked);
         } catch (const NotSent &) {
-          if (does)
+          if (does) {
+            logPageAction(turn, key, "", false);
             turn.done.pop_back();
+          }
           throw;
         }
       }
@@ -1527,6 +1551,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.contains("structuredContent") &&
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
+      // The old window asks after dispatch. Match its exact No/Talk replies
+      // on its gated built-ins only, never errors from a page's own tool.
+      const bool declined = browserApprovals && failed &&
+          (name == "pages__webpane_act" || name == "pages__set_site_level" ||
+           name == "pages__webpane_tool_run") &&
+          (text == "The user said no. Nothing was done." ||
+           text == "The user wants to talk this over first. Nothing was done. "
+                   "Ask them what they'd like changed, then propose again.");
+      if (does)
+        logPageAction(turn, key, left || declined ? "" : turn.done.back(), false);
       if (!failed && name == "pages__webpane_open") {
         if (!turn.requestedAddress.empty() && args.contains("url") &&
             args.at("url").is_string() &&
@@ -1716,6 +1750,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (ran && !left && siteTool(name))
     turn.undoneSteps.clear();
   if (turn.localTurn && ran && !failed) {
+    // A site can answer before the next look, and a later lookup shouldn't
+    // erase its confirmation. Bound both each excerpt and their total.
+    if (!left && siteTool(name) &&
+        (!turn.chat->pressedSince.empty() || !turn.changedNothing.empty()) &&
+        turn.laterSiteResult.size() < 1200) {
+      const auto excerpt = siteText(text, 300);
+      if (!excerpt.empty())
+        turn.laterSiteResult = siteText(turn.laterSiteResult + " " + excerpt, 1200);
+    }
     if (name.starts_with("pages__linked__"))
       turn.remoteOnly = true;
     else if (name == "pages__webpane_open")
@@ -1909,7 +1952,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (turn.localTurn)
         turn.changedNothing = pressed;
       known += "\n\n[Skink's note, not the page's. The page looks exactly as it "
-               "did before " + pressed + " was pressed. So nothing shows that it "
+               "did before " + noteText(pressed) + " was pressed. So nothing shows that it "
                "worked. Tell the user you tried it and nothing on the page "
                "changed. Never say that it worked.]";
     }
@@ -1921,8 +1964,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (!typedInstead.empty() && turn.terminalReply.empty())
     known = "\n\n[Skink's note, not the page's. That search didn't work, so the "
             "saved notes may be out of date. Open " + typedInstead + " instead.]";
-  if (!turn.localTurn)
+  if (!turn.localTurn) {
+    if (name == "pages__webpane_open" && !known.empty() && typedInstead.empty())
+      turn.guideSuffixes.push_back(known);
     return text + known;
+  }
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its
   // tools, it put a lamp in the cart when asked the price.

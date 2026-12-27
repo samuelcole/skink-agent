@@ -83,6 +83,11 @@ add_test(NAME suggestions COMMAND Python3::Interpreter
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(suggestions PROPERTIES TIMEOUT 120)
 
+add_test(NAME terminal-example COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/terminal_example.py" "$<TARGET_FILE:tasks-agent>"
+  "$<TARGET_FILE:skink-agent>")
+set_tests_properties(terminal-example PROPERTIES TIMEOUT 120)
+
 add_test(NAME install-agent COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/install.py"
   "${CMAKE_COMMAND}" "${CMAKE_BINARY_DIR}")
@@ -112,7 +117,8 @@ add_test(NAME memory-approval COMMAND Python3::Interpreter
 # Every process start and two loopback servers share this integration budget.
 set_tests_properties(memory-approval PROPERTIES TIMEOUT 120)
 add_test(NAME page-safety COMMAND Python3::Interpreter
-  "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>")
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>"
+  "$<TARGET_FILE:skink-agent>")
 set_tests_properties(page-safety PROPERTIES TIMEOUT 120)
 add_test(NAME acting COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>")
