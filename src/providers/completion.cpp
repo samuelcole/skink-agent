@@ -111,7 +111,8 @@ struct Stream {
     // that case the HTTP status is already 200. Keep the refusal until
     // postJson returns: curl's write callback can't propagate exceptions.
     if (frame.contains("error")) {
-      require(msg.content.empty() && msg.tool_calls.empty() && !done && reason.empty());
+      require(msg.content.empty() && msg.tool_calls.empty() && !done &&
+              reason.empty() && !frame.contains("choices"));
       if (matchesError(s, "context_length_exceeded", true)) {
         refusal = 400;
         tooLong = true;

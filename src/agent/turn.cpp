@@ -959,15 +959,27 @@ void Session::pointAtAnswer(Turn &turn, Provider &provider,
   turn.lastToolName.clear();
 }
 
-// The only way a turn asks its model, so that stopping it always works.
+// Count forwards from the system message: a user-role reminder after a
+// tool result isn't a new turn, and it mustn't hide that call from us.
+static auto afterTurns(const vector<common_chat_msg> &messages, size_t count) {
+  require(!messages.empty() && messages.front().role == "system");
+  auto first = messages.begin() + 1;
+  for (size_t i = 0; i < count; ++i) {
+    require(first != messages.end() && first->role == "user");
+    first = find_if(first + 1, messages.end(), [](const auto &m) {
+      return m.role == "user" || m.role == "system";
+    });
+  }
+  require(first != messages.end() && first->role == "user");
+  return first;
+}
+
+// Retry just the rejected generation, never the loop that executes actions.
 common_chat_msg Session::generate(Turn &turn, Provider &provider,
                                   const vector<common_chat_msg> &messages,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
-  // Retry just this generation, never the loop that executes page actions.
-  // Count user boundaries before this turn, not backwards from the end:
-  // Skink can append its own user-role reminders after a tool result.
   for (;;) {
     require(!turn.stopped);
     try {
@@ -976,16 +988,8 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
             {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
       auto sent = messages;
       if (turn.omittedTurns) {
-        require(!sent.empty() && sent.front().role == "system");
-        auto first = sent.begin() + 1;
-        for (size_t i = 0; i < turn.omittedTurns; ++i) {
-          require(first != sent.end() && first->role == "user");
-          first = find_if(first + 1, sent.end(), [](const auto &m) {
-            return m.role == "user" || m.role == "system";
-          });
-        }
-        require(first != sent.end() && first->role == "user");
-        sent.erase(sent.begin() + 1, first);
+        const auto first = afterTurns(sent, turn.omittedTurns);
+        sent.erase(sent.cbegin() + 1, first);
         sent.front().content +=
             "\nEarlier messages in this task are missing from what you can see. "
             "If asked about something earlier, say that you can't see the "
@@ -1001,10 +1005,12 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       // that response before any of its calls enter the action loop. IDs
       // can be reused in other turns, and a fresh ID can mean another step.
       if (turn.omittedTurns && !reply.tool_calls.empty()) {
-        for (auto m = sent.rbegin(); m != sent.rend() && m->role != "user"; ++m)
-          for (const auto &call : reply.tool_calls)
-            require(find(m->tool_calls.begin(), m->tool_calls.end(), call) ==
-                    m->tool_calls.end());
+        auto current = afterTurns(messages, turn.priorTurns);
+        for (; current != messages.end(); ++current)
+          for (const auto &past : current->tool_calls)
+            for (const auto &call : reply.tool_calls)
+              if (past.id == call.id && past.name == call.name)
+                require(json::parse(past.arguments) != json::parse(call.arguments));
       }
       return reply;
     } catch (const ContextTooLong &) {

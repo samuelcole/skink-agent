@@ -92,7 +92,10 @@ class Fixture(BaseHTTPRequestHandler):
                     self.end_headers()
                     if text == "partial":
                         self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}]}\n\n')
-                    if text == "conflict":
+                    if text == "mixed":
+                        self.wfile.write(b'data: {"choices":[{"delta":{"content":"Part."}}],'
+                                         b'"error":{"code":"context_length_exceeded"}}\n\n')
+                    elif text == "conflict":
                         self.wfile.write(b'data: {"status":429,"error":{"code":"context_length_exceeded"}}\n\n')
                     else:
                         self.wfile.write(b'data: {"error":{"code":"context_length_exceeded"}}\n\n')
@@ -406,7 +409,8 @@ def long_task(server, store):
         # Even if the shorter completion echoes the call, it must not run.
         server.call_id = "same"
         server.room = len(server.seen[0]) + 2
-        server.steps = [click, click]
+        reordered = {"actions": [{"do": "click", "ref": "e1", "effect": "none", "why": "Next"}]}
+        server.steps = [click, (*click[:2], reordered)]
         before = server.calls
         repeated, _ = ask("before silence")
         assert len(server.seen) == 3 and not server.steps
@@ -423,6 +427,8 @@ def long_task(server, store):
         assert "error" in reply and chunks == "Part.", (reply, chunks)
         conflict, _ = ask("conflict")
         assert len(server.seen) == 1 and conflict["error"]["data"]["reason"] == "turn_failed"
+        mixed, _ = ask("mixed")
+        assert len(server.seen) == 1 and mixed["error"]["data"]["reason"] == "turn_failed"
 
 
 def temperature(server, store):
