@@ -607,7 +607,8 @@ def each_is_judged_on_its_own_words():
             both = Together(a, (other, "Hello there, what's new?", look), (asks, "Is it FROM BEFORE?", look))
             both.until(lambda: len(both.ends) == 2)
             assert "Leeks and marrow" in both.told[asks][0], both.told
-            assert "don't ask about an earlier task" in both.told[other][0], both.told
+            # Declined before there's a step to show.
+            assert other not in both.told and both.ends[other] == "end_turn", (both.told, both.ends)
 
 
 def stopping_one_leaves_the_others_question():
