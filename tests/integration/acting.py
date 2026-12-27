@@ -1605,8 +1605,32 @@ def replying_instead_of_allowing_keeps_the_memory_warning():
         assert "Begin by saying in one short sentence" in c.reply, c.reply
 
 
+def skinks_own_answer_keeps_the_memory_warning():
+    def warns(c):
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="what's next? SHOW")], _meta=dict(skinkTyped=True))
+        return "Begin by saying in one short sentence" in c.reply
+    look, act = ("webpane_snapshot", {}), ("webpane_act", dict(actions=[NEXT]))
+    # It ran out of requests: Skink alone speaks.
+    with chat(OWN, unreadable=True) as c:
+        assert c.rpc("_skink/memory", action="connect")["error"]["data"]["reason"] == "unreadable"
+        c.do(*[act] * 90, ended="max_turn_requests", typed=True)
+        assert c.reply == "Skink stopped here. There may be more to do.", c.reply
+        assert warns(c) and not warns(c), c.reply
+    # A press that changed nothing: Skink's words replace the AI's.
+    with chat(OWN, unreadable=True) as c:
+        assert c.rpc("_skink/memory", action="connect")["error"]["data"]["reason"] == "unreadable"
+        page = dict(content=[dict(type="text", text='button "Next" [ref=e1]')])
+        c.window.results = [page, dict(structuredContent=dict(ok=True)), page]
+        c.do(look, act, look, typed=True)
+        assert "can't see that anything on the page changed" in c.reply, c.reply
+        c.window.results = []
+        assert warns(c) and not warns(c), c.reply
+
+
 failures = 0
 for check in (replying_instead_of_allowing_keeps_the_memory_warning,
+              skinks_own_answer_keeps_the_memory_warning,
               asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
