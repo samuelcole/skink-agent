@@ -741,7 +741,10 @@ string Session::beginCorrection(const json &before, const json &arguments,
       if (const auto p = before.value("provenance", json());
           p.is_object() && p.value("source", "") == "user_turn" &&
           p.value("chat_id", "settings") != "settings") {
-        tasks.push_back(p.at("chat_id"));
+        // Not one that was removed since.
+        if (const string task = p.at("chat_id");
+            fs::exists(TaskLog::logPath(storeRoot, task)))
+          tasks.push_back(task);
       } else if (p.is_object() && p.value("chat_id", "") == "settings") {
         // Resolve a lost reply before this edit replaces the only record
         // from which its pending association could be recovered.
@@ -821,6 +824,7 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
       before = restores;
     }
     const bool edit = !wanted.replaces.empty();
+    bool unsaved = edit; // as far as an older service can tell
     auto look = inList(*service, turn.stopped, wanted, deadline);
     if (look.memory.is_null() && look.complete &&
         takesArgument(*service, "memory_list", "current_of")) {
@@ -833,8 +837,9 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
           left).at("memories");
       // Still the old one: the edit hasn't been saved. Otherwise it was, though
       // its answer was lost, and may have been replaced since.
-      if (current.size() == 1 &&
-          !(edit && current.front().at("id") == wanted.replaces))
+      unsaved = edit && current.size() == 1 &&
+                current.front().at("id") == wanted.replaces;
+      if (current.size() == 1 && !unsaved)
         look.memory = current.front();
     }
     if (look.memory.is_null() && look.complete) {
@@ -843,11 +848,15 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
         const auto now = chrono::duration<double>(
                              chrono::system_clock::now().time_since_epoch())
                              .count();
-        if (now - moment(wanted.at) > 600)
-          corrections.dropped(wanted.memory);
-        else
+        if (now - moment(wanted.at) <= 600) {
           corrections.place(wanted.memory, "");
-        continue;
+          continue;
+        }
+        if (unsaved) {
+          corrections.dropped(wanted.memory);
+          continue;
+        }
+        // Saved, and forgotten since: it can still be taken back.
       }
       lock_guard guard(memoryGuard);
       if (restores == before)
