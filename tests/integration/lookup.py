@@ -3645,7 +3645,9 @@ def _():
 
 @check("a look comes after a no, too, and takes up nothing that was left")
 def _():
-    r = run([LOOK_UP, {"text": "Okay."}, NOTED], tools=(OPEN, READ, POINT, ORDERS), answers="deny", then=LOOK_HERE)
+    # The denial itself ends the first turn. The next generation is the look.
+    r = run([LOOK_UP, NOTED], tools=(OPEN, READ, POINT, ORDERS), answers="deny", then=LOOK_HERE)
+    assert r["said"] == "Stopped." and not r["calls"] and len(r["seen"]) == 2, r["said"]
     assert r["asked"] == [SITE] and NOTED["text"] in "".join(chunks(r["replay"], "agent_message_chunk")), r["replay"]
     r = run([GOOD, {"text": "I haven't checked it yet."}, NOTED], taken=0, then=LOOK_HERE)
     assert r["calls"].count(("webpane_open", {"url": "https://library.example/hours"})) == 1, r["calls"]
