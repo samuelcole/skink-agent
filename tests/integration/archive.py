@@ -293,11 +293,32 @@ def what_it_read_stays_off_pages():
             a.open()
             a.ask("Where's the key FROM BEFORE?", look[0], ("pages__web_search", dict(query=SECRET[:40])))
             assert server.calls == [], "a search's own results reached a page"
+            a.ask("And?", ("pages__web_search", dict(query="allotment hours")))
+            assert a.asked == 1, a.asked
+            assert a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks") is True, a.question
+            # Knowing the individual words never overrides the passage refusal.
+            passage = ("pages__web_search", dict(query=SECRET))
+            a.ask(" ".join(reversed(SECRET.split())), passage)
+            assert not server.calls and not a.asked, server.calls
+            # Switching tasks rebinds a live chat, not a restored transcript.
+            sid = a.sid
+            a.open()
+            a.ask("Check oranges")
+            a.open(sid)
+            a.ask("And?", passage)
+            assert not server.calls and not a.asked, server.calls
+            a.ask("And?", ("pages__web_search", dict(query="oranges")))
+            assert a.asked == 1, a.asked
+            assert a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks") is True, a.question
+            a.ask("Check hours", ("pages__web_search", dict(query="key hours")))
+            assert not a.asked and server.calls[-1][0] == "web_search", server.calls
             # If the window can't guard it, the model never sees it.
             a.open()
             a.guard = False
             result = a.ask("Where's the key FROM BEFORE?", look[0])[0]
             assert result[0] == "failed" and "Allotment" not in result[1], result
+            a.ask("And?", ("pages__web_search", dict(query="allotment hours")))
+            assert a.asked == 1 and not a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks"), a.question
 
 
 def a_page_cannot_ask_for_it():
