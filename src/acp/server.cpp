@@ -207,6 +207,8 @@ void Session::serve(Provider *provider, const string &modelName) {
                             siteGuides.keepSearch(site, p.at("path"), p.at("key"));
           result(id, {{"kept", kept}});
         }
+      } else if (m == "skink/visits") {
+        visitRequest(id, p);
       } else if (m == "skink/suggestions") {
         require(provider);
         suggestionRequest(id, p);
@@ -620,6 +622,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   permissions.open(root);
   preferences.open(root);
   siteGuides.open(root);
+  visits.open(root);
   items.open(root);
   drafts.open(root);
   suggestions.open(root);

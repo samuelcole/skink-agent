@@ -1598,6 +1598,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         require(!turn.stopped);
         recall.clear();
       }
+      try {
+        recall += visited(turn, asked);
+      } catch (...) {
+        require(!turn.stopped);
+      }
     }
     if (!recall.empty())
       chat.recalled = true; // a memory can quote a page

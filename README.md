@@ -306,6 +306,17 @@ A site's name, search path or box name can itself contain a word the person type
 
 Guides are in `STORE/site-guides`, one file for each site, shared by every task. A model sees a site's guide when the person's message names the site by its address, or when the site opens. That includes online models. The guide is marked as untrusted hints, and it approves nothing.
 
+### Visited sites
+
+With memory on, Skink can remember which sites the person visits and when. This is off unless the launcher sets `SKINK_VISITS=1`. Only the launcher's own window can call `skink/visits`, never a page or a model:
+
+- `{"action": "visit", "site": "https://shop.example", "at": 1798300000000}` keeps one visit a day for each site, for 90 days. `at` is the time in the browser's own history, in milliseconds.
+- `{"action": "list"}` returns `{"visits": [{"site", "at"}]}`.
+- `{"action": "remove", "visits": [{"site", "at"}]}` erases the visits that the browser's history no longer has. The window sends it at every start, with an empty list if there are none. No model is told of any visit before that.
+- `{"action": "forget", "site"}` erases a site's visits.
+
+The last three work with memory off too. Visits are in `STORE/visits.json`, not in the memory service, which keeps what it forgets on disk. Only the local model is told of them, and only when a message is about sites the person visited. Online models never are.
+
 If the person only named the site, a search from its guide opens as it is. A page they typed on that site still comes first (see `asTyped`). If the site has no such page (404 or 410), the model is told to open the typed address. If the search fails in any other way and that's the only site they named, the turn ends, so nothing opens another site instead. A search that fails three times in a row is dropped.
 
 ### Suggestions

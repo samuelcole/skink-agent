@@ -3,6 +3,7 @@
 #include "memory/service.h"
 #include <functional>
 #include "memory/site_privacy.h"
+#include "memory/visits.h"
 #include "platform/platform.h"
 #include "providers/provider.h"
 #include "storage/drafts.h"
@@ -28,6 +29,7 @@
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
 bool siteGuidesOn();
+bool visitsOn();
 
 class Session {
   using json = nlohmann::json;
@@ -384,6 +386,10 @@ private:
               const std::atomic_bool &stop, bool inTurn);
   Permissions permissions;
   Preferences preferences;
+  Visits visits; // locks itself too
+  void visitRequest(const json &id, const json &p);
+  // The sites they visited, if the message is about those.
+  std::string visited(Turn &turn, const std::string &text);
   SiteGuides siteGuides; // shared by every task; it locks itself
   // What's known about the site that just opened, once for each visit.
   std::string siteNotes(Turn &turn, const std::string &tool,
