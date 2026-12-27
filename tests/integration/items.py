@@ -23,10 +23,10 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 
 class Agent:
-    def __init__(self, store, source="local", binary=binary, client="acp"):
+    def __init__(self, store, source="local", binary=binary, client="acp", env=None):
         self.proc = subprocess.Popen(
             [binary, client, source, str(store)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env,
         )
         self.serial = 0
         if client == "gecko":
@@ -281,6 +281,119 @@ def hand_over(store, sid, foreign="codex-1", home="codex"):
     log = store / "tasks" / f"{foreign}.jsonl"
     log.write_bytes((store / "tasks" / f"{sid}.jsonl").read_bytes())
     return store / home / "chats.json", log
+
+
+# A failed save of the list, or of another provider's missing sequence,
+# must leave the whole task intact and allow a retry in this process.
+for failure in ("sequence", "list"):
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root)
+        with Agent(store) as agent:
+            sid = agent.run(store, "hello")
+            if failure == "sequence":
+                chats, log = hand_over(store, sid)
+                sid = "codex-1"
+                blocked = chats.parent / "chat-sequence.tmp"
+            else:
+                chats = store / "chats.json"
+                log = store / "tasks" / f"{sid}.jsonl"
+                blocked = store / "items" / "items.json.tmp"
+            ident = agent.item(action="add", text="keep until removed")["identifier"]
+            agent.item(action="update", id=ident, sessionId=sid)
+            agent.call("skink/drafts", action="set", id=ident, text="not sent")
+            files = [chats, log, store / "items/items.json", store / "items/drafts.json"]
+            before = [file.read_bytes() for file in files]
+            blocked.mkdir()
+            (blocked / "stop").touch()
+            agent.call("_goose/unstable/providers/complete",
+                       messages=[{"role": "user", "text": "hello"}])
+            agent.refuse("skink/items", action="remove", id=ident)
+            assert [file.read_bytes() for file in files] == before
+            assert agent.items()[0]["sessionId"] == sid
+            (blocked / "stop").unlink()
+            blocked.rmdir()
+            agent.call("skink/items", action="remove", id=ident)
+            assert not agent.items() and not log.exists()
+            assert sid not in json.loads(chats.read_text(encoding="utf-8"))
+            assert ident not in agent.call("skink/drafts")["items"]
+            assert not (store / "items/removing").exists()
+            agent.call("session/new", cwd=str(store), mcpServers=[])
+
+
+# Interrupt removal of a branch that spans two providers. Two settings
+# processes can start together, before the chat provider opens its store.
+from concurrent.futures import ThreadPoolExecutor
+
+
+def restart(store):
+    with Agent(store, "--setup", real):
+        pass
+
+
+points = ["staging", "staged", "renaming", "before", "after", "cleanup", "full"]
+if os.name == "posix" and os.geteuid() != 0:
+    points.append("denied")
+for point in points:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root)
+        env = dict(os.environ, SKINK_TEST_REMOVAL_CRASH=point)
+        with Agent(store, env=env) as agent:
+            keep = agent.item(action="add", text="keep")["identifier"]
+            top = agent.item(action="add", text="parent")["identifier"]
+            child = agent.item(action="add", parent=top, text="child")["identifier"]
+            sid = agent.run(store, "mine")
+            chats, log = hand_over(store, sid)
+            agent.item(action="update", id=top, sessionId=sid)
+            agent.item(action="update", id=child, sessionId="codex-1")
+            agent.call("skink/drafts", action="set", id=child, text="unsent")
+            files = [chats, log, store / "chats.json", store / "tasks" / f"{sid}.jsonl",
+                     store / "items/items.json", store / "items/drafts.json"]
+            before = [file.read_bytes() for file in files]
+            if point == "full":
+                error = agent.refuse("skink/items", action="remove", id=top)
+                assert error["data"] == {"reason": "no_space"}
+                assert (store / "items/removing/list").exists()
+                agent.call("skink/items", action="remove", id=top)
+            elif point == "denied":
+                # The draft and both transcripts are already replaced when
+                # the first task log cannot be moved. Undo all three.
+                (store / "tasks").chmod(0o500)
+                try:
+                    agent.refuse("skink/items", action="remove", id=top)
+                finally:
+                    (store / "tasks").chmod(0o700)
+                assert [file.read_bytes() for file in files] == before
+                agent.call("skink/items", action="remove", id=top)
+            else:
+                other = dict(os.environ, SKINK_TEST_SECOND_STORE="1")
+                with Agent(store, env=other) as survivor:
+                    try:
+                        agent.reply("skink/items", action="remove", id=top)
+                    except AssertionError:
+                        pass
+                    assert agent.proc.wait(timeout=10) == 73, point
+                    if point == "before":
+                        survivor.call("skink/drafts", action="set", id=keep, text="later")
+                        expected = json.loads(before[-1])
+                        expected["items"][keep] = "later"
+                        assert json.loads(files[-1].read_bytes()) == expected
+                        before[-1] = files[-1].read_bytes()
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(restart, [store, store]))
+        for _ in range(2):
+            with Agent(store) as agent:
+                assert not (store / "items/removing").exists()
+                assert not list(store.rglob("*.tmp"))
+                if point in ("staging", "staged", "renaming", "before"):
+                    assert [file.read_bytes() for file in files] == before, point
+                    assert len(agent.items()) == 3
+                else:
+                    assert [item["identifier"] for item in agent.items()] == [keep]
+                    assert not agent.call("skink/drafts")["items"]
+                    assert not log.exists() and not files[3].exists()
+                    assert not json.loads(chats.read_bytes())
+                    assert sid not in json.loads(files[2].read_bytes())
+print("PASS removal survives failed writes, interrupted renames and concurrent recovery")
 
 
 GATEWAY = "a" * 64

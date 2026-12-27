@@ -1,6 +1,8 @@
 #include "items.h"
 #include "agent/check.h"
 #include "platform/platform.h"
+#include "drafts.h"
+#include "store.h"
 #include "tasks.h"
 #include <algorithm>
 #include <ctime>
@@ -90,9 +92,79 @@ set<string> withDescendants(const json &items, set<string> ids) {
 }
 } // namespace
 
+namespace {
+// Only these relative store paths may be moved into or out of the journal.
+filesystem::path original(const filesystem::path &backup) {
+  auto name = utf8Path(backup.filename());
+  static const regex valid(
+      R"((items\+drafts\.json|((codex|gateways\+[0-9a-f]{64})\+)?chats\.json|tasks\+[A-Za-z0-9._-]{1,128}\.jsonl))");
+  require(regex_match(name, valid) && name.find("..") == string::npos);
+  replace(name.begin(), name.end(), '+', '/');
+  auto root = backup.parent_path().parent_path().parent_path();
+  auto path = root / nativePath(name);
+  for (auto parent = path.parent_path(); parent != root; parent = parent.parent_path())
+    require(filesystem::is_directory(filesystem::symlink_status(parent)));
+  return path;
+}
+
+// The staged list is also the transaction marker. While it exists the old
+// list is still live; once renamed into place only cleanup remains. A second
+// interruption can repeat either operation on the files still in the folder.
+void recover(const filesystem::path &folder) {
+  if (!filesystem::exists(folder))
+    return;
+  require(filesystem::is_directory(filesystem::symlink_status(folder)));
+  const auto list = folder / "list";
+  bool undo = filesystem::exists(list);
+  vector<filesystem::path> backups, staged;
+  for (const auto &entry : filesystem::directory_iterator(folder)) {
+    require(filesystem::is_regular_file(entry.symlink_status()));
+    if (entry.path() == list)
+      continue;
+    static const regex temp("new-[0-9]+");
+    if (regex_match(utf8Path(entry.path().filename()), temp))
+      staged.push_back(entry.path());
+    else {
+      original(entry.path());
+      backups.push_back(entry.path());
+    }
+  }
+  for (const auto &file : staged)
+    removeFile(file);
+  for (const auto &backup : backups) {
+    if (undo) {
+      if (Removal::checkpoint)
+        Removal::checkpoint("undo");
+      renameFile(backup, original(backup));
+    } else {
+      removeFile(backup);
+      if (Removal::checkpoint)
+        Removal::checkpoint("cleanup");
+    }
+  }
+  if (undo)
+    removeFile(list);
+  removeFile(folder);
+}
+} // namespace
+
 void Items::open(const string &root) {
   require(!root.empty());
   file = nativePath(root) / "items" / "items.json";
+  recoverPending();
+}
+
+void Items::recoverPending() const {
+  const auto directory = file.parent_path();
+  if (filesystem::exists(directory / "removing"))
+    locked([] {});
+}
+
+void Items::locked(const function<void()> &operation) const {
+  withFileLock(file.parent_path(), [&] {
+    recover(file.parent_path() / "removing");
+    operation();
+  });
 }
 
 bool Items::everUsed() const { return filesystem::exists(file); }
@@ -162,7 +234,7 @@ json Items::add(const json &request) const {
     if (request.at("typed").get<bool>())
       item["typed"] = true;
   }
-  withFileLock(file.parent_path(), [&] {
+  locked([&] {
     auto doc = load();
     if (request.contains("parent")) {
       auto parent = request.at("parent").get<string>();
@@ -175,47 +247,40 @@ json Items::add(const json &request) const {
   return item;
 }
 
-json Items::update(const json &request, bool byPerson,
-                   const function<void(const json &)> &first) const {
+json Items::updateLocked(const json &request, bool byPerson) const {
   onlyFields(request,
              {"action", "id", "text", "url", "page", "state", "sessionId"});
   require(request.size() > 2);
   auto id = request.at("id").get<string>();
-  json result;
-  withFileLock(file.parent_path(), [&] {
-    auto doc = load();
-    auto &item = find(doc.at("items"), id);
-    if (first)
-      first(item);
-    if (request.contains("text")) {
-      setText(item, request.at("text"));
-      if (!byPerson)
-        item.erase("typed");
-    }
-    if (request.contains("url"))
-      item["url"] = webAddress(request.at("url"));
-    if (request.contains("page"))
-      setPage(item, request.at("page"));
-    if (request.contains("state")) {
-      require(validState(request.at("state")));
-      item["state"] = request.at("state");
-      if (item.at("state") == "open")
-        item.erase("finished_at");
-      else if (!item.contains("finished_at"))
-        item["finished_at"] = now();
-    }
-    if (request.contains("sessionId")) {
-      auto session = request.at("sessionId").get<string>();
-      for (const auto &other : doc.at("items"))
-        require(other.at("identifier") == id ||
-                other.value("sessionId", "") != session);
-      item["sessionId"] = session;
-    }
-    item["updated_at"] = now();
-    result = item;
-    saveStore(file, doc.dump());
-  });
-  return result;
+  auto doc = load();
+  auto &item = find(doc.at("items"), id);
+  if (request.contains("text")) {
+    setText(item, request.at("text"));
+    if (!byPerson)
+      item.erase("typed");
+  }
+  if (request.contains("url"))
+    item["url"] = webAddress(request.at("url"));
+  if (request.contains("page"))
+    setPage(item, request.at("page"));
+  if (request.contains("state")) {
+    require(validState(request.at("state")));
+    item["state"] = request.at("state");
+    if (item.at("state") == "open")
+      item.erase("finished_at");
+    else if (!item.contains("finished_at"))
+      item["finished_at"] = now();
+  }
+  if (request.contains("sessionId")) {
+    auto session = request.at("sessionId").get<string>();
+    for (const auto &other : doc.at("items"))
+      require(other.at("identifier") == id ||
+              other.value("sessionId", "") != session);
+    item["sessionId"] = session;
+  }
+  item["updated_at"] = now();
+  saveStore(file, doc.dump());
+  return std::move(item);
 }
 
 json Items::branch(const string &id) const {
@@ -229,17 +294,124 @@ json Items::branch(const string &id) const {
   return chosen;
 }
 
+// Stage and flush every write before touching the originals. Publication
+// and rollback use only renames, not a second round of writes on a full disk.
+namespace {
+struct Changes {
+  struct Change {
+    filesystem::path file, temp;
+  };
+  vector<Change> files;
+  filesystem::path folder;
+
+  explicit Changes(const filesystem::path &list)
+      : folder(list.parent_path() / "removing") {
+    error_code error;
+    bool created = filesystem::create_directory(folder, error);
+    if (error == errc::no_space_on_device)
+      throw NoSpace();
+    require(created);
+  }
+
+  void write(const filesystem::path &file, const string &data) {
+    // Reclaim any stale temporary from an earlier single-file save.
+    auto stale = file;
+    stale += ".tmp";
+    removeFile(stale);
+    auto staged = folder / ("new-" + to_string(files.size()));
+    prepareStore(staged, data);
+    if (Removal::checkpoint)
+      Removal::checkpoint("staging");
+    files.push_back({file, staged});
+  }
+
+  void erase(const filesystem::path &file) {
+    if (filesystem::exists(file))
+      files.push_back({file, {}});
+  }
+
+  void publish() {
+    auto list = std::move(files.back());
+    files.pop_back();
+    auto marker = folder / "list";
+    try {
+      renameFile(list.temp, marker);
+      if (Removal::checkpoint)
+        Removal::checkpoint("staged");
+      for (auto &change : files) {
+        auto root = folder.parent_path().parent_path();
+        auto name = change.file.lexically_relative(root).generic_string();
+        replace(name.begin(), name.end(), '/', '+');
+        auto backup = folder / name;
+        require(original(backup) == change.file);
+        require(filesystem::is_regular_file(filesystem::symlink_status(change.file)));
+        renameFile(change.file, backup);
+        if (Removal::checkpoint)
+          Removal::checkpoint("renaming");
+        if (!change.temp.empty())
+          renameFile(change.temp, change.file);
+      }
+      if (Removal::checkpoint)
+        Removal::checkpoint("before");
+      renameFile(marker, list.file);
+    } catch (...) {
+      recover(folder);
+      throw;
+    }
+    if (Removal::checkpoint)
+      Removal::checkpoint("after");
+  }
+
+  ~Changes() {
+    try {
+      recover(folder);
+    } catch (...) {
+      // Keep the marker and remaining files for recovery on restart.
+    }
+  }
+};
+} // namespace
+
+void Removal::commit(const filesystem::path &list, const string &data) const {
+  Changes changes(list);
+  auto words = drafts.load();
+  size_t gone = 0;
+  for (const auto &item : branch)
+    gone += words.at("items").erase(item.at("identifier").get<string>());
+  if (gone)
+    changes.write(drafts.file, words.dump());
+
+  map<ChatStore *, json> next;
+  for (const auto &[key, home] : chats) {
+    if (home->contains(key))
+      next.try_emplace(home, home->sessions).first->second.erase(key);
+  }
+  for (const auto &[home, sessions] : next)
+    changes.write(home->storePath, sessions.dump());
+  for (const auto &[key, home] : chats)
+    changes.erase(TaskLog::logPath(root, key));
+  changes.write(list, data);
+  changes.publish();
+  for (auto &[home, sessions] : next)
+    home->sessions.swap(sessions);
+}
+
 void Items::remove(const string &id) const {
-  withFileLock(file.parent_path(), [&] {
-    auto doc = load();
-    auto &items = doc.at("items");
-    find(items, id);
-    auto ids = withDescendants(items, {id});
-    json kept = json::array();
-    for (auto &item : items)
-      if (!ids.contains(item.at("identifier").get<string>()))
-        kept.push_back(std::move(item));
-    items = std::move(kept);
+  locked([&] { removeLocked(id, nullptr); });
+}
+
+void Items::removeLocked(const string &id, const Removal *removal) const {
+  auto doc = load();
+  auto &items = doc.at("items");
+  find(items, id);
+  auto ids = withDescendants(items, {id});
+  json kept = json::array();
+  for (auto &item : items)
+    if (!ids.contains(item.at("identifier").get<string>()))
+      kept.push_back(std::move(item));
+  items = std::move(kept);
+  if (removal)
+    removal->commit(file, doc.dump());
+  else
     saveStore(file, doc.dump());
-  });
 }
