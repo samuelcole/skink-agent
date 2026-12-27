@@ -453,6 +453,7 @@ void Session::restoreLeft(const string &key) {
       chat.leftUndone = nullptr;
       chat.leftAsked.clear();
       chat.leftOffered = chat.leftCut = false;
+      chat.asksEachPress = false;
     } else if (type == "turn_end") {
       chat.leftCut = eventField<string>(e, "stopReason", "") != "end_turn";
     } else if (type == "hand_back") {
@@ -473,6 +474,7 @@ void Session::restoreLeft(const string &key) {
                           {"closes", chat.closes}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;
+      chat.asksEachPress = eventField<bool>(e, "asksEachPress", false);
     }
   }
 }

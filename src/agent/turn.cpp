@@ -536,6 +536,19 @@ std::string Session::onlineHint(const Turn &turn) const {
          "pages__webpane_read before you search. Otherwise your usual rules "
          "apply.]\n";
 }
+// Said only where every press asks the person anyway: see asksEachPress.
+constexpr const char *kMayPress =
+    "read the page first. If it doesn't say, you may press one button or link "
+    "that leads to the answer, then look again. Never one that sends, buys, "
+    "signs in or changes anything.";
+bool Session::asksBeforePress(const Turn &turn) const {
+  try {
+    return !turn.openPageHost.empty() &&
+           actingLevel(turn, "https://" + turn.openPageHost) == ActingLevel::WithOk;
+  } catch (...) {
+    return false; // settings that can't be read
+  }
+}
 std::string Session::hint(const Turn &turn, const string &asked) const {
   std::string prefix;
   // The date is in the instructions too. A small model needs it close by to
@@ -602,7 +615,8 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
         "pages__webpane_act with refs from it, filling in everything they "
         "gave. Then call pages__webpane_snapshot again and tell them only what "
         "it shows now. If it doesn't show that it worked, say so. If they only "
-        "want to know something, press nothing.]\n";
+        "want to know something, " +
+        string(asksBeforePress(turn) ? kMayPress : "press nothing.") + "]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
   const auto hasControls = [&turn] {
@@ -1028,7 +1042,7 @@ void Session::offerHandBack(Turn &turn, const string &note) {
     return;
   }
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
-                     left.at("site"), left.value("page", ""));
+                     left.at("site"), left.value("page", ""), chat.asksEachPress);
   update(turn.sid, "agent_message_chunk",
          {{"content", {{"type", "text"}, {"text", note}}},
           {"_meta", handBackMeta(tool, left.at("site"), left.value("page", ""))}});
@@ -1587,8 +1601,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         // Recovery requires disclosure unless it reads an explicit false.
       }
     }
-    user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
-                   memoryNote + recall + note;
+    user.content = turn.localTurn ? hint(turn, asked) : onlineHint(turn);
+    if (!turn.looks) {
+      // Going on with a message goes on asking, and so does one that may be.
+      turn.asksEachPress =
+          turn.localTurn &&
+          (user.content.find(kMayPress) != string::npos ||
+           (chat.asksEachPress && (handedBack || goesOn || corrected ||
+                                   undone.is_object())));
+      chat.asksEachPress = turn.asksEachPress;
+    }
+    user.content += memoryNote + recall + note;
     if (hasPages && turn.openedRequest)
       user.content +=
           "[Skink's note: this is a retry. The requested address was opened "

@@ -784,6 +784,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
   }
+  for (auto &step : steps)
+    step.asksAlone = turn.asksEachPress && step.act != "type";
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())

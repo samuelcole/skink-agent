@@ -921,6 +921,77 @@ def a_doubted_press_is_the_persons_to_decide():
                 assert c.do(act, act, words=words, answer="deny") == [] and len(c.asked) == 1, (acting, words, c.asked)
 
 
+def pressing_to_find_an_answer_always_asks():
+    """The local AI may press a button to find an answer, where a press asks
+    anyway. After that note, each press has a question of its own, whatever changes."""
+    other = "https://other.example"
+    step = lambda ref: dict(ref=ref, do="click", **WHY)
+    act = lambda *refs: ("webpane_act", dict(actions=[step(ref) for ref in refs]))
+    may = "you may press one button or link that leads to the answer"
+    shown = dict(host="library.example", path="/", title="Library")
+    def prepared(c, page=shown):
+        c.window.shows = page
+        c.window.targets = {"e1": PLAIN, "e3": dict(PLAIN, name="More")}
+    def said(c, text, **meta):
+        c.window.calls.clear()
+        c.reply, c.asked = "", []
+        assert c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text)], _meta=meta)["result"]["stopReason"] == "end_turn"
+        return [args["actions"][0]["ref"] for name, args, _ in c.window.calls if name == "webpane_act"]
+    # Only with a page open, at Ask me first. Elsewhere the note is as it was.
+    for acting, page, told in ((None, shown, True), (None, None, False), (OWN, shown, False),
+                               (dict(ceiling=1), shown, False)):
+        with chat(acting) as c:
+            prepared(c, page)
+            said(c, "When does it close? SHOW")
+            assert (may in c.reply) == told != ("press nothing" in c.reply), (acting, page, c.reply)
+    names = lambda c: [[s["page"]["name"] for s in a["_meta"]["skink"]["ask"]["steps"]] for a in c.asked if a["_meta"]["skink"]["ask"]["kind"] == "actions"]
+    can_rise = dict(ceiling=4, origins={ORIGIN: dict(ceiling=4, useAsDefault=False)})
+    moved_to = dict(ceiling=3, origins={other: dict(ceiling=4, useAsDefault=True)})
+    for page in (shown, None):
+        own = page is not None
+        with chat() as c:
+            prepared(c, page)
+            # A yes to one is no yes to the next, which takes a fresh look first.
+            assert len(c.do(act("e1", "e3"))) == (1 if own else 2), c.said
+            assert names(c) == ([["Next"]] if own else [["Next", "More"]]), (page, names(c), c.said)
+        # The level goes up in the middle.
+        with chat(can_rise) as c:
+            prepared(c, page)
+            assert len(c.do(("set_site_level", dict(level="act_on_own", reason="Quicker")), act("e1"), act("e3"))) == 2, c.said
+            assert names(c) == ([["Next"], ["More"]] if own else []), (page, names(c), c.said)
+        # It moves to a site at Do it for me.
+        with chat(moved_to) as c:
+            prepared(c, page)
+            c.window.page = dict(origin=other, document="doc-2")
+            assert len(c.do(act("e1"))) == 1 and names(c) == ([["Next"]] if own else []), (page, names(c), c.said)
+            # The next message is a new one. No page is open as it starts.
+            c.window.shows = None
+            assert len(c.do(act("e1"))) == 1 and names(c) == [], (page, names(c))
+        # The person takes the page, allows more there, and hands it back or
+        # types that. It's kept over a look and a restart too.
+        for how in ("hand back", "typed", "restart"):
+            with tempfile.TemporaryDirectory() as folder:
+                with chat(where=folder) as c:
+                    prepared(c, page)
+                    c.window.results = [TAKEN]
+                    said(c, "Go. REDO CALL " + json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[step("e1")]))]))
+                    c.limit(OWN)
+                    sid = c.sid
+                    if how != "restart":
+                        done = said(c, "keep going") if how == "typed" else said(c, "Handed back the page", skinkHandBack=True)
+                        assert done == ["e1"] and names(c) == ([["Next"]] if own else []), (how, page, done, names(c), c.reply)
+                if how == "restart":
+                    with chat(where=folder) as c:
+                        c.open(sid)
+                        prepared(c, page)
+                        c.window.results = [dict(content=[dict(type="text", text='button "Next" [ref=e1]')])]
+                        said(c, "Handed back the page", skinkHandBack=True)
+                        log = "".join(p.read_text(encoding="utf-8") for p in (c.root / "tasks").glob("*.jsonl"))
+                        assert ('"asksEachPress":true' in log) == own, log
+                        done = [n for n, *_ in c.window.calls if n == "webpane_act"]
+                        assert len(names(c)) == (len(done) if own else 0) and done, (page, done, names(c), c.reply)
+
+
 def asked_to_do_something_it_looks_at_the_buttons_first():
     """Every time a small model missed a button that was there, it had answered
     without looking for one. And it said "Successfully pressed" of nothing."""
@@ -1878,7 +1949,7 @@ for check in closing if "closing" in sys.argv[2:] else (asks_unless_the_person_s
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:
         check()
         print("ok", check.__name__)
