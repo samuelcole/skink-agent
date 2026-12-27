@@ -310,13 +310,6 @@ json Session::tools(Turn &turn) {
     list.push_back(searchTool());
     turn.ownSearch = true;
   }
-  // Its title, or what it says about its tools, is in front of the model now.
-  if (!turn.openPageHost.empty() ||
-      any_of(list.begin(), list.end(), [](const auto &t) {
-        const string name = t.at("name");
-        return siteTool(name) || name.starts_with("pages__linked__");
-      }))
-    turn.chat->sawSite = true;
   if (offersArchive(turn))
     for (auto &t : archiveTools(!turn.localTurn))
       list.push_back(std::move(t));
@@ -1320,7 +1313,6 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     update(turn.sid, "tool_call", call);
   }
-  turn.chat->sawSite = true;
   string text;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
