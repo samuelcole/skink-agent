@@ -337,6 +337,8 @@ private:
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   void leaveUnjudged(MemoryWork &&work);
+  // For a message that's lost to memory. Call with memoryGuard.
+  void giveUp(const MemoryWork &work);
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
