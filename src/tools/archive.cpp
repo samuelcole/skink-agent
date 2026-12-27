@@ -320,7 +320,13 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       text = repliedInstead(turn, "look in tasks done with another AI");
     }
     if (!failed && !given.empty()) {
-      // Before the model sees any of it.
+      // The prompt may have started without recall. Record the change
+      // before giving the model any of the search results.
+      if (!chat.recalled) {
+        lock_guard<mutex> stream(taskStream);
+        if (chat.task.isOpen())
+          chat.task.disclosure(true);
+      }
       chat.recalled = true;
       noteRecalled(chat, given);
       registerRecall(turn, given);
