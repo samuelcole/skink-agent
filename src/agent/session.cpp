@@ -254,9 +254,10 @@ string_view Session::replayTaskLocked(const string &key) {
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
     // Skink can write its own tool confirmation. If the call line is
-    // damaged, a surviving status, step or permission is still evidence.
+    // damaged, surviving action, status, step or permission records still count.
     if (type == "tool_call" || type == "tool_status" || type == "tool_step" ||
-        type == "permission_open" || type == "permission_close") {
+        type == "permission_open" || type == "permission_close" ||
+        type == "action_start" || type == "action_end") {
       turnKind = {};
       if (showedAnswer)
         lastAnswerKind = {};
@@ -301,7 +302,8 @@ string_view Session::replayTaskLocked(const string &key) {
               first, text->find_last_not_of(" \t\r\n") - first + 1);
           if (words == kNothingLeft || words == kActionFailed ||
               words == kControlFailed || words == kAnswerTooLong ||
-              words == kNothingToAdd || words == kNoAnswerReply || words == "Stopped.")
+              words == kCheckPageBeforeRetry || words == kNothingToAdd ||
+              words == kNoAnswerReply || words == "Stopped.")
             turnKind = {};
           noteAnswer();
         }

@@ -2250,9 +2250,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 answer.content =
                     turn.unanswered ? kNoAnswerReply
                     : turn.chat->denied ? "Stopped."
-                    : actedSince(messages)
-                        ? "That didn't work. Check the page before "
-                          "trying again."
+                    : actedSince(messages) ? kCheckPageBeforeRetry
                     : said.cut ? noteForStopReason("max_tokens")
                                : kActionFailed;
               chunk(answer.content);
