@@ -1320,7 +1320,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     try {
       lock_guard<mutex> stream(taskStream);
-      sendTask(turn.sid, turn.chat->task, "running");
+      sendTask(turn.sid, turn.chat->task, turn.queued ? "queued" : "running");
     } catch (...) {
     }
     // The question is on record by now, so a task that never got its place is

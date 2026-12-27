@@ -454,6 +454,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Workers can reach the queue out of order, especially when one
         // has a long message to log. Reserve their places in receipt order.
         turn.place = turn.line ? turn.line->join(reply) : 0;
+        // A peek can precede the worker's first update. Don't announce a
+        // waiting prompt as running: the window may need to withdraw it.
+        turn.queued = turn.line && !turn.line->has(turn.place);
         turn.active = true;
         takePlace(turn);
         // Set here, synchronously, on this dispatch thread, not inside
@@ -471,6 +474,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         } catch (const system_error &) {
           // No thread to be had. Left as it is, nothing would ever run again.
           leaveLine(turn);
+          turn.queued = false;
           turn.running = turn.active = false;
           turn.stopped = true;
           turn.plan.reset();

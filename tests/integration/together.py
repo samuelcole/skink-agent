@@ -321,6 +321,9 @@ def a_fifth_waits():
         for task in tasks[4:]:
             ids[task] = client.prompt("hold", task)
             client.reaches(task, "queued")
+            # The window uses running to distinguish work already underway
+            # from prompts to withdraw when the person chooses local.
+            assert "running" not in client.statuses(task), client.statuses(task)
         assert client.listed() == {**dict.fromkeys(tasks[:4], "running"), "eve": "queued", "fay": "queued"}
         # Looking in on a waiting one says so too.
         client.ask("session/load", sessionId=client.sessions["eve"], cwd=client.store, mcpServers=[])
