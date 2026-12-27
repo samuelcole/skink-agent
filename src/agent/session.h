@@ -202,6 +202,7 @@ private:
     bool onSelection = false; // and part of the page was selected
     bool retry = false; // window hint, checked against this chat's task log
     bool openedRequest = false;
+    bool keptOpen = false; // the person declined a close this turn
     bool keepPage = false; // a retry must not replace even a hidden page
     std::string requestedAddress;
     bool onlyOpening = false; // the turn asked to open an address, and no more

@@ -57,7 +57,7 @@ class Pages(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if request["method"] == "tools/list":
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
-                "webpane_open", "webpane_read", "webpane_act", "webpane_point", "web_search",
+                "webpane_open", "webpane_read", "webpane_act", "webpane_point", "webpane_close", "web_search",
                 "browser_choose",                 "linked__find", SITE_TOOL)])
         elif request["method"] == "tools/call":
             name = request["params"]["name"]
@@ -73,6 +73,8 @@ class Pages(BaseHTTPRequestHandler):
             text, failed = self.server.replies.get(name, ("ok", False))
             result = dict(content=[dict(type="text", text=text)], isError=failed,
                           structuredContent=dict(ok=not failed))
+            if getattr(self.server, "kept", False):
+                result["structuredContent"]["skink"] = "page_kept"
         else:
             result = {}
         self.answer(request, result)
@@ -97,7 +99,7 @@ class Agent:
 
     def rpc(self, method, **params):
         self.serial += 1
-        self.answer, self.tools = "", []
+        self.answer, self.tools, self.steps = "", [], []
         self.send(id=self.serial, method=method, params=params)
         for line in self.proc.stdout:
             msg = json.loads(line)
@@ -111,6 +113,8 @@ class Agent:
             update = msg.get("params", {}).get("update", {})
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.answer += update["content"]["text"]
+            if update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+                self.steps.append(update.get("_meta", {}).get("skink", {}).get("step"))
             # A replayed update, on load, has a status and no content.
             if update.get("sessionUpdate") == "tool_call_update" and "content" in update:
                 self.tools.append((update["status"], update["content"][0]["content"]["text"]))
@@ -349,8 +353,37 @@ def learned_sites_hold_nothing_personal():
             assert "teal" not in json.dumps(sections[1]), sections
 
 
+def closing_a_page():
+    close = ("webpane_close", {})
+    with store() as (root, server):
+        with agent(root, server, memory=False) as a:
+            a.open()
+            sid = a.sid
+            server.kept = True
+            server.replies = {"webpane_close": ("Kept the page open", False)}
+            assert a.ask("close this page", close, close) == [close], server.calls
+            assert "Kept the page open" in a.steps and "Closed the page" not in a.steps, a.steps
+            assert "Closing the page" in a.steps, a.steps
+            assert a.tools == [("completed", "The person chose to keep the page open. Do not ask again this turn.")], a.tools
+            a.ask("read this page", ("webpane_read", {}))
+            assert "Kept the page open" not in a.steps, a.steps
+            server.kept = False
+            server.replies = {"webpane_close": ("Closed the page", False)}
+            # Without the new signal (also the old log format), a completed
+            # close means closed. Another turn can ask again.
+            assert a.ask("close this page", close) == [close], server.calls
+            assert "Closed the page" in a.steps, a.steps
+            server.replies = {"webpane_close": ("Couldn't close the page", True)}
+            a.ask("close this page", close)
+            assert "Couldn't close the page" in a.steps, a.steps
+        with agent(root, server, memory=False) as a:
+            a.open(sid)
+            for label in ("Kept the page open", "Closed the page", "Couldn't close the page"):
+                assert label in a.steps, a.steps
+
+
 failures = 0
-for check in (memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
+for check in (closing_a_page, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()

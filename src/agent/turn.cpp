@@ -1323,6 +1323,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     turn.hasRead = turn.searchedWhileTaken = turn.leftOnly = false;
     turn.readPages.clear();
+    turn.keptOpen = false;
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
     turn.leftNote.clear();
     turn.searchText.clear();

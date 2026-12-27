@@ -329,7 +329,7 @@ void TaskLog::toolCall(const string &toolCallId, const string &title,
 }
 
 void TaskLog::toolStatus(const string &toolCallId, const string &status,
-                         const json &passage, bool left) {
+                         const json &passage, bool left, bool keptOpen) {
   flushText();
   json event = {
       {"type", "tool_status"}, {"toolCallId", toolCallId}, {"status", status}};
@@ -337,6 +337,8 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status,
     event["passage"] = passage;
   if (left)
     event["left"] = true;
+  if (keptOpen)
+    event["keptOpen"] = true;
   append(std::move(event));
 }
 

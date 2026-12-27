@@ -67,6 +67,8 @@ Every provider is told today's date, in the computer's own time zone. The rest o
 
 ### When the person uses the page
 
+- **Closing a page.** Only ask the window to close a page when the person requests it. If they choose to keep it, the window answers `webpane_close` with success and `structuredContent.skink: "page_kept"`. The agent tells the model not to ask again and declines further close calls in that turn. The task log keeps one flag, not the address or the tool result, so the step reads “Kept the page open” after a restart too. A completed close without the flag reads “Closed the page”.
+
 A page is the person's once they use it while Skink is answering. The browser decides that, not the agent.
 
 - **Refused steps.** The browser refuses to open a page, highlight, or run a site's own tool, with `structuredContent: {"skink": "page_in_use", "site"?: "https://shop.example"}`. Reading still works. The step carries `_meta.skink.left: true`, and its log line `"left": true`. A yes to a permission question gives the page back to Skink.

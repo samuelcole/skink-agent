@@ -751,6 +751,11 @@ string stepText(const string &tool, const string &site, const string &status) {
       return "Couldn't open that page";
     return (done ? "Opened " : "Opening ") + (site.empty() ? "a page" : site);
   }
+  if (tool == "pages__webpane_close") {
+    if (status == "kept")
+      return "Kept the page open";
+    return pick("Closing the page", "Closed the page", "Couldn't close the page");
+  }
   if (tool == "pages__webpane_read" || tool == "pages__webpane_snapshot")
     return pick("Reading the page", "Read the page", "Couldn't read the page");
   if (tool == "pages__webpane_point")

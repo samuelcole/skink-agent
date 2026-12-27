@@ -1168,6 +1168,10 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
+  constexpr auto keptMessage =
+      "The person chose to keep the page open. Do not ask again this turn.";
+  if (turn.keptOpen && name == "pages__webpane_close")
+    return keptMessage;
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
   if (name == "pages__webpane_open" && args.contains("url") &&
@@ -1226,6 +1230,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   turn.chat->sawSite = true;
   string text;
+  bool kept = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        redefined = false, called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1439,6 +1444,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
       // Said by the browser beside the text, where a page can't put it.
+      kept = !failed && name == "pages__webpane_close" &&
+             r.contains("structuredContent") &&
+             r.at("structuredContent").is_object() &&
+             r.at("structuredContent").value("skink", json()) == "page_kept";
+      if (kept) {
+        turn.keptOpen = true;
+        text = keptMessage;
+      }
       left = failed && !browserApprovals &&
              (name == "pages__webpane_open" ||
                         name == "pages__webpane_point" || siteTool(name)) &&
@@ -1545,7 +1558,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     done["_meta"]["skink"]["steps"] = turn.stepLines;
   if (!capturedPassage.is_null())
     done["_meta"]["skink"]["passage"] = capturedPassage;
-  describe(done, left ? "left" : failed ? "failed" : "completed");
+  describe(done, kept ? "kept" : left ? "left" : failed ? "failed" : "completed");
   if (left) // not a failure, though its status says so: the window shows it
     done["_meta"]["skink"]["left"] = true;
   {
@@ -1553,7 +1566,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     try {
       if (chat.task.isOpen())
         chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage,
-                             left);
+                             left, kept);
     } catch (...) {
       // It's done, whether or not that could be saved.
     }

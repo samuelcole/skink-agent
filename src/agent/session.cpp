@@ -166,6 +166,7 @@ void Session::replayTaskLocked(const string &key) {
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
   map<string, json> stepLines; // toolCallId -> what became of its steps
+  set<string> keptOpen;
   set<string> leftSteps; // not taken: the person was using the page
   map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
@@ -186,6 +187,10 @@ void Session::replayTaskLocked(const string &key) {
       if (!toolCallId || toolCallId->empty() || !status)
         continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
+      if (*status == "completed" && eventField<bool>(e, "keptOpen", false))
+        keptOpen.insert(*toolCallId);
+      else
+        keptOpen.erase(*toolCallId);
       if (eventField<bool>(e, "left", false))
         leftSteps.insert(*toolCallId);
       else
@@ -290,7 +295,8 @@ void Session::replayTaskLocked(const string &key) {
                    {"kind", eventField<string>(e, "kind", "other")},
                    {"status", status}};
       const bool left = leftSteps.contains(id);
-      const auto step = stepText(title, site, left ? "left" : status);
+      const bool kept = title == "pages__webpane_close" && keptOpen.contains(id);
+      const auto step = stepText(title, site, kept ? "kept" : left ? "left" : status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
       if (left)
