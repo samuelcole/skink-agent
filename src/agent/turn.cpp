@@ -2189,8 +2189,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             };
             // An online model's last reply. Not streamed: it's checked before
             // anyone sees it. One that isn't an answer is asked for once more,
-            // with no tools listed. Some servers refuse that: then there's no
-            // answer, but not a failed turn.
+            // with no tools listed. Some servers reject that request format.
             const auto lastReply = [&](const vector<common_chat_msg> &last) {
               struct Said {
                 string words, found; // the answer, or what else is worth saying
@@ -2227,6 +2226,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 Said again;
                 try {
                   again = ask({});
+                } catch (const Refused &error) {
+                  // A key, limit or credit refusal isn't a format problem.
+                  if (error.reason != Refused::Reason::model)
+                    throw;
+                  require(!turn.stopped);
                 } catch (const exception &) {
                   require(!turn.stopped);
                 }
