@@ -824,7 +824,6 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
       before = restores;
     }
     const bool edit = !wanted.replaces.empty();
-    bool unsaved = edit; // as far as an older service can tell
     auto look = inList(*service, turn.stopped, wanted, deadline);
     if (look.memory.is_null() && look.complete &&
         takesArgument(*service, "memory_list", "current_of")) {
@@ -837,27 +836,19 @@ string Session::correctedSince(Turn &turn, Provider &provider) {
           left).at("memories");
       // Still the old one: the edit hasn't been saved. Otherwise it was, though
       // its answer was lost, and may have been replaced since.
-      unsaved = edit && current.size() == 1 &&
-                current.front().at("id") == wanted.replaces;
-      if (current.size() == 1 && !unsaved)
+      if (current.size() == 1 &&
+          !(edit && current.front().at("id") == wanted.replaces))
         look.memory = current.front();
     }
     if (look.memory.is_null() && look.complete) {
-      if (edit) {
-        // It may still be on its way. After a while, it was never saved.
-        const auto now = chrono::duration<double>(
-                             chrono::system_clock::now().time_since_epoch())
-                             .count();
-        if (now - moment(wanted.at) <= 600) {
-          corrections.place(wanted.memory, "");
-          continue;
-        }
-        if (unsaved) {
-          corrections.dropped(wanted.memory);
-          continue;
-        }
-        // Saved, and forgotten since: it can still be taken back.
+      // An edit may still be on its way.
+      if (const chrono::duration<double> now =
+              chrono::system_clock::now().time_since_epoch();
+          edit && now.count() - moment(wanted.at) <= 600) {
+        corrections.place(wanted.memory, "");
+        continue;
       }
+      // Out of the list isn't gone for good: it can be taken back.
       lock_guard guard(memoryGuard);
       if (restores == before)
         corrections.missed(wanted.memory);

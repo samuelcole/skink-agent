@@ -40,7 +40,7 @@ for line in sys.stdin:
         for tool in result["tools"]:
             if tool["name"] in ("recall", "memory_list"):
                 field = "with_ids" if tool["name"] == "recall" else "current_of"
-                tool["inputSchema"] = {"properties": {field: {}}}
+                tool["inputSchema"] = {"properties": {} if store.with_name("older").exists() else {field: {}}}
     else:
         name, args, meta = req["params"]["name"], req["params"]["arguments"], req["params"].get("_meta", {})
         fact = next((f for f in facts if f["id"] == args.get("id")), None)
@@ -250,33 +250,26 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         call(rpc, "retain", content="I live in Lisbon.", at="2035-01-01T00:00:00Z")
         rpc("session/load", sessionId=owner, cwd="/", mcpServers=[])
         assert note(ask(rpc, owner, diet)[0]) == ["I live in Lisbon."]
-    root = Path(tmp) / "returned"
     # The answer is lost long ago, and the new words were forgotten before the
-    # task was opened again. Taken back, they still belong to it. An edit that
-    # was never saved doesn't.
-    with start(root, runtime) as rpc:
-        owner, other = new(rpc), new(rpc)
-        ask(rpc, owner, "I live in Paris.", show=False)
-        ask(rpc, other, "I own a glider.", show=False)
-        (root / "memory/die").touch()
-        call(rpc, "memory_edit", id=find("Paris"), content="I live in London.", at="2026-01-01T00:00:00Z", lost=True)
-    with start(root, runtime) as rpc:
-        london = find("London")
-        call(rpc, "memory_forget", id=london)
-        for sid in (owner, other):
-            rpc("session/load", sessionId=sid, cwd="/", mcpServers=[])
-        for _ in range(2):
-            assert not note(ask(rpc, owner, diet)[0])
-        call(rpc, "memory_restore", id=london)
-        assert note(ask(rpc, owner, diet)[0]) == ["I live in London."]
-        # Never saved: what's kept of it goes.
-        saved = root / "memory-corrections.json"
-        items = json.loads(saved.read_text())
-        items["items"].append(dict(items["items"][0], memory="edit 2026-01-02T00:00:00Z", at="2026-01-02T00:00:00Z",
-                                   replaces=find("glider"), below="", missed=False, gone=False, tasks=[other]))
-        saved.write_text(json.dumps(items))
-        assert not note(ask(rpc, other, diet)[0])
-        assert "2026-01-02" not in saved.read_text()
+    # task was opened again. Taken back, they still belong to it, also with a
+    # service that can't say what replaced a memory.
+    for older in (False, True):
+        root = Path(tmp) / f"returned {older}"
+        with start(root, runtime) as rpc:
+            owner = new(rpc)
+            ask(rpc, owner, "I live in Paris.", show=False)
+            (root / "memory/die").touch()
+            call(rpc, "memory_edit", id=find("Paris"), content="I live in London.", at="2026-01-01T00:00:00Z", lost=True)
+        if older:
+            (root / "memory/older").touch()
+        with start(root, runtime) as rpc:
+            london = find("London")
+            call(rpc, "memory_forget", id=london)
+            rpc("session/load", sessionId=owner, cwd="/", mcpServers=[])
+            for _ in range(3):
+                assert not note(ask(rpc, owner, diet)[0])
+            call(rpc, "memory_restore", id=london)
+            assert note(ask(rpc, owner, diet)[0]) == ["I live in London."]
     root = Path(tmp) / "repeated"
     # The list stays open while another task repeats a fact. The id is the
     # same, but the last task to say it has changed.
