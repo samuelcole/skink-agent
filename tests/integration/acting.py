@@ -1789,6 +1789,35 @@ def a_question_about_something_else_outlives_the_close():
                 assert ended == "cancelled" and not c.offers, (ended, c.offers)
 
 
+def a_close_withdraws_presses_put_off_on_hand_back():
+    """The first press used up the offer, and what was put off after it took its place."""
+    form = dict(ref="form", do="click", **WHY)
+    for closed in (False, True):
+        with chat(OWN) as c:
+            item = task_item(c)
+            # A form with an empty field is put off without a question.
+            c.window.targets["form"] = dict(PLAIN, name="Review", clickAlwaysAsks="form")
+            c.window.empty = dict(form=["Search"])
+            watch_offers(c)
+            c.window.results = [TAKEN]
+            script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[NEXT, form])),
+                                 dict(name="pages__webpane_snapshot", arguments={})])
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
+            assert c.offers
+            watch_offers(c)
+            acts = lambda: [args for name, args, _ in c.window.calls if name == "webpane_act"]
+            ask_and_hold(c, lambda request: LOOKING(request) and len(acts()) == 2, **HAND_BACK)
+            assert acts()[1]["actions"] == [SENT_NEXT], acts()
+            if closed:
+                close_page(c, item)
+            else:
+                c.send(method="session/cancel", params=dict(sessionId=c.sid))
+            assert let_go(c) == "cancelled" and bool(c.offers) == (not closed), (closed, c.offers)
+            watch_offers(c)
+            c.open(c.sid)
+            assert bool(c.offers) == (not closed), (closed, "after opening it again", c.offers)
+
+
 def a_hand_back_goes_on_when_the_page_goes_otherwise():
     """Skink closed it as a step of the turn, or it was put away."""
     with chat(OWN) as c:
@@ -1959,6 +1988,7 @@ def going_further_reads_in_plain_words():
 failures = 0
 closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
            a_question_about_something_else_outlives_the_close,
+           a_close_withdraws_presses_put_off_on_hand_back,
            a_hand_back_goes_on_when_the_page_goes_otherwise,
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
