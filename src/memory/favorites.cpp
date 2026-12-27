@@ -1,5 +1,5 @@
 // "What should I make next?" names no site and shares no word with "My favorite
-// pattern site is patternbarn.example" or "Robin wants a yellow raincoat", so
+// plan site is planbarn.example" or "Petra wants a yellow birdhouse", so
 // recall finds neither, and a small model given both only repeated one. So the
 // model on this computer is asked in small steps whether a site they told Skink
 // of could help, and what to look for there. Opening it asks them first, like

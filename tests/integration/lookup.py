@@ -3900,29 +3900,29 @@ def _():
 
 
 MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
-            memories=["The user takes the 8:10 train.", "The user's favorite pattern site is patternbarn.example.",
-                      "Robin wants a yellow raincoat with deep pockets.", "Mina wants tickets to a concert."])
+            memories=["The user takes the 8:10 train.", "The user's favorite woodworking plan site is planbarn.example.",
+                      "Petra wants a yellow birdhouse with two doors.", "Mina wants tickets to a concert."])
 # Depends on them, the first site, it could help, the first two facts below, and the words.
-THINKS = [{"text": "Yes"}, {"text": "1"}, {"text": "yes."}, {"text": "1, 2"}, {"text": '"yellow raincoat"\n'}]
+THINKS = [{"text": "Yes"}, {"text": "1"}, {"text": "yes."}, {"text": "1, 2"}, {"text": '"yellow birdhouse"\n'}]
 
 
 @check("a question that names no site can use a remembered site's own search, for something remembered")
 def _():
-    site, reads = "https://patternbarn.example", [READ_IT, {"text": "A raincoat for Robin."}]
+    site, reads = "https://planbarn.example", [READ_IT, {"text": "A birdhouse for Petra."}]
     opens = lambda r: [args for name, args in r["calls"] if name == "webpane_open"]
     r = run(THINKS + reads, answers="allow", **MAKE)
-    assert r["asked"] == ["pages__webpane_open"] and opens(r) == [{"url": site, "search": "yellow raincoat"}], (r["asked"], r["calls"], r["said"])
-    assert r["said"].endswith("A raincoat for Robin."), r["said"]
+    assert r["asked"] == ["pages__webpane_open"] and opens(r) == [{"url": site, "search": "yellow birdhouse"}], (r["asked"], r["calls"], r["said"])
+    assert r["said"].endswith("A birdhouse for Petra."), r["said"]
     # Newest first, without the site among the wishes. What it answers with is only what the search came from.
     listed = r["seen"][3]["messages"][0]["content"]
-    assert "1. Mina wants tickets" in listed and "2. Robin wants" in listed and "patternbarn" not in listed, listed
+    assert "1. Mina wants tickets" in listed and "2. Petra wants" in listed and "planbarn" not in listed, listed
     given = r["seen"][5]["messages"][-1 if r["seen"][5]["messages"][-1]["role"] == "user" else -3]["content"]
-    assert "yellow raincoat" in given and site[8:] in given and "Mina" not in given and "8:10" not in given, given
+    assert "yellow birdhouse" in given and site[8:] in given and "Mina" not in given and "8:10" not in given, given
     # Nothing is sent before they say so.
     r = run(THINKS + reads, answers="deny", **MAKE)
     assert r["asked"] == ["pages__webpane_open"] and not opens(r), (r["asked"], r["calls"])
     # A whole memory is never the words, with its full stop or without. Nobody is even asked.
-    for whole in ("Mina wants tickets to a concert.", "Robin likes newts"):
+    for whole in ("Mina wants tickets to a concert.", "Petra likes newts"):
         r = run(THINKS[:4] + [{"text": whole}, ANSWER], **dict(MAKE, memories=[*MAKE["memories"][:3], whole.rstrip(".") + "."]))
         assert not opens(r) and not r["asked"], (whole, r["asked"], r["calls"])
 
@@ -3936,8 +3936,8 @@ def _():
             ([THINKS[0], {"text": "none"}, ANSWER], MAKE),
             ([THINKS[0], {"text": "7"}, ANSWER], MAKE),                         # no such line
             ([THINKS[0], THINKS[1], {"text": "no"}, ANSWER], MAKE),
-            ([*THINKS[:4], {"text": "a raincoat\nor tickets"}, ANSWER], MAKE),  # not words for a box
-            ([*THINKS[:4], {"text": "raincoat " * 9}, ANSWER], MAKE),
+            ([*THINKS[:4], {"text": "a birdhouse\nor tickets"}, ANSWER], MAKE),  # not words for a box
+            ([*THINKS[:4], {"text": "birdhouse " * 9}, ANSWER], MAKE),
             ([ANSWER], lone),
             ([ANSWER], dict(MAKE, source="observed")),                          # a page can name itself
             ([ANSWER], dict(MAKE, source="import")),
