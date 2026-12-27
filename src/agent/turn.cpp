@@ -2303,9 +2303,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       const bool notice = handedBack && turn.takingUp.is_object() &&
                           !turn.triedStep && !turn.replied &&
                           turn.terminalReply.empty() && shown.empty() &&
-                          !chat.leftNotice.empty();
+                          !chat.leftNotice.text().empty();
       if (notice)
-        shown = chat.leftNotice;
+        shown = chat.leftNotice.text();
       if (!turn.yours.empty())
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
       if (!shown.empty() && !chat.denied &&

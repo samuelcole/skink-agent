@@ -1322,7 +1322,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Keep deferred steps through the final page-use check too. A later
       // dispatch clears this, and without a hand-back it isn't shown.
       if (!result.leftOn.empty())
-        chat.leftNotice = result.leftNotice;
+        chat.leftNotice.remember(result.leftNotice, turn.stopped);
       // The person can take the page before even the first target check.
       if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
           pageUsed(turn, /* reporting */ true)) {

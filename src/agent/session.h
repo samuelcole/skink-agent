@@ -404,6 +404,19 @@ private:
   std::map<std::string, ChatStore> otherStores;
   static std::string startedWith(const std::string &key);
   ChatStore &storeFor(const std::string &key);
+  // A retry can propose fewer controls than were left. Until a dispatch,
+  // refusal or new request, only the original list describes what was left.
+  class LeftNotice {
+    std::string words;
+
+  public:
+    void remember(const std::string &candidate, bool stopped) {
+      if (!stopped && words.empty())
+        words = candidate;
+    }
+    void clear() { words.clear(); }
+    const std::string &text() const { return words; }
+  };
   struct LiveChat {
     std::pair<std::string, std::string> endpoint;
     std::vector<common_chat_msg> history;
@@ -439,7 +452,7 @@ private:
     // restart needs: see TaskLog::handBack.
     json leftUndone;
     // Kept across task switches, never reconstructed from the task log.
-    std::string leftNotice;
+    LeftNotice leftNotice;
     std::string leftAsked;
     // The last look at the whole page, without its refs, and what was pressed
     // since. If it looks the same, the press did nothing to see. Its size and

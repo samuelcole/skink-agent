@@ -300,6 +300,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
                     choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else "allow" if recall == "stop second" else recall
+                    if answers == "deny second":
+                        choice = "deny" if len(asked) == 2 else "allow"
                     if choice == "allow" and asked[-1].removeprefix("pages__") == freed_by:
                         server.taken = None
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
@@ -367,6 +369,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 threading.Thread(target=stop_soon, daemon=True).start()
             rpc("session/prompt", sessionId=sid, prompt=[part(then)], **handed(then, bool(memories)))
         if again:
+            if taken_again is not None:
+                server.taken = None
             rpc("session/prompt", sessionId=sid, prompt=[part(again)], **handed(again, bool(memories)))
         if moved:
             asked.clear()
@@ -2529,6 +2533,39 @@ def _():
             taken=0, then=HANDED, then_free=True, stop_then="before send", again=HANDED)
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_snapshot"], r["calls"]
     assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), r["replay"][-3:]
+
+
+@check("the skipped steps survive unsent retries until a dispatch, a refusal or a new request")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    batch["args"]["actions"] += click("deferred")["args"]["actions"]
+    both = "Skink didn't press “Next” or press “Review”."
+    tail = "Skink didn't press “Review”."
+    cases = [
+        ("redraw", [click("redraw"), ANSWER], {}, [both]),
+        ("switch tasks", [ANSWER, ANSWER], dict(other="What time is it?"), [both]),
+        ("take it twice", [ANSWER, ANSWER], dict(taken_again=2, again=HANDED), [both, both]),
+        ("attempt", [click("covered"), ANSWER], {}, []),
+        ("refuse", [batch, ANSWER], dict(answers="deny second"), []),
+        ("new question", [ANSWER, ANSWER], dict(then="What time is it?", taken_again=1, again=HANDED), []),
+        ("new tail", [batch, ANSWER], dict(taken_again=3, again=HANDED), [tail]),
+    ]
+    if hasattr(os, "mkfifo"):
+        cases.append(("cancel", [batch, ANSWER], dict(stop_then="before send", again=HANDED), [both]))
+    failures = []
+    for case, retry, how, expected in cases:
+        r = run([batch, *retry], online=True, mode="gecko", question="Press Next and Review", recall="allow",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                taken=0, then_free=True, **{"then": HANDED, **how})
+        lines = [line for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"
+                 for line in u["content"]["text"].splitlines() if line.startswith("Skink didn't press")]
+        presses = [args for name, args in r["calls"] if name == "webpane_act"]
+        if (lines != expected or not offers(r["updates"]) or
+                len(presses) != (2 if case in ("attempt", "new tail") else 1) or
+                (case == "refuse" and len(r["asked"]) != 2)):
+            failures.append((case, lines, r["calls"], r["asked"]))
+    assert not failures, failures
 
 
 @check("a deferred step remains named when the person takes the page before a fresh look")
