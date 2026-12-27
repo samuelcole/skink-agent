@@ -666,6 +666,17 @@ void Session::LeftNotice::defer(const SkippedSteps &steps) {
   }
 }
 
+void Session::logPageAction(Turn &turn, const string &key, const string &line,
+                            bool starting) {
+  lock_guard<mutex> stream(taskStream);
+  try {
+    if (auto &task = turn.chat->task; task.isOpen())
+      task.pageAction(key, line, starting);
+  } catch (...) {
+    // Best effort like toolStep: keep reporting the live outcome on a full disk.
+  }
+}
+
 Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                                        const json &args, string &permission) {
   constexpr const char *nothing = " Nothing was done.";
@@ -796,7 +807,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       }
       try {
         if (auto &task = turn.chat->task; task.isOpen())
-          task.toolStep(key, line, status);
+          task.toolStep(key, line, status, end == StepEnd::Unknown);
       } catch (...) {
         // The step has happened. Not being able to save a line about it, on a
         // full disk, must not end the turn as if it hadn't.
@@ -1000,6 +1011,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         *undone = nullptr;
     tell(step, StepEnd::Doing);
     testGate("SKINK_TEST_GATE_ACT");
+    logPageAction(turn, key, stepLine(step, StepEnd::Unknown), true);
     json r;
     bool sent = true;
     try {
@@ -1470,11 +1482,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // which cuts it for the local model only.
         if (name == "pages__webpane_snapshot" && !turn.localTurn)
           asked["_meta"]["skink"]["online"] = true;
+        if (does)
+          logPageAction(turn, key, turn.done.back(), true);
         try {
           r = mcp(turn, "tools/call", asked);
         } catch (const NotSent &) {
-          if (does)
+          if (does) {
+            logPageAction(turn, key, "", false);
             turn.done.pop_back();
+          }
           throw;
         }
       }
@@ -1493,6 +1509,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.contains("structuredContent") &&
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
+      if (does)
+        logPageAction(turn, key, left ? "" : turn.done.back(), false);
       if (!failed && name == "pages__webpane_open") {
         if (!turn.requestedAddress.empty() && args.contains("url") &&
             args.at("url").is_string() &&

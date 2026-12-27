@@ -298,9 +298,11 @@ void TaskLog::flushText() {
 }
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
-                        const string &provider, bool typed) {
+                        const string &provider, bool typed, optional<size_t> priorTurns) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
+  if (priorTurns)
+    event["priorTurns"] = *priorTurns;
   if (handedBack)
     event["handedBack"] = true;
   if (!provider.empty())
@@ -358,12 +360,20 @@ void TaskLog::handBack(const string &text, const string &asked, const string &to
 }
 
 void TaskLog::toolStep(const string &toolCallId, const string &text,
-                       const string &status) {
+                       const string &status, bool uncertain) {
   flushText();
   append({{"type", "tool_step"},
           {"toolCallId", toolCallId},
           {"text", text},
+          {"uncertain", uncertain},
           {"status", status}});
+}
+
+void TaskLog::pageAction(const string &toolCallId, const string &line,
+                         bool starting) {
+  flushText();
+  append({{"type", starting ? "action_start" : "action_end"},
+          {"toolCallId", toolCallId}, {"text", line}});
 }
 
 void TaskLog::permissionOpen(const string &requestId,

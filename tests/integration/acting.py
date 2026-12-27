@@ -658,6 +658,70 @@ def the_chat_says_what_was_done():
         assert c.lines == [] and c.said[0][0] == "failed", c.lines
 
 
+def a_crash_keeps_the_steps_for_the_model():
+    with chat(OWN) as c:
+        # The window processed both presses. Only the first reply made it back.
+        c.window.results = [dict(structuredContent=dict(ok=True)), None]
+        c.window.during = lambda: c.proc.kill() if len(c.window.calls) == 2 else None
+        try:
+            c.act(NEXT, NEXT)
+        except AssertionError as error:
+            assert str(error) == "agent disconnected", error
+        else:
+            raise AssertionError("the agent wasn't killed")
+        assert c.proc.wait() != 0 and len(c.window.calls) == 2
+        c.window.during = None
+        history = after_restart(c)
+        assert history.count("Go. CALL") == 1 and "didn't finish" in history, history
+        assert "Clicked “Next”; Tried to click “Next”" in history, history
+        assert "Don't do any of it again" in history, history
+
+
+def after_restart(c):
+    with subprocess.Popen(c.proc.args, encoding="utf-8", stdin=-1, stdout=-1,
+                          env={k: v for k, v in os.environ.items() if k != "SKINK_BROWSER_APPROVALS"}) as restarted:
+        c.proc = restarted
+        assert restarted.stdout.readline().startswith("skink-agent ")
+        c.rpc("initialize", protocolVersion=1, **OFFERS)
+        for _ in range(2):
+            c.lines, c.lines_of, c.reply = [], None, ""
+            c.open(c.sid)
+            assert "Skink's note" not in c.reply, c.reply
+        c.reply = ""
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="HISTORY SHOW")])
+        return c.reply
+
+
+def only_steps_that_could_have_run_survive():
+    for outcome in ("covered", "unconfirmed", "page_in_use", "deny", "committed", "tool"):
+        with chat(old_window=outcome == "tool") as c:
+            if outcome in ("covered", "unconfirmed", "page_in_use"):
+                facts = dict(skink=outcome) if outcome == "page_in_use" else dict(ok=False, reason=outcome)
+                c.window.results = [dict(isError=True, structuredContent=facts)]
+            if outcome == "tool":
+                c.do(("webpane_tool_run", dict(name="find", input={})))
+            else:
+                c.act(NEXT, answer="deny" if outcome == "deny" else "allow")
+            c.proc.stdin.close()
+            assert c.proc.wait() == 0
+            # Recreate the two sides of the last commit, before turn_end.
+            path = next((c.root / "tasks").glob("*.jsonl"))
+            lines = path.read_bytes().splitlines(keepends=True)
+            assert json.loads(lines[-1])["type"] == "turn_end"
+            path.write_bytes(b"".join(lines[:-1]))
+            if outcome != "committed":
+                path = c.root / "chats.json"
+                chats = json.loads(path.read_bytes())
+                chats[c.sid]["turns"].pop()
+                path.write_text(json.dumps(chats), encoding="utf-8")
+            history = after_restart(c)
+            assert history.count("Go. CALL") == 1, (outcome, history)
+            assert ("didn't finish" in history) == (outcome != "committed"), (outcome, history)
+            assert ("Skink's note" in history) == (outcome in ("unconfirmed", "tool")), (outcome, history)
+            if outcome == "tool":
+                assert "Used “webpane_tool_run”" in history, history
+
+
 def what_was_done_survives_a_full_disk():
     """A step's line can't be saved. The step still happened, and is said to have."""
     def saving(c, on):
@@ -1408,7 +1472,8 @@ def the_rest_of_a_list_is_named():
 
 
 failures = 0
-for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+for check in (a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
+              asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,

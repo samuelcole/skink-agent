@@ -581,7 +581,9 @@ private:
                          bool spoke);
   // What the turn that's ending did on pages, for the AI: its history keeps
   // nothing else of a turn that didn't finish, and it could do it all again.
-  static std::string alreadyDone(const Turn &turn);
+  static std::string alreadyDone(const std::vector<std::string> &done);
+  void logPageAction(Turn &turn, const std::string &key,
+                     const std::string &line, bool starting);
   // A task log loaded fresh (never the live, busy session in this process)
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any
@@ -589,10 +591,9 @@ private:
   // then the turn itself to stopReason "failed". A no-op once the turn is
   // already closed, so loading the same session again writes nothing more.
   // Scans only events after the log's last turn_start, never the whole log.
-  // Takes the TaskLog itself, not a session key: openChat calls this
-  // before binding live[key]/sid at all, so a throw here (a real disk
-  // error closing the turn out) never leaves a half-bound chat behind.
-  void closeInterruptedTurn(TaskLog &task);
+  // Save the model's note before closing the log or binding live[key]/sid.
+  void closeInterruptedTurn(TaskLog &task, const std::string &key,
+                            const std::string &cwd);
 
   void send(json msg);
   void result(json id, json body = json::object());

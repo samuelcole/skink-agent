@@ -77,6 +77,14 @@ public:
         (words.find("[You left this step") != string::npos &&
          words.find("REDO") == string::npos)) {
       reply.content = words;
+      if (words.ends_with("HISTORY SHOW")) {
+        reply.content.clear();
+        for (size_t i = 0; i + 1 < user; ++i)
+          if (step.messages[i].role == "user" || step.messages[i].role == "assistant")
+            reply.content += step.messages[i].content + "\n";
+        if (reply.content.empty())
+          reply.content = "No previous turns";
+      }
       if (step.chunk)
         step.chunk(reply.content);
     } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
