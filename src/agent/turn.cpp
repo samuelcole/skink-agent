@@ -92,6 +92,28 @@ string literalControls(string_view words) {
   return out;
 }
 
+// Whether the person was told that Skink's memories couldn't be opened. Anything
+// not recognized, such as another language, leaves that still to be said.
+bool saysMemoryClosed(const string &said) {
+  static const regex told(
+      R"((my|your|skink('|’)s|saved) memor(y|ies)\b|\bthe memories\b)", regex::icase);
+  static const regex cant(
+      R"(\b(can|could|was|were|is|are|did)(n('|’)t|not| not)\b|\bunable\b|\bfailed to\b)",
+      regex::icase);
+  // Not "save": that it can't save doesn't say what became of the old ones.
+  static const regex reach(R"(\b(open|access|load|read|reach))", regex::icase);
+  // By sentence, and short ones: std::regex recurses on long input.
+  for (size_t from = 0; from < said.size();) {
+    const size_t to = min(said.find_first_of(".!?\n", from), said.size());
+    const string one = said.substr(from, min<size_t>(to - from, 300));
+    if (regex_search(one, told) && regex_search(one, cant) &&
+        regex_search(one, reach))
+      return true;
+    from = to + 1;
+  }
+  return false;
+}
+
 bool silent(const string &text) {
   return text.find_first_not_of(" \t\r\n") == string::npos ||
          text == kNothingToAdd;
@@ -383,28 +405,6 @@ void dropNotes(string &said) {
 }
 // What a last reply is worth to the person: never a call, or a plan that
 // nothing will carry out. Empty when nothing is left.
-// Whether the person was told that Skink's memories couldn't be opened. Anything
-// not recognized, such as another language, leaves that still to be said.
-bool saysMemoryClosed(const string &said) {
-  static const regex told(
-      R"((my|your|skink('|’)s|saved|the) memor(y|ies)\b)", regex::icase);
-  static const regex cant(
-      R"(\b(can|could|was|were|is|are|did)(n('|’)t|not| not)\b|\bunable\b|\bfailed to\b)",
-      regex::icase);
-  static const regex reach(R"(\b(open|access|load|read|reach|save|saving))",
-                           regex::icase);
-  // By sentence, and short ones: std::regex recurses on long input.
-  for (size_t from = 0; from < said.size();) {
-    const size_t to = min(said.find_first_of(".!?\n", from), said.size());
-    const string one = said.substr(from, min<size_t>(to - from, 300));
-    if (regex_search(one, told) && regex_search(one, cant) &&
-        regex_search(one, reach))
-      return true;
-    from = to + 1;
-  }
-  return false;
-}
-
 string lastWords(string said) {
   dropNotes(said);
   if (silent(said) || writesCommand(said))
