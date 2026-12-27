@@ -278,7 +278,7 @@ def removing_beside(env, finish):
             item = client.ask("skink/items", action="add", text="bob")["item"]["identifier"]
             client.ask("skink/items", action="update", id=item, sessionId=client.sessions["bob"])
             a = client.prompt("gate-please", "ann")
-            client.reaches("ann", "running")
+            until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
             finish(client, item, gate, pause)
             client.ended(a)
             chats = lambda: json.loads(Path(client.store, "chats.json").read_text())
@@ -339,7 +339,8 @@ def deleting_a_task_as_it_ends():
             item = client.ask("skink/items", action="add", text="ann")["item"]["identifier"]
             client.ask("skink/items", action="update", id=item, sessionId=client.sessions["ann"])
             a = client.prompt("gate-please", "ann")
-            client.reaches("ann", "running")
+            # Before that she reads the list herself, and would wait for the lock.
+            until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
             with open(Path(client.store, "items/lock"), "r+") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 removed = client.begin("skink/items", action="remove", id=item)

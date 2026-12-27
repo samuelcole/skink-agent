@@ -54,8 +54,11 @@ public:
         break;
       }
     // Answers once the test makes this file, whatever the agent is doing.
-    if (thisTurn.find("gate-please") != string::npos)
-      waitFor(getenv("SKINK_TEST_GATE"));
+    if (thisTurn.find("gate-please") != string::npos) {
+      const string gate = getenv("SKINK_TEST_GATE");
+      ofstream(gate + ".reached") << "began";
+      waitFor(gate);
+    }
     if (last.role == "tool") {
       if (thisTurn.find("point-chain-please") != string::npos &&
           last.tool_name == "pages__test_page__search") {
