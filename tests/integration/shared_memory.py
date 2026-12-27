@@ -323,6 +323,27 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like violas.", route=dict(route("second"), key=server.route_key))
         assert judged("I like violas.") == ["I like violas."]
         del server.route_key
+
+        # What waits for one account makes the other's older message late, also
+        # before either was saved.
+        server.judge_fails = True
+        say(rpc, "Forget the kale.", route=ann)
+        say(rpc, "Forget the leeks.", route=bob)
+        server.judge_fails = False
+        say(rpc, "I like figs.", route=ann)
+        judged("I like figs.")
+        assert {f["content"]: f["late"] for f in json.loads(records.read_text())}["Forget the kale."] is True
+
+        # Many messages that nobody can be asked about again don't push out
+        # what another AI still can.
+        server.judge_fails = True
+        say(rpc, "Forget the plums.")
+        for n in range(101):
+            say(rpc, f"I like pear {n}.", route=route("second"))
+        server.judge_fails = False
+        say(rpc, "I like dates.")
+        judged("I like dates.")
+        assert "Forget the plums." in facts()
     root, records = original
 
     # After a restart, in another task.
