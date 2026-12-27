@@ -93,6 +93,20 @@ set<string> withDescendants(const json &items, set<string> ids) {
 } // namespace
 
 namespace {
+// Only these relative store paths may be moved into or out of the journal.
+filesystem::path original(const filesystem::path &backup) {
+  auto name = utf8Path(backup.filename());
+  static const regex valid(
+      R"((items\+drafts\.json|((codex|gateways\+[0-9a-f]{64})\+)?chats\.json|tasks\+[A-Za-z0-9._-]{1,128}\.jsonl))");
+  require(regex_match(name, valid) && name.find("..") == string::npos);
+  replace(name.begin(), name.end(), '+', '/');
+  auto root = backup.parent_path().parent_path().parent_path();
+  auto path = root / nativePath(name);
+  for (auto parent = path.parent_path(); parent != root; parent = parent.parent_path())
+    require(filesystem::is_directory(filesystem::symlink_status(parent)));
+  return path;
+}
+
 // The staged list is also the transaction marker. While it exists the old
 // list is still live; once renamed into place only cleanup remains. A second
 // interruption can repeat either operation on the files still in the folder.
@@ -102,19 +116,24 @@ void recover(const filesystem::path &folder) {
   require(filesystem::is_directory(filesystem::symlink_status(folder)));
   const auto list = folder / "list";
   bool undo = filesystem::exists(list);
-  vector<filesystem::path> backups;
+  vector<filesystem::path> backups, staged;
   for (const auto &entry : filesystem::directory_iterator(folder)) {
     require(filesystem::is_regular_file(entry.symlink_status()));
-    if (entry.path() != list)
+    if (entry.path() == list)
+      continue;
+    static const regex temp("new-[0-9]+");
+    if (regex_match(utf8Path(entry.path().filename()), temp))
+      staged.push_back(entry.path());
+    else {
+      original(entry.path());
       backups.push_back(entry.path());
+    }
   }
+  for (const auto &file : staged)
+    removeFile(file);
   for (const auto &backup : backups) {
     if (undo) {
-      auto name = utf8Path(backup.filename());
-      static const regex valid(R"((items\+drafts\.json|((codex|gateways\+[0-9a-f]{64})\+)?chats\.json|tasks\+[A-Za-z0-9._:-]{1,128}\.jsonl))");
-      require(regex_match(name, valid) && name.find("..") == string::npos);
-      replace(name.begin(), name.end(), '+', '/');
-      renameFile(backup, folder.parent_path().parent_path() / nativePath(name));
+      renameFile(backup, original(backup));
     } else {
       removeFile(backup);
       if (Removal::checkpoint)
@@ -272,42 +291,50 @@ namespace {
 struct Changes {
   struct Change {
     filesystem::path file, temp;
-    filesystem::path backup;
   };
   vector<Change> files;
+  filesystem::path folder;
+
+  explicit Changes(const filesystem::path &list)
+      : folder(list.parent_path() / "removing") {
+    recover(folder);
+    error_code error;
+    bool created = filesystem::create_directory(folder, error);
+    if (error == errc::no_space_on_device)
+      throw NoSpace();
+    require(created);
+  }
 
   void write(const filesystem::path &file, const string &data) {
-    auto &change = files.emplace_back(Change{file, file, {}});
+    auto &change = files.emplace_back(Change{file, file});
     change.temp += ".tmp";
     prepareStore(change.temp, data);
+    auto staged = folder / ("new-" + to_string(files.size()));
+    renameFile(change.temp, staged);
+    change.temp = std::move(staged);
   }
 
   void erase(const filesystem::path &file) {
     if (filesystem::exists(file))
-      files.push_back({file, {}, {}});
+      files.push_back({file, {}});
   }
 
   void publish() {
     auto list = std::move(files.back());
     files.pop_back();
-    auto folder = list.file.parent_path() / "removing";
     auto marker = folder / "list";
     try {
-      error_code error;
-      filesystem::create_directory(folder, error);
-      if (error == errc::no_space_on_device)
-        throw NoSpace();
-      require(!error);
       renameFile(list.temp, marker);
       if (Removal::checkpoint)
         Removal::checkpoint("staged");
       for (auto &change : files) {
-        auto relative = change.file.lexically_relative(folder.parent_path().parent_path());
-        auto name = relative.generic_string();
+        auto root = folder.parent_path().parent_path();
+        auto name = change.file.lexically_relative(root).generic_string();
         replace(name.begin(), name.end(), '/', '+');
-        change.backup = folder / name;
+        auto backup = folder / name;
+        require(original(backup) == change.file);
         require(filesystem::is_regular_file(filesystem::symlink_status(change.file)));
-        renameFile(change.file, change.backup);
+        renameFile(change.file, backup);
         if (Removal::checkpoint)
           Removal::checkpoint("renaming");
         if (!change.temp.empty())
@@ -317,32 +344,30 @@ struct Changes {
         Removal::checkpoint("before");
       renameFile(marker, list.file);
     } catch (...) {
-      removeFile(list.temp);
       recover(folder);
       throw;
     }
     if (Removal::checkpoint)
       Removal::checkpoint("after");
-    try {
-      recover(folder);
-    } catch (...) {
-      // The list is committed. Retry cleanup at startup or next removal.
-    }
   }
 
   ~Changes() {
     for (const auto &change : files) {
       error_code ignored;
-      if (!change.temp.empty())
+      if (!change.temp.empty() && change.temp.extension() == ".tmp")
         filesystem::remove(change.temp, ignored);
+    }
+    try {
+      recover(folder);
+    } catch (...) {
+      // Keep the marker and remaining files for recovery on restart.
     }
   }
 };
 } // namespace
 
 void Removal::commit(const filesystem::path &list, const string &data) const {
-  recover(list.parent_path() / "removing");
-  Changes changes;
+  Changes changes(list);
   auto words = drafts.load();
   size_t gone = 0;
   for (const auto &item : branch)

@@ -3,6 +3,7 @@
 // permission timing (allow/deny/cancel) is exact, instead of depending on a
 // small real model's own, less predictable tool-calling.
 #include "providers/provider.h"
+#include "storage/items.h"
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -166,5 +167,10 @@ public:
 };
 unique_ptr<Provider> selectProvider(const string &, const string &root,
                                     const atomic_bool &stop) {
+  Removal::checkpoint = [](const char *point) {
+    const char *crash = getenv("SKINK_TEST_REMOVAL_CRASH");
+    if (crash && string(point) == crash)
+      std::_Exit(73);
+  };
   return make_unique<Scripted>(root, stop);
 }
