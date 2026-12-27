@@ -593,6 +593,9 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             first, second, other = [sent["messages"][-1]["content"] for sent in received("first")]
             assert all(cannot in text and starting not in text for text in (first, second, other))
             assert begin in first and begin in other and begin not in second, (first, second, other)
+            for text in (first, second, other):
+                assert "can't save that change right now" in text
+                assert "Never say or imply that you noted it" in text
             # One that was stopped before its answer never said it.
             server.requests.clear()
             server.chat_waits = 2

@@ -611,16 +611,18 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   // Said in every message, it would get in the way of what they came for.
   const auto cannotOpen = [&] {
     turn.saysNoMemory = true;
-    return string("Skink's memories of earlier chats couldn't be opened, so "
-                  "none of them are here. Skink hasn't deleted them. ") +
+    return string("You can't save changes to memory right now. For requests "
+                  "to remember or forget something, say only that you can't "
+                  "save that change right now. Never say or imply that you "
+                  "noted it, saved it, forgot it or will remember it. "
+                  "Skink's memories of earlier chats couldn't be opened. "
+                  "Skink hasn't deleted them. ") +
            (turn.chat->toldNoMemory
-                ? "You have already said so in this chat, so don't bring it up "
-                  "again unless the answer depends on something the user told "
-                  "you in an earlier chat. "
+                ? "Don't bring this up again for ordinary questions. "
                 : "Begin by saying in one short sentence that you couldn't "
-                  "open your memories. Then answer as usual. ") +
-           "Never say that you don't remember, that you weren't told or that "
-           "you have no memory.\n\n";
+                  "open your memories and can't save anything right now. ") +
+           "Then answer as usual. Never say you weren't told or that you "
+           "have no memory.\n\n";
   };
   if (failed) {
     note = cannotOpen();
