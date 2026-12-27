@@ -95,7 +95,7 @@ vector<fs::path> others(const fs::path &root, const fs::path &own) {
 
 bool WaitingList::write() {
   if (file.empty())
-    return true; // nothing is kept here by design, not a failure to save
+    return false; // open refused to replace an unreadable list
   try {
     save(file, entries);
     return true;
@@ -192,11 +192,12 @@ void WaitingList::update(const string &task, int seq, bool late, int failed) {
     }
 }
 
-void WaitingList::remove(const string &task, int seq) {
+bool WaitingList::remove(const string &task, int seq) {
   lock_guard lock(guard);
   if (erase_if(entries,
                [&](const auto &entry) { return same(entry, task, seq); }))
-    write();
+    return write();
+  return true;
 }
 
 void WaitingList::clear(const fs::path &root) {
@@ -221,14 +222,23 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
     return nullopt;
   if (!ifstream(log))
     throw runtime_error("Cannot read a task log");
-  for (const auto &event : TaskLog::readEventsFor(root, entry.task))
+  optional<string> words;
+  for (const auto &event : TaskLog::readEventsFor(root, entry.task)) {
+    if (words) {
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "turn_end")
+        return eventField(event, "stoppedByUser", false) ? nullopt : words;
+      if (type == "turn_start")
+        break;
+    }
     if (eventField(event, "seq", 0) == entry.seq &&
         eventField<string>(event, "type", "") == "turn_start" &&
         eventField<string>(event, "at", "") == entry.logged &&
         eventField<string>(event, "provider", "") == entry.ai)
       if (auto said = eventField<string>(event, "question", ""); !said.empty())
-        return said;
-  return nullopt;
+        words = std::move(said);
+  }
+  return words;
 }
 
 string WaitingList::newest(const fs::path &root) {

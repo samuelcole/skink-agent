@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "memory/replays.h"
 #include "platform/platform.h"
 #include <algorithm>
 #include <chrono>
@@ -500,13 +501,18 @@ void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
 void Session::letGo(Turn &turn) {
   if (const int seq = exchange(turn.waitingSeq, 0);
       seq && (!closing || turn.explicitlyStopped))
-    waiting.remove(turn.sid, seq);
+    if (!waiting.remove(turn.sid, seq))
+      reportMemoryLoss();
 }
 
 void Session::settled(const MemoryWork &work) {
   if (!work.seq)
     return;
-  waiting.remove(work.provenance.at("chat_id"), work.seq);
+  const string task = work.provenance.at("chat_id");
+  if (waiting.remove(task, work.seq))
+    replays::erase(nativePath(storeRoot), task, work.at);
+  else
+    reportMemoryLoss();
   if (leftOver.erase(work.order))
     memoryChanged.notify_all();
 }
@@ -527,7 +533,13 @@ void Session::takeUpWaiting(Provider &provider) {
   sort(entries.begin(), entries.end(),
        [](const auto &a, const auto &b) { return a.at < b.at; });
   lock_guard guard(memoryGuard);
-  const auto newest = WaitingList::newest(root), now = timestamp(sinceEpoch());
+  auto newest = WaitingList::newest(root);
+  const auto now = timestamp(sinceEpoch());
+  // A later Forget may have committed just before the agent was killed,
+  // before it could advance its own marker. Check before replaying older turns.
+  for (const auto &entry : entries)
+    if (replays::applied(root, entry.task, entry.at))
+      newest = max(newest, entry.at);
   for (const auto &entry : entries) {
     optional<string> text;
     try {
@@ -550,13 +562,13 @@ void Session::takeUpWaiting(Provider &provider) {
     save.order = ++memoryOrder;
     // A time after now is from a clock that was wrong. It still tells what was
     // typed with that clock apart, but makes nothing else late.
-    save.late = entry.late || (entry.at <= newest &&
+    save.late = entry.late || (entry.at < newest &&
                                (newest <= now || entry.at > now));
     save.early = true; // a question waits for it as for those
     save.failed = entry.failed;
     save.at = entry.at;
     save.seq = entry.seq;
-    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai};
+    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai, true};
     memoryWork.push_back(std::move(save));
   }
 }
@@ -566,6 +578,14 @@ void Session::takePlace(Turn &turn) {
   lock_guard guard(memoryGuard);
   turn.order = ++memoryOrder;
   turn.typedAt = nextTime();
+  if (memoryEnabled) {
+    try {
+      saveStore(nativePath(storeRoot) / "memory-clock", to_string(lastTime.count()));
+    } catch (...) {
+      reportMemoryLoss();
+    }
+  }
+  turn.duringStartup = memoryStarting || memoryTools.is_null();
 }
 
 // What the user said in the chat this site's record comes from.
@@ -624,6 +644,11 @@ void Session::openMemory(Provider &provider) {
   if (!remembers(provider))
     return;
   waitingLost = !waiting.open(nativePath(provider.store));
+  const auto root = nativePath(storeRoot);
+  replays::clean(root, timestamp(sinceEpoch() - 24h * 8));
+  long long stamp = 0;
+  if (ifstream(root / "memory-clock") >> stamp && stamp > 0 && stamp < 253402300799000LL)
+    lastTime = chrono::milliseconds(stamp);
   auto flag = nativePath(storeRoot) / "memory-enabled";
   if (fs::is_regular_file(fs::symlink_status(flag)) &&
       fs::file_size(flag) == 2) {
@@ -721,7 +746,9 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
         total += characters(entry.words);
         // Only the AI it was typed to may see it. Too much to give: as if
         // memory were still starting.
-        late = late || entry.ai != provider.who() || total > 2000 ||
+        late = late || entry.ai != provider.who() ||
+               (entry.recovered && provider.id != "native" && provider.account.empty()) ||
+               total > 2000 ||
                unsaved.size() == 5;
         if (late)
           break;
@@ -923,15 +950,15 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
       settled(save);
       return;
     }
+    save.early = turn.duringStartup || !service || memoryStarting ||
+                 memoryTools.is_null() || catchingUp();
+    if (save.early && save.seq)
+      leftOver[save.order] = {text, save.at, turn.sid, save.judge->who()};
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     // Nor does it wait for earlier messages to be asked about again.
     if (!service || memoryStarting || memoryBusy || memoryTools.is_null() ||
         service->isJudging() || nextUnjudged(*save.judge) != unjudged.end()) {
-      save.early = !service || memoryStarting || memoryTools.is_null() ||
-                   catchingUp();
-      if (save.early && save.seq)
-        leftOver[save.order] = {text, save.at, turn.sid, save.judge->who()};
       memoryWork.push_back(std::move(save));
       beginMemory(guard);
       return;
@@ -1016,6 +1043,8 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     }
     words["late"] = true;
   }
+  if (save.seq && !replays::prepare(nativePath(storeRoot), save.provenance.at("chat_id"), save.at))
+    reportMemoryLoss();
   json result;
   try {
     result = service.call(*save.judge, stop, "retain", std::move(words),
@@ -1039,12 +1068,14 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   }
   if (changedSomething("retain", result))
     changedMemories(save);
-  if (result.value("stored", true) ||
-      !result.value("reason", "").starts_with("Not judged yet")) {
+  const auto reason = result.value("reason", "");
+  if (result.value("stored", true) || reason.starts_with("Too late:")) {
     lock_guard guard(memoryGuard);
     settled(save);
     return true;
   }
+  if (!reason.starts_with("Not judged yet"))
+    reportMemoryLoss();
   leaveUnjudged(std::move(save));
   return false;
 }

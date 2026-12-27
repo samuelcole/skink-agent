@@ -40,12 +40,22 @@ def call(req):
     if p["name"] == "retain":
         text, late = p["arguments"]["content"], p["arguments"].get("late", False)
         with writes:
+            source = p['_meta']['skink/provenance']
+            receipt = home / 'replays' / source['chat_id'] / source['at'].replace(':', '-')
+            if receipt.is_file() and receipt.read_bytes() == b'C':
+                return send(id=req['id'], result=dict(structuredContent=dict(stored=True)))
             asked = f"judge {req['id']}"
             answers[asked] = queue.Queue()
             send(id=asked, method="sampling/createMessage", params=dict(
                 systemPrompt="Is this a memory?",
                 messages=[dict(role="user", content=dict(type="text", text=text))]))
             reply = answers[asked].get()
+            if (home / "write-failed").exists():
+                return send(id=req["id"], result=dict(structuredContent=dict(
+                    stored=False, reason="The memory couldn't be saved.")))
+            if (home / "provisional").exists():
+                return send(id=req["id"], result=dict(structuredContent=dict(
+                    stored=False, forgot=True, reason="Not judged yet: only the forget was applied.")))
             if "result" not in reply:
                 return send(id=req["id"], result=dict(structuredContent=dict(
                     stored=False, reason="Not judged yet: no model answered.")))
@@ -56,6 +66,8 @@ def call(req):
             fresh = records.with_name("records.new")
             fresh.write_text(json.dumps(facts))
             fresh.replace(records)
+            if receipt.is_file():
+                receipt.write_bytes(b'C')
             if "linger" in text and sum(f["content"] == text for f in facts) == 1:
                 time.sleep(8)
     typed = lambda f: f["provenance"]["at"]
@@ -326,6 +338,31 @@ def stop_then_quit(skink):
     assert not skink.waiting(), "quit kept a message the person stopped"
 
 
+def stop_with_unwritable_queue(skink):
+    skink.server.chat_waits = 6
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, 'Forget the lyre.'))
+        say.start()
+        until(lambda: 'Forget the lyre.' in skink.asked('first', False))
+        path, = skink.lists()
+        # Stand in for a queue that couldn't be replaced when Stop arrived.
+        backup = path.read_bytes()
+        path.unlink()
+        path.mkdir()
+        (path / 'obstruction').touch()
+        rpc.stop()
+        say.join()
+        assert rpc.failures == [{'memorySaveFailed': True}], rpc.failures
+    (path / 'obstruction').unlink()
+    path.rmdir()
+    path.write_bytes(backup)
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        skink.none_wait()
+        assert not skink.facts(), 'Stop was undone after restart'
+
+
 def long_question_while_starting(skink):
     with skink.run(slow=True) as rpc:
         skink.say(rpc, "Who is my dentist? " + "a" * 1000)
@@ -582,6 +619,47 @@ def a_late_forget_never_wins(skink):
         assert ("Julie moved in.", False) in skink.saved("Julie moved in.")
 
 
+def service_cannot_save(skink):
+    (skink.home / "write-failed").touch()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "Forget the harp.")
+        assert rpc.failures == [{"memorySaveFailed": True}]
+        assert len(skink.waiting()) == 1
+    (skink.home / "write-failed").unlink()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert skink.saved("Forget the harp.") == [("Forget the harp.", False)]
+
+
+def provisional_forget_does_not_make_itself_late(skink):
+    text = "Forget Julie. I play the cello."
+    (skink.home / "provisional").touch()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, text)
+        assert len(skink.waiting()) == 1
+    (skink.home / "provisional").unlink()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert skink.saved(text) == [(text, False)]
+
+
+def startup_finishes_during_answer(skink):
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "I like Julie.")
+    skink.server.chat_waits = 1
+    skink.server.judge_fails = True
+    with skink.run(slow=.25) as rpc:
+        skink.say(rpc, "Forget Julie.")
+        until(lambda: "Forget Julie." in skink.asked("first", True))
+        skink.server.requests.clear()
+        skink.say(rpc, "Who do I like?")
+        given = skink.asked("first", False)
+        assert "I like Julie." not in given or "The user said: Forget Julie." in given
+
+
 def failed_order_marker_cannot_undo_a_forget(skink):
     with skink.run(slow=True) as rpc:
         skink.say(rpc, "I like Julie.")
@@ -707,11 +785,51 @@ def killed_while_saving(skink):
         say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Forget the linger."))
         say.start()
         until(lambda: ("Forget the linger.", False) in skink.facts())
+        folder = skink.home / 'replays' / rpc.sid
+        receipt, = folder.iterdir()
+        until(lambda: receipt.read_bytes() == b'C')
+        if os.name != 'nt':
+            assert folder.stat().st_mode & 0o777 == 0o700
+            assert receipt.stat().st_mode & 0o777 == 0o600
     say.join()
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         skink.none_wait()
-        assert {text for text, _ in skink.facts()} == {"I like lutes.", "Forget the linger."}
+        assert skink.facts() == [("I like lutes.", False), ("Forget the linger.", False)], skink.facts()
+        assert not folder.exists()
+
+
+def receipts_follow_task_deletion(skink):
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        sid = skink.say(rpc, 'I make drums.')
+        folder = skink.home / 'replays' / sid
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / '2026-01-01T00-00-00.000Z').write_bytes(b'C')
+        assert 'result' in rpc('session/delete', sessionId=sid)[0]
+        assert not folder.exists()
+    # A previous deletion couldn't remove this directory. Retry on startup.
+    folder.mkdir()
+    (folder / '2026-01-01T00-00-00.000Z').write_bytes(b'P')
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        assert not folder.exists()
+
+
+def distinct_after_clock_rollback(skink):
+    future = int(time.time() * 1000) + 60000
+    (skink.root / 'memory-clock').write_text(str(future))
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        sid = skink.say(rpc, 'I play the viola.')
+        reply = rpc('session/prompt', sessionId=sid, prompt=[dict(type='text', text='I play the flute.')], _meta=dict(skinkTyped=True))[0]
+        assert 'result' in reply
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        skink.say(rpc, 'I play the harp.')
+    assert int((skink.root / 'memory-clock').read_text()) == future + 3
+    records = json.loads((skink.home / 'records').read_text())
+    assert len({r['provenance']['at'] for r in records}) == 3
 
 
 def killed_while_answering(skink):
@@ -854,7 +972,8 @@ def check(case):
     return not failed
 
 
-CASES = [failed_order_marker_cannot_undo_a_forget, no_account_cannot_replay_online, above_the_save_limit,
+CASES = [stop_with_unwritable_queue, receipts_follow_task_deletion, distinct_after_clock_rollback, service_cannot_save, provisional_forget_does_not_make_itself_late, startup_finishes_during_answer,
+         failed_order_marker_cannot_undo_a_forget, no_account_cannot_replay_online, above_the_save_limit,
          failed_transfer_does_not_process_a_copy, mismatched_log_provider, stop_then_quit,
          long_question_while_starting, forget_while_starting_with_slow_judge,
          chat_does_not_wait_for_startup, retry_skips_its_own_waiting_question,

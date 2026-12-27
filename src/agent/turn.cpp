@@ -1254,7 +1254,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         const bool failedOpenRequest =
             turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
-        chat.task.turnEnd(stopReason, tool, failedOpenRequest);
+        chat.task.turnEnd(stopReason, tool, failedOpenRequest, turn.explicitlyStopped);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.

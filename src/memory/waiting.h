@@ -39,7 +39,7 @@ public:
   std::vector<Waiting> all();
   bool add(std::vector<Waiting> more); // false: couldn't be saved here
   void update(const std::string &task, int seq, bool late, int failed);
-  void remove(const std::string &task, int seq);
+  bool remove(const std::string &task, int seq);
   void clear(const std::filesystem::path &root); // the others' too
 
   // Its words, or nothing if its task was deleted. Throws if the log is there

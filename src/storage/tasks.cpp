@@ -1,4 +1,5 @@
 #include "tasks.h"
+#include "memory/replays.h"
 #include "agent/check.h"
 #include "platform/platform.h"
 #include <algorithm>
@@ -118,6 +119,7 @@ filesystem::path TaskLog::logPath(const string &root, const string &session) {
 
 void TaskLog::erase(const string &root, const string &session) {
   removeFile(logPath(root, session));
+  replays::erase(nativePath(root), session);
 }
 
 json TaskLog::readHeaderFor(const string &root, const string &session) {
@@ -399,13 +401,15 @@ void TaskLog::permissionClose(const string &requestId,
 }
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
-                      bool openedRequest) {
+                      bool openedRequest, bool stoppedByUser) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
     event["tool"] = tool;
   if (openedRequest)
     event["openedRequest"] = true;
+  if (stoppedByUser)
+    event["stoppedByUser"] = true;
   append(std::move(event));
 }
 

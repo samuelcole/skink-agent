@@ -106,6 +106,7 @@ private:
     size_t priorTurns = 0, omittedTurns = 0;
     unsigned long order = 0;  // its message's place in line: see newestMemory
     std::string typedAt;      // when it came
+    bool duringStartup = false;
     int waitingSeq = 0;       // see MemoryWork::seq. Only for run()'s thread
     std::atomic_bool explicitlyStopped{false};
     // The request this turn waits on, and its answer. Under approval.
@@ -315,6 +316,7 @@ private:
   // Under memoryGuard.
   struct LeftOver {
     std::string words, at, task, ai;
+    bool recovered = false;
   };
   std::map<unsigned long, LeftOver> leftOver;
   std::atomic_bool closing{false}; // a turn it stops is remembered later
