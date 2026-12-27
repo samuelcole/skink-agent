@@ -97,9 +97,10 @@ void WaitingList::open(const fs::path &store) {
   entries = read(file);
 }
 
-void WaitingList::gather(const fs::path &root,
+bool WaitingList::gather(const fs::path &root,
                          const function<bool(const Waiting &)> &fits,
                          const string &since) {
+  bool expired = false;
   const auto leaves = [&](const Waiting &entry) {
     return fits(entry) || entry.at < since;
   };
@@ -113,15 +114,15 @@ void WaitingList::gather(const fs::path &root,
       withStoreLock(store, [&] {
         auto left = read(path);
         vector<Waiting> taken;
+        if (erase_if(left, [&](const auto &entry) { return entry.at < since; }))
+          expired = true;
         copy_if(left.begin(), left.end(), back_inserter(taken), fits);
         // Here first. Ended in between, it's in both, and saved twice at worst.
         // If this store couldn't save them, leave them where they still are
         // on disk rather than drop them from both: taken is only in memory.
         const bool saved = taken.empty() || add(std::move(taken));
-        erase_if(left,
-                 [&](const auto &entry) {
-                   return (saved && fits(entry)) || entry.at < since;
-                 });
+        if (saved)
+          erase_if(left, fits);
         save(path, left);
       });
     } catch (const exception &) {
@@ -129,10 +130,11 @@ void WaitingList::gather(const fs::path &root,
     }
   }
   lock_guard lock(guard);
-  if (erase_if(entries, [&](const auto &entry) {
-        return !fits(entry) && entry.at < since;
-      }))
+  if (erase_if(entries, [&](const auto &entry) { return entry.at < since; })) {
+    expired = true;
     write();
+  }
+  return expired;
 }
 
 vector<Waiting> WaitingList::all() {

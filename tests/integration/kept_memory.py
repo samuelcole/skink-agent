@@ -128,12 +128,14 @@ class Skink:
         command = [agent, "gecko", "--gateway"] if online else [scripted, "gecko", "unused"]
         with subprocess.Popen([*command, str(self.root)], stdin=-1, stdout=-1,
                               encoding="utf-8", env=env) as proc:
-            guarded = []
+            guarded, failures = [], []
 
             def rpc(method, **params):
                 print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)), file=proc.stdin, flush=True)
                 for line in proc.stdout:
                     msg = json.loads(line)
+                    if msg.get("method") == CONTROL:
+                        failures.append(msg["params"])
                     if msg.get("method") == "_skink/recalled":
                         guarded.append(msg["params"])
                         print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=dict(
@@ -146,7 +148,7 @@ class Skink:
                 print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=rpc.sid))),
                       file=proc.stdin, flush=True)
 
-            rpc.stop, rpc.guarded = stop, guarded
+            rpc.stop, rpc.guarded, rpc.failures = stop, guarded, failures
             try:
                 if online:
                     print(json.dumps(dict(api=f"http://127.0.0.1:{self.server.server_port}/{online}/v1",
@@ -274,6 +276,7 @@ def closed_before_memory_started(skink):
         rpc(CONTROL, action="connect")
         skink.say(rpc, "I like clay pots.")
         assert len(skink.saved("I like clay pots.")) == 5
+        assert not rpc.failures
 
 
 def forgotten_before_the_next_lookup(skink):
@@ -536,6 +539,16 @@ def its_task_is_deleted_while_open(skink):
         skink.none_wait()
 
 
+def the_waiting_list_cannot_be_written(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like blue tiles.")
+        path, = skink.lists()
+        path.unlink()
+        path.mkdir()
+        skink.say(rpc, "Forget the tiles.")
+        assert rpc.failures == [{"memorySaveFailed": True}], rpc.failures
+
+
 def its_task_was_deleted(skink):
     with skink.run(slow=True) as rpc:
         skink.say(rpc, "I like plum jam.")
@@ -547,6 +560,7 @@ def its_task_was_deleted(skink):
         rpc(CONTROL, action="connect")
         assert skink.saved("I like plum jam.") == [("I like plum jam.", False)]
         skink.none_wait()
+        assert rpc.failures == [{"memorySaveFailed": True}], rpc.failures
 
 
 def nobody_judged_it_for_a_week(skink):
@@ -558,8 +572,9 @@ def nobody_judged_it_for_a_week(skink):
     old["at"] = (datetime.now(timezone.utc) - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     path.write_text(json.dumps(kept))
     # Its own AI didn't come back in that time, and now another one is used.
-    with skink.run("second"):
-        pass
+    with skink.run("second") as rpc:
+        rpc(CONTROL, action="status")
+        assert rpc.failures == [{"memorySaveFailed": True}], rpc.failures
     assert len(skink.waiting()) == 1
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
@@ -737,7 +752,7 @@ CASES = [chat_does_not_wait_for_startup, retry_skips_its_own_waiting_question,
          only_its_own_ai_judges_it, another_account_never_judges_it,
          stopped_while_it_waits, memory_does_not_start, the_local_ais_words_stay_here,
          the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget, a_late_forget_never_wins, a_clock_that_was_ahead,
-         its_task_is_deleted_while_open, its_task_was_deleted,
+         its_task_is_deleted_while_open, its_task_was_deleted, the_waiting_list_cannot_be_written,
          nobody_judged_it_for_a_week, killed_while_saving,
          killed_while_answering, closed_while_answering, its_line_was_lost, a_damaged_list,
          its_log_cannot_be_read, turned_off, turned_off_with_another_ai]

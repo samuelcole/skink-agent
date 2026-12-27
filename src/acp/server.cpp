@@ -629,6 +629,8 @@ void Session::start(const string &source, const string &root, bool gecko) {
   }
   if (gecko)
     cout << "skink-agent 0.2.0" << endl;
+  if (waitingLost)
+    reportMemoryLoss();
   // Strictly after the ready line: nothing the background load's own
   // completion sends may ever precede it on stdout.
   if (backgroundLoadActive)

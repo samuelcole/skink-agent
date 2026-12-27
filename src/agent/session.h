@@ -263,6 +263,8 @@ private:
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false;
   std::atomic_bool memoryEnabled{false};
+  bool waitingLost = false; // found before the ready line
+  void reportMemoryLoss();
   // The service, once it has started. memoryAccess is held only to copy, set
   // or drop it, never during a call. Taken before memoryGuard, never the
   // reverse.

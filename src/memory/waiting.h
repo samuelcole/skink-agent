@@ -32,7 +32,8 @@ public:
   void open(const std::filesystem::path &store);
   // Takes what fits from the other AIs' lists in this root that no process is
   // using, and lets go of what has waited there since before the given time.
-  void gather(const std::filesystem::path &root,
+  // Returns whether any message expired.
+  bool gather(const std::filesystem::path &root,
               const std::function<bool(const Waiting &)> &fits,
               const std::string &since);
   std::vector<Waiting> all();

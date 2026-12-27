@@ -465,13 +465,21 @@ string Session::nextTime() {
   return timestamp(lastTime);
 }
 
+// A save can fail long after its task ended. Report only the failure, never
+// the words, the task or which account they were sent to.
+void Session::reportMemoryLoss() {
+  if (browserClient && memoryEnabled)
+    send({{"method", "_skink/memory"}, {"params", {{"memorySaveFailed", true}}}});
+}
+
 void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
                           const json &logged) {
   if (text.empty() || characters(text) > 4000)
     return;
   turn.waitingSeq = logged.at("seq");
-  waiting.add({{turn.sid, turn.waitingSeq, logged.at("at"), turn.typedAt,
-                judge.who()}});
+  if (!waiting.add({{turn.sid, turn.waitingSeq, logged.at("at"), turn.typedAt,
+                     judge.who()}}))
+    reportMemoryLoss();
 }
 
 void Session::letGo(Turn &turn) {
@@ -495,7 +503,7 @@ void Session::takeUpWaiting(Provider &provider) {
     return provider.id == "native" || entry.ai == provider.who();
   };
   const fs::path root = nativePath(storeRoot);
-  waiting.gather(root, fits, timestamp(sinceEpoch() - 24h * 7));
+  waitingLost = waiting.gather(root, fits, timestamp(sinceEpoch() - 24h * 7));
   auto entries = waiting.all();
   erase_if(entries, [&](const auto &entry) { return !fits(entry); });
   sort(entries.begin(), entries.end(),
@@ -510,6 +518,7 @@ void Session::takeUpWaiting(Provider &provider) {
       continue; // it stays listed, for the next start
     }
     if (!text) { // its task was deleted
+      waitingLost = true;
       waiting.remove(entry.task, entry.seq);
       continue;
     }
@@ -937,8 +946,11 @@ Session::nextUnjudged(const Provider &judge) {
 // other AI is sent it.
 void Session::leaveUnjudged(MemoryWork &&work) {
   lock_guard guard(memoryGuard);
-  if (!memoryEnabled || work.failed >= 2)
+  if (!memoryEnabled || work.failed >= 2) {
+    if (memoryEnabled)
+      reportMemoryLoss();
     return settled(work);
+  }
   if (work.seq)
     waiting.update(work.provenance.at("chat_id"), work.seq, work.late,
                    work.failed);
@@ -949,6 +961,7 @@ void Session::leaveUnjudged(MemoryWork &&work) {
               [&](const auto &other) { return other.order > work.order; });
   unjudged.insert(place, std::move(work));
   if (unjudged.size() > 100) {
+    reportMemoryLoss();
     settled(unjudged.front());
     unjudged.pop_front();
   }
@@ -975,6 +988,7 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   if (save.late) {
     if (!takesLate(service)) {
       lock_guard guard(memoryGuard);
+      reportMemoryLoss();
       settled(save);
       return true;
     }
@@ -1055,6 +1069,7 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     if (work.order != unanswered)
       return false;
     if (++work.failed >= 2) {
+      reportMemoryLoss();
       settled(work);
       return true;
     }
