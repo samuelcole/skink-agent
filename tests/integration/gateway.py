@@ -158,6 +158,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "tool_calls",
             )
         elif text == "search":
+            self.server.site_offered = any(t["function"]["name"] == "pages__" + TOOL for t in request["tools"])
             own = {"pages__" + TOOL} if self.server.new_ui else set()
             assert {t["function"]["name"] for t in request["tools"]} == own | {
                 "pages__webpane_snapshot",
@@ -291,8 +292,10 @@ def shared_permissions(server, directory):
 
             def run(info, expected, allow=False):
                 server.descriptor = info
+                server.site_offered = None
                 before = server.calls
                 rpc(client, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "search"}]}, allow=allow)
+                assert server.site_offered is False, info
                 assert server.calls == before + expected, info
 
             # Even a matching saved grant can't offer a page tool here.

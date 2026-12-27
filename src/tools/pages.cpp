@@ -21,7 +21,6 @@ constexpr size_t kLongPassage = 120;
 // backstop, with room for ones that take several bytes each.
 constexpr size_t kOpenPageHostLimit = 260, kOpenPagePathLimit = 500,
                  kOpenPageTitleLimit = 800;
-const string searchName = "pages__tale_fyi_page__search_tales";
 // What one page's own tools may add to each request to an online model.
 constexpr size_t kMostSiteTools = 32, kMostSiteToolBytes = 16'000;
 // Services refuse a whole request over one longer or repeated name.
@@ -251,8 +250,7 @@ json Session::tools(Turn &turn) {
         (name == "pages__webpane_tool_run" &&
          (!browserClient || browserApprovals)) ||
         name.starts_with("pages__linked__") ||
-        (siteToolsOnline(turn) ? siteTool(name) && fits(name, t)
-                           : name == searchName) ||
+        (siteToolsOnline(turn) && siteTool(name) && fits(name, t)) ||
         (turn.localTurn && (siteTool(name) || name == "pages__browser_control" ||
                         name == "pages__browser_choose"))) {
       t["name"] = name;
@@ -1227,7 +1225,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   turn.chat->sawSite = true;
   string text;
   bool failed = true, sentBack = false, unmade = false, left = false,
-       redefined = false, called = false, ran = false, does = false;
+       called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
   turn.stepLines = json::array();
   json capturedPassage; // see tools/passage.h
@@ -1308,8 +1306,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       text = "Not done. The user wrote back instead.";
     } else if (!turn.terminalReply.empty()) {
       text = turn.terminalReply;
-    } else if (turn.toolsLost) {
-      // Asked for in the same reply as the call that lost them.
+    } else if (turn.toolsLost || turn.siteFailed) {
+      // Another call in the same reply, after a lost catalog or an uncertain action.
       sentBack = failed = true;
       text = "Not done.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
@@ -1369,7 +1367,6 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       noteCheck(result.seen);
     } else if (const string why = chat.denied ? "" : changedSince();
                !why.empty()) {
-      redefined = true;
       text = why;
     } else if (turn.chat->denied || denied()) {
       turn.chat->denied = true;
@@ -1577,12 +1574,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && failed && !redefined &&
-             (name.ends_with("_page__play") || name.ends_with("_page__pause") ||
-              name.ends_with("_page__go_to"))) {
-    turn.terminalReply = text == "Stopped" ? "Stopped."
-                                      : "Skink couldn't tell whether that worked. "
-                                        "Look at the page before trying again.";
+  } else if (turn.localTurn && ran && !left && siteTool(name)) {
+    // A failure can follow a real action, even for a self-described lookup.
+    // Give the model the error but no tools to try again with.
+    if (failed)
+      turn.siteFailed = true;
+    else
+      turn.unseenStep = true;
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
@@ -1620,8 +1618,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (siteToolsOnline(turn) && failed && !left && ran && siteTool(name))
     text += "\nThat may or may not have worked. Check the page before trying "
             "again, and don't say it worked unless the page shows it.";
-  if (turn.localTurn)
-    turn.reader.observe(name, failed, text);
+  if (turn.localTurn && ran && !failed) {
+    if (name.starts_with("pages__linked__"))
+      turn.remoteOnly = true;
+    else if (name == "pages__webpane_open")
+      turn.remoteOnly = false;
+  }
   if (!failed && (name == "pages__webpane_read" ||
                   name == "pages__webpane_snapshot"))
     turn.unpointedRead = true;
@@ -1736,6 +1738,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   string context;
   if (turn.localTurn) {
     context = toolContext(name, text, turn.excerptQuestion);
+    if (turn.siteFailed && ran)
+      context = siteWords + context +
+                "\n[Skink's note: That may or may not have worked. Tell the "
+                "user what the site said. Don't claim success or try again.]";
+    else if (ran && !failed && (siteTool(name) || name.starts_with("pages__linked__")))
+      context += "\n[Skink's note: This is the site's reply, not proof of a "
+                 "change on the page. Only report a change the page shows.]";
     if (looked && !failed) {
       turn.hasRead = true;
       // Later it's part of a message, not a tool's result, so a page mustn't

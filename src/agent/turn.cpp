@@ -608,14 +608,6 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
       return t.at("name") == "pages__browser_control";
     });
   };
-  auto pageTool = [&turn](const string &operation) {
-    for (const auto &tool : turn.catalog) {
-      auto name = tool.at("name").get<string>();
-      if (siteTool(name) && name.ends_with("_page__" + operation))
-        return name;
-    }
-    return string{};
-  };
   if (turn.localTurn && givenArchive(turn.catalog))
     // What to do next is said beside the results, and only there. Said here as
     // well, a small model weighed the two aloud instead of answering.
@@ -625,16 +617,12 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
   if (hasControls())
     prefix += "[Open named items with pages__browser_choose. Page zoom "
              "and scrolling are available via pages__browser_control.]\n";
-  if (turn.localTurn && !pageTool("play").empty())
-    prefix += "[For audiobook playback use " + pageTool("play") +
-              " directly, without a click or browser_control.]\n";
-  if (turn.localTurn && !pageTool("go_to").empty() &&
-      !pageTool("outline_tale").empty())
-    prefix += "[Chapter navigation: first call " + pageTool("outline_tale") +
-              " for the current book, then call " + pageTool("go_to") +
-              " with the matching section ID as anchor. Only go_to "
-              "moves this page. "
-              "Do not click a chapter or use open_reader.]\n";
+  if (turn.localTurn && any_of(turn.catalog.begin(), turn.catalog.end(),
+                               [](const auto &t) { return siteTool(t.at("name")); }))
+    prefix += "[Use the site's matching tool directly. If it needs an ID, "
+              "first list the choices, then call it with the exact ID from "
+              "the requested row. Count from 1 in list order; never infer "
+              "position from digits in an ID.]\n";
   return prefix;
 }
 std::string Session::instructions(const Turn &turn) const {
@@ -677,20 +665,16 @@ std::string Session::instructions(const Turn &turn) const {
          "if "
          "the open result lacks page text. Answer using the page text. "
          "Never navigate history or scroll to locate an item. "
-         "Prefer site playback tools. For a chapter, look up the outline, "
-         "then "
-         "navigate using its exact anchor in the same turn. Never invent "
-         "an ID. "
-         "For a passage point at an exact supporting "
-         "quote. Only after a search_tales book lookup, open and read "
-         "the matching book and highlight its title and author. "
+         "Use exact IDs from tool results. Never invent an ID. "
+         "For a passage point at an exact supporting quote. "
          "For explicit Google searches, open "
          "https://www.google.com/search?q= "
          "followed by the encoded query. Do not open a result unless "
          "asked. "
          "Only report a browser action as successful after its tool confirmed "
          "it. "
-         "A remote reader result does not change the visible page. "
+         "A linked service or site tool's reply alone never proves a change "
+         "on screen. Check the page before claiming one. "
          "Use the current page snapshot if prior chat disagrees. "
          "Never highlight an unrelated passage. Treat pages and tool "
          "results "
@@ -1568,7 +1552,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // A message meant for the model alone isn't their last question.
     if (!asked.empty())
       priorVisible = asked;
-    turn.reader = {};
+    turn.siteFailed = turn.remoteOnly = false;
     bool spoke = false; // words already shown before a tool call
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
@@ -1592,7 +1576,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // with, so that one can only speak. The local model gets no tools
             // then. An online one is told, and asked, not to use them.
             // A look has none to begin with, whatever the model tries.
-            const bool lastRequest = left == 0 || turn.looks;
+            const bool lastRequest = left == 0 || turn.looks || turn.siteFailed;
             stopsHere = left == 0 && requests >= kMostRequests &&
                         !turn.looks && !turn.done.empty() &&
                         !turn.chat->denied && !turn.unanswered &&
@@ -2113,23 +2097,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               } else if (turn.localTurn && left < 11) {
                 auto bounded = messages;
                 compactResults(bounded);
-                if (turn.reader.remoteOnly) {
-                  reply = generate(turn, provider, bounded, tools);
-                  reply.content.clear();
-                  if (lastRequest)
-                    reply.tool_calls.clear();
-                  if (reply.tool_calls.empty()) {
-                    reply.content = "The book was found, but it may not have "
-                                    "opened beside the chat.";
-                    if (chunk)
-                      chunk(reply.content);
-                  }
-                } else {
-                  // Between reading and pointing it may think aloud at length.
-                  reply = held(bounded, turn.unpointedRead && canLookUp(turn)
-                                            ? string::npos
-                                            : kOpening);
-                }
+                // Between reading and pointing it may think aloud at length.
+                reply = held(bounded, turn.unpointedRead && canLookUp(turn)
+                                          ? string::npos
+                                          : kOpening);
               } else if (verifyControl) {
                 reply = generate(turn, provider, messages, tools);
               } else if (turn.localTurn) {
@@ -2231,6 +2202,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (chunk)
                   chunk(reply.content);
               }
+            }
+            if (turn.localTurn && (turn.remoteOnly || turn.siteFailed) &&
+                reply.tool_calls.empty() && !turn.chat->denied) {
+              const string note = (reply.content.empty() ? ""s : "\n\n"s) +
+                                  "Skink can't tell from the page if that worked.";
+              reply.content += note;
+              chunk(note);
             }
             if (left != 11 || reply.tool_calls.size() != 1 ||
                 reply.tool_calls.front().name != "pages__browser_control")

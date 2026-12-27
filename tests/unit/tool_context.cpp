@@ -95,15 +95,6 @@ int main() {
   pages = {four[0], look("https://b.example/", "\n\n" + std::string(200000, 'x'))};
   dropOldLooks(pages);
   require(pages[0].content == kOldLook && pages[1].content.size() > 200000);
-  ReaderOutcome reader;
-  reader.observe("pages__linked__open_reader", false,
-                 "Remote reader result only. The visible page did not move.");
-  require(reader.remoteOnly);
-  reader.observe("pages__webpane_point", false, "Highlighted");
-  reader.observe("pages__webpane_open", true, "Failed");
-  require(reader.remoteOnly);
-  reader.observe("pages__webpane_open", false, "Opened");
-  require(!reader.remoteOnly);
 
   // webpane_read, over budget: the right piece survives regardless of where
   // on the page it sits, a no-match question falls back to the plain start,

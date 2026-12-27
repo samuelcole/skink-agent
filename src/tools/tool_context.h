@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -238,41 +239,69 @@ inline std::string excerptPage(const std::string &text,
   return out;
 }
 
-// The transcript keeps the full tool result. Give the local model an index
-// instead of repeating each chapter's URL, paragraph range and metadata.
+// For a long table, prefer a numbered index of all rows to the first few
+// complete records. Never infer an item's position from its identifier.
+// Fall back to plain text for ambiguous shapes or expensive projections.
+inline std::string rowIndex(const std::string &text, size_t limit) {
+  using json = nlohmann::json;
+  if (text.size() > 512 * 1024)
+    return {};
+  auto data = json::parse(text, nullptr, false);
+  const auto &rows = data.is_object() && data.size() == 1 ? *data.begin() : data;
+  if (!rows.is_array() || rows.size() < 2 || rows.size() > 1000)
+    return {};
+  // Bound the number of cells even when every row has different keys.
+  std::map<std::string, size_t> widths;
+  for (const auto &row : rows) {
+    if (!row.is_object())
+      return {};
+    for (const auto &[key, value] : row.items()) {
+      if (key.size() > 100 || (!value.is_primitive() || value.is_number_float()))
+        return {};
+      widths[key] += value.dump().size();
+      if (widths.size() > 32)
+        return {};
+    }
+  }
+  std::string header = "Rows in order, starting at 1. Columns:", omitted;
+  std::vector<std::string> keys;
+  for (const auto &[key, bytes] : widths) {
+    // Leave out bulky columns, not individual cells that would shift a row.
+    if (bytes > 64 * rows.size()) {
+      omitted += " " + json(key).dump();
+    } else {
+      header += " " + json(key).dump();
+      keys.push_back(key);
+    }
+  }
+  if (keys.empty())
+    return {};
+  if (!omitted.empty())
+    header += "\nColumns omitted:" + omitted;
+  std::string out = header + "\n";
+  size_t pos = 0;
+  for (const auto &row : rows) {
+    out += std::to_string(++pos) + ":";
+    for (const auto &key : keys)
+      out += row.contains(key) ? " " + row.at(key).dump() : " -";
+    out += "\n";
+    if (out.size() > limit)
+      return {};
+  }
+  return out;
+}
+
+// The transcript keeps the full tool result.
 inline std::string toolContext(const std::string &name,
                                const std::string &text,
                                const std::string &question = "") {
-  using json = nlohmann::json;
   constexpr size_t limit = 12288;
-  if (name.ends_with("_page__outline_tale") ||
-      name == "pages__linked__outline_tale") {
-    auto outline = json::parse(text, nullptr, false);
-    if (outline.is_object() && outline.contains("sections") &&
-        outline.at("sections").is_array()) {
-      size_t chapter = 0;
-      std::string index =
-          "Chapters numbered in reading order. Title and anchor ID:\n";
-      for (const auto &section : outline.at("sections")) {
-        if (!section.is_object() || !section.contains("id") ||
-            !section.at("id").is_string())
-          continue;
-        const auto &id = section.at("id");
-        std::string row;
-        if (id.get_ref<const std::string &>().starts_with("chapter-"))
-          row = "Chapter " + std::to_string(++chapter) + " ";
-        if (section.contains("title") && section.at("title").is_string())
-          row += section.at("title").dump() + " ";
-        row += id.dump();
-        if (index.size() + row.size() + 1 > limit)
-          return index + "[remaining sections omitted]";
-        index += row + "\n";
-      }
-      return index;
-    }
-  }
   if (text.size() <= limit)
     return text;
+  if (name.starts_with("pages__linked__") || name.find("_page__") != std::string::npos) {
+    if (auto index = rowIndex(text, limit); !index.empty())
+      return index;
+  }
   if (name == "pages__webpane_read")
     return excerptPage(text, question, limit);
   return excerpt_detail::flatCut(text, limit);
@@ -340,18 +369,3 @@ template <class Messages> void dropOldLooks(Messages &messages) {
     }
   }
 }
-
-// The relay can return a book without opening a pane. Only an actual visible
-// navigation can supersede this result, even if a later highlight succeeds.
-struct ReaderOutcome {
-  bool remoteOnly = false;
-  void observe(const std::string &name, bool failed, const std::string &text) {
-    if (failed)
-      return;
-    if (name == "pages__linked__open_reader" &&
-        text.starts_with("Remote reader result only."))
-      remoteOnly = true;
-    else if (name == "pages__webpane_open" || name.ends_with("_page__go_to"))
-      remoteOnly = false;
-  }
-};
