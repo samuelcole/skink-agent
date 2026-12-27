@@ -1882,6 +1882,8 @@ def a_question_about_something_else_outlives_the_close():
                 c.see = see
                 c.send(id=999, method="session/prompt", params=dict(sessionId=sid, **HAND_BACK))
                 ended = let_go(c)
+                while not closed:  # the turn it stopped can end before its reply
+                    see(json.loads(c.proc.stdout.readline()))
                 assert len(asked) == 1 and "result" in closed[0], (asks["name"], asked, closed)
                 permission = [e["outcome"] for e in map(json.loads, (Path(where) / "tasks" / f"{sid}.jsonl").read_text(encoding="utf-8").splitlines()) if e["type"] == "permission_close"][-1]
                 assert permission == dict(allow="allowed", deny="denied").get(answer, "cancelled"), (asks["name"], answer, permission)
