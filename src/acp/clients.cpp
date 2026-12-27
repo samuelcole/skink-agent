@@ -63,6 +63,12 @@ bool Clients::allowed(json &message) {
   if (!message.contains("method")) {
     // An answer. serve() checks which question it may be for.
     const json result = message.value("result", json());
+    if (message.contains("error") || !result.is_object() ||
+        result.value("/outcome/outcome"_json_pointer, json()) != "selected")
+      return false;
+    const auto option = result.value("/outcome/optionId"_json_pointer, json());
+    if (option != "allow" && option != "deny")
+      return false;
     message = pick(message, {"jsonrpc", "id"});
     message["result"] = pick(result, {"outcome"});
     return true;
@@ -126,6 +132,12 @@ optional<json> Clients::forGuest(const json &message) {
       auto said = wordsIn(update);
       if (!said)
         return nullopt;
+      // siteError() quotes the page's raw error as an assistant reply.
+      // Both replay and live updates go through this projection.
+      auto &text = (*said)["content"]["text"];
+      if (kind == "agent_message_chunk" && text.is_string() &&
+          text.get_ref<const string &>().find("Skink got this error: \"") != string::npos)
+        text = "The page tool failed.";
       kept["update"] = std::move(*said);
     } else if (kind == "tool_call" || kind == "tool_call_update")
       kept["update"] = stepIn(update);

@@ -175,6 +175,20 @@ class Sharing(unittest.TestCase):
         self.c.rpc("session/list")
         self.assertIn("error", self.guest_reply()[0])
 
+    def test_no_selection_is_not_a_denial(self):
+        def no_answer():
+            self.phone.rpc("session/list")
+            question = self.phone.questions[-1]["id"]
+            self.phone.send(id=question, error=dict(code=-32603, message="Unavailable"))
+            self.phone.send(id=question, result=dict(outcome=dict(outcome="selected", optionId="unknown")))
+            self.phone.rpc("session/list")
+        self.assertEqual(self.c.act(NEXT, on_ask=no_answer), [SENT_NEXT])
+
+    def test_null_remove(self):
+        def stale():
+            self.c.send(method="session/cancel", params=dict(self.session, _meta=dict(skinkWords=None)))
+        self.assertEqual(self.c.act(NEXT, on_ask=stale), [SENT_NEXT])
+
     def test_launcher_string_id(self):
         self.ids = []
         self.c.see = lambda msg: self.ids.append(msg.get("id"))
@@ -223,6 +237,15 @@ class Sharing(unittest.TestCase):
         params["_meta"] = dict(skinkTyped=True, skinkRetry=True)
         self.c.rpc("session/prompt", **params)
         self.assertEqual(len(self.c.asked), 1, "retry must still ask")
+        self.c.do(("webpane_read", {}))
+        self.c.open(self.c.sid)
+        self.c.rpc("session/prompt", **params)
+        self.assertEqual(len(self.c.asked), 1, "a different local message doesn't own the retry")
+        self.c.rpc("session/prompt", **dict(params, _meta=dict(skinkTyped=True)))
+        self.c.open(self.c.sid)
+        self.c.asked.clear()
+        self.c.rpc("session/prompt", **params)
+        self.assertEqual(len(self.c.asked), 1, "identical words don't establish who sent them")
 
     def test_memory_stays_on_the_mac(self):
         records = Path(self.folder) / "records"
@@ -265,6 +288,18 @@ for line in sys.stdin:
             self.assertTrue(proc.stdout.readline().startswith("skink-agent "))
             self.c.proc = proc
             self.c.open(self.c.sid)
+            self.c.rpc("initialize", protocolVersion=1, _meta=dict(skink=dict(shareKey=KEY)))
+            self.phone = Phone(self.path)
+            self.addCleanup(self.phone.link.close)
+            self.addCleanup(self.phone.lines.close)
+            self.phone.rpc("initialize", protocolVersion=1, _meta=dict(skink=dict(key=KEY)))
+            self.phone.rpc("session/load", **self.session)
+            params = self.hand_over("A local answer")
+            failed = self.c.rpc("_skink/prompt", route="local", **params)
+            self.assertEqual(failed["error"]["data"]["reason"], "turn_failed")
+            replies = self.guest_reply()
+            self.assertEqual(len(replies), 1, "a failed startup must finish the handoff")
+            self.assertIn("error", replies[0])
 
 
 unittest.main(argv=sys.argv[:1])

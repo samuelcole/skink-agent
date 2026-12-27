@@ -174,8 +174,8 @@ void Session::serve(Provider *provider, const string &modelName) {
             named.is_string() ? turns.find(named.get<string>()) : turns.end();
         // Remove from the window may only cancel that phone's own work.
         // A delayed removal must not stop a newer turn in the same task.
-        if (const auto from = p.value("/_meta/skinkWords"_json_pointer, json());
-            !guest && !from.is_null()) {
+        if (!guest && removing) {
+          const auto &from = p.at("/_meta/skinkWords"_json_pointer);
           require(from.is_string() && !from.get_ref<const string &>().empty());
           const auto said = words.find(from.get<string>());
           if (said != words.end() && named == said->second.session) {
@@ -444,10 +444,13 @@ void Session::serve(Provider *provider, const string &modelName) {
                 (said != words.end() && said->second.session == key &&
                  said->second.text == visible && visible == prompt));
         settle();
-        const auto accepted = [&] {
+        const auto finishHandoff = [&](bool sent) {
           if (said == words.end())
             return;
-          result(said->second.asked, {{"_meta", {{"skink", {{"sent", true}}}}}});
+          if (sent)
+            result(said->second.asked, {{"_meta", {{"skink", {{"sent", true}}}}}});
+          else
+            errorReply(said->second.asked, -32603, {{"reason", "not_sent"}});
           words.erase(said);
         };
         // Gecko can request an automatic highlight after a denial, even
@@ -503,7 +506,7 @@ void Session::serve(Provider *provider, const string &modelName) {
               update(key, "agent_message_chunk",
                      {{"content", {{"type", "text"}, {"text", answer}}}});
           }
-          accepted();
+          finishHandoff(true);
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -526,14 +529,21 @@ void Session::serve(Provider *provider, const string &modelName) {
           turn.fromGuest = true;
         } else if (!visible.empty() || looks || handedBack) {
           turn.guestWords.clear();
-          turn.fromGuest = false;
-          if (turn.retry) {
+          // A missing start (for instance after a failed save) or another
+          // message in between can't establish that this retry was local.
+          const bool knownGuest = turn.retry && turn.fromGuest;
+          turn.fromGuest = knownGuest || (turn.retry && clients);
+          if (turn.retry && !knownGuest) {
             const auto events = chat.task.readEvents();
             for (auto it = events.rbegin(); it != events.rend(); ++it) {
-              if (eventField<string>(*it, "type", "") != "turn_start")
+              if (eventField<string>(*it, "type", "") != "turn_start" ||
+                  eventField<string>(*it, "question", "") != visible)
                 continue;
+              // The launcher sends words, not a turn ID. If both people
+              // sent these words we cannot safely infer a local retry.
               turn.fromGuest = eventField<bool>(*it, "fromGuest", false);
-              break;
+              if (turn.fromGuest)
+                break;
             }
           }
         }
@@ -560,11 +570,13 @@ void Session::serve(Provider *provider, const string &modelName) {
                 candidate->start();
                 alternateLocal = std::move(candidate);
               } catch (const MemoryRefusal &refusal) {
+                finishHandoff(false);
                 lock_guard lock(approval);
                 recordUnstarted(turn, visible, "memory", userTyped && !handedBack);
                 errorReply(id, -32603, memoryErrorData(refusal));
                 continue;
               } catch (...) {
+                finishHandoff(false);
                 lock_guard lock(approval);
                 recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
                 errorReply(id, -32603, {{"reason", "turn_failed"}});
@@ -596,8 +608,9 @@ void Session::serve(Provider *provider, const string &modelName) {
             run(turn, target, id, prompt, visible, recall, typed, userTyped,
                 handedBack);
           });
-          accepted();
+          finishHandoff(true);
         } catch (const system_error &) {
+          finishHandoff(false);
           // No thread to be had. Left as it is, nothing would ever run again.
           turn.running = busy = false;
           turn.stopped = true;

@@ -26,6 +26,13 @@ static json asking(json steps, const char *kind = "actions") {
 }
 
 int main() {
+  json update = {{"sessionUpdate", "agent_message_chunk"},
+                 {"content", {{"type", "text"},
+                              {"text", "Skink got this error: \"Cannot save /tmp/report.pdf\""}}}};
+  auto projected = Clients::forGuest({{"method", "session/update"},
+                                      {"params", {{"update", update}}}});
+  expect("a quoted site error stays on the Mac", projected &&
+         projected->dump().find("report.pdf") == string::npos);
   const auto one = [](json it) { return asking(json::array({std::move(it)})); };
   expect("an ordinary step", Clients::ordinary(one(step("none"))));
   expect("several",
