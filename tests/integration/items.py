@@ -185,12 +185,8 @@ with tempfile.TemporaryDirectory() as root:
         assert replayed == ["hello there", "OK"], replayed
         log = store / "tasks" / f"{sid}.jsonl"
         assert log.is_file()
-        receipts = store / 'memory' / 'replays' / sid
-        receipts.mkdir(parents=True)
-        (receipts / '2026-12-04T00-00-00.000Z').write_bytes(b'C')
         agent.call("skink/items", action="remove", id=ident)
         assert not log.exists()
-        assert not receipts.exists(), 'removed task still has replay receipts'
         assert sid not in json.loads((store / "chats.json").read_text(encoding="utf-8"))
         assert second in json.loads((store / "chats.json").read_text(encoding="utf-8"))
         # A chat deleted on its own leaves the item, with no run to show.

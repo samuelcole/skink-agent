@@ -1,5 +1,4 @@
 #include "tasks.h"
-#include "memory/replays.h"
 #include "agent/check.h"
 #include "platform/platform.h"
 #include <algorithm>
@@ -119,7 +118,6 @@ filesystem::path TaskLog::logPath(const string &root, const string &session) {
 
 void TaskLog::erase(const string &root, const string &session) {
   removeFile(logPath(root, session));
-  replays::erase(nativePath(root), session);
 }
 
 json TaskLog::readHeaderFor(const string &root, const string &session) {

@@ -1,6 +1,5 @@
 #include "agent/check.h"
 #include "agent/session.h"
-#include "memory/replays.h"
 #include "platform/platform.h"
 #include <algorithm>
 #include <chrono>
@@ -511,8 +510,6 @@ void Session::settled(const MemoryWork &work) {
   const string task = work.provenance.at("chat_id");
   if (!waiting.remove(task, work.seq))
     reportMemoryLoss();
-  else if (!waiting.elsewhere(nativePath(storeRoot), task, work.seq))
-    replays::erase(nativePath(storeRoot), task, work.at);
   if (leftOver.erase(work.order))
     memoryChanged.notify_all();
 }
@@ -533,13 +530,8 @@ void Session::takeUpWaiting(Provider &provider) {
   sort(entries.begin(), entries.end(),
        [](const auto &a, const auto &b) { return a.at < b.at; });
   lock_guard guard(memoryGuard);
-  auto newest = WaitingList::newest(root);
+  const auto newest = WaitingList::newest(root);
   const auto now = timestamp(max(sinceEpoch(), lastTime));
-  // A later Forget may have committed just before the agent was killed,
-  // before it could advance its own marker. Check before replaying older turns.
-  for (const auto &entry : entries)
-    if (replays::applied(root, entry.task, entry.at))
-      newest = max(newest, entry.at);
   for (const auto &entry : entries) {
     optional<string> text;
     try {
@@ -645,7 +637,6 @@ void Session::openMemory(Provider &provider) {
     return;
   waitingLost = !waiting.open(nativePath(provider.store));
   const auto root = nativePath(storeRoot);
-  replays::clean(root, timestamp(sinceEpoch() - 24h * 8));
   long long stamp = 0;
   if (ifstream(root / "memory-clock") >> stamp && stamp > 0 && stamp < 253402300799000LL)
     lastTime = chrono::milliseconds(stamp);
@@ -1046,10 +1037,6 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     }
     words["late"] = true;
   }
-  const auto root = nativePath(storeRoot);
-  const string task = save.provenance.at("chat_id");
-  if (save.seq && !replays::prepare(root, task, save.at) && replays::logged(root, task))
-    reportMemoryLoss();
   json result;
   try {
     result = service.call(*save.judge, stop, "retain", std::move(words),
@@ -1057,15 +1044,17 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   } catch (const CallUnsent &) {
     throw;
   } catch (const CallStopped &stopped) {
-    if (stopped.judged && replays::applied(root, task, save.at))
+    if (stopped.judged) {
       changedMemories(save);
+      save.late = true;
+    }
     leaveUnjudged(std::move(save));
     throw;
   } catch (...) {
-    // Transport failure isn't evidence that a write committed. In particular
-    // do not mark this message late against its own interrupted attempt.
-    if (replays::applied(root, task, save.at))
-      changedMemories(save);
+    // Without confirmation, a normal retry could undo a newer correction.
+    // Retry as late and tell the person we couldn't confirm the save.
+    changedMemories(save);
+    save.late = true;
     reportMemoryLoss();
     ++save.failed;
     leaveUnjudged(std::move(save));

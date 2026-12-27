@@ -40,10 +40,6 @@ def call(req):
     if p["name"] == "retain":
         text, late = p["arguments"]["content"], p["arguments"].get("late", False)
         with writes:
-            source = p['_meta']['skink/provenance']
-            receipt = home / 'replays' / source['chat_id'] / source['at'].replace(':', '-')
-            if receipt.is_file() and receipt.read_bytes() == b'C':
-                return send(id=req['id'], result=dict(structuredContent=dict(stored=True)))
             asked = f"judge {req['id']}"
             answers[asked] = queue.Queue()
             send(id=asked, method="sampling/createMessage", params=dict(
@@ -69,8 +65,6 @@ def call(req):
             fresh = records.with_name("records.new")
             fresh.write_text(json.dumps(facts))
             fresh.replace(records)
-            if receipt.is_file():
-                receipt.write_bytes(b'C')
             if "linger" in text and sum(f["content"] == text for f in facts) == 1:
                 time.sleep(8)
     typed = lambda f: f["provenance"]["at"]
@@ -327,7 +321,10 @@ def service_interrupted_before_commit(skink):
     with skink.run() as rpc:
         rpc(CONTROL, action='connect')
         skink.none_wait()
-        assert skink.facts() == [('I play the cello.', False)], skink.facts()
+        # An interrupted service cannot confirm whether it wrote the fact.
+        # A conservative late retry discards it and must warn the person.
+        rpc(CONTROL, action='status')
+        assert skink.facts() == [] and rpc.failures == [{'memorySaveFailed': True}]
 
 
 def anonymous_route_cannot_recall_recovered_words(skink):
@@ -836,42 +833,19 @@ def killed_while_saving(skink):
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         assert skink.saved("I like lutes.") == [("I like lutes.", False)]
-    # It was judged, and stored, but nobody heard. Sent again, it changes
-    # nothing: whatever is newer than it has made it late.
+    # Known limit: the service already stored it, but the agent died before
+    # hearing the answer. Without a replay ID this can store a second copy.
     with skink.run(kill=True) as rpc:
         rpc(CONTROL, action="connect")
         say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Forget the linger."))
         say.start()
         until(lambda: ("Forget the linger.", False) in skink.facts())
-        folder = skink.home / 'replays' / rpc.sid
-        receipt, = folder.iterdir()
-        until(lambda: receipt.read_bytes() == b'C')
-        if os.name != 'nt':
-            assert folder.stat().st_mode & 0o777 == 0o700
-            assert receipt.stat().st_mode & 0o777 == 0o600
     say.join()
     with skink.run() as rpc:
         rpc(CONTROL, action="connect")
         skink.none_wait()
-        assert skink.facts() == [("I like lutes.", False), ("Forget the linger.", False)], skink.facts()
-        assert not folder.exists()
-
-
-def receipts_follow_task_deletion(skink):
-    with skink.run() as rpc:
-        rpc(CONTROL, action='connect')
-        sid = skink.say(rpc, 'I make drums.')
-        folder = skink.home / 'replays' / sid
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / '2026-01-01T00-00-00.000Z').write_bytes(b'C')
-        assert 'result' in rpc('session/delete', sessionId=sid)[0]
-        assert not folder.exists()
-    # A previous deletion couldn't remove this directory. Retry on startup.
-    folder.mkdir()
-    (folder / '2026-01-01T00-00-00.000Z').write_bytes(b'P')
-    with skink.run() as rpc:
-        rpc(CONTROL, action='connect')
-        assert not folder.exists()
+        first = [('I like lutes.', False), ('Forget the linger.', False)]
+        assert skink.facts() in (first, first + first[-1:]), skink.facts()
 
 
 def distinct_after_clock_rollback(skink):
@@ -1031,7 +1005,7 @@ def check(case):
 
 
 CASES = [rollback_between_fact_and_forget, anonymous_routes_are_distinct, service_interrupted_before_commit,
-         anonymous_route_cannot_recall_recovered_words, stop_with_unwritable_queue, receipts_follow_task_deletion, distinct_after_clock_rollback, service_cannot_save, provisional_forget_does_not_make_itself_late, startup_finishes_during_answer,
+         anonymous_route_cannot_recall_recovered_words, stop_with_unwritable_queue, distinct_after_clock_rollback, service_cannot_save, provisional_forget_does_not_make_itself_late, startup_finishes_during_answer,
          failed_order_marker_cannot_undo_a_forget, no_account_cannot_replay_online, above_the_save_limit,
          failed_transfer_does_not_process_a_copy, mismatched_log_provider, stop_then_quit,
          long_question_while_starting, forget_while_starting_with_slow_judge,

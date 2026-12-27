@@ -199,20 +199,6 @@ bool WaitingList::remove(const string &task, int seq) {
   return true;
 }
 
-// A crash or a failed source unlink can leave the pointer in both stores.
-// Keep the receipt until the last copy has acknowledged the save.
-bool WaitingList::elsewhere(const fs::path &root, const string &task, int seq) {
-  for (const auto &store : others(root, file)) {
-    bool damaged = false, unreadable = false;
-    const auto list = read(store / kName, damaged, unreadable);
-    if (damaged || unreadable || any_of(list.begin(), list.end(), [&](const auto &entry) {
-          return same(entry, task, seq);
-        }))
-      return true;
-  }
-  return false;
-}
-
 bool WaitingList::clear(const fs::path &root) {
   bool cleared = true;
   for (const auto &store : others(root, file))
