@@ -41,10 +41,18 @@ class Pages(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         result = {}
         if request["method"] == "tools/list":
+            if getattr(self.server, "fail_lists", 0):
+                self.server.fail_lists -= 1
+                self.send_error(500)
+                return
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in
                                  ("webpane_open", "webpane_read", "webpane_point", "web_search", *self.server.site_tools)])
             if self.server.open_page:
                 result["_meta"] = dict(skink=dict(openPage=self.server.open_page))
+        elif request["method"] == "skink/page_used":
+            self.server.fail_lists = getattr(self.server, "after_yes", 0)
+            self.server.after_yes = 0
+            result = dict(used=getattr(self.server, "still_used", False))
         elif request["method"] == "tools/call":
             name, args = request["params"]["name"], request["params"]["arguments"]
             self.server.calls.append((name, args))
@@ -53,6 +61,9 @@ class Pages(BaseHTTPRequestHandler):
             if name == "webpane_point":
                 result["structuredContent"] = dict(
                     passage=dict(text=args["text"], url="https://recipes.example/marrow"))
+                if hasattr(self.server, "still_used"):
+                    result = dict(isError=True, structuredContent=dict(skink="page_in_use"),
+                                  content=[dict(type="text", text="Left to the person.")])
         body = json.dumps(dict(id=request.get("id"), result=result, jsonrpc="2.0")).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -398,6 +409,35 @@ def an_online_ai_asks_about_anothers_tasks():
             assert a.asked == 1 and a.question["_meta"]["skink"]["known"] is False, a.question
 
 
+def sharing_tasks_can_return_the_page():
+    with store() as (root, server):
+        with agent(root, server) as a:
+            fill(a)
+        with agent(root, server, ai="codex") as a:
+            for server.still_used in (False, True):
+                a.open()
+                a.ask("What about marrow FROM BEFORE?", ("pages__webpane_point", dict(text=PASSAGE)),
+                      (SEARCH, dict(query="marrow", others=True)),
+                      ("pages__webpane_open", dict(url="https://recipes.example/")))
+                assert a.asked == 1 and a.question["title"] == SEARCH, a.asked
+                expected = ["webpane_point"] + ([] if server.still_used else ["webpane_open"])
+                assert [name for name, _ in server.calls] == expected, server.calls
+
+
+def losing_page_tools_does_not_lose_the_archive():
+    with store() as (root, server):
+        with agent(root, server) as a:
+            fill(a)
+        with agent(root, server, ai="codex") as a:
+            for failures in (1, 2):
+                a.open()
+                server.still_used, server.after_yes = False, failures
+                results = a.ask("Marrow FROM BEFORE? TELL", ("pages__webpane_point", dict(text=PASSAGE)),
+                                (SEARCH, dict(query="marrow", others=True)))
+                assert a.asked == 1 and results[-1][0] == "completed" and "stuffed" in results[-1][1], results
+                assert not server.fail_lists and ("No more tools" in a.answer) == (failures == 2), a.answer
+
+
 def no_answer_is_not_a_no():
     others = (SEARCH, dict(query="marrow", others=True))
     with store() as (root, server):
@@ -453,6 +493,7 @@ def a_prompt(a):
 
 for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
-              another_ai_works_on_it_meanwhile, only_in_the_new_ui):
+              another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
+              losing_page_tools_does_not_lose_the_archive, only_in_the_new_ui):
     check()
     print("PASS", check.__name__.replace("_", " "), flush=True)
