@@ -156,6 +156,11 @@ target_link_libraries(site-text-test PRIVATE skink-core)
 add_dependencies(agent-tests site-text-test)
 add_test(NAME site-text COMMAND site-text-test)
 
+add_executable(site-tools-test unit/site_tools.cpp)
+target_link_libraries(site-tools-test PRIVATE skink-core)
+add_dependencies(agent-tests site-tools-test)
+add_test(NAME site-tools COMMAND site-tools-test)
+
 add_executable(workflows-test unit/workflows.cpp)
 target_link_libraries(workflows-test PRIVATE skink-core)
 add_dependencies(agent-tests workflows-test)

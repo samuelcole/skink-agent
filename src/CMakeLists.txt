@@ -28,6 +28,7 @@ add_library(skink-core STATIC
   learning/page_kinds.cpp
   learning/site_steps.cpp
   learning/site_text.cpp
+  learning/site_tools.cpp
   learning/workflows.cpp
   platform/platform.cpp
   platform/text.cpp
