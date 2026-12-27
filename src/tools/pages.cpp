@@ -809,8 +809,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     step.doubted = turn.misfitTold.contains(which);
     if (!step.doubted && notAskedFor(turn, *page, step)) {
       turn.misfitTold.insert(which);
-      // It may well lead to an answer. That's for them to say.
-      if (onlyAsking(turn)) {
+      // A press may well lead to an answer. That's for them to say.
+      if (step.act != "type" && onlyAsking(turn)) {
         step.doubted = true;
         continue;
       }

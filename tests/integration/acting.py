@@ -935,6 +935,10 @@ def a_doubted_press_is_the_persons_to_decide():
                 assert c.act(NEXT, words=words) == [] and c.asked == [] and "They didn't ask for" in c.said[-1][1], (words, c.said)
                 assert c.do(act, act, words=words) == [SENT_NEXT] and len(c.asked) == 1, (acting, words, c.asked)
                 assert c.do(act, act, words=words, answer="deny") == [] and len(c.asked) == 1, (acting, words, c.asked)
+            # Typing finds no answer by itself, so that's still refused.
+            c.window.targets = {"e2": dict(PLAIN, role="textbox", name="Something else")}
+            typing = dict(ref="e2", do="type", text="Monday", **WHY)
+            assert c.act(typing, words="JUST ASKING.") == [] and c.asked == [] and "They didn't ask for" in c.said[-1][1], (acting, c.asked, c.said)
 
 
 def pressing_to_find_an_answer_always_asks():
@@ -999,12 +1003,13 @@ def pressing_to_find_an_answer_always_asks():
 
 def pressing_to_find_an_answer_needs_both_addresses():
     """The window doesn't say whether a page is http or https, so both have to ask."""
-    for at in ("http://library.example", "https://library.example"):
-        with chat(dict(ceiling=4, origins={at: dict(ceiling=4, useAsDefault=True)})) as c:
+    both = ("http://library.example", "https://library.example")
+    for acts in ((), both[:1], both[1:]):
+        with chat(dict(ceiling=4, origins={at: dict(ceiling=4, useAsDefault=at in acts) for at in both})) as c:
             c.window.shows = dict(host="library.example", path="/", title="Library")
             c.reply = ""
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="When does it close? SHOW")])
-            assert "press nothing" in c.reply, (at, c.reply)
+            assert ("you may press one button" in c.reply) == (not acts) != ("press nothing" in c.reply), (acts, c.reply)
 
 
 def asked_to_do_something_it_looks_at_the_buttons_first():
