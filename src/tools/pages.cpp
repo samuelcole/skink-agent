@@ -1300,9 +1300,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               args.at("url").is_string()
           ? siteOf(args.at("url"))
           : "";
+  // A site's tool came in the same list as the page it belongs to.
+  const string stepSite = siteTool(name) ? turn.openPageHost : site;
   // What the person watching reads instead of the tool's name.
   const auto describe = [&](json &update, const char *status) {
-    if (auto step = stepText(name, site, status); !step.empty())
+    if (auto step = stepText(name, stepSite, status); !step.empty())
       update["_meta"]["skink"]["step"] = step;
   };
   describe(call, "pending");
@@ -1314,7 +1316,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // them to.
     lock_guard<mutex> stream(taskStream);
     if (chat.task.isOpen()) {
-      chat.task.toolCall(key, name, "other", site);
+      chat.task.toolCall(key, name, "other", stepSite);
       chat.task.toolStatus(key, "pending");
     }
     update(turn.sid, "tool_call", call);

@@ -758,5 +758,10 @@ string stepText(const string &tool, const string &site, const string &status) {
                 "Looked for the passage");
   if (tool == "pages__webpane_act")
     return pick("Using the page", "Used the page", "Couldn't use the page");
+  // A site's own tool. The site chose its name, so it's never shown.
+  if (tool.starts_with("pages__") && tool.find("_page__") != string::npos)
+    return pick("Using a tool on ", "Used a tool on ",
+                "Couldn't use a tool on ") +
+           (site.empty() ? "a page" : site);
   return {};
 }

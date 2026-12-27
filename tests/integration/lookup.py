@@ -1205,6 +1205,23 @@ def _():
             assert requests[0] == requests[1], (where, online)
 
 
+@check("a site's own tool reads as the site's, never by its name, live and after a reload")
+def _():
+    tools = (OPEN, READ, POINT, ORDERS)
+    # The tool's name says shop.example. Skink's record of the open page is what counts.
+    page = {"host": "oldriverpots.example"}
+    for where in (dict(script=[LOOK_UP, SHIPPED], **ONLINE), dict(script=[LOOK_UP, SHIPPED], mode="gecko")):
+        for allow, word in (("allow", "Used"), ("deny", "Couldn't use")):
+            r = run(tools=tools, recall=allow, open_page=page, **where)
+            want = [f"{word} a tool on oldriverpots.example"]
+            assert r["steps"] == want and r["replayed"] == want, (r["steps"], r["replayed"])
+            first = [u["_meta"]["skink"]["step"] for u in r["updates"] if u["sessionUpdate"] == "tool_call"]
+            assert first == ["Using a tool on oldriverpots.example"], first
+    # With no record of the page, it still isn't called by its name.
+    r = run(tools=tools, recall="allow", script=[LOOK_UP, SHIPPED], mode="gecko")
+    assert r["steps"] == r["replayed"] == ["Used a tool on a page"], (r["steps"], r["replayed"])
+
+
 @check("a saved yes covers only the tool it was given for, on that site")
 def _():
     labels = {"destructiveHint": False}
@@ -1265,10 +1282,10 @@ def _():
         expect_terminal(r, "Stopped.")
     r = run([call("webpane_read"), call(name, id="broken"), claim], answers="allow", **opts)
     expect_terminal(r, 'Skink got this error: "Something went wrong."', 2)
-    assert len(r["calls"]) == 2 and r["steps"] == r["replayed"] == ["Read the page", None], r["steps"]
+    assert len(r["calls"]) == 2 and r["steps"] == r["replayed"] == ["Read the page", "Couldn't use a tool on a page"], r["steps"]
     r = run([GOOD, READ_IT, FOUND, call(name, id="broken"), claim], answers="allow", **opts)
     expect_terminal(r, 'Skink got this error: "Something went wrong."', 4)
-    assert r["steps"] == r["replayed"] == ["Opened library.example", "Read the page", "Pointed out the passage", None], r["steps"]
+    assert r["steps"] == r["replayed"] == ["Opened library.example", "Read the page", "Pointed out the passage", "Couldn't use a tool on a page"], r["steps"]
 
 
 @check("a failed site tool quotes only short plain text on screen and on reload")
