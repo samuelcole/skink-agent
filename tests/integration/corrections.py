@@ -228,6 +228,15 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         (root / "memory/race").touch()
         said, guarded = ask(rpc, origin, diet)
         assert not (root / "memory/race").exists() and not note(said) and "rowboat" not in str(guarded), said
+        # Also when a page said the same: those aren't the person's words.
+        call(rpc, "memory_restore", id=find("rowboat"))
+        assert note(ask(rpc, origin, diet)[0]) == ["I own a rowboat."]
+        (root / "memory/outranked").write_text(json.dumps(dict(content="I own a rowboat.", provenance=dict(
+            source="observed", chat_id="native-9", at="2020-01-01T00:00:00Z", site="https://a.test", fragment=None))))
+        (root / "memory/race").touch()
+        said, _ = ask(rpc, origin, diet)
+        assert not (root / "memory/race").exists() and not note(said), said
+        (root / "memory/outranked").unlink()
     root = Path(tmp) / "replaced"
     # The answer to an edit is lost, and before its task is opened again, another
     # one replaces the new words.

@@ -762,15 +762,18 @@ string Session::beginCorrection(const json &before, const json &arguments,
 // there's no telling, and this throws.
 static json newerThan(MemoryService &service, const atomic_bool &stop,
                       const json &memory, chrono::milliseconds most) {
-  const auto found =
-      service.look(stop, "recall",
-                   {{"query", memory.at("content")}, {"top_k", 10}}, most)
-          .at("memories");
+  json args = {{"query", memory.at("content")}, {"top_k", 10}};
+  // A page can have said the same, so it's told by its id where there is one.
+  const bool ids = takesArgument(service, "recall", "with_ids");
+  if (ids)
+    args["with_ids"] = true;
+  const char *same = ids ? "id" : "content";
+  const auto found = service.look(stop, "recall", args, most).at("memories");
   json gone;
   for (size_t i = 0; i < found.size(); ++i) {
-    if (found[i].at("content") != memory.at("content"))
+    if (found[i].value(same, json()) != memory.at(same))
       continue;
-    // Forgotten since the list was read, unless another one says the same.
+    // Forgotten since the list was read.
     if (found[i].value("forgotten", false)) {
       gone = found[i];
       continue;
