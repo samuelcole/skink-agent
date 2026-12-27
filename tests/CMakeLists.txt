@@ -130,10 +130,11 @@ add_test(NAME page-safety COMMAND Python3::Interpreter
 set_tests_properties(page-safety PROPERTIES TIMEOUT 120)
 add_test(NAME acting COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>")
-set_tests_properties(acting PROPERTIES TIMEOUT 120)
+# Each check has its own, shorter limit in acting.py, which names one that hangs.
+set_tests_properties(acting PROPERTIES TIMEOUT 300)
 add_test(NAME closing COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>" closing)
-set_tests_properties(closing PROPERTIES TIMEOUT 120)
+set_tests_properties(closing PROPERTIES TIMEOUT 300)
 add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")

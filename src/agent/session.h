@@ -164,6 +164,7 @@ private:
     // Its words are in saying, or were and have been saved. sent: they've gone
     // to the AI. Only its own thread uses these.
     bool saying = false, sent = false;
+    bool saysNoMemory = false; // asked to say its memories couldn't be opened
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -372,6 +373,10 @@ private:
   std::thread memoryWorker;
   std::atomic_bool memoryStopped{false};
   bool memoryStarting = false, memoryBusy = false;
+  // Why the last start failed: "start", or "unreadable" if the memories are
+  // there and can't be read. Empty once one works, and while there's no
+  // service to start, as during its download.
+  std::string memoryFailed;
   bool memoryAgain = false; // asked for during a start: if it fails, try again
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
@@ -621,6 +626,7 @@ private:
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
+    bool toldNoMemory = false; // the person read that they couldn't be opened
   };
   // The UI can return to an already mounted editor without another
   // session/load. Only a successful load or new can bind a chat. Only the

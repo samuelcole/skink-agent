@@ -15,4 +15,6 @@ public:
   ~Cli();
   void send(std::string message, const std::atomic_bool &stop);
   void poll(std::string &buffer);
+  // Once poll() has failed: how the program ended, or -1 if it hasn't.
+  int exitCode();
 };
