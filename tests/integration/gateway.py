@@ -528,7 +528,7 @@ def empty_followup(server, store):
                 assert result.get("result", {}).get("stopReason") == "end_turn", (steps, result)
             else:
                 assert result["error"]["data"]["reason"] == "turn_failed", result
-            expected = words if finished else "Something went wrong, so this turn didn't finish."
+            expected = words if finished else "Something went wrong, so this didn't finish. Try again."
             assert ask("check answer")[1] == "ok"
             saved = server.history[-2]["content"]
             if finished:
@@ -640,7 +640,7 @@ def exercise(server, store):
         ] == sessions[:1]
     files = list(Path(store).rglob("chats.json"))
     assert len(files) == 2
-    note = "Something went wrong, so this turn didn't finish."
+    note = "Something went wrong, so this didn't finish. Try again."
     for file in files:
         text = file.read_text()
         # A failed turn is recorded now, but never with a credential or any

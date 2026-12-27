@@ -1045,7 +1045,7 @@ with tempfile.TemporaryDirectory() as root:
             # this also proves a second load doesn't repeat the note.
             note = agent.recv()["params"]["update"]
             assert note["sessionUpdate"] == "agent_message_chunk"
-            assert note["content"]["text"] == "\n\nSomething went wrong, so this turn didn't finish."
+            assert note["content"]["text"] == "\n\nSomething went wrong, so this didn't finish. Try again."
 
             failed_task = agent.recv()
             assert failed_task["method"] == "_skink/task"

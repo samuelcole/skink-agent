@@ -80,10 +80,15 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
                    "for something shorter.";
   if (stopReason == "max_turn_requests")
     return "Skink stopped here. There may be more to do.";
-  if (stopReason == "memory")
-    return "There wasn't enough memory to run the model for this turn.";
+  if (stopReason == "memory") {
+#ifdef __APPLE__
+    return "This Mac ran short of memory. Close some apps and try again.";
+#else
+    return "This device ran short of memory. Close some apps and try again.";
+#endif
+  }
   if (stopReason == "model_missing")
-    return "The local model file is missing, so this turn didn't finish.";
+    return "Skink's AI isn't set up, so this didn't finish.";
   if (stopReason == "context_too_long")
     return "That was too much for the AI to read at once. Try asking for less.";
   if (stopReason == "model_refused")
@@ -94,9 +99,9 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same
   // fallback taskStatusForStopReason uses: an unrecognized value is never
-  // treated as if nothing went wrong.
-  return tool.empty() ? "Something went wrong, so this turn didn't finish."
-                      : "The " + tool + " tool failed, so this turn didn't finish.";
+  // treated as if nothing went wrong. Keep tool names out of the note.
+  (void)tool;
+  return "Something went wrong, so this didn't finish. Try again.";
 }
 
 json Session::noteUpdate(const string &stopReason, const string &note,
