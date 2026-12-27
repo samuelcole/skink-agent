@@ -115,7 +115,7 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         if m["method"] == "skink/page_used":
             used = s.taken is not None and len(s.calls) >= s.taken
-            if len(s.calls) == 59:
+            if len(s.calls) == s.late_after:
                 used = next(s.late, used)
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"used": used}})
         if m["method"] == "skink/site_file":  # asked by the agent, never offered to the model
@@ -242,7 +242,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     alone, with nothing remembered. "stop second" says yes, but presses Stop at the
     second. stop_then presses Stop during then, once the
     model has been asked that many things about it. fails says a turn may fail.
-    late is for the page being used while the AI writes its last words.
+    late is for the page being used while the AI writes its last words, after
+    press 59 or that many tool calls.
     learning has it learn how sites work and read their own guides. private is
     what the window says about private browsing. files is what a site has at
     each path. memory_off turns memory off before again."""
@@ -256,7 +257,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.later, server.after_call = later, after_call
     server.taken = taken
     # Free after press 59, free as the answer starts, taken while it is written.
-    server.late = iter((False, False, True) if late else ())
+    server.late = iter((False, False, True) if late is True else (True,) if late else ())
+    server.late_after = 59 if late is True else late
     server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
@@ -338,12 +340,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     if recall == "nothing" or (answers == "expire second" and len(asked) == 2):
                         continue
                     if ((answers == "stop second" and len(asked) == 2) or
-                            (answers == "stop third" and len(asked) == 3)):
+                            (answers == "stop third" and len(asked) == 3) or
+                            (answers == "stop fourth" and len(asked) == 4)):
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
                     choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall
-                    if answers in ("stop second", "stop third", "deny second", "expire second"):
-                        choice = "deny" if answers == "deny second" and len(asked) == 2 else "allow"
+                    if answers in ("stop second", "stop third", "stop fourth", "deny second", "deny third", "expire second"):
+                        choice = "deny" if (answers, len(asked)) in (("deny second", 2), ("deny third", 3)) else "allow"
                     if choice == "allow" and asked[-1].removeprefix("pages__") == freed_by:
                         server.taken = None
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
@@ -1469,6 +1472,28 @@ def _():
         for question in ("Is my ticket open or closed?", "Is my ticket open right now?"):
             r = run([call(name), {"text": "Your ticket is open."}], question=question, **opts)
             expect_terminal(r, "Your ticket is open.", 2)
+
+
+@check("a long answer cut off after a linked result is still shown and kept")
+def _():
+    long = "Order 3 left the warehouse on Monday. " * 12
+    for words, said in ((long, long.strip()), ("I opened the page. " + long, long.strip())):
+        r = run([call("linked__find"), {"text": words, "cut": True, "pieces": True}, ANSWER], question="Open the page.",
+                tools=(OPEN, READ, POINT, tool("linked__find")), answers="allow", then="Go on")
+        assert r["stop"] == "max_tokens", r["stop"]
+        assert said in r["said"], r["said"]
+        assert said in told_done(r["seen"][-1]), r["seen"][-1]["messages"]
+        warned = "Skink can't tell from the page if that worked." in r["said"]
+        assert warned == words.startswith("I opened"), r["said"]
+    short = "Your order shipped Monday. The tracking number is"
+    r = run([call("linked__find"), {"text": short, "cut": True, "pieces": True}, ANSWER], question="Where's my order?",
+            tools=(OPEN, READ, POINT, tool("linked__find")), answers="allow", then="Go on")
+    assert short in r["said"], r["said"]
+    # Nor after reading a page without pointing at anything.
+    r = run([GOOD, READ_IT, call("linked__find"), {"text": long, "cut": True, "pieces": True}, ANSWER],
+            tools=(OPEN, READ, POINT, tool("web_search"), tool("linked__find")), answers="allow", then="Go on")
+    assert r["stop"] == "max_tokens" and [name for name, _ in r["calls"]][-1] == "linked__find", (r["stop"], r["calls"])
+    assert long.strip() in r["said"], r["said"]
 
 
 @check("a later look never tells the model to repeat a site action")
@@ -2842,6 +2867,64 @@ def _():
     assert chunks[-1].endswith("\n\nSkink didn't type in “Search”.\n\nNot done yet: “Search”."), chunks
 
 
+@check("a press that finished just before the person took the page is kept for the next turn")
+def _():
+    more = call("webpane_act", actions=[*click("e1")["args"]["actions"],
+                dict(ref="box", do="type", text="sample", why="Search", effect="none")])
+    for press, judged, taken in ((click("e1"), [YES], 1), (more, [YES, YES], 1)):
+        for restart in (None, [ANSWER]):
+            r = run([press, *judged, ANSWER, ANSWER], mode="gecko", question="Press Next and read the total.", recall="allow",
+                    tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                    taken=taken, then_free=True, then=HANDED, restart=restart)
+            assert r["calls"][0] == ("webpane_act", {"actions": [{"do": "click", "ref": "e1"}]}), r["calls"]
+            assert offers(r["updates"]), r["said"]
+            told = told_done(r["seen"][-1])
+            assert DONE + "Clicked \u201cNext\u201d. " + TWICE in told, (len(more), restart, told)
+            assert DONE not in json.dumps(r["replay"]), r["replay"]
+
+
+@check("a press is kept when the person takes the page while the answer is written")
+def _():
+    for restart in (None, [ANSWER]):
+        r = run([click("e1"), YES, *[{"text": "The total is $24."}] * 2, ANSWER, ANSWER], mode="gecko", question="Press Next and read the total.", recall="allow",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                late=2, then=HANDED, restart=restart)
+        assert [name for name, _ in r["calls"][:2]] == ["webpane_act", "webpane_snapshot"], r["calls"]
+        assert "The total is $24." in r["said"] and offers(r["updates"]), (r["said"], offers(r["updates"]))
+        told = told_done(r["seen"][-1])
+        assert DONE + "Clicked \u201cNext\u201d. " + TWICE in told, (restart, told)
+
+
+@check("Stop at a later level or site question keeps Hand back for the press put off before it")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    batch["args"]["actions"] += click("deferred")["args"]["actions"]
+    buy = tool("shop_example_page__buy")
+    wrong = []
+    for question in (call("set_site_level", level="act_on_own", reason="To go on"), call("shop_example_page__buy", item="lamp")):
+        for answer in ("stop third", "deny third"):
+            r = run([batch, batch, call("webpane_snapshot"), question, ANSWER], online=True, mode="gecko", on_own=True,
+                    question="Press Next and Review", answers=answer, taken=0, then_free=True, then=HANDED, restart_after=True,
+                    tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR), tool("set_site_level"), buy))
+            assert r["asked"] == ["pages__webpane_act"] * 2 + [question["tool"]], r["asked"]
+            assert r["calls"][2] == ("webpane_act", {"actions": [{"do": "click", "ref": "e1"}]}), r["calls"]
+            wanted = int(answer == "stop third")
+            if (len(offers(r["resumed"])), len(offers(r["reopened"]))) != (wanted, 1 + wanted):
+                wrong.append((question["tool"], answer, offers(r["resumed"]), offers(r["reopened"])))
+    assert not wrong, wrong
+    # A site's tool may have done what the press was for, so a local model isn't told to press it.
+    level = call("set_site_level", level="act_on_own", reason="To go on")
+    for used, stop in ((False, "stop third"), (True, "stop fourth")):
+        r = run([batch, YES, YES, batch, YES, YES, call("webpane_snapshot"),
+                 *([call("shop_example_page__buy", item="lamp")] if used else []), level, *[ANSWER] * 3],
+                mode="gecko", on_own=True, question="Press Next and Review", answers=stop, taken=0, then_free=True, then=HANDED, again=HANDED,
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR), tool("set_site_level"), buy))
+        assert offers(r["resumed"]), (used, r["asked"])
+        told = [m["content"] for q in r["seen"][-2:] for m in q["messages"] if m["role"] == "user" and "gave the page back" in m["content"] or "You left this step" in str(m["content"])]
+        assert any("click button Review" in str(t) for t in told) == (not used), (used, told)
+
+
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
     press = click("e1")
     if queued:
@@ -3985,6 +4068,21 @@ def _():
     # An online AI is asked in the same chat, with the tools it already had.
     r = run([*ROUTE, *ROUTE, TIP], then="When does it close tomorrow?", online=True, **learn)
     assert SAVED in str(r["resumed"]) and r["seen"][12]["tools"], len(r["seen"])
+
+
+@check("a page from a site's guide opens as it is when the person only named the site")
+def _():
+    def after(question, path, online):
+        # Started again: in the same chat, a page it opened before opens anyway.
+        r = run([*ROUTE], mode="gecko", learning=True, page=HOURS_PAGE, online=online, then=question,
+                restart=[call("webpane_open", url="https://library.example" + path), READ_IT, FOUND, ANSWER])
+        assert "Timetable is at /timetable" in str(r["seen"][6]["messages"]), r["seen"][6]
+        return [args["url"] for name, args in r["calls"] if name == "webpane_open"][3].removeprefix("https://library.example")
+    for online in (False, True):
+        for path, opens in (("/timetable", "/timetable"), ("/timetable?for=Ana", ""), ("/rooms", "")):  # its guide has only the first
+            assert after("Does library.example open on Sunday?", path, online).rstrip("/") == opens, (online, path)
+        # A page they typed comes first all the same.
+        assert after("Does library.example/hours say if it opens on Sunday?", "/timetable", online) == "/hours"
 
 
 @check("a site is learned only with the setting and memory on, outside private windows, and from a turn that finished")

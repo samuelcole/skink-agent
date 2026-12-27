@@ -309,6 +309,17 @@ bool SiteGuides::searching(const string &url, bool steps) const {
   return false;
 }
 
+bool SiteGuides::names(const string &url) const try {
+  const auto origin = siteOrigin(url);
+  const auto guide = origin.empty() ? json() : read(origin);
+  if (guide.is_null() || url.find_first_of("?#{") != string::npos)
+    return false;
+  return any_of(guide.at("sections").begin(), guide.at("sections").end(),
+                [&](const json &section) { return section.value("url", "") == pathOf(url); });
+} catch (...) {
+  return false; // a damaged file mustn't cost the person their answer
+}
+
 json SiteGuides::list(const string &after) const {
   vector<string> origins;
   if (!folder.empty() && filesystem::exists(folder))

@@ -1320,7 +1320,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     turn.closes = turn.chat->closes;
   }
   json args = given;
-  bool guidedSearch = false; // opens a search the site's guide gave
+  // Opens an address the site's guide gave, and whether that's a search.
+  bool fromGuide = false, guidedSearch = false;
   if (name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
@@ -1333,16 +1334,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         typed = copy;
       }
     const bool steps = turn.useSteps && memoryEnabled;
-    const bool guided = (siteGuidesOn() || steps) && !turn.guidedSite.empty() &&
-                        siteOrigin(wanted) == turn.guidedSite &&
-                        siteGuides.searching(wanted, steps);
+    const bool here = (siteGuidesOn() || steps) && !turn.guidedSite.empty() &&
+                      siteOrigin(wanted) == turn.guidedSite;
+    const bool search = here && siteGuides.searching(wanted, steps);
+    const bool guided = search || (here && steps && siteGuides.names(wanted));
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
     if (turn.keepPage && withRootPath(address) == turn.requestedAddress)
       return "Skink already opened that address before this retry. The current "
              "page may have changed. It was left in place.";
-    guidedSearch = guided && address == wanted;
+    fromGuide = guided && address == wanted;
+    guidedSearch = search && fromGuide;
     args["url"] = address;
     turn.typedOpened.push_back(address);
   }
@@ -1545,11 +1548,22 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // The person can take the page before even the first target check.
       const bool taken = name == "pages__webpane_act" && !chat.denied &&
                          !turn.stopped && pageUsed(turn, /* reporting */ true);
-      if ((taken || stoppedLater) && !result.leftOn.empty()) {
-        left = taken; // Stop isn't a takeover; keep the step report as it was.
+      const auto leave = [&] {
         leavePage(turn, name, json::object(), siteOf(result.leftOn),
                   result.leftSteps,
                   toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+      };
+      if ((taken || stoppedLater) && !result.leftOn.empty()) {
+        left = taken; // Stop isn't a takeover; keep the step report as it was.
+        leave();
+      } else if (turn.returning && !chat.denied && !result.leftOn.empty() &&
+                 !turn.takingUp.is_object() && !chat.leftUndone.is_object()) {
+        // A step before these consumed the offer. They're what's left to take
+        // up now, if Stop comes before the model proposes them again, or came
+        // during the check above.
+        leave();
+        turn.takingUp = exchange(chat.leftUndone, json());
+        turn.leftNote.clear();
       }
       if (taken) {
         turn.takePage();
@@ -1608,7 +1622,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // It may have worked even if the turn is stopped before saying so.
         if (siteTool(name))
           for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
-            if (step->is_object() && step->at("name") == name)
+            // Its own step, or a press put off: the tool may do that too.
+            if (step->is_object() && (step->at("name") == name ||
+                                      step->at("name") == "pages__webpane_act"))
               *step = unnamed(*step);
         json asked = {{"name", name.substr(7)}, {"arguments", args}};
         // The window opens a local address only if the person typed it.
@@ -1824,19 +1840,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // date: what they typed comes next. The window calls that a failure too. Any
   // other error may be a check for a person, and that page stays open for them.
   string typedInstead;
-  if (guidedSearch && !sentBack && !chat.denied && turn.terminalReply.empty() &&
+  if (fromGuide && !sentBack && !chat.denied && turn.terminalReply.empty() &&
       noSuchPage(text))
     for (const auto &typed : turn.typedNow)
       if (typedInstead.empty() && siteOf(typed) == siteOf(args.at("url")))
         typedInstead = typed;
-  // They named this page, or the site a guide's search is on. Looking for
+  // They named this page, or the site a guide's page is on. Looking for
   // another could end on a site that only resembles it. Asked to look for it,
   // the next turn may.
   if (failed && !left && !sentBack && !chat.denied && turn.terminalReply.empty() &&
       typedInstead.empty() &&
       name == "pages__webpane_open" && turn.typedNow.size() == 1 &&
       (args.value("url", json()) == turn.typedNow.front() ||
-       (guidedSearch && siteOf(args.at("url")) == siteOf(turn.typedNow.front()))))
+       (fromGuide && siteOf(args.at("url")) == siteOf(turn.typedNow.front()))))
     turn.terminalReply = "That page didn't open.";
   if (siteToolsOnline(turn) && ran && siteTool(name) &&
       text.size() > kMostSiteResult) {
