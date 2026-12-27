@@ -1421,10 +1421,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (!exchange(chat.leftOffered, false))
         undone = json();
     }
-    int closesBefore;
+    const int closesBefore = turn.closes; // when their message came
     {
       lock_guard<mutex> stream(taskStream);
-      closesBefore = turn.closes = chat.closes;
       withdrawn();
     }
     // Stopped, or failed, what was left can still be handed back: always before

@@ -1697,62 +1697,6 @@ def a_new_question_goes_on_when_the_page_closes():
         assert ended == "end_turn" and c.reply and not c.offers, (ended, c.reply, c.offers)
 
 
-def closing_it_itself_does_not_stop_the_turn():
-    """The window reports a close the AI asked for like any other."""
-    closing = lambda request: request.get("params", {}).get("name") == "webpane_close"
-    with chat(OWN) as c:
-        item = task_item(c)
-        watch_offers(c)
-        c.window.results = [TAKEN]
-        script = json.dumps([dict(name="pages__webpane_open", arguments=dict(url="https://oak.example/hours")),
-                             dict(name="pages__webpane_close", arguments={})])
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
-        assert c.offers and c.window.calls[0][0] == "webpane_open", c.window.calls
-        ask_and_hold(c, closing, **HAND_BACK)
-        close_page(c, item)
-        assert (ended := let_go(c)) == "end_turn", (ended, c.reply)
-    # Kept open, the turn goes on with the page, so closing it still stops that.
-    with chat(OWN) as c:
-        item = task_item(c)
-        watch_offers(c)
-        c.window.results = [TAKEN]
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
-        kept = dict(content=[dict(type="text", text="kept")], structuredContent=dict(skink="page_kept"))
-        c.window.results = [{}, {}, kept]  # it looks, and opens the page, first
-        seen = []
-        def after(request):
-            seen.append(request.get("params", {}).get("name"))
-            return "webpane_close" in seen[:-1]
-        ask_and_hold(c, after, **HAND_BACK)
-        close_page(c, item)
-        ended = let_go(c)
-        assert ended == "cancelled" and not c.window.results, (ended, c.reply)
-    # It didn't close: the close that came while it tried was the person's.
-    with chat(OWN) as c:
-        item = task_item(c)
-        watch_offers(c)
-        c.window.results = [TAKEN]
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
-        c.window.results = [{}, {}, dict(isError=True)]
-        ask_and_hold(c, closing, **HAND_BACK)
-        close_page(c, item)
-        ended = let_go(c)
-        assert ended == "cancelled" and not c.window.results, (ended, c.reply)
-    # It did, and went on to another page. Closing that one still stops it.
-    with chat(OWN) as c:
-        item = task_item(c)
-        watch_offers(c)
-        c.window.results = [TAKEN]
-        steps = json.loads(script) + [dict(name="pages__webpane_open", arguments=dict(url="https://elm.example/")),
-                                      dict(name="pages__webpane_read", arguments={})]
-        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + json.dumps(steps))])
-        c.window.calls.clear()
-        ask_and_hold(c, lambda request: request.get("params", {}).get("name") == "webpane_read", **HAND_BACK)
-        assert [name for name, *_ in c.window.calls][-2:] == ["webpane_close", "webpane_open"], c.window.calls
-        close_page(c, item)
-        assert (ended := let_go(c)) == "cancelled", (ended, c.reply)
-
-
 def an_old_close_keeps_a_newer_notice():
     with chat(OWN) as c:
         item = task_item(c)
@@ -1787,19 +1731,20 @@ def withdrawing_the_offer_keeps_the_answer():
 
 def using_a_page_that_is_closed_offers_nothing():
     """Only that they used it is known, not when, and it may be from before."""
-    with chat(OWN) as c:
-        item = task_item(c)
-        watch_offers(c)
-        c.window.results = [TAKEN]
-        script = json.dumps([dict(name="pages__webpane_point", arguments=dict(text="x")), dict(name="pages__webpane_read", arguments={})])
-        seen = []
-        def second(request):
-            seen.append(request["method"])
-            return request["method"] == "tools/list" and "tools/call" in seen
-        ask_and_hold(c, second, prompt=[dict(type="text", text="Go. CALL " + script)])
-        close_page(c, item)
-        assert let_go(c) == "end_turn" and [name for name, *_ in c.window.calls] == ["webpane_point", "webpane_read"], c.window.calls
-        assert not c.offers, c.offers
+    script = json.dumps([dict(name="pages__webpane_point", arguments=dict(text="x")), dict(name="pages__webpane_read", arguments={})])
+    for listing in (1, 2):  # before the first step, and after it
+        with chat(OWN) as c:
+            item = task_item(c)
+            watch_offers(c)
+            c.window.results = [TAKEN]
+            left = [listing]
+            def hold(request):
+                left[0] -= request["method"] == "tools/list"
+                return not left[0]
+            ask_and_hold(c, hold, prompt=[dict(type="text", text="Go. CALL " + script)])
+            close_page(c, item)
+            assert let_go(c) == "end_turn" and [name for name, *_ in c.window.calls] == ["webpane_point", "webpane_read"], c.window.calls
+            assert not c.offers, (listing, c.offers)
 
 
 def a_late_hand_back_changes_nothing():
@@ -1886,7 +1831,7 @@ def a_close_waits_its_turn_for_another_store():
 
 failures = 0
 closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
-           a_new_question_goes_on_when_the_page_closes, closing_it_itself_does_not_stop_the_turn,
+           a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_changes_nothing, a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.

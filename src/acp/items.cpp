@@ -96,8 +96,7 @@ void Session::pageClosed(const string &key) {
     lock_guard<mutex> stream(taskStream);
     open->second.task.pageClosed();
     ++open->second.closes;
-    if (turn == turns.end() || !turn->second.running ||
-        !turn->second.resuming || turn->second.closing)
+    if (turn == turns.end() || !turn->second.running || !turn->second.resuming)
       return;
   }
   stop(turn->second); // takes approval, which comes before taskStream

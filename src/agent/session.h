@@ -94,10 +94,10 @@ private:
     // it, under taskStream, before the last status is sent. Other work can
     // keep the process busy without any turn running.
     std::atomic_bool running{false};
-    // It goes on with a step that was left, so closing the page stops it,
-    // unless its latest call is what closes it. closes is the chat's count when
-    // that call began. Under taskStream.
-    bool resuming = false, closing = false;
+    // It goes on with a step that was left, so closing the page stops it.
+    // Under taskStream.
+    bool resuming = false;
+    // The chat's count of closes when this turn's latest call began.
     int closes = 0;
     // Joined before a turn is erased: busy clears a moment before it returns.
     std::thread worker;
