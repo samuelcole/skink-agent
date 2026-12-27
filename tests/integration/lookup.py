@@ -323,12 +323,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     if recall == "nothing" or (answers == "expire second" and len(asked) == 2):
                         continue
                     if ((answers == "stop second" and len(asked) == 2) or
-                            (answers == "stop third" and len(asked) == 3)):
+                            (answers == "stop third" and len(asked) == 3) or
+                            (answers == "stop fourth" and len(asked) == 4)):
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
                     choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall
-                    if answers in ("stop second", "stop third", "deny second", "expire second"):
-                        choice = "deny" if answers == "deny second" and len(asked) == 2 else "allow"
+                    if answers in ("stop second", "stop third", "stop fourth", "deny second", "deny third", "expire second"):
+                        choice = "deny" if (answers, len(asked)) in (("deny second", 2), ("deny third", 3)) else "allow"
                     if choice == "allow" and asked[-1].removeprefix("pages__") == freed_by:
                         server.taken = None
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
@@ -2851,6 +2852,36 @@ def _():
         assert "The total is $24." in r["said"] and offers(r["updates"]), (r["said"], offers(r["updates"]))
         told = told_done(r["seen"][-1])
         assert DONE + "Clicked \u201cNext\u201d. " + TWICE in told, (restart, told)
+
+
+@check("Stop at a later level or site question keeps Hand back for the press put off before it")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    batch["args"]["actions"] += click("deferred")["args"]["actions"]
+    buy = tool("shop_example_page__buy")
+    wrong = []
+    for question in (call("set_site_level", level="act_on_own", reason="To go on"), call("shop_example_page__buy", item="lamp")):
+        for answer in ("stop third", "deny third"):
+            r = run([batch, batch, call("webpane_snapshot"), question, ANSWER], online=True, mode="gecko", on_own=True,
+                    question="Press Next and Review", answers=answer, taken=0, then_free=True, then=HANDED, restart_after=True,
+                    tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR), tool("set_site_level"), buy))
+            assert r["asked"] == ["pages__webpane_act"] * 2 + [question["tool"]], r["asked"]
+            assert r["calls"][2] == ("webpane_act", {"actions": [{"do": "click", "ref": "e1"}]}), r["calls"]
+            wanted = int(answer == "stop third")
+            if (len(offers(r["resumed"])), len(offers(r["reopened"]))) != (wanted, 1 + wanted):
+                wrong.append((question["tool"], answer, offers(r["resumed"]), offers(r["reopened"])))
+    assert not wrong, wrong
+    # A site's tool may have done what the press was for, so a local model isn't told to press it.
+    level = call("set_site_level", level="act_on_own", reason="To go on")
+    for used, stop in ((False, "stop third"), (True, "stop fourth")):
+        r = run([batch, YES, YES, batch, YES, YES, call("webpane_snapshot"),
+                 *([call("shop_example_page__buy", item="lamp")] if used else []), level, *[ANSWER] * 3],
+                mode="gecko", on_own=True, question="Press Next and Review", answers=stop, taken=0, then_free=True, then=HANDED, again=HANDED,
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR), tool("set_site_level"), buy))
+        assert offers(r["resumed"]), (used, r["asked"])
+        told = [m["content"] for q in r["seen"][-2:] for m in q["messages"] if m["role"] == "user" and "gave the page back" in m["content"] or "You left this step" in str(m["content"])]
+        assert any("click button Review" in str(t) for t in told) == (not used), (used, told)
 
 
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
