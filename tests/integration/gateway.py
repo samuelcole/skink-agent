@@ -191,8 +191,9 @@ class Fixture(BaseHTTPRequestHandler):
                 "tool_calls",
             )
         elif text == "search":
-            assert {t["function"]["name"] for t in request["tools"]} == {
-                "pages__" + TOOL,
+            self.server.site_offered = any(t["function"]["name"] == "pages__" + TOOL for t in request["tools"])
+            own = {"pages__" + TOOL} if self.server.new_ui else set()
+            assert {t["function"]["name"] for t in request["tools"]} == own | {
                 "pages__webpane_snapshot",
                 "pages__webpane_point",
                 "pages__webpane_act",
@@ -324,20 +325,27 @@ def shared_permissions(server, directory):
 
             def run(info, expected, allow=False):
                 server.descriptor = info
+                server.site_offered = None
                 before = server.calls
                 rpc(client, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "search"}]}, allow=allow)
+                assert server.site_offered is False, info
                 assert server.calls == before + expected, info
 
-            run(descriptor, 1)
+            # Even a matching saved grant can't offer a page tool here.
+            # The local model exercises the grant itself in lookup.py.
+            run(descriptor, 0)
+            run(descriptor, 0, allow=True)
             run({}, 0)
             run({**descriptor, "_meta": {"skink": {"documentBound": True}}}, 0)
             run({**descriptor, "description": "different"}, 0)
             run({**descriptor, "annotations": {"destructiveHint": True}}, 0)
             run({**descriptor, "_meta": {"skink": {**identity, "origin": "https://other.example"}}}, 0)
             if api == "/api/v1":
+                assert settings(moved)["result"]["tools"][origin]["page:search_tales"] == revision
                 assert "result" in settings(moved, revision=1, access=[])
                 run(descriptor, 0)
                 assert "result" in settings(moved, revision=2, access=[origin])
+                assert settings(moved)["result"]["tools"] == {}
                 run(descriptor, 0)
                 assert "result" in settings(moved, revision=3, acting={"ceiling": 1})
                 run(descriptor, 0, allow=True)
