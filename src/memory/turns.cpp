@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <random>
 #include <regex>
 
 using namespace std;
@@ -19,6 +20,17 @@ size_t characters(const string &text) {
   // nlohmann has already validated the UTF-8 in the protocol message.
   return count_if(text.begin(), text.end(),
                   [](unsigned char c) { return (c & 0xc0) != 0x80; });
+}
+// Tells a message that's sent again from the same words said again. The number
+// in line can't: it starts over with the agent.
+string newTurnId() {
+  static constexpr char digits[] = "0123456789abcdef";
+  random_device random;
+  string id;
+  while (id.size() < 32)
+    for (auto bits = random(), n = 0u; n < 8; ++n, bits >>= 4)
+      id += digits[bits & 15];
+  return id;
 }
 string timestamp() {
   auto now = time(nullptr);
@@ -783,6 +795,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
                    {"site", nullptr},
                    {"fragment", nullptr}}};
   save.order = turn.order;
+  save.turn = newTurnId();
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
@@ -870,7 +883,9 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   json result;
   try {
     result = service.call(*save.judge, stop, "retain", std::move(words),
-                          {{"skink/provenance", save.provenance}}, inTurn);
+                          {{"skink/provenance", save.provenance},
+                           {"skink/turn_id", save.turn}},
+                          inTurn);
   } catch (const CallUnsent &) {
     throw;
   } catch (const CallStopped &stopped) {

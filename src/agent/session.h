@@ -308,6 +308,7 @@ private:
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
     int failed = 0;          // how often it came to nothing by itself
+    std::string turn; // its random ID for the service, the same at every try
     bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;
