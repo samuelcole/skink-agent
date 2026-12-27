@@ -123,7 +123,7 @@ class Online(BaseHTTPRequestHandler):
         if self.path == "/mcp":
             return self.pages(request)
         name = self.path.split("/")[1]
-        assert self.headers["Authorization"] == "Bearer key-" + name
+        assert self.headers["Authorization"] == "Bearer " + getattr(self.server, "route_key", "key-" + name)
         self.server.requests.append((name, request))
         judging = request["messages"][0]["content"] == JUDGE
         if judging:
@@ -306,6 +306,18 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like oat cakes.", route=ann)
         assert judged("I like oat cakes.") == ["Forget the stew.", "I like oat cakes."]
         assert [f["late"] for f in json.loads(records.read_text())] == [False, False, True, False]
+
+        # An address alone cannot identify the account on a new route. The
+        # original provider instance may retry; another one may not.
+        server.judge_fails = True
+        server.route_key = "first-key"
+        say(rpc, "Forget my trumpet.", route=dict(route("second"), key=server.route_key))
+        server.judge_fails = False
+        server.requests.clear()
+        server.route_key = "second-key"
+        say(rpc, "I like violas.", route=dict(route("second"), key=server.route_key))
+        assert judged("I like violas.") == ["I like violas."]
+        del server.route_key
 
     # After a restart, in another task.
     with start("first") as rpc:
