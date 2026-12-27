@@ -657,8 +657,12 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
              : "You can ask for more with set_site_level, as far as " +
                    levelWords(limit) + "."));
   }
-  if (const string wrong = describeSteps(found, steps); !wrong.empty())
+  if (const string wrong = describeSteps(found, steps); !wrong.empty()) {
+    // The window can still name some controls. Don't turn an incomplete
+    // list into instructions to replay; keep only the notice for a takeover.
+    out.leftNotice = didNotTry(steps, 0);
     return unmade(wrong);
+  }
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
@@ -1321,8 +1325,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             {"level", levelName(result.level->second)}};
       // Keep deferred steps through the final page-use check too. A later
       // dispatch clears this, and without a hand-back it isn't shown.
-      if (!result.leftOn.empty())
-        chat.leftNotice.remember(result.leftNotice, turn.stopped);
+      chat.leftNotice.remember(result.leftNotice, turn.stopped);
       // The person can take the page before even the first target check.
       if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
           pageUsed(turn, /* reporting */ true)) {

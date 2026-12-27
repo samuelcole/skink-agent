@@ -125,6 +125,8 @@ class Server(BaseHTTPRequestHandler):
             def target(ref):
                 if ref == "gone":
                     return None
+                if ref == "blank":
+                    return {**plain, "name": " \u200b "}
                 if ref == "box":
                     return {**plain, "name": "Search", "role": "textbox"}
                 if ref == "covered_label":
@@ -2610,6 +2612,30 @@ def _():
                 len(presses) != (2 if case in ("attempt", "new tail") else 1) or
                 (case == "refuse" and len(r["asked"]) != 2)):
             failures.append((case, lines, r["calls"], r["asked"]))
+    assert not failures, failures
+
+
+@check("missing controls count without inventing their names")
+def _():
+    cases = [
+        (["e1", "gone"], "press “Next” or do the other step"),
+        (["e1", "gone", "gone"], "press “Next” or do the other 2 steps"),
+        (["gone", "e1"], "press “Next” or do the other step"),
+        (["e1", "gone", "deferred"], "press “Next”, press “Review”, or do the other step"),
+        (["e1", "gone", "deferred", "e2", "e3"],
+         "press “Next”, press “Review”, press “Next”, or do the other 2 steps"),
+        (["gone", "gone"], ""),
+        (["blank", "gone"], ""),
+    ]
+    failures = []
+    for refs, words in cases:
+        batch = call("webpane_act", actions=[click(ref)["args"]["actions"][0] for ref in refs])
+        r = returned_without_pressing(batch, taken=0)
+        assert offers(r["updates"]) and r["calls"] == [("webpane_snapshot", {})], (refs, r["calls"])
+        chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+        expected = ANSWER["text"] + ("\n\nSkink didn't " + words + "." if words else "")
+        if chunks[-1] != expected:
+            failures.append((refs, chunks[-1]))
     assert not failures, failures
 
 

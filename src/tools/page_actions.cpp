@@ -336,7 +336,7 @@ string skipped(const string &reason) {
 
 // The page's words on one line, with nothing that could close the quotes
 // around them or turn the text after them around.
-static string quoted(const PageStep &step) {
+static string cleanName(const PageStep &step) {
   static const array<string_view, 22> out = {
       "\u0085", "\u00ad", "\u200b", "\u2060", "\ufeff",
       "\"",     "\u201c", "\u201d", "\u201e", "\u201f", "\u200e",
@@ -359,6 +359,11 @@ static string quoted(const PageStep &step) {
     clean.erase(at, 4);
   while (!clean.empty() && clean.back() == ' ')
     clean.pop_back();
+  return clean;
+}
+
+static string quoted(const PageStep &step) {
+  const string clean = cleanName(step);
   if (clean.empty()) {
     // The page can say this too, so only one plain word of it is repeated.
     static const regex plain("[a-z]{1,20}");
@@ -412,16 +417,22 @@ static string actionWords(const PageStep &step) {
 }
 
 string didNotTry(const vector<PageStep> &steps, size_t from) {
+  vector<string> parts;
+  for (size_t i = from; i < steps.size() && parts.size() < 3; ++i)
+    if (!cleanName(steps[i]).empty())
+      parts.push_back(actionWords(steps[i]));
+  if (parts.empty())
+    return {};
+  const size_t others = steps.size() - from - parts.size();
+  if (others)
+    parts.push_back(others == 1 ? "do the other step"
+                                : "do the other " + to_string(others) + " steps");
   string out = "Skink didn't ";
-  const size_t count = steps.size() - from;
-  for (size_t i = 0; i < count && i < 3; ++i) {
+  for (size_t i = 0; i < parts.size(); ++i) {
     if (i)
-      out += count == 2 ? " or " : i + 1 == count ? ", or " : ", ";
-    out += actionWords(steps[from + i]);
+      out += parts.size() == 2 ? " or " : i + 1 == parts.size() ? ", or " : ", ";
+    out += parts[i];
   }
-  if (count > 3)
-    out += count == 4 ? ", or do the other step"
-                     : ", or do the other " + to_string(count - 3) + " steps";
   return out + ".";
 }
 
