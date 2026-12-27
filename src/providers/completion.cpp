@@ -3,6 +3,7 @@
 #include "local/inference.h"
 #include "net/http.h"
 #include "providers/provider.h"
+#include <regex>
 using namespace std;
 using namespace agent_cpp;
 using json = nlohmann::json;
@@ -31,14 +32,69 @@ void require(bool ok) {
   if (!ok)
     throw runtime_error("Invalid or interrupted response");
 }
+// Require the documented Otari header (checked by postJson) and body
+// code, never the human-readable detail. In SSE only error.code is required.
+static bool matchesError(const string &body, const char *expected, bool sse = false) {
+  if (body.empty() || body.find('\0') != string::npos)
+    return false;
+  // Don't let a second code or error silently overwrite the first.
+  int codes = 0, errors = 0, nestedCodes = 0, statuses = 0;
+  auto keys = [&](int depth, json::parse_event_t event, json &key) {
+    if (event == json::parse_event_t::key) {
+      if (depth == 1 && key == "code") ++codes;
+      if (depth == 1 && key == "error") ++errors;
+      if (depth == 1 && key == "status") ++statuses;
+      if (depth == 2 && key == "code") ++nestedCodes;
+    }
+    return true;
+  };
+  auto reply = json::parse(body, keys, false);
+  if (codes > 1 || errors > 1 || nestedCodes > 1 || !reply.is_object() ||
+      (codes && reply["code"] != expected) || (!sse && !codes))
+    return false;
+  if (sse && statuses && (statuses != 1 || !reply["status"].is_number_integer() ||
+                          reply["status"] != 400))
+    return false;
+  if (sse && reply["error"] == "ChatGPT unavailable")
+    return codes == 1 && statuses == 1;
+  const auto error = reply.find("error");
+  if (error == reply.end())
+    return !sse;
+  return error->is_object() && (error->contains("code")
+                                   ? error->at("code") == expected : !sse);
+}
+
+// Only replay a request the gateway says no candidate ran. A mention of
+// temperature in some other validation error isn't enough.
+bool rejectsTemperature(const string &body) {
+  // The JSON reader treats a raw NUL as EOF, hiding any trailing bytes.
+  if (body.find('\0') != string::npos)
+    return false;
+  auto reply = json::parse(body, nullptr, false);
+  if (!reply.contains("error"))
+    return false;
+  const auto &error = reply.at("error");
+  if (!error.contains("code") || error.at("code") != "all_candidates_rejected" ||
+      !error.contains("message") || !error.at("message").is_string())
+    return false;
+  static const regex refusal(
+      R"((No model accepted the request \([1-9][0-9]{0,3} attempts?\): )?)"
+      R"(This model doesn't support the temperature field\. Remove temperature and try again\.)");
+  return regex_match(error.at("message").get_ref<const string &>(), refusal);
+}
+
 struct Stream {
   ResponseCallback on_chunk;
   string_view key;
   string pending;
   string reason;
   bool done = false;
+  long refusal = 0;
+  bool tooLong = false;
   common_chat_msg msg;
   void line(string s) {
+    if (refusal && !tooLong)
+      return;
     if (!s.empty() && s.back() == '\r')
       s.pop_back();
     if (!s.starts_with("data:"))
@@ -50,8 +106,27 @@ struct Stream {
       done = true;
       return;
     }
+    // Only a terminal input refusal can be retried. Even a later data
+    // frame contradicts it; keepalives and [DONE] above are harmless.
+    require(!tooLong);
     auto frame = json::parse(s);
-    require(!frame.contains("error"));
+    // The browser may have sent keepalives before ChatGPT refused. In
+    // that case the HTTP status is already 200. Keep the refusal until
+    // postJson returns: curl's write callback can't propagate exceptions.
+    if (frame.contains("error")) {
+      require(msg.content.empty() && msg.tool_calls.empty() && !done &&
+              reason.empty() && !frame.contains("choices"));
+      if (matchesError(s, "context_length_exceeded", true)) {
+        refusal = 400;
+        tooLong = true;
+        return;
+      }
+      require(frame["error"] == "ChatGPT unavailable" &&
+              frame["status"].is_number_integer() && frame["status"] >= 400 &&
+              frame["status"] < 500);
+      refusal = frame["status"].get<long>();
+      return;
+    }
     if (!frame.contains("choices") && frame.contains("usage"))
       return;
     auto choices = frame.at("choices");
@@ -129,10 +204,10 @@ string plainHost(const string &url) {
 
 } // namespace
 
-// 408, 425 and 429 mean later, and 409 that something else was in the way.
+// 408 and 425 mean later, and 409 that something else was in the way.
 static bool refuses(long status) {
   return status >= 400 && status < 500 && status != 408 && status != 409 &&
-         status != 425 && status != 429;
+         status != 425;
 }
 
 std::string noToolSummaryReply(const common_chat_msg &lastTool) {
@@ -152,7 +227,8 @@ std::string noToolSummaryReply(const common_chat_msg &lastTool) {
 common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
-                               Inference *local, bool background) {
+                               Inference *local, bool background,
+                               atomic_bool *omitTemperature) {
   ChatPayload payload(step);
   Stream stream;
   stream.on_chunk = step.chunk;
@@ -162,7 +238,7 @@ common_chat_msg chatCompletion(const Generation &step,
                   {"messages", std::move(payload.messages)},
                   {"temperature", 0},
                   {"stream", true},
-                  {"max_tokens", 1024}};
+                  {"max_tokens", local ? 1024 : step.maxTokens}};
   if (!payload.tools.empty()) {
     request["tools"] = std::move(payload.tools);
     if (step.speakOnly)
@@ -171,14 +247,42 @@ common_chat_msg chatCompletion(const Generation &step,
   auto line = [&](string part) { stream.line(std::move(part)); };
   if (local)
     local->complete(request.dump(), stopped, line, background);
-  else
-    try {
-      postJson(url, "Bearer " + key, request, &stopped, line);
-    } catch (const HttpStatus &error) {
-      if (refuses(error.status))
-        throw Refused(error.status == 401);
-      throw;
+  else {
+    if (omitTemperature && *omitTemperature)
+      request.erase("temperature");
+    for (;;) {
+      string refusal;
+      try {
+        HttpOptions options;
+        options.refusal = &refusal;
+        // A slow memory judgement must not keep a task waiting indefinitely.
+        if (step.session == "memory" || step.session == "memory-turn" ||
+            step.session == "memory-behind")
+          options.timeoutSeconds = 120;
+        postJson(url, "Bearer " + key, request, &stopped, line, options);
+        if (stream.tooLong)
+          throw ContextTooLong{};
+        if (stream.refusal)
+          throw HttpStatus(stream.refusal);
+        break;
+      } catch (const HttpStatus &error) {
+        if (error.status == 400 && !stopped) {
+          if (error.otariCode && matchesError(refusal, "context_length_exceeded"))
+            throw ContextTooLong{};
+          if (rejectsTemperature(refusal) && request.erase("temperature"))
+            continue;
+        }
+        if (error.status == 402 && error.otariCode &&
+            matchesError(refusal, "insufficient_funds"))
+          throw Refused(Refused::Reason::credit);
+        if (refuses(error.status))
+          throw Refused(error.status == 401   ? Refused::Reason::key
+                        : error.status == 429 ? Refused::Reason::limit
+                                               : Refused::Reason::model);
+        throw;
+      }
     }
+  }
   require(stream.done);
   if (stream.reason == "length") {
     if (step.chunk && !stream.pending.empty())
@@ -205,5 +309,7 @@ common_chat_msg chatCompletion(const Generation &step,
     if (step.chunk && !stream.pending.empty())
       step.chunk(stream.pending);
   }
+  if (omitTemperature && !request.contains("temperature"))
+    *omitTemperature = true;
   return stream.msg;
 }

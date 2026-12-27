@@ -357,6 +357,12 @@ void Inference::complete(const std::string &body, const std::atomic_bool &stop,
   auto response = state->routes->post_chat_completions(request);
   if (gaveWay && !stop.load())
     throw Yielded(); // before its first word, so there is no stream to end
+  if (response && response->status == 400) {
+    const auto body = nlohmann::json::parse(response->data, nullptr, false);
+    if (body.contains("error") && body.at("error").contains("type") &&
+        body.at("error").at("type") == "exceed_context_size_error")
+      throw ContextTooLong{};
+  }
   if (!response || response->status != 200 || !response->is_stream())
     throw std::runtime_error("Local generation failed");
   size_t total = 0;

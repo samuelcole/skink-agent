@@ -187,6 +187,27 @@ class Agent:
         self.proc.wait(timeout=10)
 
 
+with tempfile.TemporaryDirectory() as root:
+    agent = Agent(root)
+    try:
+        def ask(method, **params):
+            agent.request(1, method, **params)
+            while (reply := agent.recv()).get("id") != 1:
+                pass
+            return reply
+
+        ask("initialize", protocolVersion=1)
+        sid = ask("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
+        assert "result" in ask("session/prompt", sessionId=sid, prompt=[dict(type="text", text="hello")])
+        quick = ask("session/prompt", sessionId=sid, prompt=[dict(type="text", text="tiny-context zoom")],
+                    _meta=dict(skinkQuick="zoom_in"))
+        silent = ask("session/prompt", sessionId=sid, prompt=[dict(type="text", text="tiny-context silent")])
+        assert quick.get("result", {}).get("stopReason") == "end_turn", (quick, silent)
+        assert silent["error"]["data"]["reason"] == "context_too_long", silent
+    finally:
+        agent.close()
+
+
 def save_transcript(name, transcript):
     (EVIDENCE / name).write_text("\n".join(transcript) + "\n", encoding="utf-8", newline="")
 
@@ -1024,7 +1045,7 @@ with tempfile.TemporaryDirectory() as root:
             # this also proves a second load doesn't repeat the note.
             note = agent.recv()["params"]["update"]
             assert note["sessionUpdate"] == "agent_message_chunk"
-            assert note["content"]["text"] == "\n\nSomething went wrong, so this turn didn't finish."
+            assert note["content"]["text"] == "\n\nSomething went wrong, so this didn't finish. Try again."
 
             failed_task = agent.recv()
             assert failed_task["method"] == "_skink/task"
