@@ -90,6 +90,7 @@ private:
     std::string token, session;
     json catalog;
     std::vector<common_chat_msg> messages;
+    std::string address; // the open page's, as listed with the catalog
     std::future<common_chat_msg> generation;
   };
   struct LiveChat;
@@ -132,6 +133,12 @@ private:
     // The catalog as the model was last given it. A page's tool that reads
     // differently now is never used as the one the model read about.
     json shown;
+    std::string shownHost; // the open page's, as of that list
+    // The open page's host for step lines. Unlike openPageHost it isn't
+    // cleared to keep the page out of what the model is told.
+    std::string listedHost;
+    // The host and port exactly as listed: now, and at the model's last request.
+    std::string listedAddress, shownAddress;
     bool localTurn = false;
     size_t priorTurns = 0, omittedTurns = 0;
     bool alternate = false; // its AI is alternateLocal
