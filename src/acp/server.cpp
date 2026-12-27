@@ -140,7 +140,9 @@ void Session::serve(Provider *provider, const string &modelName) {
                        m == "session/close")) {
         if (busy)
           stop();
-        worker.join();
+        // Removing an item may already have joined the completed sample.
+        if (worker.joinable())
+          worker.join();
         sampling = false;
       }
       if (m == "initialize") {

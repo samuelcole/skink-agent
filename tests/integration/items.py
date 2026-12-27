@@ -304,6 +304,8 @@ for failure in ("sequence", "list"):
             before = [file.read_bytes() for file in files]
             blocked.mkdir()
             (blocked / "stop").touch()
+            agent.call("_goose/unstable/providers/complete",
+                       messages=[{"role": "user", "text": "hello"}])
             agent.refuse("skink/items", action="remove", id=ident)
             assert [file.read_bytes() for file in files] == before
             assert agent.items()[0]["sessionId"] == sid
@@ -314,6 +316,7 @@ for failure in ("sequence", "list"):
             assert sid not in json.loads(chats.read_text(encoding="utf-8"))
             assert ident not in agent.call("skink/drafts")["items"]
             assert not (store / "items/removing").exists()
+            agent.call("session/new", cwd=str(store), mcpServers=[])
 
 
 # Interrupt removal of a branch that spans two providers. Two settings

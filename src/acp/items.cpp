@@ -45,8 +45,10 @@ void Session::itemRequest(const json &id, const json &p) {
     };
     // Only the browser can say that the person typed the words.
     require(browserClient || !p.contains("typed"));
-    auto item = action == "add" ? items.add(p) : items.update(p, browserClient, checkChat);
-    describeItem(item);
+    auto item = action == "add" ? items.add(p)
+                                : items.update(p, browserClient, checkChat);
+    if (item.contains("sessionId"))
+      items.locked([&] { describeItem(item); });
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});

@@ -107,7 +107,8 @@ string taskText(const json &item, const string &transcript,
 
 // The tasks that are off the list, other than the one this chat belongs to.
 json Session::completedTasks(const Turn &turn) const {
-  auto list = items.list(true);
+  json list;
+  items.locked([&] { list = items.list(true); });
   json others = json::array();
   for (auto &item : list)
     if (item.value("sessionId", "") != turn.sid)
@@ -179,8 +180,17 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   exception_ptr ends;
   // Checked once the words are read as well as before: another task can write
   // to its log meanwhile, and a turn's start is there before its words.
+  // A removal can temporarily move a log out of the way. Lock only the
+  // reads, never the wait for the person's answer.
   const auto with = [&](const json &item) {
-    return saidTo(turn.judge->who(), storeRoot, item);
+    SaidTo who;
+    items.locked([&] { who = saidTo(turn.judge->who(), storeRoot, item); });
+    return who;
+  };
+  const auto search = [&](const json &tasks, const string &query) {
+    json found;
+    items.locked([&] { found = searchTasks(tasks, query, storeRoot); });
+    return found;
   };
   const auto hidden = [&](const json &item) {
     return !turn.localTurn && !turn.othersShared.value_or(false) &&
@@ -215,7 +225,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
             own.push_back(item);
           else if (item.contains("sessionId"))
             others.push_back(item);
-        const json fitting = searchTasks(others, query, storeRoot);
+        const json fitting = search(others, query);
         if (!fitting.empty() && !turn.othersShared &&
             args.value("others", json(false)) == json(true)) {
           // Whether all that fits is known to be another AI's.
@@ -238,11 +248,11 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
         if (shared || fitting.empty())
           others = json::array(); // nothing there to tell of
       }
-      turn.foundTasks = searchTasks(tasks, query, storeRoot);
+      turn.foundTasks = search(tasks, query);
       // "This month" is in no task's words: then the last ones may be meant.
       const bool none = turn.foundTasks.empty() && others.empty();
       if (none)
-        turn.foundTasks = searchTasks(own, "", storeRoot); // a yes was for what fits
+        turn.foundTasks = search(own, ""); // a yes was for what fits
       erase_if(turn.foundTasks.get_ref<json::array_t &>(), hidden);
       const bool last =
           none || query.find_first_not_of(" \t\n") == string::npos;
@@ -295,7 +305,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       text = "There's no such task. Search with tasks__search, and use a "
              "number from its results.";
     } else {
-      const auto transcript = taskTranscript(storeRoot, chosen);
+      string transcript;
+      items.locked([&] { transcript = taskTranscript(storeRoot, chosen); });
       if (hidden(chosen)) {
         text = "Another AI has worked on that task since. Search again.";
       } else if (transcript.empty()) {
