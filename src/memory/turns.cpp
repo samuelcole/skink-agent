@@ -51,6 +51,12 @@ bool takesLate(const MemoryService &service) {
           .is_object();
   return false;
 }
+// A route without an account identifies only this provider instance. A new
+// one at the same address might be signed in as someone else.
+bool sameJudge(const Provider &a, const Provider &b) {
+  return &a == &b || (a.id == b.id && a.account == b.account &&
+                      (a.id == "native" || !a.account.empty()));
+}
 } // namespace
 
 // The launcher supplies the installed runtime separately. Never execute a
@@ -885,7 +891,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
 deque<Session::MemoryWork>::iterator
 Session::nextUnjudged(const Provider &judge) {
   return find_if(unjudged.begin(), unjudged.end(), [&](const auto &work) {
-    return work.judge->id == judge.id;
+    return sameJudge(*work.judge, judge);
   });
 }
 
@@ -918,7 +924,7 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     save.late = save.late || save.order < newestMemory ||
                 any_of(unjudged.begin(), unjudged.end(), [&](const auto &other) {
                   return other.order > save.order &&
-                         other.judge->id != save.judge->id;
+                         !sameJudge(*other.judge, *save.judge);
                 });
   }
   if (save.late) {
