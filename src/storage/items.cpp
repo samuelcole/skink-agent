@@ -4,6 +4,7 @@
 #include "drafts.h"
 #include "store.h"
 #include "tasks.h"
+#include "memory/replays.h"
 #include <algorithm>
 #include <ctime>
 #include <fstream>
@@ -392,6 +393,8 @@ void Removal::commit(const filesystem::path &list, const string &data) const {
     changes.erase(TaskLog::logPath(root, key));
   changes.write(list, data);
   changes.publish();
+  for (const auto &[key, home] : chats)
+    replays::erase(nativePath(root), key);
   for (auto &[home, sessions] : next)
     home->sessions.swap(sessions);
 }

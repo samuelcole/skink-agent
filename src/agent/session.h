@@ -316,7 +316,7 @@ private:
   // Under memoryGuard.
   struct LeftOver {
     std::string words, at, task, ai;
-    bool recovered = false;
+    std::weak_ptr<Provider> original; // only this instance for anonymous online routes
   };
   std::map<unsigned long, LeftOver> leftOver;
   std::atomic_bool closing{false}; // a turn it stops is remembered later

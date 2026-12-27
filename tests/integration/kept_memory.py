@@ -50,6 +50,9 @@ def call(req):
                 systemPrompt="Is this a memory?",
                 messages=[dict(role="user", content=dict(type="text", text=text))]))
             reply = answers[asked].get()
+            if (home / 'die-before-save').exists():
+                import os
+                os._exit(77)
             if (home / "write-failed").exists():
                 return send(id=req["id"], result=dict(structuredContent=dict(
                     stored=False, reason="The memory couldn't be saved.")))
@@ -175,11 +178,11 @@ class Skink:
                     proc.stdin.close()
                 proc.wait(timeout=15)
 
-    def say(self, rpc, *texts, to=None, account=None):
+    def say(self, rpc, *texts, to=None, account=None, key=None):
         """to: another online AI, for these messages alone. account: who is
         signed in to it."""
         route = dict(route=dict(api=f"http://127.0.0.1:{self.server.server_port}/{to}/v1",
-                                model="stand-in", key="key-" + (account or to),
+                                model="stand-in", key=key or "key-" + (account or to),
                                 account=to if account is None else account)) if to else {}
         for text in texts:
             sid = rpc.sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
@@ -301,6 +304,30 @@ def no_account_cannot_replay_online(skink):
         skink.say(rpc, "What do I like?")
         assert "harp" not in json.dumps(skink.server.requests)
         assert len(skink.waiting()) == 1
+
+
+def anonymous_routes_are_distinct(skink):
+    with skink.run(None) as rpc:
+        rpc(CONTROL, action='connect')
+        skink.server.judge_fails = True
+        skink.say(rpc, 'Forget the harp.', to='first', account='', key='key-a')
+        skink.server.requests.clear()
+        skink.server.judge_fails = False
+        skink.say(rpc, 'What do I like?', to='first', account='', key='key-b')
+        skink.saved('What do I like?')
+        assert 'harp' not in json.dumps(skink.server.requests)
+
+
+def service_interrupted_before_commit(skink):
+    (skink.home / 'die-before-save').touch()
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        skink.say(rpc, 'I play the cello.')
+    (skink.home / 'die-before-save').unlink()
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        skink.none_wait()
+        assert skink.facts() == [('I play the cello.', False)], skink.facts()
 
 
 def anonymous_route_cannot_recall_recovered_words(skink):
@@ -693,6 +720,19 @@ def failed_order_marker_cannot_undo_a_forget(skink):
     assert warnings == [{"memorySaveFailed": True}]
 
 
+def rollback_between_fact_and_forget(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, 'I like Julie.')
+    (skink.root / 'memory-clock').write_text(str(int(time.time() * 1000) + 60000))
+    with skink.run('second') as rpc:
+        rpc(CONTROL, action='connect')
+        skink.say(rpc, 'Forget Julie.')
+    with skink.run() as rpc:
+        rpc(CONTROL, action='connect')
+        skink.none_wait()
+        assert skink.facts() == [('Forget Julie.', False)]
+
+
 def a_clock_that_was_ahead(skink):
     """What's typed now is new, whatever memory's newest time says."""
     (skink.root / "memory-newest").write_text("2199-01-01T00:00:00.000Z\n")
@@ -735,6 +775,8 @@ def its_task_is_deleted_while_open(skink):
         assert len(skink.facts()) == 1, "memory was ready too soon to show anything"
         assert skink.saved("Forget Julie.")[1:] == [("I like rye bread.", False), ("Forget Julie.", False)]
         skink.none_wait()
+        rpc(CONTROL, action='status')
+        assert not rpc.failures, rpc.failures
 
 
 def the_waiting_list_cannot_be_written(skink):
@@ -986,7 +1028,8 @@ def check(case):
     return not failed
 
 
-CASES = [anonymous_route_cannot_recall_recovered_words, stop_with_unwritable_queue, receipts_follow_task_deletion, distinct_after_clock_rollback, service_cannot_save, provisional_forget_does_not_make_itself_late, startup_finishes_during_answer,
+CASES = [rollback_between_fact_and_forget, anonymous_routes_are_distinct, service_interrupted_before_commit,
+         anonymous_route_cannot_recall_recovered_words, stop_with_unwritable_queue, receipts_follow_task_deletion, distinct_after_clock_rollback, service_cannot_save, provisional_forget_does_not_make_itself_late, startup_finishes_during_answer,
          failed_order_marker_cannot_undo_a_forget, no_account_cannot_replay_online, above_the_save_limit,
          failed_transfer_does_not_process_a_copy, mismatched_log_provider, stop_then_quit,
          long_question_while_starting, forget_while_starting_with_slow_judge,

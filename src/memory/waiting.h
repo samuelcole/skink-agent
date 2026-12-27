@@ -23,7 +23,8 @@ struct Waiting {
 // AI's store has one, under that store's lock. Only words() throws: without the
 // file, what waits is only lost with the process, as it always was.
 class WaitingList {
-  std::filesystem::path file; // empty: nothing is kept
+  std::filesystem::path file;
+  bool blocked = false; // unreadable, may be removed but not replaced
   std::vector<Waiting> entries;
   std::mutex guard;
   bool write(); // false: still only in entries, not on disk
@@ -40,7 +41,8 @@ public:
   bool add(std::vector<Waiting> more); // false: couldn't be saved here
   void update(const std::string &task, int seq, bool late, int failed);
   bool remove(const std::string &task, int seq);
-  void clear(const std::filesystem::path &root); // the others' too
+  bool elsewhere(const std::filesystem::path &root, const std::string &task, int seq);
+  bool clear(const std::filesystem::path &root); // the others' too
 
   // Its words, or nothing if its task was deleted. Throws if the log is there
   // and can't be read, which may pass.

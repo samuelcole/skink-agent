@@ -94,7 +94,7 @@ vector<fs::path> others(const fs::path &root, const fs::path &own) {
 } // namespace
 
 bool WaitingList::write() {
-  if (file.empty())
+  if (file.empty() || blocked)
     return false; // open refused to replace an unreadable list
   try {
     save(file, entries);
@@ -109,8 +109,7 @@ bool WaitingList::open(const fs::path &store) {
   file = store / kName;
   bool damaged = false, unreadable = false;
   entries = read(file, damaged, unreadable);
-  if (unreadable)
-    file.clear(); // don't replace a list we couldn't read
+  blocked = unreadable;
   return !damaged && !unreadable;
 }
 
@@ -131,7 +130,7 @@ bool WaitingList::gather(const fs::path &root,
     try {
       withStoreLock(store, [&] {
         auto left = read(path, damaged, unreadable);
-        if (unreadable || damaged || file.empty())
+        if (unreadable || damaged || blocked || file.empty())
           return; // only its own agent may repair a damaged list
         vector<Waiting> taken;
         if (erase_if(left, [&](const auto &entry) { return entry.at < since; }))
@@ -200,15 +199,37 @@ bool WaitingList::remove(const string &task, int seq) {
   return true;
 }
 
-void WaitingList::clear(const fs::path &root) {
+// A crash or a failed source unlink can leave the pointer in both stores.
+// Keep the receipt until the last copy has acknowledged the save.
+bool WaitingList::elsewhere(const fs::path &root, const string &task, int seq) {
+  for (const auto &store : others(root, file)) {
+    bool damaged = false, unreadable = false;
+    const auto list = read(store / kName, damaged, unreadable);
+    if (damaged || unreadable || any_of(list.begin(), list.end(), [&](const auto &entry) {
+          return same(entry, task, seq);
+        }))
+      return true;
+  }
+  return false;
+}
+
+bool WaitingList::clear(const fs::path &root) {
+  bool cleared = true;
   for (const auto &store : others(root, file))
     try {
       withStoreLock(store, [&] { removeFile(store / kName); });
     } catch (const exception &) {
+      cleared = false;
     }
   lock_guard lock(guard);
   entries.clear();
-  write();
+  try {
+    removeFile(file);
+    blocked = false;
+  } catch (const exception &) {
+    return false;
+  }
+  return cleared;
 }
 
 optional<string> WaitingList::words(const string &root, const Waiting &entry) {

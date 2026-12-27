@@ -332,7 +332,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
     require(!busy);
     // It was off. An agent that was running then can have kept its own list.
     if (!memoryEnabled)
-      waiting.clear(nativePath(storeRoot));
+      require(waiting.clear(nativePath(storeRoot)));
     saveStore(flag, "1\n");
     memoryEnabled = true;
     result(id, json::object());
@@ -351,7 +351,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
         removed = false;
       }
       closeMemory();
-      waiting.clear(nativePath(storeRoot));
+      removed = waiting.clear(nativePath(storeRoot)) && removed;
       busy = false;
       if (removed)
         result(id, json::object());
@@ -468,7 +468,7 @@ void Session::changedMemories(const MemoryWork &work) {
     return;
   newestMemory = work.order;
   if (!WaitingList::setNewest(nativePath(storeRoot), work.at,
-                              timestamp(sinceEpoch())))
+                              timestamp(max(sinceEpoch(), lastTime))))
     reportMemoryLoss();
 }
 
@@ -509,10 +509,10 @@ void Session::settled(const MemoryWork &work) {
   if (!work.seq)
     return;
   const string task = work.provenance.at("chat_id");
-  if (waiting.remove(task, work.seq))
-    replays::erase(nativePath(storeRoot), task, work.at);
-  else
+  if (!waiting.remove(task, work.seq))
     reportMemoryLoss();
+  else if (!waiting.elsewhere(nativePath(storeRoot), task, work.seq))
+    replays::erase(nativePath(storeRoot), task, work.at);
   if (leftOver.erase(work.order))
     memoryChanged.notify_all();
 }
@@ -534,7 +534,7 @@ void Session::takeUpWaiting(Provider &provider) {
        [](const auto &a, const auto &b) { return a.at < b.at; });
   lock_guard guard(memoryGuard);
   auto newest = WaitingList::newest(root);
-  const auto now = timestamp(sinceEpoch());
+  const auto now = timestamp(max(sinceEpoch(), lastTime));
   // A later Forget may have committed just before the agent was killed,
   // before it could advance its own marker. Check before replaying older turns.
   for (const auto &entry : entries)
@@ -568,7 +568,7 @@ void Session::takeUpWaiting(Provider &provider) {
     save.failed = entry.failed;
     save.at = entry.at;
     save.seq = entry.seq;
-    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai, true};
+    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai, {}};
     memoryWork.push_back(std::move(save));
   }
 }
@@ -747,7 +747,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
         // Only the AI it was typed to may see it. Too much to give: as if
         // memory were still starting.
         late = late || entry.ai != provider.who() ||
-               (entry.recovered && provider.id != "native" && provider.account.empty()) ||
+               (provider.id != "native" && provider.account.empty() &&
+                entry.original.lock().get() != &provider) ||
                total > 2000 ||
                unsaved.size() == 5;
         if (late)
@@ -953,7 +954,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     save.early = turn.duringStartup || !service || memoryStarting ||
                  memoryTools.is_null() || catchingUp();
     if (save.early && save.seq)
-      leftOver[save.order] = {text, save.at, turn.sid, save.judge->who()};
+      leftOver[save.order] = {text, save.at, turn.sid, save.judge->who(), save.judge};
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     // Nor does it wait for earlier messages to be asked about again.
@@ -987,7 +988,9 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
 deque<Session::MemoryWork>::iterator
 Session::nextUnjudged(const Provider &judge) {
   return find_if(unjudged.begin(), unjudged.end(), [&](const auto &work) {
-    return work.judge->who() == judge.who();
+    return work.judge.get() == &judge ||
+           ((judge.id == "native" || !judge.account.empty()) &&
+            work.judge->who() == judge.who());
   });
 }
 
@@ -1043,7 +1046,9 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     }
     words["late"] = true;
   }
-  if (save.seq && !replays::prepare(nativePath(storeRoot), save.provenance.at("chat_id"), save.at))
+  const auto root = nativePath(storeRoot);
+  const string task = save.provenance.at("chat_id");
+  if (save.seq && !replays::prepare(root, task, save.at) && replays::logged(root, task))
     reportMemoryLoss();
   json result;
   try {
@@ -1052,16 +1057,16 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   } catch (const CallUnsent &) {
     throw;
   } catch (const CallStopped &stopped) {
-    if (stopped.judged) { // it may still be saved
+    if (stopped.judged && replays::applied(root, task, save.at))
       changedMemories(save);
-      save.late = true;
-    }
     leaveUnjudged(std::move(save));
     throw;
   } catch (...) {
-    // It may be this message's doing, so it gets only one more try.
-    changedMemories(save);
-    save.late = true;
+    // Transport failure isn't evidence that a write committed. In particular
+    // do not mark this message late against its own interrupted attempt.
+    if (replays::applied(root, task, save.at))
+      changedMemories(save);
+    reportMemoryLoss();
     ++save.failed;
     leaveUnjudged(std::move(save));
     throw;
