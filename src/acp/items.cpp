@@ -28,11 +28,18 @@ void Session::itemRequest(const json &id, const json &p) {
     if (action == "remove") {
       require(p.size() == 2);
       require(!occupied(""));
-      // Join the previous turn before locking the list it may still read.
-      settle();
       if (preview)
         discardPreview();
-      items.locked([&] { removeItem(id, p.at("id")); });
+      // A turn is joined before the list it may still read is locked. One can
+      // end while this waits for the lock, so then it's let go of again.
+      for (bool ended = true; ended;) {
+        settle();
+        items.locked([&] {
+          ended = endedIn(items.branch(p.at("id")));
+          if (!ended)
+            removeItem(id, p.at("id"));
+        });
+      }
       return;
     }
     require(action == "add" || action == "update");
@@ -122,6 +129,20 @@ void Session::describeItem(json &item) {
     } catch (...) {
       // One log that can't be read never costs the rest of the list.
     }
+}
+
+// Whether a turn of these has ended and isn't joined yet. Throws if one is
+// still at work.
+bool Session::endedIn(const json &branch) const {
+  bool ended = false;
+  for (const auto &item : branch) {
+    const auto turn = turns.find(item.value("sessionId", ""));
+    if (turn == turns.end() || !turn->second.worker.joinable())
+      continue;
+    require(!turn->second.active);
+    ended = true;
+  }
+  return ended;
 }
 
 void Session::removeItem(const json &id, const string &target) {

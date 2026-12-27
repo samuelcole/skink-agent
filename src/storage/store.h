@@ -18,7 +18,7 @@ class ChatStore {
   Items journal;
   // A removal's undo is unfinished, so this file isn't the one to keep yet.
   std::atomic_bool interrupted{false};
-  void settleRemoval() const;
+  std::unique_lock<std::recursive_mutex> forChange();
   void persist(json next);
   void load(const std::filesystem::path &directory);
   friend struct Removal;

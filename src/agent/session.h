@@ -370,12 +370,16 @@ private:
   static constexpr auto aheadTime = std::chrono::seconds(10);
   bool saveAhead(MemoryService &service, MemoryWork &older,
                  const std::atomic_bool &stop, bool inTurn,
-                 std::chrono::steady_clock::time_point until);
+                 std::chrono::steady_clock::time_point until,
+                 bool holdsUp = false);
   // The order of each typed message that's being saved now: by its own turn, or
   // by the worker (0 if none).
   std::set<unsigned long> savingNow;
   unsigned long workerSaves = 0;
-  void savesOlderFirst(const Turn &turn, std::unique_lock<std::mutex> &guard);
+  // The worker waits in localLine, ahead of the tasks there, for saves that a
+  // newer turn waits for. A turn that has the place can give it to them.
+  bool savesInLine = false;
+  void savesOlderFirst(Turn &turn, std::unique_lock<std::mutex> &guard);
   struct Saying {
     MemoryWork save;
     bool sent;
@@ -436,6 +440,7 @@ private:
   void seedFirstDaySuggestions();
   bool chatExists(const std::string &key) const;
   void describeItem(json &item);
+  bool endedIn(const json &branch) const;
   void removeItem(const json &id, const std::string &target);
   bool browserApprovals = false;
   // Whether this window offers "Do it for me". Until it says so, a level saved

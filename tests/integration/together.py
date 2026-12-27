@@ -54,6 +54,7 @@ class Server(ThreadingHTTPServer):
         self.now = self.most = 0
         self.refusals = {}  # task: [Retry-After, ...] still to be given
         self.mute = {}  # task: set once the AI may say whether to keep its words
+        self.vague = {}  # task: how many times more it gives no answer to that
         self.base = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -88,6 +89,9 @@ class Handler(BaseHTTPRequestHandler):
             retry = refuse.pop(0) if refuse else None
         if words.startswith("Keep this? ") and task in server.mute:
             server.mute[task].wait(60)
+        if words.startswith("Keep this? ") and server.vague.get(task):
+            server.vague[task] -= 1
+            retry = "120"  # refused: longer than anyone waits
         if retry is not None:
             self.send_response(429)
             if retry:
@@ -308,6 +312,47 @@ def a_failed_delete_loses_no_answer():
         gate.touch()
 
     removing_beside({"SKINK_TEST_REMOVAL_CRASH": "full"}, finish)
+
+
+def a_delete_that_fails_beside_an_ending_answer():
+    """Her answer is ready while the files are half moved, and then neither the
+    deletion nor undoing it finds room, for a moment."""
+    def finish(client, item, gate, pause):
+        removed = client.begin("skink/items", action="remove", id=item)
+        until(lambda: Path(f"{pause}.reached").exists(), "the files to be half moved")
+        gate.touch()
+        time.sleep(1)  # she waits for the store now
+        pause.touch()
+        assert client.reply(removed)["error"]["data"] == {"reason": "no_space"}
+
+    removing_beside({"SKINK_TEST_REMOVAL_PAUSE": "{pause}", "SKINK_TEST_REMOVAL_CRASH": "full"}, finish)
+
+
+def deleting_a_task_as_it_ends():
+    """The list is locked by another process as a task's deletion comes, and
+    the task ends meanwhile. The agent goes on, for it and for the others."""
+    import fcntl
+    with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
+        gate = Path(folder, "gate")
+        with agent(["ann", "bob"], native=True, env={"SKINK_TEST_GATE": str(gate)}) as (client, _):
+            client.new("ann"), client.new("bob")
+            item = client.ask("skink/items", action="add", text="ann")["item"]["identifier"]
+            client.ask("skink/items", action="update", id=item, sessionId=client.sessions["ann"])
+            a = client.prompt("gate-please", "ann")
+            client.reaches("ann", "running")
+            with open(Path(client.store, "items/lock"), "r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                removed = client.begin("skink/items", action="remove", id=item)
+                time.sleep(1)  # the agent waits for the lock
+                gate.touch()
+                client.ended(a)
+                time.sleep(0.5)
+            reply = client.reply(removed, 5)
+            assert client.proc.poll() is None, "the agent ended"
+            if "error" in reply:
+                client.ask("skink/items", action="remove", id=item)
+            assert client.ask("skink/items")["items"] == []
+            client.ended(client.prompt("say", "bob"))
 
 
 def words_never_cross():
@@ -813,6 +858,46 @@ def forget_passes_a_save_already_under_way():
         assert [entry[3] for entry in client.log() if entry[1] == "saved"] == [False, True], client.log()
 
 
+def forget_passes_a_save_that_is_tried_again():
+    """Its AI gave no answer about ann's words. It's asked again before it's
+    asked about bob's, hangs, and bob's are a "Forget ..."."""
+    with remembering() as (client, server):
+        server.vague["ann"] = 1
+        client.ended(client.prompt("say", "ann", skinkTyped=True))
+        until(lambda: any(entry[1] == "unjudged" for entry in client.log()), "ann's words to stay unjudged")
+        server.mute["ann"] = threading.Event()
+        try:
+            client.ended(client.prompt("Forget it and say", "bob", skinkTyped=True))
+            until(lambda: client.saved() == ["Forget it and say task-bob"], "the newer forget", 14)
+        finally:
+            server.mute["ann"].set()
+        until(lambda: client.saved()[1:] == ["say task-ann"], "ann's words, late")
+        assert client.log()[-1][3], client.log()
+
+
+def the_macs_ai_forgets_first():
+    """As nothing_answers_from_before_a_forget, for the Mac's own AI. The task
+    told to forget waits for the person, so the AI is free. The next task has it,
+    and gives it to that save, not to the third, which waits behind it."""
+    with remembering(native=True) as (client, _):
+        a = client.prompt("Forget it and search-please", "ann", skinkTyped=True)
+        client.question("ann")
+        assert [entry[1] for entry in client.log()] == ["recall"], client.log()
+        client.new("bob"), client.new("cat")
+        client.silent.add(client.sessions["bob"])  # so bob keeps the AI once it has looked things up
+        start = time.monotonic()
+        b = client.prompt("say", "bob", skinkTyped=True)
+        c = client.prompt("wait-please", "cat")
+        until(lambda: len([1 for entry in client.log() if entry[1] == "recall"]) == 2, "bob's memories")
+        assert time.monotonic() - start < 5, "it waited for the third task"
+        assert [entry[1:3] for entry in client.log()] == [
+            ["recall", None], ["saved", "Forget it and search-please task-ann"], ["recall", None]], client.log()
+        assert client.began() == 0 and client.statuses("cat")[-1] == "queued", client.statuses("cat")
+        for task, id_ in (("bob", b), ("cat", c), ("ann", a)):
+            client.stop(task)
+            client.ended(id_, "cancelled")
+
+
 def words_put_off_are_not_lost():
     """An AI that says nothing about an older task's words. However often they
     make way for newer ones, also once their own task has ended, they're saved
@@ -1144,6 +1229,8 @@ chosen = os.environ.get("SKINK_TEST_ONLY")
 failed = []
 for name, check in [
     ("words never cross", words_never_cross),
+    ("a delete that fails beside an ending answer", a_delete_that_fails_beside_an_ending_answer),
+    *([("deleting a task as it ends", deleting_a_task_as_it_ends)] if os.name == "posix" else []),
     ("answers find their task", answers_find_their_task),
     ("a fifth waits", a_fifth_waits),
     ("the list meanwhile", the_list_meanwhile),
@@ -1161,6 +1248,8 @@ for name, check in [
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
     ("forget passes a save already under way", forget_passes_a_save_already_under_way),
+    ("forget passes a save that is tried again", forget_passes_a_save_that_is_tried_again),
+    ("the Mac's AI forgets first", the_macs_ai_forgets_first),
     ("no local save before use", a_cancelled_local_message_is_not_remembered_before_use),
     ("words put off are not lost", words_put_off_are_not_lost),
     ("words put off after their task ended", words_put_off_after_their_task_ended),
