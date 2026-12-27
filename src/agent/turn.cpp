@@ -563,8 +563,9 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
           openPageNote(turn) +
           "If this question is "
           "about that page, don't search: read it with pages__webpane_read, "
-          "then use pages__webpane_point to copy the exact sentence or line that "
-          "gives the answer, not one that just repeats the question. For a "
+          "then use pages__webpane_point to copy the shortest exact words "
+          "that give the answer. Pick a passage that supports the answer, "
+          "not one that just repeats the question. For a "
           "why question, quote the reason, not the event. Then answer in one "
           "or two sentences from the page without describing your steps. If "
           "it doesn't say, tell them so, or look it up as below.]\n";
