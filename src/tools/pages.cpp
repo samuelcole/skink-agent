@@ -1523,11 +1523,22 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // The person can take the page before even the first target check.
       const bool taken = name == "pages__webpane_act" && !chat.denied &&
                          !turn.stopped && pageUsed(turn, /* reporting */ true);
-      if ((taken || stoppedLater) && !result.leftOn.empty()) {
-        left = taken; // Stop isn't a takeover; keep the step report as it was.
+      const auto leave = [&] {
         leavePage(turn, name, json::object(), siteOf(result.leftOn),
                   result.leftSteps,
                   toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+      };
+      if ((taken || stoppedLater) && !result.leftOn.empty()) {
+        left = taken; // Stop isn't a takeover; keep the step report as it was.
+        leave();
+      } else if (turn.returning && !chat.denied && !result.leftOn.empty() &&
+                 !turn.takingUp.is_object() && !chat.leftUndone.is_object()) {
+        // A step before these consumed the offer. They're what's left to take
+        // up now, if Stop comes before the model proposes them again, or came
+        // during the check above.
+        leave();
+        turn.takingUp = exchange(chat.leftUndone, json());
+        turn.leftNote.clear();
       }
       if (taken) {
         turn.takePage();
@@ -1581,7 +1592,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // It may have worked even if the turn is stopped before saying so.
         if (siteTool(name))
           for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
-            if (step->is_object() && step->at("name") == name)
+            // Its own step, or a press put off: the tool may do that too.
+            if (step->is_object() && (step->at("name") == name ||
+                                      step->at("name") == "pages__webpane_act"))
               *step = unnamed(*step);
         json asked = {{"name", name.substr(7)}, {"arguments", args}};
         // The window opens a local address only if the person typed it.
