@@ -976,14 +976,14 @@ json Session::unnamed(const json &step) {
   return {{"name", ""},
           {"arguments", json::object()},
           {"site", step.at("site")},
-          {"shown", ""}};
+          {"shown", ""},
+          {"closes", step.at("closes")}};
 }
 // Tells the window that what was left can be handed back, and logs it. note is
 // the end of the answer, with turn.leftNote in it, or empty.
 void Session::offerHandBack(Turn &turn, const string &note) {
   auto &chat = *turn.chat;
   auto &left = chat.leftUndone;
-  chat.leftOffered = true;
   const auto tool = left.at("name").get<string>();
   const auto &args = left.at("arguments");
   // An address can hold a secret anywhere in it, so one from a page isn't
@@ -998,6 +998,17 @@ void Session::offerHandBack(Turn &turn, const string &note) {
                      chat.leftAsked.find(url) != string::npos;
   left["known"] = known; // offered again, it's no longer in this turn's search
   lock_guard<mutex> stream(taskStream);
+  // They closed the page since: what was said stands, but not the offer.
+  chat.leftOffered = chat.stands(left);
+  if (!chat.leftOffered) {
+    left = nullptr;
+    if (note.empty())
+      return;
+    chat.task.text(note);
+    update(turn.sid, "agent_message_chunk",
+           {{"content", {{"type", "text"}, {"text", note}}}});
+    return;
+  }
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
                      left.at("site"), left.value("page", ""));
   update(turn.sid, "agent_message_chunk",
@@ -1193,11 +1204,14 @@ void Session::sayQuestion(const string &key, const string &text, bool typed) {
 // Only the immediately preceding failed turn counts. A second failed retry
 // carries the same fact forward, so this also works after a normal restart.
 static bool openedBeforeFailure(const vector<json> &events, const string &asked) {
-  if (events.empty() ||
-      eventField<string>(events.back(), "type", "") != "turn_end" ||
-      !eventField<bool>(events.back(), "openedRequest", false))
+  // A page closed between turns doesn't change what the last turn opened.
+  auto it = events.rbegin();
+  while (it != events.rend() && eventField<string>(*it, "type", "") == "page_closed")
+    ++it;
+  if (it == events.rend() || eventField<string>(*it, "type", "") != "turn_end" ||
+      !eventField<bool>(*it, "openedRequest", false))
     return false;
-  for (auto it = events.rbegin() + 1; it != events.rend(); ++it) {
+  for (++it; it != events.rend(); ++it) {
     const auto type = eventField<string>(*it, "type", "");
     if (type == "turn_end")
       return false;
@@ -1384,6 +1398,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     turn.hasRead = turn.searchedWhileTaken = turn.leftOnly = false;
     turn.readPages.clear();
+    turn.keptOpen = false;
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
     turn.leftNote.clear();
     turn.searchText.clear();
@@ -1402,6 +1417,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // A message for the model alone isn't theirs, so what was left stays. So
     // does a look, which may be at another page than the one it was left on.
     json undone;
+    // Under taskStream, so a close comes either before or after.
+    const auto withdrawn = [&] {
+      if (undone.is_object() && !chat.stands(undone))
+        undone = json();
+      return !undone.is_object();
+    };
     const bool wasCut = chat.leftCut;
     const bool hasPages = !chat.endpoint.first.empty();
     if (!visible.empty()) {
@@ -1411,6 +1432,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // offered again with the question just asked here.
       if (!exchange(chat.leftOffered, false) || !hasPages)
         undone = json();
+    }
+    const int closesBefore = turn.closes; // when their message came
+    {
+      lock_guard<mutex> stream(taskStream);
+      withdrawn();
     }
     // Stopped, or failed, what was left can still be handed back: always before
     // the answer begins, and until it ends if it takes that up.
@@ -1451,7 +1477,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Going on with what they just corrected is worse than not knowing.
     if (change.empty())
       means.clear();
-    const bool corrected = change == "yes";
+    {
+      lock_guard<mutex> stream(taskStream);
+      // Closed while that was asked: the message is answered as it was written.
+      if (unlessDone.back && withdrawn()) {
+        means = "no";
+        unlessDone.back = nullptr;
+      }
+      turn.resuming |= means == "yes" && change != "yes";
+    }
+    require(!turn.stopped);
+    const bool corrected = means != "no" && change == "yes";
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
@@ -2437,7 +2473,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         chat.leftUndone = {{"name", ""},
                            {"arguments", json::object()},
                            {"site", openSite(turn)},
-                           {"shown", ""}};
+                           {"shown", ""},
+                           // Not known when, so a close since may be later.
+                           {"closes", closesBefore}};
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.

@@ -106,6 +106,11 @@ private:
     // it, under taskStream, before the last status is sent. Other work can
     // keep the process busy without any turn running.
     std::atomic_bool running{false};
+    // It goes on with a step that was left, so closing the page stops it.
+    // Under taskStream.
+    bool resuming = false;
+    // The chat's count of closes when this turn's latest call began.
+    int closes = 0;
     // Joined before a turn is erased: busy clears a moment before it returns.
     std::thread worker;
     std::optional<Preview> plan; // made for this message, and maybe of use
@@ -215,6 +220,7 @@ private:
     bool onSelection = false; // and part of the page was selected
     bool retry = false; // window hint, checked against this chat's task log
     bool openedRequest = false;
+    bool keptOpen = false; // the person declined a close this turn
     bool keepPage = false; // a retry must not replace even a hidden page
     std::string requestedAddress;
     bool onlyOpening = false; // the turn asked to open an address, and no more
@@ -243,6 +249,8 @@ private:
   // time, a turn or other work.
   std::atomic_bool stopped{false}, busy{false};
   std::mutex output, approval;
+  // The item list's file lock comes before all of these: pageClosed() takes
+  // them inside it, so nothing holding one may ask for the list.
   // Ordering: approval, then taskStream, then pendingPermissionGuard
   // (never the reverse of any pair), and always outside output (which
   // send()/update() takes inside it). Not a leaf itself - it nests
@@ -484,6 +492,13 @@ private:
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
+    // How often the person closed the task's last page. A step that was left
+    // carries the count from then, so a close withdraws it without touching
+    // what the running turn is working with. Under taskStream.
+    int closes = 0;
+    bool stands(const json &left) const {
+      return left.is_object() && left.at("closes") == closes;
+    }
     // The turn that offered it was stopped, failed or reached the limit, so its
     // last words are no answer.
     bool leftCut = false;
@@ -549,6 +564,7 @@ private:
                        const std::string &message, const std::string &asked);
   void offerHandBack(Turn &turn, const std::string &note);
   static json unnamed(const json &step);
+  void pageClosed(const std::string &key);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);

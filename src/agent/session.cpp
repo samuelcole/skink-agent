@@ -179,6 +179,7 @@ string_view Session::replayTaskLocked(const string &key) {
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
   map<string, json> stepLines; // toolCallId -> what became of its steps
+  set<string> keptOpen;
   set<string> leftSteps; // not taken: the person was using the page
   map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
@@ -191,14 +192,21 @@ string_view Session::replayTaskLocked(const string &key) {
   // of "" isn't "no status", it's a value that would hide a real
   // earlier one, and "" isn't a toolCallId either. eventField's
   // fallback stays only for the cosmetic fields below (title, kind).
+  const json *lastClose = nullptr;
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
+    if (type == "page_closed")
+      lastClose = &e;
     if (type == "tool_status") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto status = requiredField<string>(e, "status");
       if (!toolCallId || toolCallId->empty() || !status)
         continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
+      if (*status == "completed" && eventField<bool>(e, "keptOpen", false))
+        keptOpen.insert(*toolCallId);
+      else
+        keptOpen.erase(*toolCallId);
       if (eventField<bool>(e, "left", false))
         leftSteps.insert(*toolCallId);
       else
@@ -319,7 +327,7 @@ string_view Session::replayTaskLocked(const string &key) {
               {{"content",
                 {{"type", "text"},
                  {"text", (replied && !text->empty() ? "\n\n" : "") + *text}}},
-               {"_meta", handBackMeta(eventField<string>(e, "tool", ""),
+               {"_meta", lastClose && &e < lastClose ? json::object() : handBackMeta(eventField<string>(e, "tool", ""),
                                      eventField<string>(e, "site", ""),
                                      eventField<string>(e, "page", ""))}});
       replied = true;
@@ -339,7 +347,8 @@ string_view Session::replayTaskLocked(const string &key) {
                    {"kind", eventField<string>(e, "kind", "other")},
                    {"status", status}};
       const bool left = leftSteps.contains(id);
-      const auto step = stepText(title, site, left ? "left" : status);
+      const bool kept = title == "pages__webpane_close" && keptOpen.contains(id);
+      const auto step = stepText(title, site, kept ? "kept" : left ? "left" : status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
       if (left)
@@ -436,6 +445,8 @@ void Session::restoreLeft(const string &key) {
     const auto type = eventField<string>(e, "type", "");
     if (type == "turn_start")
       looked = eventField<bool>(e, "looked", false);
+    if (type == "page_closed")
+      ++chat.closes;
     if (looked && type != "hand_back")
       continue;
     if (type == "turn_start") {
@@ -458,7 +469,8 @@ void Session::restoreLeft(const string &key) {
                                         ? "a click or typing on the page; "
                                           "which one wasn't saved, so ask"
                                         : tool},
-                          {"known", !url.empty()}};
+                          {"known", !url.empty()},
+                          {"closes", chat.closes}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;
     }
