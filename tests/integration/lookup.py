@@ -339,7 +339,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if archived:
             item = rpc("skink/items", action="add", text="Library hours")[0]["item"]
             rpc("skink/items", action="update", id=item["identifier"], state="archived")
-        told = [rpc("skink/site-guides", **what)[0] for what in tell]
+        told = [rpc("_skink/memory" if what["action"].startswith("site_search_") else
+                    "skink/site-guides", **what)[0] for what in tell]
         prompt = [part(question)]
         meta = {**meta, **handed(question, bool(memories))}
         if recall and answers is None:
@@ -3315,6 +3316,10 @@ def _():
         r = run([call("webpane_open", url=site + "/search?q=" + page), ANSWER], tell=[search], **ask)
         assert r["guides"]["https-library.example.json"][0]["misses"] == 1 and r["said"], r["guides"]
     r = run([ANSWER], tell=[search, dict(action="forget", site=site)], **ask)
+    assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
+    r = run([ANSWER], tell=[search, dict(action="site_search_remove", origin=site),
+                            dict(action="site_search_list")], **ask)
+    assert r["told"][1:] == [dict(removed=True), dict(sites=[], total=0, more=False)]
     assert not r["guides"] and "saved notes" not in str(r["seen"]), r["guides"]
     # Off, nothing is kept.
     r = run([ANSWER], tell=[search], **{**ask, "learns": False})
