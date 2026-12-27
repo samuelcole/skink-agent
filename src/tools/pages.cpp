@@ -284,10 +284,7 @@ json Session::tools(Turn &turn) {
     return list;
   json rest = json::array();
   for (auto &t : list)
-    if (t.at("name") != "pages__webpane_open" &&
-        t.at("name") != "pages__webpane_point" &&
-        t.at("name") != "pages__webpane_act" &&
-        t.at("name") != "pages__set_site_level" &&
+    if (!needsPage(t.at("name")) &&
         // Once is enough: a small model read the same page seven times, or
         // searched six, looking for what's on another one. With nothing left
         // to use, it's asked for its answer: see turn.cpp.
@@ -299,6 +296,23 @@ json Session::tools(Turn &turn) {
       rest.push_back(std::move(t));
   return rest;
 }
+
+// Keep the result of the tool that already ran. If the window can't list
+// its tools twice, it may have changed pages: don't use the stale list.
+string Session::refreshTools(Turn &turn) {
+  for (int tries = 2; tries && !turn.toolsLost; --tries)
+    try {
+      turn.catalog = tools(turn);
+      return {};
+    } catch (...) {
+      require(!turn.stopped);
+      turn.toolsLost = tries == 1;
+    }
+  turn.catalog = json::array();
+  turn.ownSearch = false;
+  return string("\n\n") + kToolsLost;
+}
+
 string Session::approve(Turn &turn, json tool) {
   unique_lock lock(approval);
   turn.pending = "approval-" + TaskLog::mintIdentifier();
@@ -401,11 +415,17 @@ string Session::approve(Turn &turn, json tool) {
     turn.pendingPermission.reset();
   }
   turn.unanswered = outcome == "expired";
+  turn.stoppedAsking = outcome == "cancelled";
   if (opened && chat.task.isOpen()) {
     lock_guard<mutex> stream(taskStream);
     chat.task.permissionClose(requestId, outcome);
     sendTask(turn.sid, turn.chat->task, "running");
   }
+  // Gecko may return the page on any approval, including sharing a task.
+  // Never hold the permission lock while asking the window.
+  lock.unlock();
+  if (allowed)
+    pageReturned(turn);
   return outcome;
 }
 // "shop.example:8080" as the window writes it at the start of a site tool's name.
@@ -444,7 +464,20 @@ void Session::leavePage(Turn &turn, const string &name, const json &args,
       {"shown", siteText(shown.size() > 600 ? name : shown, 600)}};
 }
 void Session::pageReturned(Turn &turn) {
-  turn.pageTaken = turn.hasRead = turn.searchedWhileTaken = false;
+  turn.hasRead = turn.searchedWhileTaken = false;
+  // A yes need not return the page: the person may have used it again
+  // while the question was up. Only the window can confirm the handover.
+  if (turn.pageTaken) {
+    try {
+      turn.pageTaken = mcp(turn, "skink/page_used", json::object()).value("used", true);
+    } catch (const exception &) {
+      // Without confirmation the page is still theirs.
+    }
+    if (turn.pageTaken) {
+      turn.takePage();
+      return;
+    }
+  }
   // A page that was to be opened still hasn't been.
   auto &undone = turn.chat->leftUndone;
   if (undone.is_object() && undone.at("name") != "pages__webpane_open") {
@@ -570,6 +603,27 @@ ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
              ? min(it->second.first, allowed.limit)
              : allowed.start;
 }
+void Session::LeftNotice::remember(const SkippedSteps &candidate, bool stopped) {
+  if (!stopped && original.empty() && ranges::any_of(candidate, [](const auto &s) {
+        return !s.name.empty();
+      }))
+    original = candidate;
+}
+
+void Session::LeftNotice::defer(const SkippedSteps &steps) {
+  if (original.empty())
+    return;
+  for (const auto &step : steps) {
+    // Two unnamed buttons aren't necessarily the same button. Nor are two
+    // names that look the same only after cutting them to fit the answer.
+    if (!step.name.empty() &&
+        (ranges::find(original, step.name, &SkippedControl::name) != original.end() ||
+         ranges::find(deferred, step.name, &SkippedControl::name) != deferred.end()))
+      continue;
+    deferred.push_back(step);
+  }
+}
+
 Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                                        const json &args, string &permission) {
   constexpr const char *nothing = " Nothing was done.";
@@ -624,8 +678,12 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
              : "You can ask for more with set_site_level, as far as " +
                    levelWords(limit) + "."));
   }
-  if (const string wrong = describeSteps(found, steps); !wrong.empty())
+  if (const string wrong = describeSteps(found, steps); !wrong.empty()) {
+    // The window can still name some controls. Don't turn an incomplete
+    // list into instructions to replay; keep only the notice for a takeover.
+    out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
+  }
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
@@ -674,8 +732,6 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         throw;
       permission = "expired"; // the steps before it still have to be told
     }
-    if (permission == "allowed")
-      pageReturned(turn);
     return permission == "allowed";
   };
   // Says in the chat what became of a step, at once: a crash or a stop right
@@ -714,12 +770,25 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   constexpr const char *partly =
       "Skink did part of that, then stopped. Look at the page before going "
       "on.";
+  // A takeover can also be reported after a step was deferred for a fresh
+  // look. Keep the earliest unattempted step, never a completed one.
+  const auto remaining = [&](size_t from) {
+    if (!out.leftOn.empty())
+      return;
+    out.leftOn = page->origin;
+    out.leftNotice = skippedSteps(steps, from);
+    for (size_t j = from; j < steps.size(); ++j)
+      out.leftSteps += (j == from ? "" : ", then ") + steps[j].words();
+  };
   const auto leaveUndone = [&](size_t from) {
     if (from >= steps.size())
       return;
+    remaining(from);
     for (size_t j = from; j < steps.size(); ++j)
       turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
-    turn.undoneShown = notDoneYet(steps, from);
+    turn.undoneShown = skippedSteps(steps, from);
+    if (!turn.stopped)
+      turn.chat->leftNotice.defer(turn.undoneShown);
   };
   // A step that always asks never shares a yes: a list ends before it, it gets
   // a question of its own, and nothing after it was planned for the page it
@@ -772,6 +841,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       return !ended.empty();
     };
     const auto changed = [&] {
+      remaining(i);
       report += n + "Skipped: " + step.words() + ". Why: " + skipped("stale") +
                 ".";
       tell(step, StepEnd::Not);
@@ -889,6 +959,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     tell(step, StepEnd::Doing);
     testGate("SKINK_TEST_GATE_ACT");
     json r;
+    bool sent = true;
     try {
       r = mcp(
         turn, "tools/call",
@@ -904,11 +975,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
              {"expect", step.target}}}}}});
       require(r.is_object());
     } catch (const NotSent &) {
+      sent = false;
       r = {{"structuredContent", {{"ok", false}, {"reason", "unsent"}}}};
     } catch (...) {
       // No answer, or stopped while waiting for one: it may or may not have
       // happened, and the steps before it did.
       r = json::object();
+    }
+    if (sent) {
+      turn.chat->leftNotice.clear();
+      turn.triedStep = true;
     }
     string said;
     const json content = r.value("content", json::array());
@@ -928,10 +1004,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         tellLeft(i);
         if (turn.localTurn)
           out.text = kLeftToThem;
-        // Only what didn't happen, or it could be done twice.
-        out.leftOn = page->origin;
-        for (size_t j = i; j < steps.size(); ++j)
-          out.leftSteps += (j == i ? "" : ", then ") + steps[j].words();
+        turn.takePage();
+        remaining(i);
       } else {
         tell(step, StepEnd::Unknown);
       }
@@ -969,6 +1043,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     tell(step, end);
     if (end == StepEnd::Not)
       tie(turn.takingUp, turn.chat->leftUndone) = before;
+    if (reason == "stale" || reason == "changed")
+      remaining(i);
     if (reason == "private")
       leaveToThem(step);
     if (i > 0)
@@ -1169,11 +1245,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
       const auto ask = [&] {
         permissionOutcome = approve(turn, call);
-        turn.stoppedAsking = permissionOutcome == "cancelled";
-        if (permissionOutcome != "allowed")
-          return false;
-        pageReturned(turn);
-        return true;
+        return permissionOutcome == "allowed";
       };
       if (browserApprovals || !siteTool(name))
         return disclosure && !ask();
@@ -1274,11 +1346,25 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         done["_meta"]["skink"]["level"] = {
             {"origin", result.level->first},
             {"level", levelName(result.level->second)}};
-      if (!result.leftOn.empty()) {
-        left = turn.pageTaken = true;
-        leavePage(turn, name, json::object(), siteOf(result.leftOn),
-                  result.leftSteps,
-                  toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+      // Keep deferred steps through the final page-use check too. A later
+      // dispatch clears this, and without a hand-back it isn't shown.
+      chat.leftNotice.remember(result.leftNotice, turn.stopped);
+      // The person can take the page before even the first target check.
+      if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
+          pageUsed(turn, /* reporting */ true)) {
+        if (!result.leftOn.empty()) {
+          left = true;
+          leavePage(turn, name, json::object(), siteOf(result.leftOn),
+                    result.leftSteps,
+                    toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+        }
+        turn.takePage();
+        turn.leftOnly = true;
+        turn.unpointedRead = false;
+        turn.terminalReply = result.reply;
+        if (!left && result.reply.empty())
+          turn.leftNote = "Skink left " +
+              (openSite(turn).empty() ? "this page" : openSite(turn)) + " to you.";
       }
       noteCheck(result.seen);
     } else if (const string why = chat.denied ? "" : changedSince();
@@ -1289,6 +1375,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.chat->denied = true;
       text = turn.replied ? repliedInstead(turn, "use " + name.substr(7))
                           : notAllowed(turn.unanswered);
+    } else if (turn.pageTaken && siteTool(name) && permissionOutcome == "allowed") {
+      left = true;
+      text = kLeftToThem;
+      leavePage(turn, name, args, openSite(turn), name + " with " + args.dump());
     } else {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
@@ -1377,7 +1467,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (left) {
         if (does)
           turn.done.pop_back(); // the window never sent it
-        turn.pageTaken = true;
+        turn.takePage();
         if (name != "pages__webpane_point") {
           // A site tool's name only has a mangled form of its site.
           const json from = r.at("structuredContent").value("site", json());
@@ -1475,7 +1565,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // The reply is already set, or the model may look at the page again.
   } else if (left) {
     // Nothing failed, so there's nothing to try another way.
-    turn.leftOnly = turn.onlyOpening; // nothing else was asked, so leftNote says it all
+    turn.leftOnly = turn.leftOnly || turn.onlyOpening;
     turn.onlyOpening = false;
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
@@ -1666,24 +1756,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       args.contains("url") && args.at("url").is_string() &&
       !asksForPerson(turn.sid))
     siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
-  // What was done is done, and is told as it went. Failing here would lose the
-  // answer, and the person might ask for the same thing twice. Asked twice,
-  // then nothing more is done this turn: the page may be another by now, and
-  // what may be done there isn't known.
-  for (int tries = 2; tries && !turn.toolsLost; --tries)
-    try {
-      turn.catalog = tools(turn);
-      break;
-    } catch (...) {
-      require(!turn.stopped);
-      turn.toolsLost = tries == 1;
-    }
-  if (turn.toolsLost) {
-    turn.catalog = json::array();
-    turn.ownSearch = false;
-    return (turn.localTurn ? context : text) +
-           "\n\n" + kToolsLost;
-  }
+  if (const string lost = refreshTools(turn); !lost.empty())
+    return (turn.localTurn ? context : text) + lost;
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
