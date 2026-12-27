@@ -441,6 +441,10 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    // Only live, browser-confirmed messages. Never populated from history.
+    std::set<std::u32string> searchWords;
+    void noteSearchWords(const std::string &visible);
+    bool lookedInCompletedTasks = false;
     // This task's own last question, raw and uncapped, for picking which
     // part of a long page answers a short follow-up ("does he mean more or
     // fewer?"). Per task: a Session serves many at once, and one task's
