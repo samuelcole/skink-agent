@@ -122,7 +122,7 @@ private:
     // model answers without a tool and shares a word with the newest memory.
     // Empty when there's none to add.
     std::string heldReminder, newestMemory;
-    bool saysNoMemory = false; // told to, which counts once it has answered
+    bool saysNoMemory = false; // asked to say its memories couldn't be opened
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -487,7 +487,7 @@ private:
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
-    bool toldNoMemory = false; // that its memories couldn't be opened
+    bool toldNoMemory = false; // the person read that they couldn't be opened
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can

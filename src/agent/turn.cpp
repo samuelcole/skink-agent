@@ -383,6 +383,28 @@ void dropNotes(string &said) {
 }
 // What a last reply is worth to the person: never a call, or a plan that
 // nothing will carry out. Empty when nothing is left.
+// Whether the person was told that Skink's memories couldn't be opened. Anything
+// not recognized, such as another language, leaves that still to be said.
+bool saysMemoryClosed(const string &said) {
+  static const regex told(
+      R"((my|your|skink('|’)s|saved|the) memor(y|ies)\b)", regex::icase);
+  static const regex cant(
+      R"(\b(can|could|was|were|is|are|did)(n('|’)t|not| not)\b|\bunable\b|\bfailed to\b)",
+      regex::icase);
+  static const regex reach(R"(\b(open|access|load|read|reach|save|saving))",
+                           regex::icase);
+  // By sentence, and short ones: std::regex recurses on long input.
+  for (size_t from = 0; from < said.size();) {
+    const size_t to = min(said.find_first_of(".!?\n", from), said.size());
+    const string one = said.substr(from, min<size_t>(to - from, 300));
+    if (regex_search(one, told) && regex_search(one, cant) &&
+        regex_search(one, reach))
+      return true;
+    from = to + 1;
+  }
+  return false;
+}
+
 string lastWords(string said) {
   dropNotes(said);
   if (silent(said) || writesCommand(said))
@@ -1729,9 +1751,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               spoke = false;
             };
             if (turn.replied) {
-              // Skink's own words, here and below, can't carry the memory
-              // warning. It waits for the AI's next answer.
-              turn.saysNoMemory = false;
               // Their message is the next thing in the chat. This is kept for
               // the AI, which would take an empty answer badly.
               common_chat_msg reply;
@@ -1740,7 +1759,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               return reply;
             }
             if (turn.leftOnly || !turn.terminalReply.empty()) {
-              turn.saysNoMemory = false;
               common_chat_msg reply;
               reply.role = "assistant";
               reply.content = literalControls(turn.terminalReply);
@@ -1992,7 +2010,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // Told that nothing changed, it once said the page would load.
               if (!turn.changedNothing.empty() && !streaming && ends) {
                 got.content = afterUnchangedPress(turn, got.content);
-                turn.saysNoMemory = false; // what it said of that may be cut
               } else if (turn.unseenStep && canLook && !streaming && ends) {
                 // What it says about a step comes from the page as it is now.
                 turn.unseenStep = false; // once: a look can fail
@@ -2019,8 +2036,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                        "type anything on this page.";
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen
-                  else
-                    turn.saysNoMemory = false;
                   got.content = streaming ? got.content + "\n\n" + truth : truth;
                 }
                 require(!turn.stopped);
@@ -2144,8 +2159,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       (silent(rest.content) || unfinished(rest.content) ||
                        onlyOffers(rest.content))) {
                     turn.unpointedRead = false; // nothing to point at
-                    if (draft.empty() && !offered && !streaming)
-                      turn.saysNoMemory = false;
                     rest.content = !draft.empty() ? draft
                                    : turn.unanswered ? kNoAnswerReply
                                    : denied ? "Stopped."
@@ -2251,8 +2264,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 chunk(answer.content);
                 throw Truncated{};
               }
-              if (answer.content.empty())
-                turn.saysNoMemory = false;
               if (answer.content.empty() && !stopsHere)
                 answer.content =
                     turn.unanswered ? kNoAnswerReply
@@ -2269,7 +2280,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               if (stopsHere && turn.localTurn) {
                 // A small model says things were done that weren't. The steps
                 // are in the chat, and what's below says the rest.
-                turn.saysNoMemory = false;
                 reply.role = "assistant";
               } else if (turn.localTurn && left < 11) {
                 auto bounded = messages;
@@ -2328,8 +2338,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   spoke = spoke || !silent(before);
                   if (turn.chat->denied) { // not asked again after a no
                     chunk("Stopped.");
-                    if (silent(before))
-                      turn.saysNoMemory = false;
                     reply.content =
                         silent(before) ? "Stopped." : before + "\n\nStopped.";
                   } else {
@@ -2379,7 +2387,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               }
               reply.content.clear();
               if (reply.tool_calls.empty()) {
-                turn.saysNoMemory = false;
                 reply.content = "That control didn't work.";
                 if (chunk)
                   chunk(reply.content);
@@ -2533,7 +2540,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;
-    if (turn.saysNoMemory && !turn.looks)
+    // Asked to say it isn't enough: Skink's own words may have ended the turn.
+    if (turn.saysNoMemory && saysMemoryClosed(turn.said))
       chat.toldNoMemory = true;
     // Words that only mean "go on" say nothing worth remembering.
     if (typed && memoryEnabled && (!goesOn || more)) {

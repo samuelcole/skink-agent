@@ -352,7 +352,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         told = [rpc("_skink/memory" if what["action"].startswith("site_search_") else
                     "skink/site-guides", **what)[0] for what in tell]
         prompt = [part(question)]
-        meta = {**meta, **handed(question, bool(memories))}
+        meta = {**meta, **handed(question, bool(memories or unreadable))}
         if recall and answers is None:
             prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]), resource=dict(
                 uri="skink-memory://recall/0", mimeType="text/plain", text="a remembered detail")))
@@ -396,7 +396,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         time.sleep(0.02)
                     print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                 threading.Thread(target=stop_soon, daemon=True).start()
-            _, resumed = rpc("session/prompt", sessionId=sid, prompt=[part(then)], **handed(then, bool(memories)))
+            _, resumed = rpc("session/prompt", sessionId=sid, prompt=[part(then)], **handed(then, bool(memories or unreadable)))
         if restart_after:
             proc.stdin.close()
             assert proc.wait(20) == 0
@@ -406,7 +406,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if again:
             if taken_again is not None:
                 server.taken = None
-            rpc("session/prompt", sessionId=sid, prompt=[part(again)], **handed(again, bool(memories)))
+            rpc("session/prompt", sessionId=sid, prompt=[part(again)], **handed(again, bool(memories or unreadable)))
         if moved:
             asked.clear()
             ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
@@ -2012,6 +2012,22 @@ def _():
     begin = "Begin by saying in one short sentence"
     assert begin in json.dumps(r["seen"][0]), "no initial warning"
     assert begin in json.dumps(r["seen"][-1]), "takeover lost the warning"
+
+
+@check("when the AI says nothing and Skink ends the turn, the memory warning waits for the next answer")
+def _():
+    begin = "Begin by saying in one short sentence"
+    silence = {"text": ""}
+    for script, taken, said in (
+            # Taken over with nothing left to look with.
+            ([GOOD, READ_IT, FOUND, silence], 2, "Skink left this page to you."),
+            # Silent after opening a page.
+            ([GOOD, silence], None, "Opened library.example.")):
+        r = run([*script, ANSWER], taken=taken, then_free=True, mode="gecko", unreadable=True, then="and tomorrow?",
+                question="open the library's site")
+        assert r["said"] == said, (said, r["said"])
+        assert begin in json.dumps(r["seen"][0]), "no initial warning"
+        assert begin in json.dumps(r["seen"][-1]), (said, "used up the warning")
 
 
 @check("looking things up goes on, and the next message opens pages again")

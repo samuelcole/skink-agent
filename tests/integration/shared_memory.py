@@ -143,6 +143,8 @@ class Online(BaseHTTPRequestHandler):
         self.end_headers()
         delta, reason = {"content": name if judging else "OK"}, "stop"
         last = request["messages"][-1]
+        if not judging and self.server.obeys and "Begin by saying in one short sentence" in last["content"]:
+            delta = {"content": "I couldn't open my memories and can't save anything right now. OK"}
         if not judging and last["role"] == "user" and last["content"].endswith("Look it up."):
             call = dict(name="pages__web_search", arguments=json.dumps(dict(query="opening hours")))
             delta, reason = {"tool_calls": [dict(index=0, id="search", type="function", function=call)]}, "tool_calls"
@@ -169,6 +171,7 @@ class Online(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.obeys = True
     server.requests, server.judge_fails, server.judge_skips, server.judge_waits, server.chat_waits, server.searches = [], False, None, 0, 0, []
     asked, answers, ignored = [], ["allow"], []
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
@@ -607,6 +610,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             assert begin in received("first")[-1]["messages"][-1]["content"], "browser receipt consumed the warning"
             say(rpc, "Which bowls?", sid=sid)
             assert begin not in received("first")[-1]["messages"][-1]["content"]
+            # An AI that leaves it out is asked again.
+            server.obeys = False
+            sid, _ = say(rpc, "Which plates?")
+            server.obeys = True
+            for due in (True, False):
+                say(rpc, "Which trays?", sid=sid)
+                assert (begin in received("first")[-1]["messages"][-1]["content"]) == due, due
             # One that was stopped before its answer never said it.
             server.requests.clear()
             server.chat_waits = 2
