@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 if hasattr(signal, "alarm"):
     signal.alarm(100)
@@ -144,6 +146,87 @@ runpy.run_path(sys.argv.pop(1), run_name='__main__')
     assert torn.returncode and "items_unreadable" in torn.stderr, torn
     assert "Traceback" not in torn.stderr, torn
     print("PASS a refused request is reported, not a crash")
+
+class OnlineAI(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        assert self.path == "/v1/chat/completions", self.path
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b'data: {"choices":[{"delta":{"content":"Pack a blanket."},'
+                         b'"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+
+
+def browser_task(store, port):
+    # Start the same local provider as the example, but speak the browser
+    # protocol to route just this turn to a stand-in gateway.
+    with subprocess.Popen([binary, "gecko", "scripted", str(store)], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        assert app.stdout.readline().startswith("skink-agent ")
+
+        def call(method, **params):
+            print(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
+                  file=app.stdin, flush=True)
+            for line in app.stdout:
+                reply = json.loads(line)
+                if reply.get("id") == 1:
+                    assert "result" in reply, reply
+                    return reply["result"]
+            raise AssertionError("agent closed before replying")
+
+        call("initialize", protocolVersion=1)
+        item = call("skink/items", action="add", text="Plan a picnic")["item"]
+        sid = call("session/new", cwd=str(store), mcpServers=[])["sessionId"]
+        call("skink/items", action="update", id=item["identifier"], sessionId=sid)
+        result = call("_skink/prompt", sessionId=sid,
+                      prompt=[{"type": "text", "text": "Plan a picnic"}],
+                      route={"api": f"http://127.0.0.1:{port}/v1", "model": "test-online",
+                             "key": "fixture-bearer", "account": "fixture-account"})
+        assert result["stopReason"] == "end_turn", result
+        app.stdin.close()
+        assert app.wait(timeout=15) == 0
+
+
+with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), OnlineAI) as server:
+    store = Path(root) / "store"
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        browser_task(store, server.server_port)
+    finally:
+        server.shutdown()
+        thread.join()
+
+    resumed = run(store, "Then what?\n\n", "scripted", "--last")
+    assert resumed.returncode == 0 and not resumed.stderr, resumed
+    old_answer = resumed.stdout.index("Skink: Pack a blanket.")
+    prompt = resumed.stdout.index("Message (Enter to quit):", old_answer)
+    assert resumed.stdout.index("Skink: OK", prompt) > prompt, resumed.stdout
+    notice = "Your next message will be answered by the model on this computer."
+    assert resumed.stdout.count(notice) == 1 and notice in resumed.stdout[old_answer:prompt], resumed.stdout
+    print("PASS a gateway-to-local continuation names the next AI before the prompt")
+
+    same = run(store, "\n", "scripted", "--last")
+    assert same.returncode == 0 and not same.stderr, same
+    assert "Skink: OK" in same.stdout and notice not in same.stdout, same.stdout
+    print("PASS the same AI doesn't get a switch notice")
+
+    # An older answer still has a provider, but the last answer doesn't.
+    # The example must not say the older provider answered last.
+    (log,) = (store / "tasks").glob("*.jsonl")
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    latest = next(event for event in reversed(events) if event.get("type") == "turn_start")
+    assert latest.pop("provider") == "native"
+    log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    unknown = run(store, "\n", "scripted", "--last")
+    assert unknown.returncode == 0 and not unknown.stderr, unknown
+    assert "Skink: OK" in unknown.stdout and notice not in unknown.stdout, unknown.stdout
+    print("PASS an older known answer does not stand in for a newer unknown answer")
+
 
 def children(pid):
     found = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True)
