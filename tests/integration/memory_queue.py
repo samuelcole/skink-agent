@@ -22,7 +22,7 @@ def listen(out, lines):
         pass  # closed at the end of the check
 
 
-def check(started_first):
+def check(started_first, why):
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
         runtime, blocked = root / "runtime", root / "no-worker"
@@ -58,7 +58,7 @@ def check(started_first):
                     time.sleep(.3)  # its worker ends
                 sid = rpc(4, "session/new", cwd=str(root), mcpServers=[])["result"]["sessionId"]
                 ask = dict(action="call", name="recall", arguments=dict(query="ferns")) if started_first else dict(action="connect")
-                blocked.touch()
+                blocked.write_text(why)
                 assert "error" in rpc(5, CONTROL, **ask)
                 # What's said meanwhile gets its answer, and is saved once a worker starts.
                 said = rpc(6, "session/prompt", sessionId=sid, _meta=dict(skinkTyped=True),
@@ -82,9 +82,10 @@ def check(started_first):
 
 
 failed = 0
-for name, started_first in (("before the service has started", False), ("while it's running", True)):
+for name, started_first, why in (("before the service has started", False, ""), ("while it's running", True, ""),
+                                 ("for lack of memory", False, "memory")):
     try:
-        check(started_first)
+        check(started_first, why)
         print("PASS: a worker that can't start", name)
     except AssertionError as problem:
         failed += 1

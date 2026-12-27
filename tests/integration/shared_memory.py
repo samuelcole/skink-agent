@@ -907,3 +907,34 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert "error" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like glass bowls.")
         assert starting not in json.dumps(received("first"))
+
+    # A message that waits because no worker could be started for it isn't
+    # overtaken by a later one, which would make it too late to save.
+    blocked = Path(tmp) / "no-worker"
+    os.environ["SKINK_TEST_MEMORY_THREAD"] = str(blocked)
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        held = root / "memory/hold-save"  # the service stays busy with a stopped save
+        held.touch()
+        server.judge_waits = 2
+        server.requests.clear()
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        rpc.write(id=3, method="session/prompt", params=dict(
+            sessionId=sid, prompt=[dict(type="text", text="I like stopped clocks.")], _meta=dict(skinkTyped=True)))
+        until(lambda: received("first", judging=True), "it was never judged")
+        rpc.write(method="session/cancel", params=dict(sessionId=sid))
+        rpc.answered(3)
+        blocked.touch()
+        say(rpc, "I like ash trees.", route=route("second"))
+        blocked.unlink()
+        server.judge_waits = 0
+        held.unlink()
+        time.sleep(1)  # the service is done with it
+        assert not records.exists() or "I like ash trees." not in facts()
+        longer = "I like elm trees. " * 60  # too long to look anything up for
+        say(rpc, longer, route=route("second"))
+        until(lambda: records.exists() and "I like ash trees." in facts() and longer.strip() in {f.strip() for f in facts()},
+              "the one that waited was lost")
+        assert [f[:10] for f in facts()][-2:] == ["I like ash", "I like elm"], [f[:20] for f in facts()][-3:]
+    del os.environ["SKINK_TEST_MEMORY_THREAD"]

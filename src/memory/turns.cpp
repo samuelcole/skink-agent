@@ -113,15 +113,18 @@ void Session::beginMemory(unique_lock<mutex> &guard) {
   try {
 #ifdef SKINK_TESTING
     if (const auto file = environmentVariable("SKINK_TEST_MEMORY_THREAD");
-        !file.empty() && filesystem::exists(nativePath(file)))
+        !file.empty() && filesystem::exists(nativePath(file))) {
+      if (filesystem::file_size(nativePath(file)))
+        throw bad_alloc(); // the file says which of the two ways it fails
       throw system_error(make_error_code(errc::resource_unavailable_try_again));
+    }
 #endif
     memoryWorker = thread([this] { runMemory(); });
-  } catch (const system_error &) {
+  } catch (...) { // no thread to be had, or no memory for one
     // Nothing is left to clear these, and every later request would wait for
     // it. What asked for an answer is refused once. What's to be saved stays,
     // for the next request to try again.
-    memoryStarting = memoryBusy = false;
+    memoryStarting = memoryBusy = memoryAgain = false;
     memoryChanged.notify_all();
     refuseMemory(guard);
     guard.lock();
@@ -788,8 +791,10 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     // Nor does it wait for earlier messages to be asked about again.
+    // Nor does it go ahead of one that still waits because no worker started.
     if (!service || memoryStarting || memoryBusy || memoryTools.is_null() ||
-        service->isJudging() || nextUnjudged(*save.judge) != unjudged.end()) {
+        !memoryWork.empty() || service->isJudging() ||
+        nextUnjudged(*save.judge) != unjudged.end()) {
       save.early = !service || memoryStarting || memoryTools.is_null() ||
                    catchingUp();
       memoryWork.push_back(std::move(save));
