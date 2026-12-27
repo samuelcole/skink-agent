@@ -85,7 +85,7 @@ string siteError(const string &text) {
     return kUnconfirmed;
   constexpr auto prefix = "Skink got this error: \"";
   u32string quote;
-  bool space = false;
+  bool space = false, inQuotes = false;
   for (char32_t c : codePoints(text)) {
     if (isSpace(c) || unicode_cpt_flags_from_cpt(c).is_control ||
         c == 0x034f || c == 0x115f || c == 0x1160 || c == 0x2800 ||
@@ -97,8 +97,13 @@ string siteError(const string &text) {
     if (space)
       quote += U' ';
     space = false;
-    if (u32string_view(U"\"«»“”„‟〝〞〟＂❝❞❮❯⹂「」『』").find(c) != u32string_view::npos)
+    if (u32string_view(U"\"«»“”„‟〝〞〟＂❝❞❮❯⹂「」『』").find(c) != u32string_view::npos) {
+      // A double quote after a number can mean inches, not quotation.
+      if (!quote.empty() && quote.back() >= U'0' && quote.back() <= U'9')
+        return kUnconfirmed;
+      inQuotes = !inQuotes;
       c = U'\'';
+    }
     quote += c;
     if (quote.size() > 300)
       return kUnconfirmed;
@@ -108,7 +113,7 @@ string siteError(const string &text) {
   // If it could become formatting, a link or an image, don't quote it.
   const string line = utf8(quote);
   static const regex markup(R"([*_`~\\@]|\]\s*[(\[]|://|www\.|<[a-z!/]|&#?\w+;)", regex::icase);
-  if (line.empty() || line == "The page tool failed." || regex_search(line, markup))
+  if (inQuotes || line.empty() || line == "The page tool failed." || regex_search(line, markup))
     return kUnconfirmed;
   return prefix + line + '"';
 }

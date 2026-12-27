@@ -1264,7 +1264,9 @@ def _():
                   "Amount must be < 100.", "Amount must be > 100.", "Été 東京 " + "語" * 293):
         expect_terminal(report(error), f'Skink got this error: "{error}"')
     expect_terminal(report('“Stop”\n\t\u202e\x01\u200b"here"'), '''Skink got this error: "'Stop' 'here'"''')
-    for error in ("**Hi**", "![a](https://evil.example)", "[click](test)", "www.example.com", "a@example.com",
+    expect_terminal(report('Bad "word".'), '''Skink got this error: "Bad 'word'."''')
+    for error in ('Maximum width is 12" (30.48 cm).', 'Use " as the delimiter.', 'Size: 12" by 9".',
+                  "**Hi**", "![a](https://evil.example)", "[click](test)", "www.example.com", "a@example.com",
                   "<b>hello</b>", "`code`", "https://example.com", "語" * 301):
         expect_terminal(report(error), "Skink can't tell from the page if that worked.")
 
