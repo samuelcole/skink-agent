@@ -658,14 +658,15 @@ void Session::LeftNotice::defer(const SkippedSteps &steps) {
     return;
   // Match each earlier control at most once. Two controls in the same
   // proposal can have the same name, and both were skipped.
-  map<string, size_t> known;
+  map<pair<string, string>, size_t> known;
   for (const auto *list : {&original, &deferred})
     for (const auto &step : *list)
-      ++known[step.name];
+      ++known[{step.name, step.action}];
   for (const auto &step : steps) {
-    // Never match unnamed controls or compare shortened labels.
-    if (!step.name.empty() && known[step.name]) {
-      --known[step.name];
+    // Match the action and full name, never a shortened or missing label.
+    auto &count = known[{step.name, step.action}];
+    if (!step.name.empty() && count) {
+      --count;
       continue;
     }
     deferred.push_back(step);

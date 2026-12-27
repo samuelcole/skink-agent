@@ -129,6 +129,8 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": " \u200b "}
                 if ref == "box":
                     return {**plain, "name": "Search", "role": "textbox"}
+                if ref == "search_button":
+                    return {**plain, "name": "Search"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
                 if ref in ("chair", "chair_again"):
@@ -2653,6 +2655,12 @@ def _():
     assert len(r["asked"]) == 3 and len(offers(r["replay"])) == 2, r["calls"]
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't press “Review”.\n\nNot done yet: “Add a chair”, “Add a chair”."), chunks
+
+    # A field and a button can share a name, but not an action.
+    first = call("webpane_act", actions=[batch["args"]["actions"][0], typing])
+    r = run([batch, first, call("webpane_snapshot"), click("search_button"), ANSWER], **how, again=HANDED)
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't type in “Search”.\n\nNot done yet: “Search”."), chunks
 
 
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):
