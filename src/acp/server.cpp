@@ -464,6 +464,18 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         turn.localTurn = target->id == "native";
         const bool typed = userTyped && remembers(*target);
+        // The browser says this on every message. A missing or odd value
+        // never lets a private window use or teach a guide.
+        turn.siteTrace.reset();
+        turn.useSteps = siteLearningOn() && browserClient && !browserApprovals &&
+                        memoryEnabled &&
+                        p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
+        if (turn.useSteps && userTyped && !handedBack && !turn.retry && !looks)
+          try {
+            turn.siteTrace.emplace().generation = siteGuides.generation();
+          } catch (...) {
+            turn.siteTrace.reset(); // unreadable notes mustn't stop a prompt
+          }
         turn.quickControl.clear();
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
@@ -619,7 +631,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   storeRoot = root;
   permissions.open(root);
   preferences.open(root);
-  siteGuides.open(root);
+  siteGuides.open(root, [this] { return memoryEnabled && !memoryStopped; });
   items.open(root);
   drafts.open(root);
   suggestions.open(root);

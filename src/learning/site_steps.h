@@ -1,0 +1,37 @@
+#pragma once
+#include "memory/site_privacy.h"
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+// One turn's observations, in memory only. Names and addresses still need
+// checks before anything is saved. What was typed is never part of a step.
+struct SiteTrace {
+  struct Entry {
+    std::string origin, what; // "open", "click", "type" or "press"
+    std::string path, query, title; // of a page that was opened
+    std::string role, name, under, key;
+    size_t after = 0; // number of completed steps when the page was read
+    std::string observed; // unmodified address for the in-memory disclosure check only
+  };
+  std::string generation; // captured before the first page action
+  std::vector<Entry> steps;
+  std::vector<Entry> reads; // origin, path and title
+  // Compared in memory, never saved: the addresses the model asked for, before
+  // any redirect, and what this turn typed.
+  std::vector<std::string> asked, typed;
+  // Only browser-supplied headers count, never a URL in the page body.
+  void observe(const std::string &tool, const std::string &result);
+  // A page that opened. Errors and bot checks aren't learned.
+  void open(const std::string &url, const std::string &title, int status = 200);
+  void act(const std::string &origin, const std::string &what,
+           const std::string &role, const std::string &name,
+           const std::string &under = "", const std::string &key = "",
+           const std::string &text = "");
+  void read(const std::string &url, const std::string &title = "");
+};
+
+// What a trace teaches about one site, before anything personal is taken out:
+// {sections, workflows}. Null if it teaches nothing.
+nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
+                      const PersonalTerms &terms);

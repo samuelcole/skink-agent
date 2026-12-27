@@ -146,6 +146,21 @@ target_link_libraries(site-guides-test PRIVATE skink-core)
 add_dependencies(agent-tests site-guides-test)
 add_test(NAME site-guides COMMAND site-guides-test)
 
+add_executable(site-steps-test unit/site_steps.cpp)
+target_link_libraries(site-steps-test PRIVATE skink-core)
+add_dependencies(agent-tests site-steps-test)
+add_test(NAME site-steps COMMAND site-steps-test)
+
+add_executable(site-text-test unit/site_text.cpp)
+target_link_libraries(site-text-test PRIVATE skink-core)
+add_dependencies(agent-tests site-text-test)
+add_test(NAME site-text COMMAND site-text-test)
+
+add_executable(workflows-test unit/workflows.cpp)
+target_link_libraries(workflows-test PRIVATE skink-core)
+add_dependencies(agent-tests workflows-test)
+add_test(NAME workflows COMMAND workflows-test)
+
 add_test(NAME archive COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/archive.py" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(archive PROPERTIES TIMEOUT 120)

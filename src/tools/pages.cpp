@@ -320,6 +320,8 @@ json Session::tools(Turn &turn) {
   if (offersArchive(turn))
     for (auto &t : archiveTools(!turn.localTurn))
       list.push_back(std::move(t));
+  if (turn.guideReadable)
+    list.push_back(guideTool());
   // The page is the person's for the rest of this turn. Offered these, a model
   // tries again, or says that pages wouldn't open.
   if (!turn.pageTaken)
@@ -872,6 +874,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     update(turn.sid, "tool_call_update", shown);
   };
   const auto tell = [&](const PageStep &step, StepEnd end) {
+    if (turn.siteTrace && end == StepEnd::Done)
+      turn.siteTrace->act(page->origin, step.act, step.role, step.name, step.under, step.key, step.text);
     tellLine(stepLine(step, end), end);
   };
   constexpr const char *partly =
@@ -1274,13 +1278,19 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
 }
 bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
 string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
-  if (!siteGuidesOn() || tool != "pages__webpane_open")
+  const bool steps = turn.useSteps && memoryEnabled;
+  if ((!siteGuidesOn() && !steps) || tool != "pages__webpane_open")
     return {};
   const string site = siteOrigin(openedPage(text));
-  if (site.empty() || site == turn.guidedSite)
+  if (site.empty())
     return {};
-  turn.guidedSite = site;
-  return siteGuides.shown(site);
+  // The site's own guide first: where both say something, its word counts.
+  string notes = publisherNotes(turn, site);
+  if (site != turn.guidedSite) {
+    turn.guidedSite = site;
+    notes += siteGuides.shown(site, steps);
+  }
+  return notes;
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
@@ -1305,9 +1315,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         replace(task.typedAddresses.begin(), task.typedAddresses.end(), typed, copy);
         typed = copy;
       }
-    const bool guided = siteGuidesOn() && !turn.guidedSite.empty() &&
+    const bool steps = turn.useSteps && memoryEnabled;
+    const bool guided = (siteGuidesOn() || steps) && !turn.guidedSite.empty() &&
                         siteOrigin(wanted) == turn.guidedSite &&
-                        siteGuides.searching(wanted);
+                        siteGuides.searching(wanted, steps);
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
@@ -1547,6 +1558,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         const auto found = searchWeb(args, turn.stopped);
         r = {{"isError", found.failed},
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
+      } else if (turn.guideReadable && name == kGuideRead) {
+        const auto part = readGuide(turn, args);
+        r = {{"isError", part.empty()},
+             {"content", {{{"type", "text"},
+                           {"text", part.empty() ? "The site's guide has no such part." : part}}}}};
       } else {
         ran = true;
         // Said before it's sent: a stop can come before the answer does.
@@ -1963,11 +1979,23 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       args.contains("url") && args.at("url").is_string() &&
       !asksForPerson(turn.sid))
     siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
+  if (turn.siteTrace && !failed && !turn.stopped) {
+    // A site's own tool, or a linked service, can supply the answer. What's
+    // left isn't a set of steps that another task can repeat.
+    if (siteTool(name) || name.starts_with("pages__linked__") || asksForPerson(turn.sid))
+      turn.siteTrace.reset();
+    else {
+      if (name == "pages__webpane_open" && args.contains("url") && args.at("url").is_string())
+        turn.siteTrace->asked.push_back(args.at("url"));
+      turn.siteTrace->observe(name, text);
+    }
+  }
   if (const string lost = refreshTools(turn); !lost.empty())
     return (turn.localTurn ? context : text) + lost;
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
+  offerGuide(turn, known);
   if (!failed && !turn.undoneSteps.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     known += "\n\n[Skink's note, not the page's. Still not done: " +

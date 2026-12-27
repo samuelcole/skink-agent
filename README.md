@@ -306,6 +306,21 @@ Guides are in `STORE/site-guides`, one file for each site, shared by every task.
 
 If the person only named the site, a search from its guide opens as it is. A page they typed on that site still comes first (see `asTyped`). If the site has no such page (404 or 410), the model is told to open the typed address. If the search fails in any other way and that's the only site they named, the turn ends, so nothing opens another site instead. A search that fails three times in a row is dropped.
 
+### Learning how a site works
+
+`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+
+What's learned, in the same file for each site:
+
+- A turn that finished saves the pages it opened and the buttons it used, by name. Nothing is asked of the AI. What was typed is never saved, numbers and names in addresses become `{n}` and `{name}`, and the person's own words are taken out. A turn that failed, was stopped or refused, used the site's own tools, met a bot check, was taken over, or opened an address from a memory teaches nothing.
+- The second time the same steps work, the same AI is asked once, before the turn ends, for what the steps don't show. It can't call a tool then. Its words can only become a topic of the guide, after the same checks. If one is saved, the chat says "Skink saved notes about this site for next time."
+
+The shape follows WebMCP's proposed site guides (webmcp#340), with Skink's own fields under `x-skink`.
+
+When a page opens, the agent asks the window for the site's `/llms.txt` with `tools/call` `site_file` `{"path": "/llms.txt"}`. It's never offered to a model. The window answers `structuredContent` `{"origin", "text"}`, or `isError`. It must fetch from the open page's own site without cookies and without following a redirect. The agent ignores an answer for another origin or over 1 MB. The text is shown as the site's own, inside a frame it can't close, and stays in memory for that chat only. A long one is split into parts and listed, never cut.
+
+With a guide to load, the model gets `webpane_guide_read`: a saved `topic` or `workflow` by name, or a `link`. Only `/llms.txt` and links written in it, on the same site, can be loaded, so a model can't send words of its own in an address.
+
 ### Suggestions
 
 `STORE/items/suggestions.json` holds what Skink offers that isn't on the list yet. A store nobody has used starts with three. `skink/suggestions` works in a process with a provider, with or without a model file:

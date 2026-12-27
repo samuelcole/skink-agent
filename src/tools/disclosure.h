@@ -20,6 +20,10 @@ bool disclosesMemory(const nlohmann::json &value,
                      const std::vector<std::string> &recalled,
                      const std::vector<std::string> &typed);
 
+// Whether a recalled text names this page or one above it, whatever query or
+// fragment either has. A site's home page says nothing, so it never counts.
+bool namesRecalledPage(const std::string &url, const std::vector<std::string> &recalled);
+
 inline constexpr const char *disclosureRefusal =
     "Refused: this call would send something from your memory to a page or a "
     "search service.";

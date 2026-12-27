@@ -1,5 +1,6 @@
 #pragma once
 #include "learning/site_guides.h"
+#include "learning/site_steps.h"
 #include "memory/service.h"
 #include <functional>
 #include "memory/site_privacy.h"
@@ -28,6 +29,9 @@
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
 bool siteGuidesOn();
+bool siteLearningOn();
+inline constexpr const char *kGuideRead = "pages__webpane_guide_read";
+nlohmann::json guideTool();
 
 class Session {
   using json = nlohmann::json;
@@ -239,6 +243,10 @@ private:
     // What they said, this turn, to sharing tasks done with another AI.
     std::optional<bool> othersShared;
     bool othersUnanswered = false; // asked, and nobody said yes or no
+    bool useSteps = false;              // learned guides, and the site's own, may be used
+    std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
+    std::string textSite;               // the last site whose own llms.txt was looked for
+    bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
   };
@@ -366,6 +374,11 @@ private:
                          const std::string &text, std::string &note);
   std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
                        const std::string &text);
+  std::string siteFile(Turn &turn, const std::string &origin, const std::string &path);
+  std::string publisherNotes(Turn &turn, const std::string &site);
+  void offerGuide(Turn &turn, const std::string &notes);
+  std::string readGuide(Turn &turn, const json &args);
+  void learnSites(Turn &turn, Provider &provider);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
   bool saveMessage(MemoryService &service, MemoryWork &save,
@@ -469,6 +482,7 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    std::map<std::string, std::string> siteFiles; // llms.txt and what it links to, never saved
     // Only live, browser-confirmed messages. Never populated from history.
     std::set<std::u32string> searchWords;
     void noteSearchWords(const std::string &visible);

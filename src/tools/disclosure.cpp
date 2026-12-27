@@ -144,7 +144,9 @@ json outboundArguments(const string &name, const json &args,
     return texts;
   }
   if (name == "pages__webpane_read" || name == "pages__webpane_snapshot" ||
-      name == "pages__webpane_close" || name == "pages__set_site_level")
+      name == "pages__webpane_close" || name == "pages__set_site_level" ||
+      // Only what a guide already names can be loaded: see readGuide().
+      name == "pages__webpane_guide_read")
     return nullptr;
   // The page never reads the passage, but it sees where it was scrolled to.
   if (name == "pages__webpane_point")
@@ -203,5 +205,16 @@ bool disclosesMemory(const json &value, const vector<string> &recalled,
         return true;
     }
   }
+  return false;
+}
+
+bool namesRecalledPage(const string &url, const vector<string> &recalled) {
+  const auto address = parseAddress(url, true);
+  if (!address)
+    return false;
+  for (auto key = address->key; key.find('/') != string::npos; key.erase(key.rfind('/')))
+    if (any_of(recalled.begin(), recalled.end(),
+               [&](const string &text) { return namesAddress(text, key); }))
+      return true;
   return false;
 }

@@ -1300,6 +1300,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       return;
     turnEnded = true;
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
+    turn.siteTrace.reset();
     bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);
@@ -1665,13 +1666,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Known before the first step, a guide can save the way there. Here only
     // for a site the person names. Any other is told of once it's open.
     turn.guidedSite.clear();
-    string named = siteGuidesOn() && corrected ? siteGuides.named(visible) : "";
-    if (named.empty() && siteGuidesOn())
-      named = siteGuides.named(asked);
+    turn.textSite.clear();
+    turn.guideReadable = false;
+    const bool useGuides = siteGuidesOn() || turn.useSteps;
+    string named = useGuides && corrected ? siteGuides.named(visible, turn.useSteps) : "";
+    if (named.empty() && useGuides)
+      named = siteGuides.named(asked, turn.useSteps);
     if (const string site = named;
         !site.empty())
-      if (const string known = siteGuides.shown(site); !known.empty()) {
+      if (const string known = siteGuides.shown(site, turn.useSteps); !known.empty()) {
         user.content += known;
+        offerGuide(turn, known);
         turn.guidedSite = site;
       }
     next.push_back(user);
@@ -2609,6 +2614,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         retainTurn(turn, judge, visible);
       } catch (...) {
+      }
+      lock.lock();
+    }
+    if (turn.siteTrace && !stopsHere) {
+      lock.unlock();
+      try {
+        learnSites(turn, provider);
+      } catch (...) {
+        // The answer stands, and a later turn can still teach this.
       }
       lock.lock();
     }
