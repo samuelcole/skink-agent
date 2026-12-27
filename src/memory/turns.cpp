@@ -110,7 +110,22 @@ void Session::beginMemory(unique_lock<mutex> &guard) {
       return;
     }
   }
-  memoryWorker = thread([this] { runMemory(); });
+  try {
+#ifdef SKINK_TESTING
+    if (const auto file = environmentVariable("SKINK_TEST_MEMORY_THREAD");
+        !file.empty() && filesystem::exists(nativePath(file)))
+      throw system_error(make_error_code(errc::resource_unavailable_try_again));
+#endif
+    memoryWorker = thread([this] { runMemory(); });
+  } catch (const system_error &) {
+    // Nothing is left to clear these, and every later request would wait for
+    // it. What asked for an answer is refused once. What's to be saved stays,
+    // for the next request to try again.
+    memoryStarting = memoryBusy = false;
+    memoryChanged.notify_all();
+    refuseMemory(guard);
+    guard.lock();
+  }
 }
 
 void Session::runMemory() {
