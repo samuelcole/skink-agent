@@ -275,7 +275,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             Path(root, "store/permissions").mkdir(parents=True)
             Path(root, "store/permissions/grants.json").write_text(json.dumps(dict(
                 version=1, revision=1, access=[trusted] if trusted else [],
-                acting=dict(ceiling=4) if on_own else {}, tools={})))
+                acting=dict(ceiling=4) if on_own else {}, tools={}) | (trusted if isinstance(trusted, dict) else {})))
         def launch():
             started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
                                        text=True, encoding="utf-8", env=env)
@@ -1159,6 +1159,50 @@ def _():
         assert r["asked"] == [SITE] and len(r["calls"]) == 1, (where, r["asked"], r["calls"])
 
 
+@check("site tool names never change eligibility or add instructions")
+def _():
+    sites = {"radio_example": ("find_series", "episode_list", "select_episode", "stream", "stop_stream"),
+             "tale_fyi": ("search_tales", "outline_tale", "go_to", "play", "pause")}
+    for where in (dict(mode="gecko"), dict(mode="gecko", old_ui=True), dict(mode="acp")):
+        for online in (False, True):
+            def first(*own):
+                return json.dumps(run([ANSWER], tools=(OPEN, READ, POINT, *own), question="play chapter 7",
+                                      online=online, **where)["seen"][0])
+            plain = first()
+            for hint in ("search_tales", "outline_tale", "open_reader", "audiobook", "chapter navigation", "site playback"):
+                assert hint not in plain.lower(), (where, online, hint)
+            requests = []
+            for host, names in sites.items():
+                own = [{**tool(f"{host}_page__{name}", id=STR), "description": "Part of this site."} for name in names]
+                seen = first(*own)
+                eligible = not online or where == dict(mode="gecko")
+                for i, t in enumerate(own):
+                    assert (t["name"] in seen) == eligible, (where, online, t["name"])
+                    seen = seen.replace(t["name"], f"site_tool_{i}")
+                requests.append(json.loads(seen))
+            assert requests[0] == requests[1], (where, online)
+
+
+@check("a saved yes covers only the tool it was given for, on that site")
+def _():
+    labels = {"destructiveHint": False}
+    who = {"origin": "https://shop.example", "tool": "orders", "documentBound": True}
+    known = {**ORDERS, "annotations": labels, "_meta": {"skink": who}}
+    saved = dict(access=[who["origin"]], tools={who["origin"]: {"page:orders": json.dumps([ORDERS["description"], ORDERS["inputSchema"], labels])}})
+    def asked(own, trusted=saved, **more):
+        return run([LOOK_UP, SHIPPED], tools=(OPEN, READ, POINT, own), trusted={**trusted, **more}, answers="deny")
+    r = asked(known)
+    assert r["asked"] == [] and len(r["calls"]) == 1, (r["asked"], r["calls"])
+    for other in (ORDERS, {**known, "description": "different"}, {**known, "annotations": {"destructiveHint": True}},
+                  {**known, "_meta": {"skink": {"documentBound": True}}}, {**known, "_meta": {"skink": {**who, "origin": "https://other.example"}}}):
+        r = asked(other)
+        assert r["asked"] == [SITE] and r["calls"] == [], (other, r["asked"], r["calls"])
+    r = asked(known, dict(access=[], tools={}))
+    assert r["asked"] == [SITE] and r["calls"] == [], r["asked"]
+    r = asked(known, acting={"ceiling": 1})
+    assert r["asked"] == [] and r["calls"] == [], "used where only guiding is allowed"
+
+
 @check("a schema nested too deep to write out is left out, for any model")
 def _():
     deep = tool("shop_example_page__deep", x="NESTED")
@@ -1173,6 +1217,25 @@ def _():
     r = run([call("shop_example_page__orders", id="long"), SHIPPED], tools=(OPEN, READ, POINT, ORDERS), recall="allow", **ONLINE)
     told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
     assert len(told.encode()) < 30_100 and told.endswith("[The rest of the result is left out.]"), (len(told), told[-60:])
+
+
+@check("a failed site tool gives the local model the site's error but no second try")
+def _():
+    for name in ("shop_example_page__orders", "tale_fyi_page__go_to"):
+        attempt = call(name, id="broken")
+        r = run([attempt, attempt, ANSWER], tools=(OPEN, READ, POINT, tool(name, id=STR)), answers="allow")
+        assert r["calls"] == [(name, {"id": "broken"})], r["calls"]
+        assert not r["seen"][1]["tools"]
+        told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+        assert "site's words" in told and "Something went wrong." in told and "may or may not have worked" in told, told
+
+
+@check("a linked result alone never confirms a change in the window")
+def _():
+    for name in ("linked__open_reader", "linked__select_episode"):
+        r = run([call(name), {"text": "It is open."}], tools=(OPEN, READ, POINT, tool(name)), answers="allow")
+        assert r["calls"] == [(name, {})], r["calls"]
+        assert r["said"].endswith("Skink can't tell from the page if that worked."), r["said"]
 
 
 @check("an online model is told when a page's tool may not have worked, and is asked about again")

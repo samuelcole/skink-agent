@@ -23,9 +23,22 @@ int main() {
   auto outline = json{{"sections", sections}}.dump();
   auto index = toolContext(name, outline);
   require(index.size() < 12288);
-  require(index.find("Chapter 2 \"Title\" \"chapter-1-1-2\"") !=
-          std::string::npos);
-  require(index.find("Chapter 300 ") != std::string::npos);
+  require(index == toolContext("pages__radio_page__episode_list", outline));
+  require(index.find("chapter-1-1-300") != std::string::npos);
+  require(index.find("chapter-1-1-2\"") != std::string::npos);
+  // Positions count rows, not numbers embedded in opaque identifiers.
+  auto list = json::array();
+  for (int i = 1; i <= 36; ++i)
+    list.push_back({{"code", "x-" + std::to_string(i / 12 + 1) + "-7"},
+                    {"label", "Track"}, {"notes", std::string(500, 'x')}});
+  const auto tracks = json{{"tracks", list}}.dump();
+  auto numbered = toolContext("pages__linked__playlist", tracks);
+  require(numbered.find("7: \"x-1-7\"") != std::string::npos);
+  require(numbered.find("36: \"x-4-7\"") != std::string::npos);
+  require(numbered.find("notes") != std::string::npos);
+  require(numbered.size() <= 12288);
+  require(toolContext(name, R"({"sections":[{"id":"x"}]})") ==
+          R"({"sections":[{"id":"x"}]})");
   require(toolContext(name, "not JSON") == "not JSON");
   require(toolContext("read", "short") == "short");
   auto clipped = toolContext("read", std::string(12287, 'x') + "📚");

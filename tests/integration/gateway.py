@@ -158,8 +158,8 @@ class Fixture(BaseHTTPRequestHandler):
                 "tool_calls",
             )
         elif text == "search":
-            assert {t["function"]["name"] for t in request["tools"]} == {
-                "pages__" + TOOL,
+            own = {"pages__" + TOOL} if self.server.new_ui else set()
+            assert {t["function"]["name"] for t in request["tools"]} == own | {
                 "pages__webpane_snapshot",
                 "pages__webpane_point",
                 "pages__webpane_act",
@@ -295,7 +295,10 @@ def shared_permissions(server, directory):
                 rpc(client, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "search"}]}, allow=allow)
                 assert server.calls == before + expected, info
 
-            run(descriptor, 1)
+            # Even a matching saved grant can't offer a page tool here.
+            # The local model exercises the grant itself in lookup.py.
+            run(descriptor, 0)
+            run(descriptor, 0, allow=True)
             run({}, 0)
             run({**descriptor, "_meta": {"skink": {"documentBound": True}}}, 0)
             run({**descriptor, "description": "different"}, 0)
