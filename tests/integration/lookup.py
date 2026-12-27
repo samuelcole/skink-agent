@@ -958,6 +958,12 @@ def _():
     assert r["asked"][0] == "pages__web_search" and len(r["searches"]) == 1, r["asked"]
     r = run(script, recall="deny")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [] and r["calls"] == [], r["asked"]
+    # Unlike a site's own tool, a refused built-in search still lets the
+    # local model answer without making another call.
+    reply = "I didn't search."
+    r = run([script[0], {"text": reply}], recall="deny", mode="gecko")
+    assert r["asked"] == ["pages__web_search"] and not r["searches"]
+    expect_terminal(r, reply, 2)
     # A browser guards its own tools itself, but it never sees this search.
     r = run(script, recall="deny", mode="gecko")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [], (r["asked"], r["searches"])
