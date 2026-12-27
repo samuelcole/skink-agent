@@ -134,6 +134,7 @@ with tempfile.TemporaryDirectory() as root:
                 source="observed", site=private, at="2026-01-12T13:00:00Z",
                 fragment=None, chat_id="source-chat"))
             (directory / "records").write_text(json.dumps([record]))
+            assert "result" in rpc(control, action="connect")
             send(id=2, method="session/prompt", params=dict(sessionId=sid, _meta=dict(skinkTyped=True),
                  prompt=[dict(type="text", text="待" * 400),
                          dict(type="text", text="private", annotations=dict(audience=["assistant"]))]))
@@ -203,6 +204,7 @@ for memories, leads, reminded in (([party, forget], True, True), ([party, claim]
                 assert proc.stdout.readline().startswith("skink-agent ")
                 rpc("initialize", protocolVersion=1)
                 assert "result" in rpc(control, action="enable")
+                assert "result" in rpc(control, action="connect")
                 sid = rpc("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
                 send(id=1, method="session/prompt", params=dict(sessionId=sid, _meta=dict(skinkTyped=True),
                      prompt=[dict(type="text", text="Is Julie going? SHOW")]))

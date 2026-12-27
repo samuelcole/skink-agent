@@ -210,6 +210,54 @@ class Skink:
             time.sleep(.05)
 
 
+def chat_does_not_wait_for_startup(skink):
+    with skink.run(slow=True) as rpc:
+        began = time.monotonic()
+        skink.say(rpc, "Who is my dentist?")
+        took = time.monotonic() - began
+        assert "memory is still starting" in skink.asked("first", False)
+        assert took < 1.5, f"chat waited {took:.2f} s for memory"
+
+
+def retry_skips_its_own_waiting_question(skink):
+    question = "Which flowers bloom in May?"
+    with skink.run(slow=True, kill=True) as rpc:
+        sid = skink.say(rpc, question)
+    skink.server.requests.clear()
+    skink.server.judge_waits = 20
+    with skink.run(kill=True) as rpc:
+        rpc(CONTROL, action="connect")
+        assert "result" in rpc("session/load", sessionId=sid, cwd="/", mcpServers=[])[0]
+        reply, _ = rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
+                       _meta=dict(skinkTyped=True))
+        assert reply.get("result", {}).get("stopReason") == "end_turn", reply
+        given = skink.asked("first", False)
+        assert question in given and "The user said: " + question not in given, given
+        assert question in skink.asked("first", True) and not skink.facts()
+
+
+def failed_move_keeps_the_source_list(skink):
+    words = "Forget the harp."
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, words)
+    source, = skink.lists()
+    before = json.loads(source.read_text())["waiting"]
+    assert len(before) == 1
+    # A directory cannot be replaced by an ordinary file, even as root.
+    target = skink.root / "memory-waiting.json"
+    target.mkdir()
+    try:
+        with skink.run(None, slow=True) as rpc:
+            skink.say(rpc, "I like clay cups.")
+        assert source.exists() and json.loads(source.read_text())["waiting"] == before
+    finally:
+        target.rmdir()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert skink.saved(words) == [(words, False)]
+        skink.none_wait()
+
+
 def closed_before_memory_started(skink):
     said = ["I like birch spoons.", "Forget the harp.", "I like slate roofs."]
     with skink.run(slow=True) as rpc:
@@ -233,6 +281,7 @@ def forgotten_before_the_next_lookup(skink):
         skink.say(rpc, "I like Julie.")
         skink.saved("I like Julie.")
     with skink.run() as rpc:  # it is looked up, until it's forgotten
+        rpc(CONTROL, action="connect")
         skink.server.requests.clear()
         skink.say(rpc, "Who do I like?")
         assert "I like Julie." in skink.asked("first", False)
@@ -683,7 +732,8 @@ def check(case):
     return not failed
 
 
-CASES = [closed_before_memory_started, forgotten_before_the_next_lookup, only_a_pointer_waits,
+CASES = [chat_does_not_wait_for_startup, retry_skips_its_own_waiting_question,
+         failed_move_keeps_the_source_list, closed_before_memory_started, forgotten_before_the_next_lookup, only_a_pointer_waits,
          only_its_own_ai_judges_it, another_account_never_judges_it,
          stopped_while_it_waits, memory_does_not_start, the_local_ais_words_stay_here,
          the_ai_on_this_mac_may_judge_it, an_older_message_after_a_forget, a_late_forget_never_wins, a_clock_that_was_ahead,

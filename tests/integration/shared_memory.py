@@ -286,6 +286,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # After a restart, in another task.
     with start("first") as rpc:
         assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
+        assert "result" in rpc(CONTROL, action="connect")[0]
         server.requests.clear()
         sid, _ = say(rpc, "What spoons do I like?")
         assert "I like birch spoons." in json.dumps(received("first"))
@@ -429,6 +430,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # The local AI has the same memory, and what it's told goes in it too.
     checked_only()
     with start() as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         server.requests.clear()
         answer = say(rpc, "What do I like? SHOW")[1]
         assert "I like cork." in answer and "I like felt." in answer
@@ -439,12 +441,14 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "What spoons do I like?", route=route("first"))
         assert checked_only() == {("retain", True), ("recall", True)}
     with start("second") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         say(rpc, "What shelves do I like?")
         assert "I like cedar shelves." in json.dumps(received("second"))
 
     # Once a chat has recalled something, a search asks before it leaves, with
     # an online AI too.
     with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         pages = dict(name="pages", url=f"http://127.0.0.1:{server.server_port}/mcp",
                      headers=[dict(name="Authorization", value="Bearer fixture")])
         for typed, answer, asks, searches in ((False, "allow", 0, 1), (True, "deny", 1, 0), (True, "allow", 1, 1)):
@@ -459,6 +463,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # people it stays private. Only the local AI has it then, also when a
     # message goes online from the local AI's own agent.
     with start(allowed=None) as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like pewter mugs.")
         assert "I like pewter mugs." in say(rpc, "What mugs do I like? SHOW")[1]
         server.requests.clear()
@@ -749,6 +754,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # What no AI had judged is, once the agent itself is started again: see
     # kept_memory.py.
     with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
         sent = lambda text: called().count(["retain", {"content": text}])
         say(rpc, "The line went quiet.")
         say(rpc, "I like opal.")
@@ -916,4 +922,4 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.requests.clear()
         assert "error" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like glass bowls.")
-        assert starting not in json.dumps(received("first"))
+        assert starting in json.dumps(received("first"))

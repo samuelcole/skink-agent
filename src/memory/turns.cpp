@@ -660,21 +660,22 @@ bool shareSubject(const string &a, const string &b) {
                 [&](const auto &word) { return right.contains(word); });
 }
 
-// Waits a moment for a service that is starting. Then the message goes ahead,
-// and the note tells the AI why it has no memories.
+// Skink can connect in the background; never hold its chat for startup.
 string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
                            string &note) {
   require(remembers(provider));
   if (characters(text) > 1000)
     return {};
-  const auto deadline = chrono::steady_clock::now() + 2s;
   bool late = false;
   vector<LeftOver> unsaved;
   currentMemory(); // one that has ended is started again
   {
     unique_lock guard(memoryGuard);
     beginMemory(guard);
-    while (memoryStarting && !turn.stopped &&
+    // Standalone ACP clients can't request a connection before their first
+    // question. Keep their existing chance to recall on that first turn.
+    const auto deadline = chrono::steady_clock::now() + 2s;
+    while (!browserClient && memoryStarting && !turn.stopped &&
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
     // What they typed before it was ready, or before Skink was last closed, may
@@ -684,8 +685,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
       waitedInVain = chrono::steady_clock::now() >= enough;
       memoryChanged.wait_for(guard, 50ms);
     }
-    late = memoryStarting;
-    if (!memoryTools.is_null()) {
+    late = memoryTools.is_null();
+    if (!late) {
       size_t total = 0;
       for (const auto &[order, entry] : leftOver) {
         total += characters(entry.words);
