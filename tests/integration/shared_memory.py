@@ -871,6 +871,9 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     sends = {}
     for line in (root / "memory/turns").read_text().splitlines():
         text, turn = json.loads(line)
+        if text in ("I like felt hats.", "I like wool hats."):
+            assert turn is None  # the window's own call, passed on as it came
+            continue
         assert re.fullmatch("[0-9a-f]{32}", turn or ""), (text, turn)
         sends.setdefault(text, []).append(turn)
     for text in ("The line went quiet.", "I like to compare maps.", "Forget to compare globes."):
