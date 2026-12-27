@@ -251,8 +251,17 @@ string_view Session::replayTaskLocked(const string &key) {
   string answer;               // what the turn before it said
   optional<string> directions; // said since pointing failed
   map<string, string> toolNames;
+  static const regex receiptId("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
+    // Skink can write its own tool confirmation. If the call line is
+    // damaged, a surviving status, step or permission is still evidence.
+    if (type == "tool_call" || type == "tool_status" || type == "tool_step" ||
+        type == "permission_open" || type == "permission_close") {
+      turnKind = {};
+      if (showedAnswer)
+        lastAnswerKind = {};
+    }
     if (type == "turn_start") {
       // Never echoed: an assistant-only turn (no visible question) or a
       // shortcut/offline receipt (echo explicitly false) sends no live
@@ -268,9 +277,11 @@ string_view Session::replayTaskLocked(const string &key) {
         echo = requiredField<bool>(e, "echo").value_or(false);
       const bool looked = eventField<bool>(e, "looked", false);
       asked = question && (!question->empty() || looked) && echo;
-      receiptTurn = e.contains("controlId");
-      turnKind = question ? providerKind(eventField<string>(e, "provider", ""))
-                          : string_view{};
+      receiptTurn = requiredField<bool>(e, "echo") == false &&
+                    regex_match(eventField<string>(e, "controlId", ""), receiptId);
+      turnKind = question && !e.contains("controlId")
+                     ? providerKind(eventField<string>(e, "provider", ""))
+                     : string_view{};
       replied = showedAnswer = false;
       pointing = unpointed && question && question->empty() && !looked;
       unpointed = false;
@@ -286,8 +297,14 @@ string_view Session::replayTaskLocked(const string &key) {
         if (directions)
           *directions += *text;
       } else if (text) {
-        if (text->find_first_not_of(" \t\r\n") != string::npos)
+        if (const auto first = text->find_first_not_of(" \t\r\n"); first != string::npos) {
+          const auto words = string_view(*text).substr(
+              first, text->find_last_not_of(" \t\r\n") - first + 1);
+          if (words == kNothingLeft || words == kActionFailed ||
+              words == kControlFailed || words == "Stopped.")
+            turnKind = {};
           noteAnswer();
+        }
         replied = true;
         answer += *text;
         update(key, "agent_message_chunk",
@@ -304,11 +321,6 @@ string_view Session::replayTaskLocked(const string &key) {
                                      eventField<string>(e, "page", ""))}});
       replied = true;
     } else if (type == "tool_call") {
-      // E.g. a typed address can open with a fixed confirmation and no
-      // inference at all. The log doesn't distinguish these words.
-      turnKind = {};
-      if (showedAnswer)
-        lastAnswerKind = {};
       auto toolCallIdField = requiredField<string>(e, "toolCallId");
       if (!toolCallIdField || toolCallIdField->empty())
         continue; // A4

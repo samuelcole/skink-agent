@@ -27,6 +27,9 @@ public:
     common_chat_msg reply;
     reply.role = "assistant";
     const auto &last = step.messages.back();
+    if (const auto *path = getenv("SKINK_TEST_SYSTEM_PROMPT");
+        path && step.messages.front().role == "system")
+      ofstream(path) << step.messages.front().content;
     // Only room for the system and the original question. A quick control
     // must still replan; a silent answer's extra reminder cannot fit.
     for (const auto &message : step.messages) {

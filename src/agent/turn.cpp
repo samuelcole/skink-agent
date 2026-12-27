@@ -626,6 +626,13 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
   return prefix;
 }
 std::string Session::instructions(const Turn &turn) const {
+  if (turn.chat->endpoint.first.empty())
+    return "You are Skink. Today is " + today() +
+           ". You cannot browse the web, open pages, or highlight passages "
+           "in this chat. Answer directly and use the conversation for recall. "
+           "If a passage is already in the conversation, quote it. If a "
+           "request needs an open page, say you cannot open it here. Do not "
+           "ask which page to open or offer to open one.";
   const auto hasControls = [&turn] {
     return any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
       return t.at("name") == "pages__browser_control";
@@ -1556,7 +1563,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.onlyOpening = opening.whole;
     int left = kRequests, requests = 0;
     turn.movedOn = false;
-    turn.terminalReply = nothingLeft ? "There's nothing left to do." : "";
+    turn.terminalReply = nothingLeft ? kNothingLeft : "";
     turn.replied = false;
     turn.askedFirst.clear();
     turn.undoneSteps.clear();
@@ -2157,7 +2164,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                         ? "That didn't work. Check the page before "
                           "trying again."
                     : said.cut ? noteForStopReason("max_tokens")
-                               : "That didn't work. Try asking again.";
+                               : kActionFailed;
               chunk(answer.content);
               return answer;
             };
@@ -2235,7 +2242,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.looks && (wroteCall || !reply.tool_calls.empty())) {
                   reply.tool_calls.clear();
                   if (silent(reply.content)) {
-                    reply.content = "That didn't work. Try asking again.";
+                    reply.content = kActionFailed;
                     chunk(reply.content);
                   }
                 }
@@ -2272,7 +2279,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               }
               reply.content.clear();
               if (reply.tool_calls.empty()) {
-                reply.content = "That control didn't work.";
+                reply.content = kControlFailed;
                 if (chunk)
                   chunk(reply.content);
               }

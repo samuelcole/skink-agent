@@ -247,15 +247,27 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     latest = max(i for i, event in enumerate(events) if event.get("type") == "turn_start")
     assert events[latest].pop("provider") == "native"
-    for damage in (events, events[:latest] + events[latest + 1:]):
-        log.write_text("".join(json.dumps(event) + "\n" for event in damage), encoding="utf-8")
+    malformed = events[:latest] + [dict(events[latest], controlId=None)] + events[latest + 1:]
+    fixed = [dict(event, provider="native") if i == latest else
+             dict(event, text="That didn't work. Try asking again.")
+             if i > latest and event.get("type") == "text" else event
+             for i, event in enumerate(events)]
+    guessed = {}
+    for case, history in (("missing provider", events),
+                          ("missing turn start", events[:latest] + events[latest + 1:]),
+                          ("malformed receipt", malformed), ("fixed reply", fixed)):
+        log.write_text("".join(json.dumps(event) + "\n" for event in history), encoding="utf-8")
         with connect(store, binary, "scripted", None, "acp") as call:
             sid = call("skink/items")["items"][0]["sessionId"]
-            loaded = call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])
-            assert "skinkLastAnswerProvider" not in loaded["_meta"], loaded
+            meta = call("session/load", sessionId=sid, cwd=str(store), mcpServers=[])["_meta"]
+            if "skinkLastAnswerProvider" in meta:
+                guessed[case] = meta["skinkLastAnswerProvider"]
         unknown = run(store, "\n", "scripted", "--last")
         assert unknown.returncode == 0 and not unknown.stderr, unknown
-        assert "OK" in unknown.stdout and notice not in unknown.stdout, unknown.stdout
+        assert "Skink: Pack a blanket." in unknown.stdout, unknown.stdout
+        if notice in unknown.stdout:
+            guessed[case + " notice"] = True
+    assert not guessed, guessed
     print("PASS an older known answer does not stand in for a newer unknown answer")
 
     codex = run(codex_store, "Then what?\n\n", "--codex", "--last", agent=real, env=codex_env)
@@ -266,6 +278,16 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     assert codex_notice in codex.stdout[old_answer:prompt], codex.stdout
     assert "Skink: marigold" in codex.stdout[prompt:], codex.stdout
     print("PASS a gateway-to-Codex continuation names the next AI before the prompt")
+
+    system = Path(root) / "system.txt"
+    page = run(store, "Show me that passage.\n\n", "scripted", "--last",
+               env={"SKINK_TEST_SYSTEM_PROMPT": str(system)})
+    assert page.returncode == 0 and "Skink: OK" in page.stdout, page
+    instructions = system.read_text(encoding="utf-8")
+    assert "cannot browse the web, open pages, or highlight passages" in instructions, instructions
+    assert "ask which page to open before controlling it" not in instructions, instructions
+    assert "pages__" not in instructions, instructions
+    print("PASS the instructions for a resumed terminal task don't offer browser actions")
 
 
 def children(pid):

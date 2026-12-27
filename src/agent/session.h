@@ -36,6 +36,11 @@ public:
   void start(const std::string &source, const std::string &root, bool gecko);
 
 private:
+  // These fixed replies can be recorded as text without an AI answer.
+  static constexpr auto kNothingLeft = "There's nothing left to do.";
+  static constexpr auto kActionFailed = "That didn't work. Try asking again.";
+  static constexpr auto kControlFailed = "That control didn't work.";
+
   // Guards each turn's pendingPermission: the one awaiting an answer, if any,
   // published outside the approval mutex (which approve() releases for up to 90 seconds
   // while changed.wait_for actually waits, so a concurrent mid-turn
