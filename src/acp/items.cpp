@@ -1,6 +1,8 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "storage/search.h"
+#include "tools/archive.h"
+#include "tools/lookup.h"
 using namespace std;
 using json = nlohmann::json;
 
@@ -98,6 +100,16 @@ void Session::pageClosed(const string &key) {
     ++open->second.closes;
     if (turn == turns.end() || !turn->second.running || !turn->second.resuming)
       return;
+  }
+  {
+    // A question about something else isn't withdrawn with the page.
+    lock_guard<mutex> guard(pendingPermissionGuard);
+    const auto &asked = turn->second.pendingPermission;
+    if (asked && !asked->resolved &&
+        (asked->title == kSearchTool || archiveTool(asked->title))) {
+      turn->second.endsWithCall = true;
+      return;
+    }
   }
   stop(turn->second); // takes approval, which comes before taskStream
 }
