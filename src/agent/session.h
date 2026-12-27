@@ -351,6 +351,7 @@ private:
   std::string siteNotes(Turn &turn, const std::string &tool,
                         const std::string &text);
   Items items;
+  bool removalPending = false;
   void itemRequest(const json &id, const json &p);
   Drafts drafts;
   void draftRequest(const json &id, const json &p);
@@ -360,7 +361,6 @@ private:
   bool chatExists(const std::string &key) const;
   void describeItem(json &item);
   void removeItem(const json &id, const std::string &target);
-  void eraseChat(const std::string &key);
   bool browserApprovals = false;
   // Whether this window offers "Do it for me". Until it says so, a level saved
   // by another one goes no further than asking first.
@@ -480,8 +480,6 @@ private:
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
-    // Whether a site's words may be in what the model is given.
-    bool sawSite = false;
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
