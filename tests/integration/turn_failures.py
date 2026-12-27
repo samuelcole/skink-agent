@@ -20,6 +20,7 @@ if hasattr(signal, "alarm"):
 
 requests = []
 tool_calls = []
+FAILED = "Something went wrong, so this didn't finish. Try again."
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -254,7 +255,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 (404, "model_refused", "The AI service turned this down."),
                 (401, "key_refused", "The AI service didn't accept your key."),
                 (429, "limit_reached", "The AI service turned this down because of a request limit."),
-                *((s, "turn_failed", "Something went wrong, so this turn didn't finish.") for s in (302, 408, 409, 425, 500, 503)),
+                *((s, "turn_failed", FAILED) for s in (302, 408, 409, 425, 500, 503)),
             ):
                 reply, live, again, _ = ended(f"status {status}")
                 assert reply["error"]["data"] == {"reason": reason}, (status, reply)
@@ -320,7 +321,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 p, "session/load", {"sessionId": failing, "cwd": store, "mcpServers": [pages]},
             )
             assert reload_chunks == [
-                (failing, "The webpane_open tool failed, so this turn didn't finish.")
+                (failing, FAILED)
             ]
             sessions = rpc(p, "session/list", {"cwd": store})[0]["result"]["sessions"]
             assert any(s["sessionId"] == failing for s in sessions)
@@ -330,11 +331,9 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 {"sessionId": failing, "prompt": [{"type": "text", "text": "ok"}]},
             )
             history = [m["content"] for m in requests[-1]["messages"]]
-            assert "break-tool" in history and any(
-                "webpane_open" in m for m in history
-            )
+            assert "break-tool" in history and any(m.startswith(FAILED) for m in history)
 
-            # lastToolName must only ever name a tool that itself failed.
+            # A later failure shouldn't blame a tool either.
             # Here the tool call succeeds, and only the *next* completion
             # (after that success) fails: the saved note must be the
             # generic one, naming no tool at all.
@@ -352,7 +351,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 p, "session/load", {"sessionId": succeeded, "cwd": store, "mcpServers": [pages]},
             )
             assert reload_chunks == [
-                (succeeded, "Something went wrong, so this turn didn't finish.")
+                (succeeded, FAILED)
             ]
             del requests[:]
             rpc(
@@ -361,14 +360,9 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             )
             history = [m["content"] for m in requests[-1]["messages"]]
             assert "succeed-then-fail" in history
-            # Exactly the generic note: if the successful call had been
-            # blamed, this would instead read "The webpane_open tool
-            # failed...".
-            assert "Something went wrong, so this turn didn't finish." in history
+            assert FAILED in history
 
-            # A failing tool whose name has disallowed characters, or runs
-            # over the length bound, must fall back to the generic note
-            # rather than putting the raw, unvalidated name in it.
+            # Unusual and long names stay out of the note too.
             for failure in ["break-odd-tool", "break-long-tool"]:
                 odd = rpc(
                     p, "session/new", {"cwd": store, "mcpServers": [pages]}
@@ -384,7 +378,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                     p, "session/load", {"sessionId": odd, "cwd": store, "mcpServers": [pages]},
                 )
                 assert reload_chunks == [
-                    (odd, "Something went wrong, so this turn didn't finish.")
+                    (odd, FAILED)
                 ]
                 del requests[:]
                 rpc(
@@ -394,8 +388,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 history = [m["content"] for m in requests[-1]["messages"]]
                 assert failure in history
                 # The call may have reached the page, so that's kept too.
-                (note,) = [m for m in history if m.startswith(
-                    "Something went wrong, so this turn didn't finish.")]
+                (note,) = [m for m in history if m.startswith(FAILED)]
                 assert "pages: Tried to use a page's own tool. Don't" in note, note
                 # Never the raw tool name, whatever the sanitizer would
                 # have let through.
@@ -510,7 +503,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert update_kinds == [
                     ("user_message_chunk", "route-local"),
                     ("agent_message_chunk",
-                     "Something went wrong, so this turn didn't finish."),
+                     FAILED),
                 ], update_kinds
                 sessions = rpc(p, "session/list", {"cwd": store})[0]["result"][
                     "sessions"
@@ -538,7 +531,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 marks = [e.get("typed") for e in events if e.get("type") == "turn_start"]
                 assert marks == [True, None, None], marks
                 assert (
-                    "Something went wrong, so this turn didn't finish." in history
+                    FAILED in history
                 )
             finally:
                 p.stdin.close()
