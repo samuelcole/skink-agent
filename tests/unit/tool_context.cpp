@@ -50,6 +50,18 @@ int main() {
   auto exact = toolContext("pages__radio_page__list", dense.dump());
   require(exact.find(std::string(57, 'a') + "269") != std::string::npos);
   require(exact.size() <= 12288);
+  // The index fits on its own but not alongside the site-result note.
+  json wide = json::array();
+  for (int i = 1; i <= 36; ++i)
+    wide.push_back({{"code", "item-1-" + std::to_string(i)},
+                    {"link", std::string(310, 'x')}, {"name", "Label"}});
+  auto alone = toolContext(name, wide.dump());
+  require(alone.size() <= 12288 && alone.find(std::string(310, 'x')) != std::string::npos);
+  auto together = siteContext(name, wide.dump());
+  require(together.size() <= 12288 && together.find("[Skink's note:") != std::string::npos);
+  require(together.find("Columns omitted: \"link\"") != std::string::npos);
+  require(together.find("7: \"item-1-7\" \"Label\"") != std::string::npos);
+  require(together.find("36: \"item-1-36\"") != std::string::npos);
   require(toolContext(name, R"({"sections":[{"id":"x"}]})") ==
           R"({"sections":[{"id":"x"}]})");
   require(toolContext(name, "not JSON") == "not JSON");

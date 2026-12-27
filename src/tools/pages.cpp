@@ -1745,18 +1745,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   string context;
   if (turn.localTurn) {
     // Keep error details, not just an index of the rows they refer to.
-    context = toolContext(failed ? "" : name, text, turn.excerptQuestion);
+    if (ran && !failed && (siteTool(name) || name.starts_with("pages__linked__")))
+      context = siteContext(name, text);
+    else
+      context = toolContext(failed ? "" : name, text, turn.excerptQuestion);
     if (turn.siteFailed && ran)
       context = siteWords + context +
                 "\n[Skink's note: That may or may not have worked. Tell the "
                 "user what the site said. Don't claim success or try again.]";
-    else if (ran && !failed &&
-             (siteTool(name) || name.starts_with("pages__linked__")))
-      context += "\n[Skink's note: The site's tool answered. That doesn't show "
-                 "that anything on the page changed. If the person asked for "
-                 "something to happen, say that you asked the site to do it "
-                 "and that you can't tell whether it worked, unless a later "
-                 "look at the page shows it. Go by what the page shows.]";
     if (looked && !failed) {
       turn.hasRead = true;
       // Later it's part of a message, not a tool's result, so a page mustn't

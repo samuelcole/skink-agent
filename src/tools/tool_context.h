@@ -304,20 +304,36 @@ inline std::string rowIndex(const std::string &text, size_t limit) {
 }
 
 // The transcript keeps the full tool result.
+inline constexpr size_t kContextBytes = 12288;
 inline std::string toolContext(const std::string &name,
                                const std::string &text,
-                               const std::string &question = "") {
-  constexpr size_t limit = 12288;
+                               const std::string &question = "",
+                               size_t limit = kContextBytes) {
   if (text.size() <= limit)
     return text;
   if (name.starts_with("pages__linked__") ||
       name.find("_page__") != std::string::npos) {
     if (auto index = rowIndex(text, limit); !index.empty())
       return index;
+    return excerpt_detail::flatCut(text, limit - excerpt_detail::kOmittedMarker.size());
   }
   if (name == "pages__webpane_read")
     return excerptPage(text, question, limit);
   return excerpt_detail::flatCut(text, limit);
+}
+
+// Count the note when fitting columns, not after. A wide column repeating
+// the same identifier several times can otherwise crowd out the row number.
+inline std::string siteContext(const std::string &name, const std::string &text) {
+  constexpr std::string_view note =
+      "\n[Skink's note: The site's tool answered. That doesn't show "
+      "that anything on the page changed. If the person asked for "
+      "something to happen, say that you asked the site to do it "
+      "and that you can't tell whether it worked, unless a later "
+      "look at the page shows it. Go by what the page shows.]";
+  auto context = toolContext(name, text, "", kContextBytes - note.size());
+  context += note;
+  return context;
 }
 
 // Keep the newest result intact and preserve tool-call IDs and roles. A byte
