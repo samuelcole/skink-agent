@@ -56,6 +56,7 @@ class Server(ThreadingHTTPServer):
         self.mute = {}  # task: set once the AI may say whether to keep its words
         self.opens = False  # whether the browser can open pages
         self.listing = {}  # task: [set once its tools are asked for, set to answer]
+        self.slow = {}  # task: seconds it takes to say so
         self.vague = {}  # task: how many times more it gives no answer to that
         self.base = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -98,6 +99,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(f":\n\ndata: {frame}\n\n".encode())
         if words.startswith("Keep this? ") and task in server.mute:
             server.mute[task].wait(60)
+        if words.startswith("Keep this? "):
+            time.sleep(server.slow.get(task, 0))
         if words.startswith("Keep this? ") and server.vague.get(task):
             server.vague[task] -= 1
             retry = "120"  # refused: longer than anyone waits
@@ -402,6 +405,30 @@ def closing_a_page_after_a_failed_delete():
             client.ended(a)
             chats = json.loads(Path(client.store, "chats.json").read_text())
             assert len(chats) == 3 and len(chats[client.sessions["ann"]]["turns"]) == 1, chats
+
+
+def stopping_while_another_process_has_the_list():
+    """An answer is saved, which first undoes a deletion, but another process
+    has the list and doesn't give it back. The other tasks go on."""
+    import fcntl
+    with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
+        gate, saving = Path(folder, "gate"), Path(folder, "saving")
+        env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving)}
+        with agent(["ann", "bob", "cat"], native=True, env=env) as (client, _):
+            client.ended(client.prompt("say", "bob"))
+            gone = with_a_page(client, "bob")["id"]
+            a, c = client.prompt("gate-please", "ann"), client.prompt("say", "cat")
+            until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
+            assert "error" in client.reply(client.begin("skink/items", action="remove", id=gone))
+            gate.touch()
+            until(lambda: Path(f"{saving}.reached").exists(), "her answer to find the deletion")
+            with open(Path(client.store, "items/lock"), "r+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                saving.touch()
+                time.sleep(0.5)
+                client.stop("cat")
+                assert client.reply(c, 12)["result"]["stopReason"] in ("cancelled", "end_turn")
+            assert client.reply(a, 12)
 
 
 def deleting_a_task_as_it_ends():
@@ -961,6 +988,42 @@ def forget_passes_a_save_that_is_tried_again():
         assert client.log()[-1][3], client.log()
 
 
+def forget_passes_all_that_is_tried_again():
+    """Two older messages are asked about again, and each takes its AI eight
+    seconds. What's newer waits ten for both, not for each."""
+    with remembering() as (client, server):
+        server.vague.update(ann=1, bob=1)
+        for task in ("ann", "bob"):
+            client.ended(client.prompt("say", task, skinkTyped=True))
+            until(lambda: [entry[1] for entry in client.log()].count("unjudged") == (1 if task == "ann" else 2), task + "'s words to stay unjudged")
+            if task == "ann":
+                server.vague["ann"] = 1  # and again as bob's come
+        server.slow.update(ann=8, bob=8)
+        client.ended(client.prompt("Forget it and say", "cat", skinkTyped=True))
+        until(lambda: "Forget it and say task-cat" in client.saved(), "the newer forget", 13)
+        until(lambda: {"say task-ann", "say task-bob"} <= set(client.saved()), "the older ones, late", 40)
+
+
+def a_third_no_answer_is_the_last():
+    """Ann waits for the person, so her words are asked about ahead of bob's,
+    and by themselves after them. Those count too."""
+    with remembering() as (client, server):
+        server.vague["ann"] = 3
+        unjudged = lambda: [entry[1] for entry in client.log()].count("unjudged")
+        a = client.prompt("search", "ann", skinkTyped=True)
+        client.question("ann")
+        client.ended(client.prompt("say", "bob", skinkTyped=True))
+        until(lambda: unjudged() == 2, "ann's words to be asked about twice")
+        client.ended(client.prompt("say", "cat", skinkTyped=True))
+        until(lambda: unjudged() == 3 and "say task-cat" in client.saved(), "the third time")
+        client.ended(client.prompt("say", "dan", skinkTyped=True))
+        until(lambda: "say task-dan" in client.saved(), "dan's words")
+        time.sleep(1)
+        assert "search task-ann" not in client.saved(), client.log()
+        client.stop("ann")
+        client.ended(a, "cancelled")
+
+
 def the_macs_ai_forgets_first():
     """As nothing_answers_from_before_a_forget, for the Mac's own AI. The task
     told to forget waits for the person, so the AI is free. The next task has it,
@@ -1357,6 +1420,9 @@ for name, check in [
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
     ("forget passes a save already under way", forget_passes_a_save_already_under_way),
     ("forget passes a save that is tried again", forget_passes_a_save_that_is_tried_again),
+    ("forget passes all that is tried again", forget_passes_all_that_is_tried_again),
+    ("a third no answer is the last", a_third_no_answer_is_the_last),
+    ("stopping while another process has the list", stopping_while_another_process_has_the_list),
     ("the Mac's AI forgets first", the_macs_ai_forgets_first),
     ("opening an address is not remembered", opening_an_address_is_not_remembered),
     ("no local save before use", a_cancelled_local_message_is_not_remembered_before_use),

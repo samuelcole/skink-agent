@@ -361,6 +361,9 @@ private:
     bool late = false;       // late whatever its place
     bool ahead = false;      // something newer waits for it: see saveAhead
     int failed = 0;          // how often it came to nothing by itself
+    int refused = 0;         // how often its AI gave no answer about it
+    bool counts = false;     // it gave none since it last did about another
+    int passed = 0; // how often it then did about another, but not about this
     bool yields = false;     // put off before: gives way again, see saveAhead
     bool early = false; // typed before the service had seen to all before it
   };

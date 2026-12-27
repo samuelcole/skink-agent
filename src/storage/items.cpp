@@ -160,13 +160,17 @@ bool Items::removalPending() const {
   return filesystem::exists(file.parent_path() / "removing");
 }
 
-void Items::recoverPending() const {
+void Items::recoverPending(chrono::milliseconds longest) const {
   const auto directory = file.parent_path();
+  const auto start = chrono::steady_clock::now();
   while (removalPending()) {
     if (Removal::checkpoint)
       Removal::checkpoint("unfinished");
-    if (!withFileLock(directory, [&] { recover(directory / "removing"); }, false))
+    if (!withFileLock(directory, [&] { recover(directory / "removing"); }, false)) {
+      if (chrono::steady_clock::now() - start >= longest)
+        throw runtime_error("Another process has the list");
       this_thread::sleep_for(chrono::milliseconds(5));
+    }
   }
 }
 

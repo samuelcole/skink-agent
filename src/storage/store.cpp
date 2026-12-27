@@ -75,11 +75,12 @@ void ChatStore::erase(const string &key) {
 // it later would put its older copy over what's saved now. It can fail while
 // this waits for the guard, so it's asked again then. The list's lock comes
 // before this guard and before the locks a turn saves its answer with, so it's
-// never waited for here. Throws NoSpace while there's still no room.
+// never waited for here, only tried for a while: Stop waits for a turn that
+// is saving. Throws then, and NoSpace while there's still no room.
 unique_lock<recursive_mutex> ChatStore::forChange() {
   for (;;) {
     if (interrupted)
-      journal.recoverPending();
+      journal.recoverPending(Items::kLongestWait);
     unique_lock lock(guard);
     if (!interrupted || !journal.removalPending()) {
       interrupted = false;

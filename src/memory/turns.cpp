@@ -1300,23 +1300,31 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
       !result.value("reason", "").starts_with("Not judged yet"))
     return true;
   save.yields = false; // its AI gave no answer, however long it had
+  ++save.refused;
+  save.counts = true;
   leaveUnjudged(std::move(save));
   return false;
 }
 
 // Saves a message, and first what its AI hasn't judged yet, in order. One that
-// this AI twice gave no answer about, though it did about the next, is given
-// up. While it answers about nothing, everything waits.
+// this AI three times gave no answer about, though it did about others since,
+// is given up. While it answers about nothing, everything waits.
 void Session::retain(MemoryService &service, MemoryWork &save,
                      const atomic_bool &stop, bool inTurn) {
-  const auto store = [&](MemoryWork &work, bool holdsUp) {
+  const auto store = [&](MemoryWork &work, bool holdsUp,
+                         chrono::steady_clock::time_point until) {
     if (!severalTasks)
       return saveMessage(service, work, stop, inTurn);
-    return saveAhead(service, work, stop, inTurn,
-                     chrono::steady_clock::now() + aheadTime, holdsUp);
+    return saveAhead(service, work, stop, inTurn, until, holdsUp);
   };
-  unsigned long unanswered = 0;
+  // What's older has this long in all. The rest has its turn after this one.
+  const auto until = chrono::steady_clock::now() + aheadTime;
+  bool outOfTime = false;
   for (;;) {
+    if (severalTasks && chrono::steady_clock::now() >= until) {
+      outOfTime = true;
+      break;
+    }
     MemoryWork earlier;
     {
       lock_guard guard(memoryGuard);
@@ -1328,12 +1336,9 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     }
     // The same AI, but perhaps signed in again since.
     earlier.judge = save.judge;
-    const auto order = earlier.order;
     try {
-      if (!store(earlier, true)) {
-        unanswered = order;
+      if (!store(earlier, true, until))
         break;
-      }
     } catch (const CallUnsent &) {
       leaveUnjudged(std::move(earlier));
       throw;
@@ -1346,23 +1351,26 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     }
   }
   const auto judge = save.judge;
-  if (!store(save, false))
+  const auto order = save.order;
+  if (!store(save, false, chrono::steady_clock::now() + aheadTime))
     return;
   lock_guard guard(memoryGuard);
   // What took too long before something newer has its turn now. That it had to
   // wait is no failure of its own.
   erase_if(unjudged, [&](auto &work) {
-    if (!work.ahead || work.judge->id != judge->id)
+    if (work.judge->id != judge->id)
+      return false;
+    // Its AI answers, but not about this one.
+    if (exchange(work.counts, false) && ++work.passed + work.failed >= 2 &&
+        (work.failed || work.refused >= 3)) {
+      giveUp(work);
+      return true;
+    }
+    if (!work.ahead && !(outOfTime && work.order < order))
       return false;
     work.ahead = false;
     work.yields = true;
     memoryWork.push_back(std::move(work));
-    return true;
-  });
-  erase_if(unjudged, [&](auto &work) {
-    if (work.order != unanswered || ++work.failed < 2)
-      return false;
-    giveUp(work);
     return true;
   });
 }

@@ -85,13 +85,18 @@ void Session::serve(Provider *provider, const string &modelName) {
       }
       // Even rollback may have been refused. Don't let a later chat save
       // be overwritten when the original file can finally be restored.
-      if (removalPending) {
+      // Stop saves nothing by itself, so it never waits for that.
+      if (removalPending && msg.value("method", "") != "session/cancel") {
         try {
-          items.recoverPending();
+          items.recoverPending(Items::kLongestWait);
           removalPending = false;
         } catch (const NoSpace &) {
           if (!id.is_null())
             errorReply(id, -32603, {{"reason", "no_space"}});
+          continue;
+        } catch (const exception &) { // another process has the list
+          if (!id.is_null())
+            errorReply(id, -32603);
           continue;
         }
       }

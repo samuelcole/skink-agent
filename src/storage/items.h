@@ -42,7 +42,10 @@ public:
   void open(const std::string &root);
   // Callers can have a lock that the list's own comes before, so this never
   // waits for that one. Whoever has the list recovers first, or is the removal.
-  void recoverPending() const;
+  // Throws if another process still has the list after that long.
+  void recoverPending(std::chrono::milliseconds longest =
+                          std::chrono::milliseconds::max()) const;
+  static constexpr std::chrono::milliseconds kLongestWait{3000};
   bool removalPending() const;
   // Recovery and the reads that depend on it share the writers' lock.
   void locked(const std::function<void()> &operation) const;
