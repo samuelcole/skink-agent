@@ -10,9 +10,11 @@ class ChatStore {
   json sessions = json::object();
   std::uint64_t sequence = 0;
   void persist(json next);
+  void load(const std::filesystem::path &directory);
+  friend struct Removal;
 
 public:
-  void open(const char *dir);
+  void open(const char *dir, const class Items &items);
   json info(const std::string &key, const json &defaults) const;
   json list(const json &p, const json &defaults) const;
   // Marks a session as having started its first turn (idempotent and

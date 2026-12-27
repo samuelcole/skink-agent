@@ -431,4 +431,10 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
     with start(root, runtime) as rpc:
         rpc("session/delete", sessionId=told)
         assert told not in (root / "memory-corrections.json").read_text()
+        # Nor does one removed with its item in the list.
+        assert asked in (root / "memory-corrections.json").read_text()
+        item = rpc("skink/items", action="add", text="What I may eat")[0]["item"]["identifier"]
+        rpc("skink/items", action="update", id=item, sessionId=asked)
+        rpc("skink/items", action="remove", id=item)
+        assert asked not in (root / "memory-corrections.json").read_text()
 print("ok")
