@@ -525,6 +525,8 @@ def only_its_own_ai_judges_it(skink):
         assert ("Forget the stew.", True) in skink.saved("Forget the stew.")
         assert "I like oat bread." not in dict(skink.facts())
         skink.none_wait()
+        rpc(CONTROL, action='status')
+        assert rpc.failures == [{'memorySaveFailed': True}], rpc.failures
 
 
 def another_account_never_judges_it(skink):

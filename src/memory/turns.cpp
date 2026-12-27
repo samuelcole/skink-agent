@@ -1076,6 +1076,8 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   const auto reason = result.value("reason", "");
   if (result.value("stored", true) || reason.starts_with("Too late:")) {
     lock_guard guard(memoryGuard);
+    if (!result.value("stored", true))
+      reportMemoryLoss(); // a newer change took precedence over these words
     settled(save);
     return true;
   }
