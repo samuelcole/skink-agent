@@ -988,20 +988,66 @@ void Session::pointAtAnswer(Turn &turn, Provider &provider,
   turn.lastToolName.clear();
 }
 
-// The only way a turn asks its model, so that stopping it always works.
-common_chat_msg Session::generate(const Turn &turn, Provider &provider,
+// Count forwards from the system message: a user-role reminder after a
+// tool result isn't a new turn, and it mustn't hide that call from us.
+static auto afterTurns(const vector<common_chat_msg> &messages, size_t count) {
+  require(!messages.empty() && messages.front().role == "system");
+  auto first = messages.begin() + 1;
+  for (size_t i = 0; i < count; ++i) {
+    require(first != messages.end() && first->role == "user");
+    first = find_if(first + 1, messages.end(), [](const auto &m) {
+      return m.role == "user" || m.role == "system";
+    });
+  }
+  require(first != messages.end() && first->role == "user");
+  return first;
+}
+
+// Retry just the rejected generation, never the loop that executes actions.
+common_chat_msg Session::generate(Turn &turn, Provider &provider,
                                   const vector<common_chat_msg> &messages,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
-  if (!turn.localTurn) {
-    auto sent = messages;
-    dropOldLooks(sent);
-    return provider.generate(
-        {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped});
+  for (;;) {
+    require(!turn.stopped);
+    try {
+      if (turn.localTurn && !turn.omittedTurns)
+        return provider.generate(
+            {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
+      auto sent = messages;
+      if (turn.omittedTurns) {
+        const auto first = afterTurns(sent, turn.omittedTurns);
+        sent.erase(sent.cbegin() + 1, first);
+        sent.front().content +=
+            "\nEarlier messages in this task are missing from what you can see. "
+            "If asked about something earlier, say that you can't see the "
+            "earlier messages, so you can't tell whether it happened. Never say "
+            "or suggest that it didn't. Do not assume an action happened or "
+            "repeat one.";
+      }
+      if (!turn.localTurn)
+        dropOldLooks(sent);
+      auto reply = provider.generate(
+          {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped});
+      // A shortened completion can echo a call that already ran. Reject
+      // that response before any of its calls enter the action loop. IDs
+      // can be reused in other turns, and a fresh ID can mean another step.
+      if (turn.omittedTurns && !reply.tool_calls.empty()) {
+        auto current = afterTurns(messages, turn.priorTurns);
+        for (; current != messages.end(); ++current)
+          for (const auto &past : current->tool_calls)
+            for (const auto &call : reply.tool_calls)
+              if (past.id == call.id && past.name == call.name)
+                require(json::parse(past.arguments) != json::parse(call.arguments));
+      }
+      return reply;
+    } catch (const ContextTooLong &) {
+      if (turn.omittedTurns == turn.priorTurns)
+        throw;
+      turn.omittedTurns += (turn.priorTurns - turn.omittedTurns + 1) / 2;
+    }
   }
-  return provider.generate(
-      {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
 }
 
 // Preview only the local provider. No transport, agent loop, callbacks or
@@ -1248,6 +1294,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     }
     const auto userIndex = next.size();
+    turn.priorTurns = count_if(next.begin(), next.end(),
+                               [](const auto &m) { return m.role == "user"; });
+    turn.omittedTurns = 0;
+    turn.answerAt.reset();
     common_chat_msg user;
     user.role = "user";
     auto &guard = turn.chat->restoreGuard;
@@ -1983,6 +2033,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     try {
                       rest = generate(turn, provider, again,
                                       canAct ? tools : decltype(tools){});
+                    } catch (const ContextTooLong &) {
+                      throw;
                     } catch (...) {
                       // An empty or cut-off reply. What's left is below.
                       rest = {};
@@ -2211,7 +2263,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // the real user request and all normal tool checks.
                 vector<common_chat_msg> retry{messages.front(),
                                               messages.back()};
-                reply = generate(turn, provider, retry, tools);
+                // This replan already excludes all history.
+                reply = provider.generate(
+                    {turn.sid, retry, tools, {}, false, &turn.stopped});
                 require(!turn.stopped);
                 if (!matchesControl(reply.tool_calls, turn.quickControl))
                   reply.tool_calls.clear();
@@ -2432,6 +2486,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     bool credit = false;
     try {
       throw;
+    } catch (const ContextTooLong &) {
+      failure = "context_too_long";
     } catch (const Refused &error) {
       credit = error.reason == Refused::Reason::credit;
       failure = error.reason == Refused::Reason::key    ? "key_refused"

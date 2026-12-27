@@ -102,6 +102,7 @@ private:
     // differently now is never used as the one the model read about.
     json shown;
     bool localTurn = false;
+    size_t priorTurns = 0, omittedTurns = 0;
     unsigned long order = 0;  // its message's place in line: see newestMemory
     std::string typedAt;      // when it came
     // The request this turn waits on, and its answer. Under approval.
@@ -389,7 +390,7 @@ private:
   std::string hint(const Turn &turn, const std::string &asked) const;
   std::string instructions(const Turn &turn) const;
   static common_chat_msg
-  generate(const Turn &turn, Provider &provider,
+  generate(Turn &turn, Provider &provider,
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
            const agent_cpp::ResponseCallback &chunk = {},

@@ -21,14 +21,16 @@ struct Body {
   string data;
   chrono::steady_clock::time_point lastData = chrono::steady_clock::now();
   size_t received = 0;
-  bool sawCode = false, insufficientFunds = false;
+  bool sawCode = false;
+  long otariStatus = 0;
   static size_t header(char *bytes, size_t size, size_t count,
                        void *ctx) noexcept {
     auto &b = *static_cast<Body *>(ctx);
     string_view line(bytes, size * count);
     constexpr string_view field = "Otari-Error-Code:";
     if (line.starts_with("HTTP/")) { // discard any interim response
-      b.sawCode = b.insufficientFunds = false;
+      b.sawCode = false;
+      b.otariStatus = 0;
     } else if (line.size() >= field.size() &&
                curl_strnequal(bytes, field.data(), field.size())) {
       line.remove_prefix(field.size());
@@ -36,7 +38,8 @@ struct Body {
         line.remove_prefix(1);
       while (!line.empty() && string_view(" \t\r\n").find(line.back()) != string_view::npos)
         line.remove_suffix(1);
-      b.insufficientFunds = !b.sawCode && line == "insufficient_funds";
+      b.otariStatus = b.sawCode ? 0 : line == "insufficient_funds" ? 402
+                        : line == "context_length_exceeded" ? 400 : 0;
       b.sawCode = true;
     }
     return size * count;
@@ -50,7 +53,7 @@ struct Body {
           CURLE_OK)
         return 0;
       if ((status == 400 && b.readBadRequest) ||
-          (status == 402 && b.insufficientFunds)) {
+          (status == 402 && b.otariStatus == 402)) {
         require(b.data.size() + size * count <= 4096);
         b.data.append(bytes, size * count);
         return size * count;
@@ -109,7 +112,7 @@ string postJson(const string &url, const string &auth,
   require(h);
   string body = payload.dump();
   // Explicit deadlines (including memory work) always bound the whole call.
-  Body b{h, line, stop, options.badRequest != nullptr,
+  Body b{h, line, stop, options.refusal != nullptr,
          stop && line && !options.timeoutSeconds, {}};
   unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, "Content-Type: application/json"),
@@ -134,7 +137,7 @@ string postJson(const string &url, const string &auth,
   curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.c_str());
   curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, Body::write);
   curl_easy_setopt(h, CURLOPT_WRITEDATA, &b);
-  if (options.insufficientFunds) {
+  if (options.refusal) {
     require(curl_easy_setopt(h, CURLOPT_HEADERDATA, &b) == CURLE_OK &&
             curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, Body::header) == CURLE_OK);
   }
@@ -155,13 +158,11 @@ string postJson(const string &url, const string &auth,
   if (code != CURLE_OK && !sending.started && out == 0)
     throw NotSent();
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
-  if (status == 400 && options.badRequest && code == CURLE_OK)
-    *options.badRequest = std::move(b.data);
-  if (status == 402 && options.insufficientFunds && b.insufficientFunds &&
-      code == CURLE_OK)
-    *options.insufficientFunds = std::move(b.data);
+  if (options.refusal && code == CURLE_OK &&
+      (status == 400 || (status == 402 && b.otariStatus == status)))
+    *options.refusal = std::move(b.data);
   if (status && (status < 200 || status >= 300))
-    throw HttpStatus(status);
+    throw HttpStatus(status, b.otariStatus == status);
   require(code == CURLE_OK && status);
   return b.data;
 }
