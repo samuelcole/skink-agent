@@ -1334,7 +1334,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // does a look, which may be at another page than the one it was left on.
     json undone;
     const bool wasCut = chat.leftCut;
-    if (!visible.empty()) {
+    const bool hasPages = !chat.endpoint.first.empty();
+    if (hasPages && !visible.empty()) {
       chat.leftCut = false;
       undone = exchange(chat.leftUndone, json());
       if (!exchange(chat.leftOffered, false))
@@ -1449,7 +1450,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       turn.openPageHost.clear(); // the question is about more than this page
     user.content = (turn.localTurn ? hint(turn, asked) : onlineHint(turn)) +
                    memoryNote + recall + note;
-    if (turn.openedRequest)
+    if (hasPages && turn.openedRequest)
       user.content +=
           "[Skink's note: this is a retry. The requested address was opened "
           "before the failure. Do not repeat completed steps. " +
@@ -1461,7 +1462,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       user.content =
           question + (turn.onSelection ? kLookAtSelection : kLook) + kLookRules;
       chat.sawSite = true; // and what's said about the page can repeat it
-    } else if (corrected)
+    } else if (!hasPages)
+      user.content += question;
+    else if (corrected)
       user.content +=
           "[The user has corrected their question: the last line says what they "
           "mean. What you found and said before was for something else, so none "

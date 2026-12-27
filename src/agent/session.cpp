@@ -1,5 +1,6 @@
 #include "agent/session.h"
 #include "agent/check.h"
+#include "providers/completion.h"
 #include "tools/lookup.h"
 #include "tools/passage.h"
 #include <regex>
@@ -89,9 +90,7 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
   if (stopReason == "cancelled")
     return "[Cancelled before finishing.]";
   if (stopReason == "max_tokens")
-    return spoke ? "This answer was cut short."
-                 : "The AI ran out of room before it could answer. Try asking "
-                   "for something shorter.";
+    return spoke ? "This answer was cut short." : kAnswerTooLong;
   if (stopReason == "max_turn_requests")
     return "Skink stopped here. There may be more to do.";
   if (stopReason == "memory") {
@@ -301,7 +300,8 @@ string_view Session::replayTaskLocked(const string &key) {
           const auto words = string_view(*text).substr(
               first, text->find_last_not_of(" \t\r\n") - first + 1);
           if (words == kNothingLeft || words == kActionFailed ||
-              words == kControlFailed || words == "Stopped.")
+              words == kControlFailed || words == kAnswerTooLong ||
+              words == kNothingToAdd || words == kNoAnswerReply || words == "Stopped.")
             turnKind = {};
           noteAnswer();
         }

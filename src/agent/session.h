@@ -40,6 +40,8 @@ private:
   static constexpr auto kNothingLeft = "There's nothing left to do.";
   static constexpr auto kActionFailed = "That didn't work. Try asking again.";
   static constexpr auto kControlFailed = "That control didn't work.";
+  static constexpr auto kAnswerTooLong =
+      "The AI ran out of room before it could answer. Try asking for something shorter.";
 
   // Guards each turn's pendingPermission: the one awaiting an answer, if any,
   // published outside the approval mutex (which approve() releases for up to 90 seconds
