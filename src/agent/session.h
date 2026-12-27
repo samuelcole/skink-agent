@@ -598,6 +598,7 @@ private:
                       const json &receipts = json::array());
   json mcp(Turn &turn, std::string method, json params);
   json tools(Turn &turn);
+  std::string refreshTools(Turn &turn);
   // Returns the resolved outcome ("allowed", "denied", "expired" or
   // "cancelled"), not just whether it was allowed, so a caller can attach
   // the same outcome to the live tool_call_update that replay's own

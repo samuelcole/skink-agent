@@ -122,8 +122,15 @@ class Server(BaseHTTPRequestHandler):
                 if getattr(s, "redrawn", False):
                     plain = None
                 s.redrawn = True
+            def target(ref):
+                if ref == "gone":
+                    return None
+                if ref in ("deferred", "empty"):
+                    return {**plain, "name": "Review", "clickAlwaysAsks": "form"}
+                return {**plain, "name": EVIL} if ref == "evil" else plain
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"content": [], "structuredContent": {
-                "origin": "https://library.example", "document": "1", "targets": [None if ref == "gone" else {**plain, "name": EVIL} if ref == "evil" else plain for ref in args["refs"]]}}})
+                "origin": "https://library.example", "document": "1", "targets": [target(ref) for ref in args["refs"]],
+                "empty": [["Search"] if ref == "empty" else [] for ref in args["refs"]]}}})
         s.calls.append((name, args))
         s.metas.append(m["params"].get("_meta"))
         if s.after_call is not None:
@@ -2520,6 +2527,20 @@ def _():
             taken=0, then=HANDED, then_free=True, stop_then="before send", again=HANDED)
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_snapshot"], r["calls"]
     assert "Skink didn't press “Next”." in json.dumps(r["replay"], ensure_ascii=False), r["replay"][-3:]
+
+
+@check("a deferred step remains named when the person takes the page before a fresh look")
+def _():
+    for empty in (False, True):
+        batch = click("empty" if empty else "e1")
+        if not empty:
+            batch["args"]["actions"][0]["effect"] = "unsure"
+            batch["args"]["actions"] += click("deferred")["args"]["actions"]
+        r = returned_without_pressing(batch, taken=0 if empty else 1)
+        expected = ([] if empty else ["webpane_act"]) + ["webpane_snapshot"]
+        assert [name for name, _ in r["calls"]] == expected, r["calls"]
+        chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+        assert chunks[-1].endswith("Skink didn't press “Review”."), (empty, chunks)
 
 
 @check("a queued archive search cannot start after takeover")

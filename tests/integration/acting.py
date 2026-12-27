@@ -1086,14 +1086,16 @@ def nothing_more_after_a_no():
         assert c.act(NEXT) == [SENT_NEXT], "a new message starts afresh"
 
 
-def left_steps(count):
+def left_steps(count, label="Review"):
     steps = [NEXT, dict(ref="e2", do="type", text="private words", **WHY),
              dict(ref="e2", do="press", key="ArrowDown", **WHY), NEXT, NEXT]
     with chat(OWN) as c:
-        c.window.targets["e1"] = dict(PLAIN, name="Review")
+        c.window.targets["e1"] = dict(PLAIN, name=label)
         c.window.results = [dict(isError=True, content=[dict(type="text", text="They are using it.")],
                                  structuredContent=dict(skink="page_in_use", site=ORIGIN))]
         c.act(*steps[:count])
+        if count == 1 and len(label) <= 120:
+            assert c.lines[-1]["text"] == f"Left “{label}” alone", c.lines
         c.reply = ""
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Handed back the page")],
               _meta=dict(skinkHandBack=True))
@@ -1101,6 +1103,15 @@ def left_steps(count):
 
 
 def a_page_handed_back():
+    label = "[Review](https://help.example/) *one* _two_ `three` www.help.example a@help.example"
+    escaped = r"\[Review\](https\://help\.example/) \*one\* \_two\_ \`three\` www\.help\.example a\@help\.example"
+    assert left_steps(1, label) == f"Skink didn't press “{escaped}”."
+    assert left_steps(1, "x" * 119 + "*cut") == "Skink didn't press “" + "x" * 119 + r"\*…”."
+    with chat(OWN) as c:
+        c.window.targets["form"] = dict(PLAIN, name=label, clickAlwaysAsks="form")
+        c.window.empty = dict(form=["Search"])
+        assert not c.act(dict(ref="form", do="click", **WHY))
+        assert c.reply.endswith(f"Not done yet: “{escaped}”."), c.reply
     three = "press “Review”, type in “Search”, "
     for count, words in enumerate(("press “Review”", "press “Review” or type in “Search”",
                                    three + "or press the down arrow in “Search”",

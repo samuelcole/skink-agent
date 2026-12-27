@@ -395,11 +395,23 @@ string leftLine(const PageStep &step, size_t left, bool ran) {
              : "Left " + to_string(left) + " things alone";
 }
 
+// Only answers are Markdown. Escape after quoting and shortening so a cut
+// never splits an escape. Dots, colons and @ can start automatic links.
+static string literalInAnswer(const string &words) {
+  string out;
+  for (char c : words) {
+    if (string_view("\\`*_[]~<>.:@|").find(c) != string_view::npos)
+      out += '\\';
+    out += c;
+  }
+  return out;
+}
+
 string notDoneYet(const vector<PageStep> &steps, size_t from) {
   string out = "Not done yet: ";
   const size_t most = 3, end = min(steps.size(), from + most);
   for (size_t i = from; i < end; ++i)
-    out += (i == from ? "" : ", ") + quoted(steps[i]);
+    out += (i == from ? "" : ", ") + literalInAnswer(quoted(steps[i]));
   return out + (steps.size() > end ? " and " + to_string(steps.size() - end) + " more." : ".");
 }
 
@@ -417,7 +429,7 @@ string didNotTry(const vector<PageStep> &steps, size_t from) {
   for (size_t i = 0; i < count && i < 3; ++i) {
     if (i)
       out += count == 2 ? " or " : i + 1 == count ? ", or " : ", ";
-    out += actionWords(steps[from + i]);
+    out += literalInAnswer(actionWords(steps[from + i]));
   }
   if (count > 3)
     out += count == 4 ? ", or do the other step"
@@ -426,7 +438,7 @@ string didNotTry(const vector<PageStep> &steps, size_t from) {
 }
 
 string didNot(const PageStep &step, bool pageChanged) {
-  const string what = actionWords(step);
+  const string what = literalInAnswer(actionWords(step));
   return pageChanged ? "The page changed, so Skink didn't " + what + "."
                      : "Skink couldn't " + what + ". Nothing was done.";
 }

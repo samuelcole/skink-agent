@@ -188,6 +188,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   };
   string asked; // what became of the question, if there was one
   vector<string> given; // what the model learns, which no page may be sent
+  bool returned = false;
   try {
     if (turn.replied) {
       text = "Not done. The user wrote back instead.";
@@ -228,8 +229,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
           turn.stoppedAsking = asked == "cancelled";
           require(!turn.stopped);
           turn.othersShared = asked == "allowed";
-          if (held && !turn.pageTaken)
-            turn.catalog = tools(turn);
+          returned = held && !turn.pageTaken;
           // The turn goes on without them, so this isn't how it ended.
           turn.othersUnanswered = exchange(turn.unanswered, false);
         }
@@ -354,5 +354,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   }
   if (ends)
     rethrow_exception(ends);
+  if (returned)
+    text += refreshTools(turn);
   return text;
 }

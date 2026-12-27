@@ -296,6 +296,23 @@ json Session::tools(Turn &turn) {
       rest.push_back(std::move(t));
   return rest;
 }
+
+// Keep the result of the tool that already ran. If the window can't list
+// its tools twice, it may have changed pages: don't use the stale list.
+string Session::refreshTools(Turn &turn) {
+  for (int tries = 2; tries && !turn.toolsLost; --tries)
+    try {
+      turn.catalog = tools(turn);
+      return {};
+    } catch (...) {
+      require(!turn.stopped);
+      turn.toolsLost = tries == 1;
+    }
+  turn.catalog = json::array();
+  turn.ownSearch = false;
+  return string("\n\n") + kToolsLost;
+}
+
 string Session::approve(Turn &turn, json tool) {
   unique_lock lock(approval);
   turn.pending = "approval-" + TaskLog::mintIdentifier();
@@ -727,9 +744,20 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   constexpr const char *partly =
       "Skink did part of that, then stopped. Look at the page before going "
       "on.";
+  // A takeover can also be reported after a step was deferred for a fresh
+  // look. Keep the earliest unattempted step, never a completed one.
+  const auto remaining = [&](size_t from) {
+    if (!out.leftOn.empty())
+      return;
+    out.leftOn = page->origin;
+    out.leftNotice = didNotTry(steps, from);
+    for (size_t j = from; j < steps.size(); ++j)
+      out.leftSteps += (j == from ? "" : ", then ") + steps[j].words();
+  };
   const auto leaveUndone = [&](size_t from) {
     if (from >= steps.size())
       return;
+    remaining(from);
     for (size_t j = from; j < steps.size(); ++j)
       turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
     turn.undoneShown = notDoneYet(steps, from);
@@ -784,16 +812,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         out.reply = i > 0 ? partly : didNot(step, false);
       return !ended.empty();
     };
-    // A redraw can remove the target before the browser gets a click.
-    // Keep the remaining controls only if the person took the page.
-    const auto remaining = [&] {
-      out.leftOn = page->origin;
-      out.leftNotice = didNotTry(steps, i);
-      for (size_t j = i; j < steps.size(); ++j)
-        out.leftSteps += (j == i ? "" : ", then ") + steps[j].words();
-    };
     const auto changed = [&] {
-      remaining();
+      remaining(i);
       report += n + "Skipped: " + step.words() + ". Why: " + skipped("stale") +
                 ".";
       tell(step, StepEnd::Not);
@@ -957,7 +977,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         if (turn.localTurn)
           out.text = kLeftToThem;
         turn.takePage();
-        remaining();
+        remaining(i);
       } else {
         tell(step, StepEnd::Unknown);
       }
@@ -996,7 +1016,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (end == StepEnd::Not)
       tie(turn.takingUp, turn.chat->leftUndone) = before;
     if (reason == "stale" || reason == "changed")
-      remaining();
+      remaining(i);
     if (reason == "private")
       leaveToThem(step);
     if (i > 0)
@@ -1708,24 +1728,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       args.contains("url") && args.at("url").is_string() &&
       !asksForPerson(turn.sid))
     siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
-  // What was done is done, and is told as it went. Failing here would lose the
-  // answer, and the person might ask for the same thing twice. Asked twice,
-  // then nothing more is done this turn: the page may be another by now, and
-  // what may be done there isn't known.
-  for (int tries = 2; tries && !turn.toolsLost; --tries)
-    try {
-      turn.catalog = tools(turn);
-      break;
-    } catch (...) {
-      require(!turn.stopped);
-      turn.toolsLost = tries == 1;
-    }
-  if (turn.toolsLost) {
-    turn.catalog = json::array();
-    turn.ownSearch = false;
-    return (turn.localTurn ? context : text) +
-           "\n\n" + kToolsLost;
-  }
+  if (const string lost = refreshTools(turn); !lost.empty())
+    return (turn.localTurn ? context : text) + lost;
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
