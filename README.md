@@ -196,6 +196,7 @@ Steps then go to `webpane_act` one at a time, with `_meta.skink` holding `origin
 What the agent knows, it says itself instead of leaving it to the model:
 
 - **Each step has a line in the chat**, in `_meta.skink.steps` on `tool_call_update`: `{"text", "status"}`, with status `completed`, `failed` or `skipped`. It names what was pressed, never what was typed. The whole list is sent each time, and again on replay.
+- **When the page looks the same after a press**, the answer ends with what Skink pressed and says it couldn't see a change. The local model judges which sentences answer a separate question, such as which item costs least. Only those go before the notice. It can misjudge a sentence, especially one that also describes the press.
 - **Steps that weren't reached** are repeated to the model with its next look at the page, and if it stops there the answer ends with "Not done yet: …".
 - **A box left empty beside a button** is told to the model once, before the press, and shown in the question. Whether it matters is for them to judge.
 - **A password, code or card field** is named as the person's to fill in.

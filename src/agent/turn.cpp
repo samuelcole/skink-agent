@@ -817,6 +817,47 @@ bool Session::saysItIsDone(Turn &turn, const string &answer) {
                      "\nDoes the answer say that this was done?",
                  true) == "yes";
 }
+// A press can leave the page unchanged and still leave a question to answer.
+// Keep only sentences the local model can separate from the press, on one
+// deadline for the whole answer. Never show an unjudged suffix.
+string Session::afterUnchangedPress(Turn &turn, const string &answer) {
+  const string warning = "Skink pressed " + literalControls(turn.changedNothing) +
+                         ", but can't see that anything on the page changed.";
+  if (!turn.localTurn || !turn.judge || silent(answer))
+    return warning;
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  const string context =
+      "Button pressed: " + json(siteText(turn.changedNothing, 140)).dump() +
+      ". Discard acknowledgments, predictions, page loading messages, and "
+      "anything about the button, the action it names or its intended result, "
+      "even if worded differently. Keep only concrete facts about something "
+      "else, including results of a different action.\nSentence: ";
+  string kept;
+  constexpr string_view spaces = " \t\r\n";
+  for (size_t start = answer.find_first_not_of(spaces); start != string::npos;) {
+    size_t end = start;
+    while (end < answer.size()) {
+      const char c = answer[end++];
+      if (c == '\n' || end == answer.size() ||
+          ((c == '.' || c == '!' || c == '?') &&
+           spaces.find(answer[end]) != spaces.npos))
+        break;
+    }
+    const auto last = answer.find_last_not_of(spaces, end - 1);
+    const string sentence = answer.substr(start, last - start + 1);
+    if (sentence.size() <= 600 &&
+        yesOrNo(turn, *turn.judge,
+                context + json(sentence).dump() +
+                    "\nShould we keep this sentence?", true) == "yes") {
+      if (!kept.empty())
+        kept += answer[start - 1] == '\n' ? '\n' : ' ';
+      kept += sentence;
+    }
+    start = answer.find_first_not_of(spaces, end);
+  }
+  return kept.empty() ? warning : kept + "\n\n" + warning;
+}
+
 // Whether a small model is about to use something that has nothing to do with
 // the request. Asked to press a button that isn't there, it took another one,
 // and then said it had worked. In doubt it goes on, and the person is asked.
@@ -1897,8 +1938,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               const bool ends = got.tool_calls.empty();
               // Told that nothing changed, it once said the page would load.
               if (!turn.changedNothing.empty() && !streaming && ends) {
-                got.content = "Skink pressed " + turn.changedNothing +
-                              ", but can't see that anything on the page changed.";
+                got.content = afterUnchangedPress(turn, got.content);
               } else if (turn.unseenStep && canLook && !streaming && ends) {
                 // What it says about a step comes from the page as it is now.
                 turn.unseenStep = false; // once: a look can fail

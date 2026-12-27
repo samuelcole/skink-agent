@@ -55,6 +55,12 @@ public:
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
+      if (words.find("Should we keep this sentence?") != string::npos) {
+        const bool fact = words.find("\"The cheapest is the oak lamp at $9.50.\"") != string::npos ||
+                          words.find("\"The library saved your list.\"") != string::npos;
+        reply.content = fact ? "Yes." : "No.";
+        return reply;
+      }
       if (words.find("rather than a question?") != string::npos) {
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;
@@ -114,9 +120,10 @@ public:
         call.arguments = args.dump();
       } else {
         // TELL: what the last tool gave the model, with Skink's own notes.
-        reply.content = words.find("TELL") != string::npos
-                            ? step.messages.back().content
-                            : "OK";
+        if (words.find("TELL") != string::npos)
+          reply.content = step.messages.back().content;
+        else
+          reply.content = script.empty() ? "OK" : script.back().value("answer", "OK");
         if (step.chunk)
           step.chunk(reply.content);
       }
