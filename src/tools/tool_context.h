@@ -256,33 +256,41 @@ inline std::string rowIndex(const std::string &text, size_t limit) {
     if (!row.is_object())
       return {};
     for (const auto &[key, value] : row.items()) {
-      if (key.size() > 100 || (!value.is_primitive() || value.is_number_float()))
+      if (key.size() > 100 || !value.is_primitive() || value.is_number_float())
         return {};
       widths[key] += value.dump().size();
       if (widths.size() > 32)
         return {};
     }
   }
-  std::string header = "Rows in order, starting at 1. Columns:", omitted;
-  std::vector<std::string> keys;
-  for (const auto &[key, bytes] : widths) {
-    // Leave out bulky columns, not individual cells that would shift a row.
-    if (bytes > 64 * rows.size()) {
-      omitted += " " + json(key).dump();
-    } else {
-      header += " " + json(key).dump();
-      keys.push_back(key);
-    }
+  std::string header = "Rows in order, starting at 1. Columns:";
+  // Measure once. Allow space for row numbers, separators and missing cells.
+  // Drop whole columns, widest first; never shift a value into another column.
+  size_t size = header.size() + 20 + rows.size() * 6;
+  for (auto &[key, bytes] : widths) {
+    bytes += rows.size() * 2;
+    size += bytes + json(key).dump().size() + 1;
   }
-  if (keys.empty())
+  std::string omitted;
+  while (size > limit && !widths.empty()) {
+    auto widest = std::max_element(widths.begin(), widths.end(), [](const auto &a, const auto &b) {
+      return a.second < b.second;
+    });
+    size -= widest->second;
+    omitted += " " + json(widest->first).dump();
+    widths.erase(widest);
+  }
+  if (widths.empty())
     return {};
+  for (const auto &[key, bytes] : widths)
+    header += " " + json(key).dump();
   if (!omitted.empty())
     header += "\nColumns omitted:" + omitted;
   std::string out = header + "\n";
   size_t pos = 0;
   for (const auto &row : rows) {
     out += std::to_string(++pos) + ":";
-    for (const auto &key : keys)
+    for (const auto &[key, bytes] : widths)
       out += row.contains(key) ? " " + row.at(key).dump() : " -";
     out += "\n";
     if (out.size() > limit)
@@ -298,7 +306,8 @@ inline std::string toolContext(const std::string &name,
   constexpr size_t limit = 12288;
   if (text.size() <= limit)
     return text;
-  if (name.starts_with("pages__linked__") || name.find("_page__") != std::string::npos) {
+  if (name.starts_with("pages__linked__") ||
+      name.find("_page__") != std::string::npos) {
     if (auto index = rowIndex(text, limit); !index.empty())
       return index;
   }

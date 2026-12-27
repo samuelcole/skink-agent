@@ -37,6 +37,12 @@ int main() {
   require(numbered.find("36: \"x-4-7\"") != std::string::npos);
   require(numbered.find("notes") != std::string::npos);
   require(numbered.size() <= 12288);
+  for (auto &row : list)
+    row["code"] = std::string(64, 'a');
+  list.back()["code"] = std::string(64, 'b');
+  auto opaque = toolContext("pages__radio_page__list", list.dump());
+  require(opaque.find("36: \"" + std::string(64, 'b') + "\"") != std::string::npos);
+  require(opaque.size() <= 12288);
   require(toolContext(name, R"({"sections":[{"id":"x"}]})") ==
           R"({"sections":[{"id":"x"}]})");
   require(toolContext(name, "not JSON") == "not JSON");

@@ -308,9 +308,11 @@ def shared_permissions(server, directory):
             run({**descriptor, "annotations": {"destructiveHint": True}}, 0)
             run({**descriptor, "_meta": {"skink": {**identity, "origin": "https://other.example"}}}, 0)
             if api == "/api/v1":
+                assert settings(moved)["result"]["tools"][origin]["page:search_tales"] == revision
                 assert "result" in settings(moved, revision=1, access=[])
                 run(descriptor, 0)
                 assert "result" in settings(moved, revision=2, access=[origin])
+                assert settings(moved)["result"]["tools"] == {}
                 run(descriptor, 0)
                 assert "result" in settings(moved, revision=3, acting={"ceiling": 1})
                 run(descriptor, 0, allow=True)

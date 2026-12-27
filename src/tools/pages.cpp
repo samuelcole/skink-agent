@@ -1556,6 +1556,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     update(turn.sid, "tool_call_update", done);
   }
+  // This was queued beside a failed call. Its own failure handling must
+  // not replace the site's error with a terminal reply about a skipped step.
+  if (turn.siteFailed && sentBack)
+    return text;
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
   if (asksForPerson(turn.sid)) {
@@ -1574,13 +1578,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && ran && !left && siteTool(name)) {
+  } else if (turn.localTurn && ran && failed && !left && siteTool(name)) {
     // A failure can follow a real action, even for a self-described lookup.
     // Give the model the error but no tools to try again with.
-    if (failed)
-      turn.siteFailed = true;
-    else
-      turn.unseenStep = true;
+    turn.siteFailed = true;
   }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
@@ -1737,14 +1738,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     turn.searchedWhileTaken = true;
   string context;
   if (turn.localTurn) {
-    context = toolContext(name, text, turn.excerptQuestion);
+    // Keep error details, not just an index of the rows they refer to.
+    context = toolContext(failed ? "" : name, text, turn.excerptQuestion);
     if (turn.siteFailed && ran)
       context = siteWords + context +
                 "\n[Skink's note: That may or may not have worked. Tell the "
                 "user what the site said. Don't claim success or try again.]";
-    else if (ran && !failed && (siteTool(name) || name.starts_with("pages__linked__")))
-      context += "\n[Skink's note: This is the site's reply, not proof of a "
-                 "change on the page. Only report a change the page shows.]";
+    else if (ran && !failed &&
+             (siteTool(name) || name.starts_with("pages__linked__")))
+      context += "\n[Skink's note: The site's tool answered. That doesn't show "
+                 "that anything on the page changed. If the person asked for "
+                 "something to happen, say that you asked the site to do it "
+                 "and that you can't tell whether it worked, unless a later "
+                 "look at the page shows it. Go by what the page shows.]";
     if (looked && !failed) {
       turn.hasRead = true;
       // Later it's part of a message, not a tool's result, so a page mustn't

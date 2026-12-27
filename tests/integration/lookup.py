@@ -1197,8 +1197,11 @@ def _():
                   {**known, "_meta": {"skink": {"documentBound": True}}}, {**known, "_meta": {"skink": {**who, "origin": "https://other.example"}}}):
         r = asked(other)
         assert r["asked"] == [SITE] and r["calls"] == [], (other, r["asked"], r["calls"])
-    r = asked(known, dict(access=[], tools={}))
-    assert r["asked"] == [SITE] and r["calls"] == [], r["asked"]
+    # gateway.py checks the real settings transition: removing then restoring
+    # access clears the tool grant. Neither state permits a silent call.
+    for access in ([], [who["origin"]]):
+        r = asked(known, dict(access=access, tools={}))
+        assert r["asked"] == [SITE] and r["calls"] == [], r["asked"]
     r = asked(known, acting={"ceiling": 1})
     assert r["asked"] == [] and r["calls"] == [], "used where only guiding is allowed"
 
@@ -1223,19 +1226,29 @@ def _():
 def _():
     for name in ("shop_example_page__orders", "tale_fyi_page__go_to"):
         attempt = call(name, id="broken")
-        r = run([attempt, attempt, ANSWER], tools=(OPEN, READ, POINT, tool(name, id=STR)), answers="allow")
-        assert r["calls"] == [(name, {"id": "broken"})], r["calls"]
-        assert not r["seen"][1]["tools"]
-        told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
-        assert "site's words" in told and "Something went wrong." in told and "may or may not have worked" in told, told
+        tools = (OPEN, READ, POINT, tool(name, id=STR), tool("webpane_act", id=STR), tool("browser_control"))
+        for extra in (None, attempt, call("webpane_act", id="3"), call("browser_control")):
+            first = dict(attempt, also=extra) if extra else attempt
+            r = run([first, attempt, ANSWER], tools=tools, answers="allow")
+            assert r["calls"] == [(name, {"id": "broken"})], r["calls"]
+            assert not r["seen"][1]["tools"]
+            told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][0]
+            assert "site's words" in told and "Something went wrong." in told and "may or may not have worked" in told, told
+        # The old browser reports refusal and execution errors alike.
+        r = run([attempt, attempt], tools=tools, mode="gecko", old_ui=True)
+        assert len(r["calls"]) == 1 and len(r["seen"]) == 1, r["calls"]
 
 
 @check("a linked result alone never confirms a change in the window")
 def _():
     for name in ("linked__open_reader", "linked__select_episode"):
-        r = run([call(name), {"text": "It is open."}], tools=(OPEN, READ, POINT, tool(name)), answers="allow")
-        assert r["calls"] == [(name, {})], r["calls"]
-        assert r["said"].endswith("Skink can't tell from the page if that worked."), r["said"]
+        opts = dict(tools=(OPEN, READ, POINT, tool(name)), answers="allow")
+        for words in ("It is open.", "I opened the page."):
+            r = run([call(name), {"text": words, "pieces": True}], question="Open the page.", **opts)
+            assert r["calls"] == [(name, {})], r["calls"]
+            assert r["said"] == "Skink can't tell from the page if that worked.", r["said"]
+        r = run([call(name), SHIPPED], question="When did order 3 ship?", **opts)
+        assert r["said"] == SHIPPED["text"], r["said"]
 
 
 @check("an online model is told when a page's tool may not have worked, and is asked about again")
