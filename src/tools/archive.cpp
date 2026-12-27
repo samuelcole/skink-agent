@@ -127,14 +127,11 @@ bool Session::offersArchive(const Turn &turn) const {
   }
 }
 
-// Whether the person's own words ask for something from before. A page can tell
-// a model to look, so once a site's words are in the chat, the model is asked
-// this alone, with nothing in front of it but what the person wrote.
+// A model can decide to look on its own, or a page can tell it to. Ask
+// separately, with nothing in front of it but what the person wrote.
 bool Session::wantsArchive(Turn &turn, Provider &provider) {
   if (turn.asked.empty())
     return false;
-  if (!turn.chat->sawSite)
-    return true;
   if (!turn.archiveWanted) {
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
     turn.archiveWanted =
@@ -151,6 +148,13 @@ bool Session::wantsArchive(Turn &turn, Provider &provider) {
 string Session::readArchive(Turn &turn, const string &name, const json &args) {
   require(!turn.stopped && args.is_object());
   auto &chat = *turn.chat;
+  // A declined suggestion is only feedback to the model. Don't start a step
+  // in the window or the task log for work we won't attempt.
+  if (!turn.replied && !turn.toolsLost && !turn.siteFailed &&
+      turn.terminalReply.empty() && !chat.denied &&
+      !wantsArchive(turn, *turn.judge))
+    return "Not done: the user's own words don't ask about an earlier task. "
+           "Answer without it.";
   const bool reading = name == kTaskRead;
   const size_t number = reading ? taskNumber(args) : 0;
   const json chosen = number && number <= turn.foundTasks.size()
@@ -198,9 +202,6 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       text = turn.terminalReply;
     } else if (chat.denied) {
       text = "Denied. Do not retry.";
-    } else if (!wantsArchive(turn, *turn.judge)) {
-      text = "Not done: the user's own words don't ask about an earlier task. "
-             "Answer without it.";
     } else if (!reading) {
       const auto wanted = args.value("query", json(""));
       const string query =
@@ -330,7 +331,6 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       chat.recalled = true;
       noteRecalled(chat, given);
       registerRecall(turn, given);
-      chat.sawSite = true; // it can quote a page that asks for another task
     }
   } catch (const MemoryRefusal &) {
     ends = current_exception(); // the turn does, and says why

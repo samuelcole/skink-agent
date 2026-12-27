@@ -475,8 +475,6 @@ private:
     // its searches and pages have mentioned. See asTyped().
     std::vector<std::string> typedAddresses;
     std::set<std::string> seenSites;
-    // Whether a site's words may be in what the model is given.
-    bool sawSite = false;
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);

@@ -1483,7 +1483,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     }
     if (!recall.empty())
-      chat.recalled = chat.sawSite = true; // a memory can quote a page
+      chat.recalled = true; // a memory can quote a page
     catalogSession = turn.sid;
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
@@ -1528,7 +1528,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turn.looks) {
       user.content =
           question + (turn.onSelection ? kLookAtSelection : kLook) + kLookRules;
-      chat.sawSite = true; // and what's said about the page can repeat it
     } else if (corrected)
       user.content +=
           "[The user has corrected their question: the last line says what they "
@@ -1586,7 +1585,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         !site.empty())
       if (const string known = siteGuides.shown(site); !known.empty()) {
         user.content += known;
-        chat.sawSite = true;
         turn.guidedSite = site;
       }
     next.push_back(user);
