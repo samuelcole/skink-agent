@@ -54,6 +54,7 @@ class Server(ThreadingHTTPServer):
         self.now = self.most = 0
         self.refusals = {}  # task: [Retry-After, ...] still to be given
         self.mute = {}  # task: set once the AI may say whether to keep its words
+        self.opens = False  # whether the browser can open pages
         self.listing = {}  # task: [set once its tools are asked for, set to answer]
         self.vague = {}  # task: how many times more it gives no answer to that
         self.base = f"http://127.0.0.1:{self.server_port}"
@@ -88,6 +89,13 @@ class Handler(BaseHTTPRequestHandler):
             server.asked.append(task)
             refuse = server.refusals.get(task)
             retry = refuse.pop(0) if refuse else None
+        if retry and retry.startswith("bridge "):
+            # As the window's own service for ChatGPT says it.
+            frame = json.dumps({"error": "ChatGPT unavailable", "status": 429, "retryAfter": int(retry.split()[1])})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            return self.wfile.write(f":\n\ndata: {frame}\n\n".encode())
         if words.startswith("Keep this? ") and task in server.mute:
             server.mute[task].wait(60)
         if words.startswith("Keep this? ") and server.vague.get(task):
@@ -146,6 +154,9 @@ class Handler(BaseHTTPRequestHandler):
                 asked.set(), answer.wait(LIMIT)
             result = {"tools": [{"name": "test_page__search", "description": "search",
                                  "inputSchema": {"type": "object"}}]}
+            if self.server.opens:
+                result["tools"].append({"name": "webpane_open", "description": "open", "inputSchema": {
+                    "type": "object", "properties": {"url": {"type": "string"}}}})
         elif request["method"] == "tools/call":
             self.server.used.append((task, request["params"]["arguments"]))
             result = {"content": [{"type": "text", "text": "page-of-" + task}]}
@@ -625,6 +636,15 @@ def too_many_requests():
         assert 2 <= time.monotonic() - start < 10
         assert server.asked.count("ann") == 3
         assert client.statuses("ann")[-2] == "running", client.statuses("ann")
+        # Nor does it ask sooner when ChatGPT is the one that says so.
+        server.refusals["ann"] = ["bridge 3"]
+        before, start = server.asked.count("ann"), time.monotonic()
+        client.ended(client.prompt("say", "ann"))
+        assert 3 <= time.monotonic() - start < 10 and server.asked.count("ann") - before == 2
+        server.refusals["ann"] = ["bridge 61"]
+        before, start = server.asked.count("ann"), time.monotonic()
+        assert client.reply(client.prompt("say", "ann"))["error"]["data"]["reason"] == "limit_reached"
+        assert time.monotonic() - start < 3 and server.asked.count("ann") - before == 1
         # Stop works meanwhile.
         server.refusals["cat"] = ["30"]
         c = client.prompt("say", "cat")
@@ -962,6 +982,26 @@ def the_macs_ai_forgets_first():
         for task, id_ in (("bob", b), ("cat", c), ("ann", a)):
             client.stop(task)
             client.ended(id_, "cancelled")
+
+
+def opening_an_address_is_not_remembered():
+    """Typed only to open an address, which no AI is asked about: the words go
+    to none afterwards either. Anything more is the AI's, and is remembered."""
+    for together in (False, True):
+        with remembering(together=together) as (client, server):
+            server.opens = True
+            client.new("ann")
+
+            def typed(text):
+                client.ended(client.begin("session/prompt", sessionId=client.sessions["ann"], _meta={"skinkTyped": True},
+                                          prompt=[{"type": "text", "text": text}]))
+
+            typed("open https://library.example/hours")
+            assert server.used == [("ann", {"url": "https://library.example/hours"})], server.used
+            time.sleep(1)
+            assert server.asked == [] and client.saved() == [], (server.asked, client.log())
+            typed("open https://library.example/hours and say task-ann")
+            until(lambda: client.saved() == ["open https://library.example/hours and say task-ann"], "what was asked of the AI")
 
 
 def words_put_off_are_not_lost():
@@ -1318,6 +1358,7 @@ for name, check in [
     ("forget passes a save already under way", forget_passes_a_save_already_under_way),
     ("forget passes a save that is tried again", forget_passes_a_save_that_is_tried_again),
     ("the Mac's AI forgets first", the_macs_ai_forgets_first),
+    ("opening an address is not remembered", opening_an_address_is_not_remembered),
     ("no local save before use", a_cancelled_local_message_is_not_remembered_before_use),
     ("words put off are not lost", words_put_off_are_not_lost),
     ("words put off after their task ended", words_put_off_after_their_task_ended),

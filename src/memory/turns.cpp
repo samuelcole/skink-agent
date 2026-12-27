@@ -925,6 +925,7 @@ void Session::startSaying(Turn &turn, const shared_ptr<Provider> &judge,
 
 // Call just before anything with the turn's words goes to its AI.
 void Session::sendsWords(Turn &turn) {
+  turn.askedAI = true;
   if (!turn.saying || exchange(turn.sent, true))
     return;
   lock_guard guard(memoryGuard);

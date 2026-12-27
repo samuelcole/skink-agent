@@ -1302,7 +1302,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     noteRecalled(chat, {recall});
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
-  turn.saying = turn.sent = false;
+  turn.saying = turn.sent = turn.addressOnly = turn.askedAI = false;
   turn.said.clear();
   turn.done.clear();
   turn.openedRequest = false;
@@ -1744,7 +1744,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           return t.at("name") == "pages__webpane_open";
         }))
       opening = {};
-    turn.onlyOpening = opening.whole;
+    turn.onlyOpening = turn.addressOnly = opening.whole;
     int left = kRequests, requests = 0;
     turn.movedOn = false;
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
@@ -2623,8 +2623,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     chat.history.swap(next);
     chat.lastProvider = provider.id;
-    // Words that only mean "go on" say nothing worth remembering.
-    if (typed && memoryEnabled && (!goesOn || more)) {
+    // Words that only mean "go on" say nothing worth remembering. Those that
+    // only opened an address went to no AI, and don't go to one for this.
+    if (typed && memoryEnabled && (!goesOn || more) &&
+        !(turn.addressOnly && !turn.askedAI)) {
       lock.unlock();
       try {
         retainTurn(turn, judge, visible);
