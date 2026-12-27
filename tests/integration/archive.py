@@ -250,6 +250,8 @@ def only_the_current_request_can_ask():
         assert not a.ask("Is this show a spin-off?", look), "previous topic"
         a.ask("A" * 4100 + " SHOW")
         assert a.ask("Notes FROM BEFORE?", look)[0][0] == "completed", "previous message hid the question"
+        # A saved request can be 4000 bytes before a correction is appended.
+        assert a.ask("A" * 4000 + "\nWhat did I do FROM BEFORE?", look)[0][0] == "completed"
 
 
 def a_crash_after_search_keeps_disclosure():

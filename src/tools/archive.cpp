@@ -134,10 +134,12 @@ bool Session::wantsArchive(Turn &turn, Provider &provider) {
     return false;
   if (!turn.archiveWanted) {
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
+    // Allow the whole saved request, newline and correction (meansGoOn).
+    constexpr size_t questionLimit = 4000 + 1 + 600;
     turn.archiveWanted =
         yesOrNo(turn, provider,
                 "A user wrote this to an assistant:\n" +
-                    siteText(turn.asked, 4000) +
+                    siteText(turn.asked, questionLimit) +
                     "\n\nIs the user asking about earlier work with the "
                     "assistant, such as a past task or conversation, something "
                     "they found or decided, or a task they want to continue?") == "yes";
