@@ -1126,11 +1126,14 @@ void Session::sayQuestion(const string &key, const string &text, bool typed) {
 // Only the immediately preceding failed turn counts. A second failed retry
 // carries the same fact forward, so this also works after a normal restart.
 static bool openedBeforeFailure(const vector<json> &events, const string &asked) {
-  if (events.empty() ||
-      eventField<string>(events.back(), "type", "") != "turn_end" ||
-      !eventField<bool>(events.back(), "openedRequest", false))
+  // A page closed between turns doesn't change what the last turn opened.
+  auto it = events.rbegin();
+  while (it != events.rend() && eventField<string>(*it, "type", "") == "page_closed")
+    ++it;
+  if (it == events.rend() || eventField<string>(*it, "type", "") != "turn_end" ||
+      !eventField<bool>(*it, "openedRequest", false))
     return false;
-  for (auto it = events.rbegin() + 1; it != events.rend(); ++it) {
+  for (++it; it != events.rend(); ++it) {
     const auto type = eventField<string>(*it, "type", "");
     if (type == "turn_end")
       return false;
