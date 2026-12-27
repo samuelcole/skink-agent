@@ -282,7 +282,7 @@ def removing_beside(env, finish):
             assert [turn["user"] for turn in chats()[ann]["turns"]] == ["gate-please task-ann"], chats()
             # A request also has the agent finish what it was undoing.
             if client.ask("skink/items")["items"]:
-                assert len(chats()) == 2, chats()
+                assert len(chats()) == 2 and len(chats()[ann]["turns"]) == 1, chats()
                 client.ask("skink/items", action="remove", id=item)
             assert list(chats()) == [ann] and len(chats()[ann]["turns"]) == 1, chats()
             assert not Path(client.store, "items/removing").exists()
