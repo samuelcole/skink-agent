@@ -1319,6 +1319,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         done["_meta"]["skink"]["level"] = {
             {"origin", result.level->first},
             {"level", levelName(result.level->second)}};
+      // Keep deferred steps through the final page-use check too. A later
+      // dispatch clears this, and without a hand-back it isn't shown.
+      if (!result.leftOn.empty())
+        chat.leftNotice = result.leftNotice;
       // The person can take the page before even the first target check.
       if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
           pageUsed(turn, /* reporting */ true)) {
@@ -1327,8 +1331,6 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           leavePage(turn, name, json::object(), siteOf(result.leftOn),
                     result.leftSteps,
                     toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
-          // In memory only: the hand_back record keeps no control names.
-          chat.leftNotice = result.leftNotice;
         }
         turn.takePage();
         turn.leftOnly = true;

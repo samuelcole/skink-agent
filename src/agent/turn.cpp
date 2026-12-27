@@ -66,6 +66,32 @@ struct Limit : Callback {
   }
 };
 
+// Only the answer is Markdown. Skink's quoted control names have already
+// been shortened and stripped of inner quotes. Keep them literal here,
+// including bare addresses, without changing any tool result or step line.
+string literalControls(string_view words) {
+  constexpr string_view open = "“", close = "”";
+  string out;
+  for (;;) {
+    const auto start = words.find(open);
+    if (start == words.npos)
+      break;
+    out += words.substr(0, start + open.size());
+    words.remove_prefix(start + open.size());
+    const auto end = words.find(close);
+    if (end == words.npos)
+      break;
+    for (char c : words.substr(0, end)) {
+      if (string_view("\\`*_[]~<>.:@|").find(c) != words.npos)
+        out += '\\';
+      out += c;
+    }
+    words.remove_prefix(end);
+  }
+  out += words;
+  return out;
+}
+
 bool silent(const string &text) {
   return text.find_first_not_of(" \t\r\n") == string::npos ||
          text == kNothingToAdd;
@@ -1597,7 +1623,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             if (turn.leftOnly || !turn.terminalReply.empty()) {
               common_chat_msg reply;
               reply.role = "assistant";
-              reply.content = turn.terminalReply;
+              reply.content = literalControls(turn.terminalReply);
               if (chunk)
                 chunk(reply.content);
               return reply;
@@ -2284,6 +2310,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
       if (!shown.empty() && !chat.denied &&
           (notice || !chat.leftUndone.is_object())) {
+        shown = literalControls(shown);
         auto &said = next.back().content;
         said += (said.empty() ? "" : "\n\n") + shown;
         const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;

@@ -125,6 +125,8 @@ class Server(BaseHTTPRequestHandler):
             def target(ref):
                 if ref == "gone":
                     return None
+                if ref == "covered_label":
+                    return {**plain, "name": "Review_2"}
                 if ref in ("deferred", "empty"):
                     return {**plain, "name": "Review", "clickAlwaysAsks": "form"}
                 return {**plain, "name": EVIL} if ref == "evil" else plain
@@ -165,7 +167,7 @@ class Server(BaseHTTPRequestHandler):
             text = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 200_000
         elif name == "webpane_act" and '"stale"' in json.dumps(args):
             text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "stale"}}
-        elif name == "webpane_act" and '"covered"' in json.dumps(args):
+        elif name == "webpane_act" and args["actions"][0].get("ref") in ("covered", "covered_label"):
             text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "covered"}}
         elif name == "webpane_act" and '"e9"' in json.dumps(args):
             text, failed, more = "Not done.", True, {"structuredContent": {"ok": False, "reason": "not_text"}}
@@ -2541,6 +2543,31 @@ def _():
         assert [name for name, _ in r["calls"]] == expected, r["calls"]
         chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
         assert chunks[-1].endswith("Skink didn't press “Review”."), (empty, chunks)
+
+
+@check("a queued page or archive result keeps literal control names, not Markdown escapes")
+def _():
+    for queued in (READ_IT, dict(tool="tasks__search", args={"query": "hours"})):
+        r = run([dict(click("covered_label"), also=queued), YES, ANSWER], mode="gecko", archived=True,
+                tools=(OPEN, READ, POINT, tool("webpane_act", id=STR)), question="Press Review_2", recall="allow")
+        text = [u["content"][0]["content"]["text"] for u in r["updates"]
+                if u["sessionUpdate"] == "tool_call_update" and "content" in u]
+        assert queued["tool"] in r["seen"][0]["tools"] and len(text) == 2, text
+        assert text[-1] == "Skink couldn't press “Review_2”. Nothing was done.", (queued, text)
+        assert r"Review\_2" in r["said"], r["said"]
+
+
+@check("a deferred step survives a takeover first seen at the end of the answer")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    batch["args"]["actions"] += click("deferred")["args"]["actions"]
+    r = run([batch, call("webpane_snapshot"), ANSWER, ANSWER], online=True, mode="gecko",
+            question="Press Next and Review", recall="allow", taken=2, then_free=True, then=HANDED,
+            tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+    assert offers(r["updates"]) and [n for n, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_snapshot"]
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("Skink didn't press “Review”."), chunks
 
 
 @check("a queued archive search cannot start after takeover")
