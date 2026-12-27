@@ -156,7 +156,14 @@ string date(int daysAhead) {
 string today() { return date(0); }
 string tomorrow() { return date(1); }
 
-string fullAddress(const string &url) {
+string fullAddress(const string &given) {
+  // The local model sometimes writes "http:// example.org", and the browser
+  // opens no such address. A space there can only be a slip. Anywhere else it
+  // could stand for something, so it's left for the browser to refuse.
+  string url = given;
+  for (const string scheme : {"http://", "https://"})
+    if (url.starts_with(scheme + " "))
+      url.erase(scheme.size(), url.find_first_not_of(' ', scheme.size()) - scheme.size());
   const string host = url.substr(0, url.find_first_of("/?#"));
   // Before any matching: std::regex recurses on long input. 253 is the
   // longest a site's name can be, and 6 more fit a port.
