@@ -1882,11 +1882,43 @@ def a_question_about_something_else_outlives_the_close():
                 c.see = see
                 c.send(id=999, method="session/prompt", params=dict(sessionId=sid, **HAND_BACK))
                 ended = let_go(c)
+                while not closed:  # the turn it stopped can end before its reply
+                    see(json.loads(c.proc.stdout.readline()))
                 assert len(asked) == 1 and "result" in closed[0], (asks["name"], asked, closed)
                 permission = [e["outcome"] for e in map(json.loads, (Path(where) / "tasks" / f"{sid}.jsonl").read_text(encoding="utf-8").splitlines()) if e["type"] == "permission_close"][-1]
                 assert permission == dict(allow="allowed", deny="denied").get(answer, "cancelled"), (asks["name"], answer, permission)
                 assert [name for name, *_ in c.window.calls] == ["web_search"] * (answer == "allow"), (answer, c.window.calls)
                 assert ended == "cancelled" and not c.offers, (ended, c.offers)
+
+
+def a_close_withdraws_presses_put_off_on_hand_back():
+    """The first press used up the offer, and what was put off after it took its place."""
+    form = dict(ref="form", do="click", **WHY)
+    # Held as the page is read after the press, then in the press's own last check.
+    for hold, closed in ((LOOKING, False), (LOOKING, True), (USED, False), (USED, True)):
+        with chat(OWN) as c:
+            item = task_item(c)
+            # A form with an empty field is put off without a question.
+            c.window.targets["form"] = dict(PLAIN, name="Review", clickAlwaysAsks="form")
+            c.window.empty = dict(form=["Search"])
+            watch_offers(c)
+            c.window.results = [TAKEN]
+            script = json.dumps([dict(name="pages__webpane_act", arguments=dict(actions=[NEXT, form])),
+                                 dict(name="pages__webpane_snapshot", arguments={})])
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. REDO CALL " + script)])
+            assert c.offers
+            watch_offers(c)
+            acts = lambda: [args for name, args, _ in c.window.calls if name == "webpane_act"]
+            ask_and_hold(c, lambda request: hold(request) and len(acts()) == 2, **HAND_BACK)
+            assert acts()[1]["actions"] == [SENT_NEXT], acts()
+            if closed:
+                close_page(c, item)
+            else:
+                c.send(method="session/cancel", params=dict(sessionId=c.sid))
+            assert let_go(c) == "cancelled" and bool(c.offers) == (not closed), (hold is USED, closed, c.offers)
+            watch_offers(c)
+            c.open(c.sid)
+            assert bool(c.offers) == (not closed), (hold is USED, closed, "after opening it again", c.offers)
 
 
 def a_hand_back_goes_on_when_the_page_goes_otherwise():
@@ -2059,6 +2091,7 @@ def going_further_reads_in_plain_words():
 failures = 0
 closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
            a_question_about_something_else_outlives_the_close,
+           a_close_withdraws_presses_put_off_on_hand_back,
            a_hand_back_goes_on_when_the_page_goes_otherwise,
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
