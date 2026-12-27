@@ -307,6 +307,7 @@ def a_memory_cannot_ask_for_it():
         with agent(root, server, SKINK_MEMORY_RUNTIME=str(root / "runtime")) as a:
             fill(a)
             assert "result" in a.rpc("_skink/memory", action="enable")
+            assert "result" in a.rpc("_skink/memory", action="connect")
             a.open()
             assert "The page said to" in a_prompt(a), "nothing was recalled"
             a.open()
