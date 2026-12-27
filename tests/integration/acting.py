@@ -1233,6 +1233,15 @@ def a_reply_closes_the_question():
         c.reply, c.lines = "", []
         c.open(c.sid)
         assert "asked first" not in c.reply, c.reply
+    for label in ("Read [today’s entry]", "Read ［today’s entry］"):
+        with chat() as c:
+            c.window.targets["e1"] = dict(PLAIN, name=label)
+            assert c.act(NEXT, answer="reply") == [] and len(c.asked) == 1, c.asked
+            ask = c.asked[0]["_meta"]["skink"]["ask"]
+            assert ask["steps"][0]["page"]["name"] == label, ask
+            shown = next_prompt(c, "wait, another chapter SHOW")
+            assert 'click button "Read today’s entry"' in shown, shown
+            assert c.window.calls == [], c.window.calls
     # A mark on a yes is still no yes.
     with chat() as c:
         send = c.send
