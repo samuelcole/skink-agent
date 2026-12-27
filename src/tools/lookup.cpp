@@ -736,6 +736,26 @@ bool placeTyped(const set<string> &places, const string &url) {
          (port == usual && places.contains(host));
 }
 
+bool isSiteTool(const string &name) {
+  static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
+  return regex_match(name, page);
+}
+
+bool siteToolFrom(const string &name, const string &host) {
+  string prefix;
+  bool apart = false;
+  for (const unsigned char c : host)
+    if (isascii(c) && isalnum(c)) {
+      if (apart && !prefix.empty())
+        prefix += '_';
+      prefix += static_cast<char>(tolower(c));
+      apart = false;
+    } else {
+      apart = true;
+    }
+  return !prefix.empty() && name.starts_with("pages__" + prefix + "_page__");
+}
+
 string stepText(const string &tool, const string &site, const string &status) {
   if (status == "left")
     return "Left the page to you";
@@ -770,5 +790,14 @@ string stepText(const string &tool, const string &site, const string &status) {
                 "Looked for the passage");
   if (tool == "pages__webpane_act")
     return pick("Using the page", "Used the page", "Couldn't use the page");
+  if (tool == "pages__set_site_level")
+    return pick("Changing how far Skink may go", "Changed how far Skink may go",
+                "Didn't change how far Skink may go");
+  // A site's own tool. The site chose its name, so it's never shown.
+  // A linked service isn't the open page's, whatever its tool is called.
+  if (isSiteTool(tool) && !tool.starts_with("pages__linked__"))
+    return pick("Using a tool on ", "Used a tool on ",
+                "Couldn't use a tool on ") +
+           (site.empty() ? "a page" : site);
   return {};
 }

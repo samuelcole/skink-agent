@@ -73,6 +73,8 @@ class Chat:
     serial, reply, answers, lines_of, see = 0, "", (), None, None
 
     def rpc(self, method, **params):
+        if not hasattr(self, "worded"):
+            self.worded = []
         self.serial += 1
         self.send(id=self.serial, method=method, params=params)
         for line in self.proc.stdout:
@@ -100,6 +102,8 @@ class Chat:
                 before = self.lines if update["toolCallId"] == self.lines_of else []
                 assert update["sessionUpdate"] == "tool_call_update" and steps[:len(before)] == before, (before, steps)
                 self.lines, self.lines_of = steps, update["toolCallId"]
+            if word := update.get("_meta", {}).get("skink", {}).get("step"):
+                self.worded.append(word)
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.reply += update["content"]["text"]
             if update.get("sessionUpdate") == "tool_call_update" and "content" in update:
@@ -123,6 +127,7 @@ class Chat:
         self.window.calls.clear()
         self.window.described.clear()
         self.asked, self.said, self.updates, self.answer, self.on_ask, self.lines = [], [], [], answer, on_ask, []
+        self.worded = getattr(self, "worded", [])
         self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
         meta = dict(_meta=dict(skinkTyped=True)) if typed else {}
@@ -1883,6 +1888,20 @@ def a_close_waits_its_turn_for_another_store():
             assert order[:2] == ["answered", "closed"], order
 
 
+def going_further_reads_in_plain_words():
+    for answer, after in (("allow", "Changed"), ("deny", "Didn't change")):
+        with chat(dict(ceiling=4)) as c:
+            c.worded = []
+            c.level("act_on_own", answer=answer)
+            want = after + " how far Skink may go"
+            assert c.worded[0] == "Changing how far Skink may go" and c.worded[-1] == want, (answer, c.worded)
+            first = c.sid
+            assert "result" in c.rpc("session/close", sessionId=first)
+            c.worded = []
+            c.open(first)
+            assert c.worded and set(c.worded) == {want}, (answer, c.worded)
+
+
 failures = 0
 closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever_the_close_finds_it,
            a_hand_back_goes_on_when_the_page_goes_otherwise,
@@ -1892,7 +1911,7 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
 # A test of its own, "closing", so that neither runs out of time.
 for check in closing if "closing" in sys.argv[2:] else (
               replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
-              asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+              going_further_reads_in_plain_words, asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,

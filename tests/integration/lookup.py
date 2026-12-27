@@ -206,7 +206,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
-        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False):
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -399,7 +399,12 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         time.sleep(0.02)
                     print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                 threading.Thread(target=stop_soon, daemon=True).start()
-            _, resumed = rpc("session/prompt", sessionId=sid, prompt=[part(then)], **handed(then, bool(memories or unreadable)))
+            extra = handed(then, bool(memories or unreadable))
+            if preview:  # the model starts on the words before they're sent
+                print(json.dumps(dict(jsonrpc="2.0", method="skink/preview",
+                                      params=dict(sessionId=sid, words=then, token="t"))), file=proc.stdin, flush=True)
+                extra = dict(_meta=dict(skinkPreview="t"))
+            _, resumed = rpc("session/prompt", sessionId=sid, prompt=[part(then)], **extra)
         if restart_after:
             proc.stdin.close()
             assert proc.wait(20) == 0
@@ -1213,6 +1218,111 @@ def _():
             assert requests[0] == requests[1], (where, online)
 
 
+@check("a site's own tool reads as the site's, never by its name, live and after a reload")
+def _():
+    # The browser makes the name from the host, which loses the dots and dashes,
+    # so the line can only have them from Skink's record of the open page.
+    own = tool("old_river_pots_example_page__orders", id=STR)
+    ask = call("old_river_pots_example_page__orders", id="3")
+    tools, page = (OPEN, READ, POINT, own), {"host": "old-river.pots.example"}
+    for where in (ONLINE, dict(mode="gecko")):
+        for allow, word in (("allow", "Used"), ("deny", "Couldn't use")):
+            r = run([ask, SHIPPED], tools=tools, recall=allow, open_page=page, **where)
+            want = [f"{word} a tool on old-river.pots.example"]
+            assert r["steps"] == want and r["replayed"] == want, (r["steps"], r["replayed"])
+            first = [u["_meta"]["skink"]["step"] for u in r["updates"] if u["sessionUpdate"] == "tool_call"]
+            assert first == ["Using a tool on old-river.pots.example"], first
+    # No record of the page, or a record of another one: no site is claimed.
+    for record in (None, {"host": "elsewhere.example"}):
+        r = run([ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=record)
+        assert r["steps"] == r["replayed"] == ["Used a tool on a page"], (record, r["steps"], r["replayed"])
+
+
+@check("a tool isn't run on another site than the one it was listed with")
+def _():
+    # Two hosts whose tools get the same name, description and schema.
+    own = tool("old_river_pots_example_page__orders", id=STR)
+    ask = call("old_river_pots_example_page__orders", id="3")
+    tools = (OPEN, READ, POINT, own)
+    here, there = {"host": "old-river.pots.example"}, {"host": "old.river-pots.example"}
+    # Swapped while the model answers, or the site is known on one side only:
+    # nothing is asked or sent. The next request is from the new page, and works.
+    for first, later, lines in (
+            (here, there, ["Couldn't use a tool on old-river.pots.example", "Used a tool on old.river-pots.example"]),
+            ({"host": "old-river.pots.example:8443"}, {"host": "old-river.pots.example-8443"}, None),
+            (here, None, ["Couldn't use a tool on old-river.pots.example", "Used a tool on a page"]),
+            (None, here, ["Couldn't use a tool on a page", "Used a tool on old-river.pots.example"])):
+        if lines is None:  # another port, under a name that has it too
+            name = "old_river_pots_example_8443_page__orders"
+            r = run([call(name, id="3"), SHIPPED], tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow",
+                    mode="gecko", open_page=[first, later])
+            assert not r["asked"] and not r["calls"], (first, later, r["asked"], r["calls"])
+            continue
+        r = run([ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[first, later])
+        assert not r["asked"] and not r["calls"], (first, later, r["asked"], r["calls"])
+        told = [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"]
+        assert "page changed its tools" in told[-1], (first, later, told)
+        r = run([ask, ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[first, later])
+        assert len(r["asked"]) == 1 and len(r["calls"]) == 1 and r["said"] == SHIPPED["text"], (first, later, r["asked"], r["calls"])
+        assert r["steps"] == r["replayed"] == lines, (first, later, r["steps"], r["replayed"])
+    # The same site: another path, a reload, or no record at all both times.
+    for first, later in ((dict(here, path="/a"), dict(here, path="/b")), (here, here), (None, None)):
+        r = run([ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[first, later])
+        assert len(r["asked"]) == 1 and len(r["calls"]) == 1, (first, later, r["asked"], r["calls"])
+    # Asking again, and handing the page back, both work after a refusal.
+    r = run([ask, {"text": "It changed."}, ask, SHIPPED], tools=tools, recall="allow", mode="gecko",
+            open_page=[here, there], then="try again")
+    assert len(r["asked"]) == 1 and len(r["calls"]) == 1, (r["asked"], r["calls"])
+    r = run([ask, ask, {"text": "I haven't done it yet."}, ask, SHIPPED], tools=tools, recall="allow", mode="gecko",
+            open_page=[here, there], taken=0, then_free=True, then=HANDED)
+    # The first to reach the browser is left to the person; the second follows Hand back.
+    assert r["replayed"][-2:] == ["Left the page to you", "Used a tool on old.river-pots.example"], r["replayed"]
+    assert len(r["calls"]) == 2 and len(r["asked"]) == 2, (r["calls"], r["asked"])
+
+
+@check("an answer begun before the site changed doesn't run its tool there")
+def _():
+    own = tool("old_river_pots_example_page__orders", id=STR)
+    ask = call("old_river_pots_example_page__orders", id="3")
+    here, there = {"host": "old-river.pots.example"}, {"host": "old.river-pots.example"}
+    # No tool that opens pages, so the words carry no note of which one is open.
+    opts = dict(tools=(own,), recall="allow", mode="gecko", then="and now?", preview=True)
+    r = run([ANSWER, ask, SHIPPED], open_page=here, **opts)
+    assert len(r["asked"]) == 1 and len(r["calls"]) == 1 and len(r["seen"]) == 3, ("the begun answer wasn't used", r["asked"], len(r["seen"]))
+    r = run([ANSWER, ask, SHIPPED], open_page=[here, there], **opts)
+    assert not r["asked"] and not r["calls"], (r["asked"], r["calls"])
+
+
+@check("a linked service's tool isn't taken for one of the open page's")
+def _():
+    name = "linked__get_page__info"
+    r = run([call(name, id="3"), SHIPPED], tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow", mode="gecko",
+            open_page=[{"host": "shop.example"}, {"host": "elsewhere.example"}])
+    assert len(r["calls"]) == 1, (r["calls"], r["asked"], r["steps"])
+
+
+@check("a site's own tool keeps the whole address it's on, or claims none")
+def _():
+    # An IPv6 address needs its brackets, or its port reads as part of it.
+    long = ("a" + "-" * 61 + "a.") * 3 + ("a" + "-" * 59 + "a") + ":8443"
+    for host, prefix, want in (("[2001:db8::1]:8443", "2001_db8_1_8443", "[2001:db8::1]:8443"),
+                               # Too long for the task's log, which would cut off its end.
+                               (long, "a_" * 4 + "a_a_a_a_8443", "a page")):
+        name = prefix + "_page__orders"
+        r = run([call(name, id="3"), SHIPPED], tools=(OPEN, READ, POINT, tool(name, id=STR)), recall="allow",
+                mode="gecko", open_page={"host": host})
+        assert r["steps"] == r["replayed"] == [f"Used a tool on {want}"], (host, r["steps"], r["replayed"])
+
+
+@check("after Hand back a site's own tool is still on its site")
+def _():
+    act, buy = tool("shop_example_page__buy"), call("shop_example_page__buy", item="lamp")
+    r = run([buy, {"text": "I haven't bought it yet."}, READ_IT, buy, {"text": "Bought."}], tools=(OPEN, READ, POINT, act),
+            taken=0, then_free=True, recall="allow", question="buy the lamp", then=HANDED, open_page={"host": "shop.example"})
+    assert [c[0] for c in r["calls"]].count("shop_example_page__buy") == 2, r["calls"]
+    assert r["replayed"][-1] == "Used a tool on shop.example", r["replayed"]
+
+
 @check("a saved yes covers only the tool it was given for, on that site")
 def _():
     labels = {"destructiveHint": False}
@@ -1273,10 +1383,10 @@ def _():
         expect_terminal(r, "Stopped.")
     r = run([call("webpane_read"), call(name, id="broken"), claim], answers="allow", **opts)
     expect_terminal(r, 'Skink got this error: "Something went wrong."', 2)
-    assert len(r["calls"]) == 2 and r["steps"] == r["replayed"] == ["Read the page", None], r["steps"]
+    assert len(r["calls"]) == 2 and r["steps"] == r["replayed"] == ["Read the page", "Couldn't use a tool on a page"], r["steps"]
     r = run([GOOD, READ_IT, FOUND, call(name, id="broken"), claim], answers="allow", **opts)
     expect_terminal(r, 'Skink got this error: "Something went wrong."', 4)
-    assert r["steps"] == r["replayed"] == ["Opened library.example", "Read the page", "Pointed out the passage", None], r["steps"]
+    assert r["steps"] == r["replayed"] == ["Opened library.example", "Read the page", "Pointed out the passage", "Couldn't use a tool on a page"], r["steps"]
 
 
 @check("a failed site tool quotes only short plain text on screen and on reload")
