@@ -71,11 +71,17 @@ bool sameJudge(const Provider &a, const Provider &b) {
 // Returns whether the service works.
 bool Session::startMemory() {
   shared_ptr<MemoryService> started;
+  string failed;
   try {
     const string runtime = environmentVariable("SKINK_MEMORY_RUNTIME");
     require(!runtime.empty());
+    if (fs::exists(nativePath(runtime)))
+      failed = "start";
     started = make_shared<MemoryService>(memoryStopped, nativePath(runtime),
                                          nativePath(storeRoot) / "memory");
+    failed.clear();
+  } catch (const MemoryUnreadable &) {
+    failed = "unreadable";
   } catch (...) {
   }
   const json offered = started ? started->tools : json();
@@ -86,6 +92,7 @@ bool Session::startMemory() {
     memory = std::move(started);
     unique_lock guard(memoryGuard);
     again = !memory && memoryAgain && !memoryStopped;
+    memoryFailed = failed;
     memoryAgain = false;
     memoryStarting = again;
     memoryBusy = memory != nullptr;
@@ -178,7 +185,10 @@ void Session::dropMemory(const shared_ptr<MemoryService> &used) {
     lock_guard access(memoryAccess);
     if (memory == used) {
       memory.reset();
+      const bool unreadable = used->isUnreadable();
       lock_guard guard(memoryGuard);
+      if (unreadable)
+        memoryFailed = "unreadable";
       memoryTools = nullptr;
     }
   }
@@ -190,6 +200,7 @@ void Session::dropMemory(const shared_ptr<MemoryService> &used) {
 void Session::refuseMemory(unique_lock<mutex> &guard) {
   vector<json> refused;
   refused.swap(memoryWaiting);
+  const json why = memoryFailed.empty() ? json() : json{{"reason", memoryFailed}};
   erase_if(memoryWork, [&](const MemoryWork &work) {
     if (!work.id.is_null())
       refused.push_back(work.id);
@@ -197,7 +208,7 @@ void Session::refuseMemory(unique_lock<mutex> &guard) {
   });
   guard.unlock();
   for (const auto &id : refused)
-    errorReply(id, -32603);
+    errorReply(id, -32603, why);
 }
 
 // Ends a start, a save or a call that's under way. What isn't saved yet is
@@ -222,6 +233,7 @@ void Session::closeMemory() {
   if (gone)
     gone->close();
   unique_lock guard(memoryGuard);
+  memoryFailed.clear();
   refuseMemory(guard);
   guard.lock();
   memoryWork.clear();
@@ -371,7 +383,16 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       try {
         removeFile(flag);
       } catch (...) {
-        removed = false;
+        // A file that can't be deleted can often still be emptied, and an
+        // empty one means off (openMemory). Never one that's a link to another
+        // file, which isn't Skink's to empty.
+        error_code failed;
+        if (fs::is_regular_file(fs::symlink_status(flag, failed)) &&
+            fs::hard_link_count(flag, failed) == 1)
+          fs::resize_file(flag, 0, failed);
+        else
+          failed = make_error_code(errc::io_error);
+        removed = !failed;
       }
       closeMemory();
       removed = waiting.clear(nativePath(storeRoot)) && removed;
@@ -384,6 +405,8 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(memoryEnabled);
   if (action == "connect") {
+    // A cancelled lookup can receive a refusal after its caller has gone.
+    currentMemory();
     unique_lock guard(memoryGuard);
     if (memoryTools.is_null()) {
       // Whatever kept it from starting may be gone since that start began.
@@ -733,12 +756,14 @@ bool shareSubject(const string &a, const string &b) {
                 [&](const auto &word) { return right.contains(word); });
 }
 
-// Skink can connect in the background; never hold its chat for startup.
+// Skink can connect in the background; never hold its chat for startup. The
+// note tells the AI why it has no memories. After a failed start each message
+// has it tried again, but none waits for that.
 string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
                            string &note) {
   require(remembers(provider));
   const bool tooLong = characters(text) > 1000;
-  bool late = false;
+  bool late = false, failed = false;
   vector<LeftOver> unsaved;
   currentMemory(); // one that has ended is started again
   {
@@ -747,7 +772,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     // Standalone ACP clients can't request a connection before their first
     // question. Keep their existing chance to recall on that first turn.
     const auto deadline = chrono::steady_clock::now() + 2s;
-    while (!browserClient && memoryStarting && !turn.stopped &&
+    while (!browserClient && !tooLong && memoryStarting &&
+           memoryFailed.empty() && !turn.stopped &&
            chrono::steady_clock::now() < deadline)
       memoryChanged.wait_for(guard, 50ms);
     // What they typed before it was ready, or before Skink was last closed, may
@@ -759,9 +785,8 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
       memoryChanged.wait_for(guard, 50ms);
     }
     late = memoryTools.is_null();
-    if (!late && tooLong)
-      return {};
-    if (!late) {
+    failed = !memoryFailed.empty();
+    if (!late && !tooLong) {
       size_t total = 0;
       for (const auto &[order, entry] : leftOver) {
         total += characters(entry.words);
@@ -779,6 +804,28 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     }
   }
   require(!turn.stopped);
+  // Said in every message, it would get in the way of what they came for.
+  const auto cannotOpen = [&] {
+    turn.saysNoMemory = true;
+    return string("You can't save changes to memory right now. For requests "
+                  "to remember or forget something, say only that you can't "
+                  "save that change right now. Never say or imply that you "
+                  "noted it, saved it, forgot it or will remember it. "
+                  "Skink's memories of earlier chats couldn't be opened. "
+                  "Skink hasn't deleted them. ") +
+           (turn.chat->toldNoMemory
+                ? "Don't bring this up again for ordinary questions. "
+                : "Begin by saying in one short sentence that you couldn't "
+                  "open your memories and can't save anything right now. ") +
+           "Then answer as usual. Never say you weren't told or that you "
+           "have no memory.\n\n";
+  };
+  if (failed) {
+    note = cannotOpen();
+    return {};
+  }
+  if (tooLong && !late)
+    return {}; // it skips the lookup, but not what's wrong with memory
   if (late) {
     note = "Skink's memory of earlier chats isn't ready yet, so nothing from "
            "it is here. Never say that you don't remember, that you weren't "
@@ -799,9 +846,19 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
            "something the user told you before, say that your memory was too "
            "slow this time and that they can ask again.\n\n";
   } catch (...) {
+    // Only an unreadable store gets the specific note: any other death (a
+    // crash, a malformed reply) isn't the ticket this note describes.
+    const bool unreadable = service->isUnreadable();
     dropMemory(service);
     // A stopped turn mustn't go on to ask its AI.
     require(!turn.stopped);
+    note = unreadable ? cannotOpen()
+                       : "Skink's memory of earlier chats didn't answer, so "
+                         "nothing from it is here. Never say that you don't "
+                         "remember, that you weren't told or that you have no "
+                         "memory. If the answer depends on something the user "
+                         "told you before, say that your memory had a problem "
+                         "this time and that they can ask again.\n\n";
   }
   return {};
 }

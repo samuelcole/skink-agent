@@ -6,7 +6,8 @@
 // unless it says REDO: then the calls are made again. With TELL in it, a CALL
 // message ends with the last tool's result. A yes-or-no question about a button
 // gets "No.", or something else for one called Remove, Hm or Broken. One about a
-// message that holds "FROM BEFORE" gets "yes". A request
+// message that holds "FROM BEFORE" gets "yes", unless it's whether they're still
+// on the same request and one holds "NEW SUBJECT". A request
 // with "WAIT FOR STOP" anywhere in the user message, also in a question about
 // it, gets no answer until it's ended: by Stop, or by that question's own time
 // limit. Asked by the memory service whether to keep a message, it says yes, as
@@ -33,6 +34,17 @@ public:
       while (!stopped && !(step.stop && *step.stop))
         this_thread::sleep_for(chrono::milliseconds(20));
       throw runtime_error("Stopped");
+    }
+    if (words.find("LOOK ASKS") != string::npos) {
+      reply.content = "It's a recipe. Shall I go on?";
+      return reply;
+    }
+    if ((words.find("still talking about the same request?") != string::npos &&
+         words.find("NEW SUBJECT") != string::npos) ||
+        (words.find("carry on with that request?") != string::npos &&
+         words.find("The stuffed one") != string::npos)) {
+      reply.content = "no";
+      return reply;
     }
     if (words.ends_with("Answer with one word, yes or no.") &&
         words.find("FROM BEFORE") != string::npos) {
@@ -64,6 +76,12 @@ public:
       }
       if (words.find("rather than a question?") != string::npos) {
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("rather than only an answer in words?") != string::npos) {
+        reply.content = words.find("JUST ASKING") != string::npos ? "No."
+                        : words.find("NOT CLEAR") != string::npos ? "Perhaps."
+                                                                  : "Yes.";
         return reply;
       }
       if (words.find("say that this was done?") != string::npos) {

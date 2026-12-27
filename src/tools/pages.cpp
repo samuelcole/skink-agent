@@ -561,6 +561,14 @@ struct Session::Page : Tool {
   }
 
   string execute(const json &args) override {
+    struct End {
+      Session &session;
+      Turn &turn;
+      ~End() {
+        if (turn.endsWithCall)
+          session.stop(turn);
+      }
+    } end{session, turn};
     if (archiveTool(get_name()))
       return session.readArchive(turn, get_name(), args);
     return session.execute(turn, get_name(), args);
@@ -790,6 +798,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
   }
+  for (auto &step : steps)
+    step.asksAlone = turn.asksEachPress && step.act != "type";
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
@@ -802,10 +812,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
-  for (const auto &step : steps)
-    if (const string which = step.role + "\n" + step.name + "\n" + step.under;
-        !turn.misfitTold.contains(which) && notAskedFor(turn, *page, step)) {
+  for (auto &step : steps) {
+    const string which = step.role + "\n" + step.name + "\n" + step.under;
+    step.doubted = turn.misfitTold.contains(which);
+    if (!step.doubted && notAskedFor(turn, *page, step)) {
       turn.misfitTold.insert(which);
+      // A press may well lead to an answer. That's for them to say.
+      if (step.act != "type" && onlyAsking(turn)) {
+        step.doubted = true;
+        continue;
+      }
       return unmade("They didn't ask for " + step.words() + ". " +
                     (turn.chat->inParts
                          ? "What they asked for may be in another part of the page. "
@@ -813,6 +829,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                            "them it isn't on this page. ") +
                     "Never use something else instead, and never say it's done.");
     }
+  }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
@@ -1506,11 +1523,22 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // The person can take the page before even the first target check.
       const bool taken = name == "pages__webpane_act" && !chat.denied &&
                          !turn.stopped && pageUsed(turn, /* reporting */ true);
-      if ((taken || stoppedLater) && !result.leftOn.empty()) {
-        left = taken; // Stop isn't a takeover; keep the step report as it was.
+      const auto leave = [&] {
         leavePage(turn, name, json::object(), siteOf(result.leftOn),
                   result.leftSteps,
                   toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+      };
+      if ((taken || stoppedLater) && !result.leftOn.empty()) {
+        left = taken; // Stop isn't a takeover; keep the step report as it was.
+        leave();
+      } else if (turn.returning && !chat.denied && !result.leftOn.empty() &&
+                 !turn.takingUp.is_object() && !chat.leftUndone.is_object()) {
+        // A step before these consumed the offer. They're what's left to take
+        // up now, if Stop comes before the model proposes them again, or came
+        // during the check above.
+        leave();
+        turn.takingUp = exchange(chat.leftUndone, json());
+        turn.leftNote.clear();
       }
       if (taken) {
         turn.takePage();
@@ -1564,7 +1592,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // It may have worked even if the turn is stopped before saying so.
         if (siteTool(name))
           for (json *step : {&turn.takingUp, &turn.chat->leftUndone})
-            if (step->is_object() && step->at("name") == name)
+            // Its own step, or a press put off: the tool may do that too.
+            if (step->is_object() && (step->at("name") == name ||
+                                      step->at("name") == "pages__webpane_act"))
               *step = unnamed(*step);
         json asked = {{"name", name.substr(7)}, {"arguments", args}};
         // The window opens a local address only if the person typed it.
