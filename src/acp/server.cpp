@@ -346,7 +346,13 @@ void Session::serve(Provider *provider, const string &modelName) {
         const bool looks =
             p.value("_meta", json::object()).value("skinkLook", false);
         require(!looks || visible.empty());
-        if (visible.empty() && chat.denied && !looks) {
+        // Set by the window's own button, never by words: see handBackMeta.
+        const bool handedBack =
+            p.value("_meta", json::object()).value("skinkHandBack", false);
+        // It may have been pressed just before the page was closed.
+        const bool withdrawn = handedBack && chat.closes &&
+                               !(chat.leftOffered && chat.stands(chat.leftUndone));
+        if (withdrawn || (visible.empty() && chat.denied && !looks)) {
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -401,15 +407,6 @@ void Session::serve(Provider *provider, const string &modelName) {
             !visible.empty() &&
             (!browserClient ||
              p.value("_meta", json::object()).value("skinkTyped", false));
-        // Set by the window's own button, never by words: see handBackMeta.
-        const bool handedBack =
-            p.value("_meta", json::object()).value("skinkHandBack", false);
-        // The window may have queued this button press before a close.
-        // Don't turn it into a new instruction after the offer is gone.
-        if (browserClient && handedBack && chat.offerWithdrawn) {
-          result(id, {{"stopReason", "end_turn"}});
-          continue;
-        }
         turn.retry = browserClient && !looks && !handedBack &&
                      p.value("/_meta/skinkRetry"_json_pointer, json()) == true;
         turn.keepPage = turn.retry &&
@@ -463,7 +460,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where busy
         // is already true for this turn but its running mark still isn't.
-        chat.consideringOffer = chat.leftOffered && !looks && !visible.empty();
+        turn.resuming = handedBack; // typed words may mean it too: see run()
         turn.running = true;
         turn.plan = std::exchange(preview, nullopt);
         try {

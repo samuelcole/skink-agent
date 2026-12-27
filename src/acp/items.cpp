@@ -43,45 +43,16 @@ void Session::itemRequest(const json &id, const json &p) {
     // address alone can also mean a popup closed itself. Never store the
     // signal in the item or pass it on to a provider.
     const bool closed = p.contains("closedPage");
-    if (closed) {
-      require(browserClient && action == "update" && p.size() == 4 &&
-              p.at("closedPage") == true && p.at("page").is_null());
-      // As in openChat, lock the original provider's store before touching
-      // its log. A refused close must not clear the item's page either.
-      const auto current = items.branch(p.at("id")).front();
-      if (current.contains("sessionId")) {
-        const string key = current.at("sessionId");
-        if (!live.contains(key) && chatExists(key))
-          storeFor(key);
-      }
-    }
+    require(!closed || (browserClient && action == "update" && p.size() == 4 &&
+                        p.at("closedPage") == true && p.at("page").is_null()));
     auto fields = p;
     fields.erase("closedPage");
-    auto item = action == "add" ? items.add(fields) : items.update(fields, browserClient);
+    auto item = action == "add" ? items.add(fields)
+                : closed ? items.update(fields, true, [&](const json &saved) {
+                    pageClosed(saved.value("sessionId", ""));
+                  })
+                         : items.update(fields, browserClient);
     describeItem(item);
-    if (closed && item.contains("sessionId")) {
-      const auto key = item.at("sessionId").get<string>();
-      unique_lock<mutex> stream(taskStream);
-      if (auto it = live.find(key); it != live.end()) {
-        auto &chat = it->second;
-        chat.task.pageClosed();
-        if (turns.count(key) && turns.at(key).running) {
-          chat.discardOffer = true;
-          if (chat.consideringOffer) {
-            // stop takes approval, which must precede taskStream. The ACP
-            // thread can't start a different turn before handling this one.
-            stream.unlock();
-            stop(turns.at(key));
-          }
-        } else {
-          chat.discardHandBack();
-        }
-      } else {
-        TaskLog log;
-        log.open(storeRoot, key);
-        log.pageClosed();
-      }
-    }
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
     errorReply(id, -32603, {{"reason", "items_unreadable"}});
@@ -90,6 +61,34 @@ void Session::itemRequest(const json &id, const json &p) {
   } catch (const NoSpace &) {
     errorReply(id, -32603, {{"reason", "no_space"}});
   }
+}
+
+// What was left on the page is withdrawn, now and after a restart. It's written
+// down before the address goes: if it can't be, both stay as they were.
+void Session::pageClosed(const string &key) {
+  if (key.empty() || !filesystem::exists(TaskLog::logPath(storeRoot, key)))
+    return;
+  const auto open = live.find(key);
+  if (open == live.end()) {
+    {
+      // As in openChat: another process may have this chat.
+      lock_guard lock(approval);
+      storeFor(key);
+    }
+    TaskLog log;
+    log.open(storeRoot, key);
+    log.pageClosed();
+    return;
+  }
+  const auto turn = turns.find(key);
+  {
+    lock_guard<mutex> stream(taskStream);
+    open->second.task.pageClosed();
+    ++open->second.closes;
+    if (turn == turns.end() || !turn->second.running || !turn->second.resuming)
+      return;
+  }
+  stop(turn->second); // takes approval, which comes before taskStream
 }
 
 // The words the person hasn't sent. Only an ACP client reaches these too, and

@@ -116,10 +116,9 @@ public:
   void disclosure(bool recalled);
   void text(const std::string &chunk);
   void flushText();
-  void pageClosed() {
-    flushText();
-    append({{"type", "page_closed"}});
-  }
+  // The person closed the task's last page. Words still being written stay
+  // where they are: if this can't be saved, they aren't lost with it.
+  void pageClosed() { append({{"type", "page_closed"}}); }
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
   // No rawInput is logged at all: see the .cpp for why. A live tool_call
   // keeps the original, full title and its rawInput; only what's written

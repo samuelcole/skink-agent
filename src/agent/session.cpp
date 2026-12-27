@@ -392,10 +392,8 @@ void Session::restoreLeft(const string &key) {
     const auto type = eventField<string>(e, "type", "");
     if (type == "turn_start")
       looked = eventField<bool>(e, "looked", false);
-    if (type == "page_closed") {
-      chat.discardHandBack();
-      continue;
-    }
+    if (type == "page_closed")
+      ++chat.closes;
     if (looked && type != "hand_back")
       continue;
     if (type == "turn_start") {
@@ -418,10 +416,10 @@ void Session::restoreLeft(const string &key) {
                                         ? "a click or typing on the page; "
                                           "which one wasn't saved, so ask"
                                         : tool},
-                          {"known", !url.empty()}};
+                          {"known", !url.empty()},
+                          {"closes", chat.closes}};
       chat.leftAsked = eventField<string>(e, "asked", "");
       chat.leftOffered = true;
-      chat.offerWithdrawn = false;
     }
   }
 }

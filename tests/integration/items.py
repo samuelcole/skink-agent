@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 if hasattr(signal, "alarm"):
@@ -336,6 +337,23 @@ if os.name == "posix":
                 agent.refuse("skink/items", action="update", id=ident, page=None, closedPage=True)
                 assert log.read_bytes() == before, "a refused close wrote to the log"
                 assert agent.items()[0]["page"] == "https://example.org/"
+                # The other process gives an item its chat just as it's closed.
+                ident = agent.item(action="add", text="later")["identifier"]
+                agent.item(action="update", id=ident, page="https://example.org/")
+                saved = store / "items" / "items.json"
+                with open(store / "items" / "lock", "r+") as listed:
+                    fcntl.flock(listed, fcntl.LOCK_EX)
+                    print(json.dumps({"jsonrpc": "2.0", "id": 900, "method": "skink/items", "params": {
+                        "action": "update", "id": ident, "page": None, "closedPage": True}}), file=agent.proc.stdin, flush=True)
+                    time.sleep(0.5)  # it's waiting for the list by now
+                    doc = json.loads(saved.read_text(encoding="utf-8"))
+                    first, last = doc["items"]
+                    last["sessionId"] = first.pop("sessionId")
+                    saved.write_text(json.dumps(doc), encoding="utf-8")
+                refused = json.loads(agent.proc.stdout.readline())
+                assert refused["id"] == 900 and "error" in refused, refused
+                assert log.read_bytes() == before, "wrote to a chat another process has"
+                assert agent.items()[1]["page"] == "https://example.org/"
 
 # A store that can't be opened, or a provider this build doesn't know, blocks
 # the whole removal rather than leaving a transcript behind.

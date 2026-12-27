@@ -94,6 +94,10 @@ private:
     // it, under taskStream, before the last status is sent. Other work can
     // keep the process busy without any turn running.
     std::atomic_bool running{false};
+    // It goes on with a step that was left, so closing the page stops it.
+    // closes is the chat's count when its latest call began. Under taskStream.
+    bool resuming = false;
+    int closes = 0;
     // Joined before a turn is erased: busy clears a moment before it returns.
     std::thread worker;
     std::optional<Preview> plan; // made for this message, and maybe of use
@@ -468,17 +472,12 @@ private:
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
-    // Under taskStream. While a turn owns the chat, let it discard the
-    // offer itself instead of modifying its working state on the ACP thread.
-    bool discardOffer = false;
-    bool consideringOffer = false;
-    bool offerWithdrawn = false;
-    void discardHandBack() {
-      leftUndone = nullptr;
-      leftAsked.clear();
-      leftOffered = leftCut = leftTyped = discardOffer = false;
-      offerWithdrawn = true;
-      leftNotice = {};
+    // How often the person closed the task's last page. A step that was left
+    // carries the count from then, so a close withdraws it without touching
+    // what the running turn is working with. Under taskStream.
+    int closes = 0;
+    bool stands(const json &left) const {
+      return left.is_object() && left.at("closes") == closes;
     }
     // The turn that offered it was stopped, failed or reached the limit, so its
     // last words are no answer.
@@ -547,6 +546,7 @@ private:
                        const std::string &message, const std::string &asked);
   void offerHandBack(Turn &turn, const std::string &note);
   static json unnamed(const json &step);
+  void pageClosed(const std::string &key);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);

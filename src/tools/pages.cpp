@@ -503,7 +503,8 @@ void Session::leavePage(Turn &turn, const string &name, const json &args,
       {"arguments", args},
       {"site", site},
       {"page", page},
-      {"shown", siteText(shown.size() > 600 ? name : shown, 600)}};
+      {"shown", siteText(shown.size() > 600 ? name : shown, 600)},
+      {"closes", turn.closes}};
 }
 void Session::pageReturned(Turn &turn) {
   turn.hasRead = turn.searchedWhileTaken = false;
@@ -1232,6 +1233,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       "The person chose to keep the page open. Do not ask again this turn.";
   if (turn.keptOpen && name == "pages__webpane_close")
     return keptMessage;
+  // Closing the page itself is a step of the turn, not the end of it. Until
+  // it's known to be closed, a close by the person still is.
+  bool resumes = false;
+  {
+    lock_guard<mutex> stream(taskStream);
+    turn.closes = turn.chat->closes;
+    if (name == "pages__webpane_close")
+      resumes = exchange(turn.resuming, false);
+  }
+  const auto stillOpen = [&] {
+    lock_guard<mutex> stream(taskStream);
+    turn.resuming |= resumes;
+  };
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
   if (name == "pages__webpane_open" && args.contains("url") &&
@@ -1613,6 +1627,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // note. A successful call earlier in the same turn must never be
     // blamed for an unrelated failure that comes after it.
     turn.lastToolName = name;
+    stillOpen();
     json failedUpdate = {{"toolCallId", key}, {"status", "failed"}};
     if (!permissionOutcome.empty())
       failedUpdate["_meta"]["skink"]["permission"] = permissionOutcome;
@@ -1627,6 +1642,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     throw;
   }
+  if (failed || kept)
+    stillOpen();
   if (failed || left || sentBack)
     turn.answerAt.reset();
   done["status"] = failed ? "failed" : "completed";

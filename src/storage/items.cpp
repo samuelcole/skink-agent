@@ -175,7 +175,8 @@ json Items::add(const json &request) const {
   return item;
 }
 
-json Items::update(const json &request, bool byPerson) const {
+json Items::update(const json &request, bool byPerson,
+                   const function<void(const json &)> &first) const {
   onlyFields(request,
              {"action", "id", "text", "url", "page", "state", "sessionId"});
   require(request.size() > 2);
@@ -184,6 +185,8 @@ json Items::update(const json &request, bool byPerson) const {
   withFileLock(file.parent_path(), [&] {
     auto doc = load();
     auto &item = find(doc.at("items"), id);
+    if (first)
+      first(item);
     if (request.contains("text")) {
       setText(item, request.at("text"));
       if (!byPerson)

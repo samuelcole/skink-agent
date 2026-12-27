@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
@@ -31,7 +32,10 @@ public:
   json add(const json &request) const;
   // id; text, url, page, state, sessionId. Text that isn't byPerson is no
   // longer what they typed.
-  json update(const json &request, bool byPerson) const;
+  // first is given the item as saved, with the list locked. If it throws,
+  // nothing changes.
+  json update(const json &request, bool byPerson,
+              const std::function<void(const json &)> &first = {}) const;
   // The item and everything nested under it.
   json branch(const std::string &id) const;
   void remove(const std::string &id) const;
