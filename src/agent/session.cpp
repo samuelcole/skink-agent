@@ -1,5 +1,6 @@
 #include "agent/session.h"
 #include "agent/check.h"
+#include "providers/completion.h"
 #include "tools/lookup.h"
 #include "tools/passage.h"
 #include <regex>
@@ -46,6 +47,20 @@ string trimmed(const string &text) {
     return "";
   return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
 }
+
+// Only a fixed kind leaves the agent. The recorded identity can include a
+// gateway's endpoint hash and the person's account at that gateway.
+string_view providerKind(string_view who) {
+  const auto id = who.substr(0, who.find('/'));
+  if (id == "native")
+    return "local";
+  if (id == "codex")
+    return "codex";
+  if (id.starts_with("gateway-") && id.size() == 8 + 64 &&
+      id.find_first_not_of("0123456789abcdef", 8) == string_view::npos)
+    return "online";
+  return {};
+}
 } // namespace
 
 string Session::taskStatusForStopReason(const string &stopReason) {
@@ -75,9 +90,7 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
   if (stopReason == "cancelled")
     return "[Cancelled before finishing.]";
   if (stopReason == "max_tokens")
-    return spoke ? "This answer was cut short."
-                 : "The AI ran out of room before it could answer. Try asking "
-                   "for something shorter.";
+    return spoke ? "This answer was cut short." : kAnswerTooLong;
   if (stopReason == "max_turn_requests")
     return "Skink stopped here. There may be more to do.";
   if (stopReason == "memory") {
@@ -161,7 +174,7 @@ void Session::sendTask(const string &key, const TaskLog &log,
 // status alone; a resolved one gets a matching tool_call_update, tagged with
 // the permission's outcome when one was asked. Assumes taskStream is
 // already held: see replayTask/peekTask.
-void Session::replayTaskLocked(const string &key) {
+string_view Session::replayTaskLocked(const string &key) {
   auto &chat = live.at(key);
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
@@ -219,6 +232,16 @@ void Session::replayTaskLocked(const string &key) {
   }
   // Whether the current turn has shown a question, and any reply text.
   bool asked = false, replied = false;
+  bool receiptTurn = false, showedAnswer = false;
+  string_view turnKind, lastAnswerKind;
+  const auto noteAnswer = [&] {
+    // A later answer of unknown origin replaces, not inherits, the
+    // last known kind. Receipts and failure notes aren't AI answers.
+    if (!receiptTurn) {
+      showedAnswer = true;
+      lastAnswerKind = turnKind;
+    }
+  };
   // When an answer came from a page and nothing on it was pointed at, the old
   // window asks for that in one more turn, with no question. It keeps that
   // turn's words off the screen, unless pointing failed and they add
@@ -227,8 +250,18 @@ void Session::replayTaskLocked(const string &key) {
   string answer;               // what the turn before it said
   optional<string> directions; // said since pointing failed
   map<string, string> toolNames;
+  static const regex receiptId("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
+    // Skink can write its own tool confirmation. If the call line is
+    // damaged, surviving action, status, step or permission records still count.
+    if (type == "tool_call" || type == "tool_status" || type == "tool_step" ||
+        type == "permission_open" || type == "permission_close" ||
+        type == "action_start" || type == "action_end") {
+      turnKind = {};
+      if (showedAnswer)
+        lastAnswerKind = {};
+    }
     if (type == "turn_start") {
       // Never echoed: an assistant-only turn (no visible question) or a
       // shortcut/offline receipt (echo explicitly false) sends no live
@@ -244,7 +277,12 @@ void Session::replayTaskLocked(const string &key) {
         echo = requiredField<bool>(e, "echo").value_or(false);
       const bool looked = eventField<bool>(e, "looked", false);
       asked = question && (!question->empty() || looked) && echo;
-      replied = false;
+      receiptTurn = requiredField<bool>(e, "echo") == false &&
+                    regex_match(eventField<string>(e, "controlId", ""), receiptId);
+      turnKind = question && !e.contains("controlId")
+                     ? providerKind(eventField<string>(e, "provider", ""))
+                     : string_view{};
+      replied = showedAnswer = false;
       pointing = unpointed && question && question->empty() && !looked;
       unpointed = false;
       directions.reset();
@@ -259,6 +297,17 @@ void Session::replayTaskLocked(const string &key) {
         if (directions)
           *directions += *text;
       } else if (text) {
+        if (const auto first = text->find_first_not_of(" \t\r\n"); first != string::npos) {
+          const auto words = string_view(*text).substr(
+              first, text->find_last_not_of(" \t\r\n") - first + 1);
+          if (words == kNothingLeft || words == kActionFailed ||
+              words == kControlFailed || words == kAnswerTooLong ||
+              words == kActionNotDone ||
+              words == kCheckPageBeforeRetry || words == kNothingToAdd ||
+              words == kNoAnswerReply || words == "Stopped.")
+            turnKind = {};
+          noteAnswer();
+        }
         replied = true;
         answer += *text;
         update(key, "agent_message_chunk",
@@ -344,18 +393,22 @@ void Session::replayTaskLocked(const string &key) {
           stopReason == "end_turn" || stopReason == "max_tokens" ||
           stopReason == "max_turn_requests";
       if (finished && directions && !trimmed(*directions).empty() &&
-          trimmed(*directions) != trimmed(answer))
+          trimmed(*directions) != trimmed(answer)) {
+        noteAnswer();
         update(key, "agent_message_chunk",
               {{"content", {{"type", "text"}, {"text", *directions}}}});
+      }
       // Only a finished question is followed by that extra turn.
       unpointed = unpointed && asked && finished;
-      asked = pointing = false;
+      asked = pointing = receiptTurn = showedAnswer = false;
+      turnKind = {}; // Orphaned text after a damaged start has no provider.
       directions.reset();
     }
     // tool_status, permission_open and permission_close have no ACP
     // update of their own: they're already folded into the tool_call and
     // tool_call_update above, and the status the caller sends next.
   }
+  return lastAnswerKind;
 }
 
 // What the window needs to offer "Hand back": for an action on a site, the start
@@ -412,10 +465,10 @@ void Session::restoreLeft(const string &key) {
   }
 }
 
-void Session::replayTask(const string &key) {
+string_view Session::replayTask(const string &key) {
   lock_guard<mutex> stream(taskStream);
   live.at(key).task.flushText();
-  replayTaskLocked(key);
+  return replayTaskLocked(key);
 }
 
 // A session/load for the session that is busy *in this very process* is a
@@ -742,6 +795,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     lock_guard<mutex> guard(userWordsGuard);
     userWords.try_emplace(key, UserWords{std::move(said), {}});
   }
+  json response = {
+      {"_meta", {{"workingDir", cwd}, {"extensionResults", json::array()}}}};
   if (load) {
     // No process is running this chat right now (the only live, busy case
     // returned above already): any turn a previous process left open was
@@ -766,14 +821,12 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         storeFor(key).markStarted(key);
       }
     restoreLeft(key);
-    replayTask(key);
+    const auto lastAnswerKind = replayTask(key);
+    if (!lastAnswerKind.empty())
+      response["_meta"]["skinkLastAnswerProvider"] = lastAnswerKind;
     auto [status, stopReason] = idleTaskStatus(key);
     sendTask(key, live.at(key).task, status, stopReason);
-  }
-
-  json response = {
-      {"_meta", {{"workingDir", cwd}, {"extensionResults", json::array()}}}};
-  if (!load)
+  } else
     response["sessionId"] = sid;
   result(id, response);
 }

@@ -21,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -35,6 +36,17 @@ public:
   void start(const std::string &source, const std::string &root, bool gecko);
 
 private:
+  // These fixed replies can be recorded as text without an AI answer.
+  static constexpr auto kNothingLeft = "There's nothing left to do.";
+  static constexpr auto kActionFailed = "That didn't work. Try asking again.";
+  static constexpr auto kControlFailed = "That control didn't work.";
+  static constexpr auto kActionNotDone =
+      "That isn't done. Skink didn't press or type anything on this page.";
+  static constexpr auto kCheckPageBeforeRetry =
+      "That didn't work. Check the page before trying again.";
+  static constexpr auto kAnswerTooLong =
+      "The AI ran out of room before it could answer. Try asking for something shorter.";
+
   // Guards each turn's pendingPermission: the one awaiting an answer, if any,
   // published outside the approval mutex (which approve() releases for up to 90 seconds
   // while changed.wait_for actually waits, so a concurrent mid-turn
@@ -524,10 +536,10 @@ private:
   // Replays one session's task log as standard ACP session/updates, under
   // taskStream (assumed already held by the caller): flush, snapshot and
   // emit as one atomic step relative to any live write.
-  void replayTaskLocked(const std::string &key);
+  std::string_view replayTaskLocked(const std::string &key);
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
-  void replayTask(const std::string &key);
+  std::string_view replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
   std::string yesOrNo(Turn &turn, Provider &provider,
                       const std::string &question, bool plain = false);
