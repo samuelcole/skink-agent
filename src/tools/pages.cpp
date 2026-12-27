@@ -207,10 +207,7 @@ json Session::mcp(Turn &turn, string method, json params) {
     throw;
   }
 }
-bool Session::siteTool(const string &name) {
-  static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
-  return regex_match(name, page);
-}
+bool Session::siteTool(const string &name) { return isSiteTool(name); }
 json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
@@ -1300,8 +1297,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
               args.at("url").is_string()
           ? siteOf(args.at("url"))
           : "";
-  // A site's tool came in the same list as the page it belongs to.
-  const string stepSite = siteTool(name) ? turn.openPageHost : site;
+  // A site's tool is named from the record of the open page, and only while
+  // that's still the page the model was shown and the tool belongs to it.
+  const string stepSite =
+      !siteTool(name) ? site
+      : turn.openPageHost == turn.shownHost &&
+              siteToolFrom(name, turn.openPageHost)
+          ? turn.openPageHost
+          : "";
   // What the person watching reads instead of the tool's name.
   const auto describe = [&](json &update, const char *status) {
     if (auto step = stepText(name, stepSite, status); !step.empty())

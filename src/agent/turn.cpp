@@ -1693,6 +1693,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     while (true) {
       vector<unique_ptr<Tool>> pages;
       turn.shown = turn.catalog;
+      turn.shownHost = turn.openPageHost;
       for (auto &t : turn.catalog)
         pages.push_back(page(turn, t));
       vector<unique_ptr<Callback>> callbacks;

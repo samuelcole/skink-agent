@@ -1207,19 +1207,28 @@ def _():
 
 @check("a site's own tool reads as the site's, never by its name, live and after a reload")
 def _():
-    tools = (OPEN, READ, POINT, ORDERS)
-    # The tool's name says shop.example. Skink's record of the open page is what counts.
-    page = {"host": "oldriverpots.example"}
-    for where in (dict(script=[LOOK_UP, SHIPPED], **ONLINE), dict(script=[LOOK_UP, SHIPPED], mode="gecko")):
+    # The browser makes the name from the host, which loses the dots and dashes,
+    # so the line can only have them from Skink's record of the open page.
+    own = tool("old_river_pots_example_page__orders", id=STR)
+    ask = call("old_river_pots_example_page__orders", id="3")
+    tools, page = (OPEN, READ, POINT, own), {"host": "old-river.pots.example"}
+    for where in (ONLINE, dict(mode="gecko")):
         for allow, word in (("allow", "Used"), ("deny", "Couldn't use")):
-            r = run(tools=tools, recall=allow, open_page=page, **where)
-            want = [f"{word} a tool on oldriverpots.example"]
+            r = run([ask, SHIPPED], tools=tools, recall=allow, open_page=page, **where)
+            want = [f"{word} a tool on old-river.pots.example"]
             assert r["steps"] == want and r["replayed"] == want, (r["steps"], r["replayed"])
             first = [u["_meta"]["skink"]["step"] for u in r["updates"] if u["sessionUpdate"] == "tool_call"]
-            assert first == ["Using a tool on oldriverpots.example"], first
-    # With no record of the page, it still isn't called by its name.
-    r = run(tools=tools, recall="allow", script=[LOOK_UP, SHIPPED], mode="gecko")
-    assert r["steps"] == r["replayed"] == ["Used a tool on a page"], (r["steps"], r["replayed"])
+            assert first == ["Using a tool on old-river.pots.example"], first
+    # No record of the page, or a record of another one: no site is claimed.
+    for record in (None, {"host": "elsewhere.example"}):
+        r = run([ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=record)
+        assert r["steps"] == r["replayed"] == ["Used a tool on a page"], (record, r["steps"], r["replayed"])
+    # The page changes under the chat. A later call to the first page's tool
+    # isn't said to be on the new one, even one whose name would read the same.
+    for later in ("elsewhere.example", "old.river-pots.example"):
+        r = run([ask, ask, SHIPPED], tools=tools, recall="allow", mode="gecko", open_page=[page, {"host": later}])
+        want = ["Used a tool on old-river.pots.example", "Used a tool on a page"]
+        assert r["steps"] == r["replayed"] == want, (later, r["steps"], r["replayed"])
 
 
 @check("a saved yes covers only the tool it was given for, on that site")
