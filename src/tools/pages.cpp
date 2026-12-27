@@ -1887,8 +1887,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (!typedInstead.empty() && turn.terminalReply.empty())
     known = "\n\n[Skink's note, not the page's. That search didn't work, so the "
             "saved notes may be out of date. Open " + typedInstead + " instead.]";
-  if (!turn.localTurn)
+  if (!turn.localTurn) {
+    if (name == "pages__webpane_open" && !known.empty() && typedInstead.empty())
+      turn.guideSuffixes.push_back(known);
     return text + known;
+  }
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its
   // tools, it put a lamp in the cart when asked the price.
