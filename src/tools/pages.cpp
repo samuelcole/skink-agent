@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -655,13 +656,18 @@ void Session::LeftNotice::remember(const SkippedSteps &candidate, bool stopped) 
 void Session::LeftNotice::defer(const SkippedSteps &steps) {
   if (original.empty())
     return;
+  // Match each earlier control at most once. Two controls in the same
+  // proposal can have the same name, and both were skipped.
+  map<string, size_t> known;
+  for (const auto *list : {&original, &deferred})
+    for (const auto &step : *list)
+      ++known[step.name];
   for (const auto &step : steps) {
-    // Two unnamed buttons aren't necessarily the same button. Nor are two
-    // names that look the same only after cutting them to fit the answer.
-    if (!step.name.empty() &&
-        (ranges::find(original, step.name, &SkippedControl::name) != original.end() ||
-         ranges::find(deferred, step.name, &SkippedControl::name) != deferred.end()))
+    // Never match unnamed controls or compare shortened labels.
+    if (!step.name.empty() && known[step.name]) {
+      --known[step.name];
       continue;
+    }
     deferred.push_back(step);
   }
 }
