@@ -199,7 +199,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
-        other=None, memories=None, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
+        other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
@@ -266,13 +266,14 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             if on:
                 env[name] = "1"
         meta = {}
-        if memories:
-            make_runtime(Path(root, "runtime"), Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
+        if memories or unreadable:
+            service = "raise SystemExit(3)\n" if unreadable else Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8")
+            make_runtime(Path(root, "runtime"), service)
             Path(root, "store/memory").mkdir(parents=True)
             Path(root, "store/memory-enabled").write_bytes(b"1\n")  # exactly this, on Windows too
             Path(root, "store/memory/records").write_text(json.dumps([dict(content=words, provenance=dict(
                 source="user_turn", site=None, at=f"2026-01-{day:02d}T13:00:00Z", fragment=None,
-                chat_id="another-chat")) for day, words in enumerate(memories, 1)]))
+                chat_id="another-chat")) for day, words in enumerate(memories or [], 1)]))
             env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
             meta = dict(_meta=dict(skinkTyped=True))
         if trusted or on_own:
@@ -1984,6 +1985,17 @@ def _():
     assert "another search result" not in last and "didn't open" not in last, last
     again = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
     assert again == r["said"], again
+
+
+@check("taking over a page keeps the memory warning in the final question")
+def _():
+    r = run([call("web_search", query="hours"), GOOD, READ_IT, OAK, ANSWER], taken=2,
+            mode="gecko", unreadable=True,
+            question="which closes latest on tuesdays, the central library or oak hill?")
+    assert LEFT in r["said"], r["said"]
+    begin = "Begin by saying in one short sentence"
+    assert begin in json.dumps(r["seen"][0]), "no initial warning"
+    assert begin in json.dumps(r["seen"][-1]), "takeover lost the warning"
 
 
 @check("looking things up goes on, and the next message opens pages again")

@@ -111,14 +111,15 @@ class Chat:
         assert "result" in reply, reply
         self.sid = sid or reply["result"]["sessionId"]
 
-    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn"):
+    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", typed=False):
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
         self.asked, self.said, self.updates, self.answer, self.on_ask, self.lines = [], [], [], answer, on_ask, []
         self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
-        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)])
+        meta = dict(_meta=dict(skinkTyped=True)) if typed else {}
+        reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text="Go. CALL " + script)], **meta)
         assert reply.get("result", {}).get("stopReason") == ended, reply
         # After a step, the agent looks at the page by itself before it answers.
         # That's kept apart, so what's left is what the script did.
@@ -151,7 +152,7 @@ class Chat:
 
 
 @contextmanager
-def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
+def chat(acting=None, old_window=False, mode="gecko", offers=True, unreadable=False, **more):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.page = dict(origin=ORIGIN, document="doc-1")
@@ -165,6 +166,12 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, **more):
         threading.Thread(target=window.serve_forever, args=(0.02,), daemon=True).start()
         env = {k: v for k, v in os.environ.items() if k != "SKINK_BROWSER_APPROVALS"}
         env.update(more)
+        if unreadable:
+            from memory_runtime import make_runtime
+            runtime = Path(folder, "runtime")
+            make_runtime(runtime, "raise SystemExit(3)\n")
+            env["SKINK_MEMORY_RUNTIME"] = str(runtime)
+            Path(folder, "memory-enabled").write_bytes(b"1\n")
         if old_window:
             env["SKINK_BROWSER_APPROVALS"] = "1"
         c = Chat()
@@ -1585,7 +1592,18 @@ def the_rest_of_a_list_is_named():
 
 
 failures = 0
-for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+def replying_instead_of_allowing_keeps_the_memory_warning():
+    with chat(unreadable=True) as c:
+        assert c.rpc("_skink/memory", action="connect")["error"]["data"]["reason"] == "unreadable"
+        assert c.act(NEXT, answer="reply", typed=True) == [] and c.reply == "", c.reply
+        assert len(c.asked) == 1
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="wait, the blue one SHOW")],
+              _meta=dict(skinkTyped=True))
+        assert "Begin by saying in one short sentence" in c.reply, c.reply
+
+
+for check in (replying_instead_of_allowing_keeps_the_memory_warning,
+              asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
