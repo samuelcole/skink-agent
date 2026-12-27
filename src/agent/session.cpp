@@ -629,7 +629,7 @@ ChatStore &Session::storeFor(const string &key) {
   const auto [entry, added] = otherStores.try_emplace(id);
   if (added)
     try {
-      entry->second.open(directory.c_str());
+      entry->second.open(directory.c_str(), items);
     } catch (...) {
       otherStores.erase(entry);
       throw;
@@ -769,8 +769,6 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         live[key].task.receiptTurn(controlId, words, answer);
         storeFor(key).markStarted(key);
       }
-    // An answer it was given then can repeat a page.
-    live.at(key).sawSite = !live.at(key).history.empty();
     restoreLeft(key);
     replayTask(key);
     auto [status, stopReason] = idleTaskStatus(key);

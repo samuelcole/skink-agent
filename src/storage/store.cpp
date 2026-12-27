@@ -1,4 +1,5 @@
 #include "store.h"
+#include "items.h"
 #include "agent/check.h"
 #include "platform/platform.h"
 #include <algorithm>
@@ -43,6 +44,7 @@ json ChatStore::info(const string &key, const json &defaults) const {
 // never serialize the live tool history, server headers or approval state.
 void ChatStore::commit(const string &sid, const string &question,
                        const string &answer, bool recalled) {
+  settleRemoval();
   lock_guard lock(guard);
   auto next = sessions;
   auto &entry = next.at(sid);
@@ -55,6 +57,7 @@ void ChatStore::commit(const string &sid, const string &question,
 }
 
 void ChatStore::rename(const string &key, const string &title) {
+  settleRemoval();
   lock_guard lock(guard);
   require(title.find_first_not_of(" \t\r\n") != string::npos &&
           title.find_first_of("\r\n\0", 0, 3) == string::npos);
@@ -64,21 +67,41 @@ void ChatStore::rename(const string &key, const string &title) {
 }
 
 void ChatStore::erase(const string &key) {
+  settleRemoval();
   lock_guard lock(guard);
   auto next = sessions;
   require(next.erase(key) == 1);
   persist(std::move(next));
 }
 
+// Call before taking the guard: a removal takes the list's lock first.
+void ChatStore::settleRemoval() const {
+  if (interrupted)
+    journal.recoverPending();
+}
+
 void ChatStore::persist(json next) {
+  // Undoing the removal would put its older copy over what's saved now.
+  if (interrupted && journal.removalPending())
+    throw NoSpace();
+  interrupted = false;
   saveStore(storePath, next.dump());
   sessions.swap(next);
 }
-void ChatStore::open(const char *dir) {
+void ChatStore::open(const char *dir, const Items &items) {
   lock_guard lock(guard);
   require(dir && *dir);
+  journal = items;
   auto directory = nativePath(dir);
-  lockStore(directory);
+  lockStore(directory, [&] {
+    // A removal may have been interrupted while we chose this provider.
+    // Once we hold its lock no new removal can move this store aside.
+    items.recoverPending();
+    load(directory);
+  });
+}
+
+void ChatStore::load(const filesystem::path &directory) {
   storePath = directory / "chats.json";
   if (filesystem::exists(storePath)) {
     sessions = json::parse(ifstream(storePath));
@@ -167,6 +190,7 @@ json ChatStore::list(const json &p, const json &defaults) const {
   return list;
 }
 void ChatStore::markStarted(const string &key) {
+  settleRemoval();
   lock_guard lock(guard);
   auto &entry = sessions.at(key);
   if (entry.value("started", false))
@@ -208,6 +232,7 @@ string ChatStore::mintKey(const string &providerId) {
 
 void ChatStore::insert(const string &key, const string &providerId,
                        const string &cwd) {
+  settleRemoval();
   lock_guard lock(guard);
   require(!sessions.contains(key));
   // Built the same way mintKey() built this key, so this is just that
@@ -249,6 +274,7 @@ string ChatStore::receipt(string action) {
 }
 
 void ChatStore::importControls(const string &key, const json &items) {
+  settleRemoval();
   lock_guard lock(guard);
   require(items.is_array() && items.size() <= 64);
   auto next = sessions;

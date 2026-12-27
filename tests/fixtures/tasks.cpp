@@ -3,9 +3,12 @@
 // permission timing (allow/deny/cancel) is exact, instead of depending on a
 // small real model's own, less predictable tool-calling.
 #include "providers/provider.h"
+#include "storage/items.h"
+#include "platform/platform.h"
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -18,6 +21,10 @@ static const string kLong(200, '.');
 // test to compare against whatever the browser echoes back.
 static const string kPointText = "The exact line that answers the question.";
 static const string kLongPointText(8001, 'A');
+static void waitFor(const string &file) {
+  for (int tries = 0; tries < 2000 && !filesystem::exists(file); ++tries)
+    this_thread::sleep_for(10ms);
+}
 class Scripted final : public Provider {
 public:
   Scripted(const string &root, const atomic_bool &stop)
@@ -46,6 +53,9 @@ public:
         thisTurn = it->content;
         break;
       }
+    // Answers once the test makes this file, whatever the agent is doing.
+    if (thisTurn.find("gate-please") != string::npos)
+      waitFor(getenv("SKINK_TEST_GATE"));
     if (last.role == "tool") {
       if (thisTurn.find("point-chain-please") != string::npos &&
           last.tool_name == "pages__test_page__search") {
@@ -166,5 +176,27 @@ public:
 };
 unique_ptr<Provider> selectProvider(const string &, const string &root,
                                     const atomic_bool &stop) {
+  Removal::checkpoint = [](const char *point) {
+    if (const char *pause = getenv("SKINK_TEST_REMOVAL_PAUSE");
+        pause && string(point) == "staged") {
+      ofstream(string(pause) + ".reached") << point;
+      waitFor(pause);
+    }
+    const char *crash = getenv("SKINK_TEST_REMOVAL_CRASH");
+    if (!crash)
+      return;
+    if (string(point) == crash)
+      std::_Exit(73);
+    // The publish and both immediate attempts at undo run out of space.
+    // The next request can recover, without restarting the provider.
+    static int failures = 3;
+    if (string(crash) == "full" && failures &&
+        (string(point) == "before" || string(point) == "undo")) {
+      --failures;
+      throw NoSpace();
+    }
+  };
+  if (getenv("SKINK_TEST_SECOND_STORE"))
+    return make_unique<Scripted>(root + "/second", stop);
   return make_unique<Scripted>(root, stop);
 }

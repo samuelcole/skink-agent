@@ -263,6 +263,53 @@ def agent(tasks, prepare=None, **options):
         assert not server.problems, server.problems
 
 
+def removing_beside(env, finish):
+    """Bob's task is deleted while Ann's is being answered. finish() has hers
+    end at the worst moment. Neither her answer nor the deletion is lost."""
+    with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
+        gate, pause = Path(folder, "gate"), Path(folder, "pause")
+        env = {name: value.format(pause=pause) for name, value in env.items()}
+        with agent(["ann", "bob"], native=True, env={**env, "SKINK_TEST_GATE": str(gate)}) as (client, _):
+            client.ended(client.prompt("say", "bob"))
+            item = client.ask("skink/items", action="add", text="bob")["item"]["identifier"]
+            client.ask("skink/items", action="update", id=item, sessionId=client.sessions["bob"])
+            a = client.prompt("gate-please", "ann")
+            client.reaches("ann", "running")
+            finish(client, item, gate, pause)
+            client.ended(a)
+            chats = lambda: json.loads(Path(client.store, "chats.json").read_text())
+            ann = client.sessions["ann"]
+            assert [turn["user"] for turn in chats()[ann]["turns"]] == ["gate-please task-ann"], chats()
+            # A request also has the agent finish what it was undoing.
+            if client.ask("skink/items")["items"]:
+                assert len(chats()) == 2, chats()
+                client.ask("skink/items", action="remove", id=item)
+            assert list(chats()) == [ann] and len(chats()[ann]["turns"]) == 1, chats()
+            assert not Path(client.store, "items/removing").exists()
+
+
+def deleting_loses_no_answer():
+    def finish(client, item, gate, pause):
+        removed = client.begin("skink/items", action="remove", id=item)
+        until(lambda: Path(f"{pause}.reached").exists(), "the files to be half moved")
+        gate.touch()
+        time.sleep(1)  # long enough for her answer to be saved, if nothing holds it
+        pause.touch()
+        assert "result" in client.reply(removed)
+
+    removing_beside({"SKINK_TEST_REMOVAL_PAUSE": "{pause}"}, finish)
+
+
+def a_failed_delete_loses_no_answer():
+    def finish(client, item, gate, _):
+        error = client.reply(client.begin("skink/items", action="remove", id=item))["error"]
+        assert error["data"] == {"reason": "no_space"}, error
+        assert Path(client.store, "items/removing/list").exists()
+        gate.touch()
+
+    removing_beside({"SKINK_TEST_REMOVAL_CRASH": "full"}, finish)
+
+
 def words_never_cross():
     """Two answers, one piece of each at a time."""
     with agent(["ann", "bob"]) as (client, server):
@@ -1105,6 +1152,8 @@ for name, check in [
     ("one is stopped", one_is_stopped),
     ("quitting", lambda: quitting(False)),
     ("a crash", lambda: quitting(True)),
+    ("deleting loses no answer", deleting_loses_no_answer),
+    ("a failed delete loses no answer", a_failed_delete_loses_no_answer),
     ("too many requests", too_many_requests),
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),

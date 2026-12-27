@@ -1,4 +1,6 @@
 #pragma once
+#include "items.h"
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -13,10 +15,16 @@ class ChatStore {
   std::filesystem::path storePath;
   json sessions = json::object();
   std::uint64_t sequence = 0;
+  Items journal;
+  // A removal's undo is unfinished, so this file isn't the one to keep yet.
+  std::atomic_bool interrupted{false};
+  void settleRemoval() const;
   void persist(json next);
+  void load(const std::filesystem::path &directory);
+  friend struct Removal;
 
 public:
-  void open(const char *dir);
+  void open(const char *dir, const Items &items);
   json info(const std::string &key, const json &defaults) const;
   json list(const json &p, const json &defaults) const;
   // Marks a session as having started its first turn (idempotent and
