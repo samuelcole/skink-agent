@@ -29,7 +29,7 @@ class WaitingList {
   bool write(); // false: still only in entries, not on disk
 
 public:
-  void open(const std::filesystem::path &store);
+  bool open(const std::filesystem::path &store); // false: lost or unreadable entries
   // Takes what fits from the other AIs' lists in this root that no process is
   // using, and lets go of what has waited there since before the given time.
   // Returns whether any message expired.

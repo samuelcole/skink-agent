@@ -173,7 +173,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
     def route(name):
         return dict(api=f"http://127.0.0.1:{server.server_port}/{name}/v1",
-                    model="stand-in", key="key-" + name)
+                    model="stand-in", key="key-" + name, account=name)
 
     @contextmanager
     def start(online=None, allowed="1", mode="gecko"):

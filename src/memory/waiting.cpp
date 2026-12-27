@@ -25,13 +25,20 @@ bool same(const Waiting &entry, const string &task, int seq) {
 }
 
 // What can be read of it. A damaged one never keeps Skink from starting.
-vector<Waiting> read(const fs::path &file) {
+vector<Waiting> read(const fs::path &file, bool &damaged, bool &unreadable) {
   vector<Waiting> found;
   try {
     ifstream in(file, ios::binary);
-    if (!in)
+    if (!in) {
+      error_code error;
+      unreadable = fs::exists(file, error) || error;
       return found;
+    }
     const auto saved = json::parse(in);
+    if (!saved.at("waiting").is_array()) {
+      damaged = true;
+      return found;
+    }
     for (const auto &item : saved.at("waiting"))
       try {
         Waiting entry{item.at("task"), item.at("seq"),  item.at("logged"),
@@ -42,9 +49,15 @@ vector<Waiting> read(const fs::path &file) {
               return same(other, entry.task, entry.seq);
             }))
           found.push_back(std::move(entry));
+        else
+          damaged = true;
       } catch (const json::exception &) {
+        damaged = true;
       }
   } catch (const json::exception &) {
+    damaged = true;
+  } catch (const ios_base::failure &) {
+    unreadable = true;
   }
   return found;
 }
@@ -91,10 +104,14 @@ bool WaitingList::write() {
   }
 }
 
-void WaitingList::open(const fs::path &store) {
+bool WaitingList::open(const fs::path &store) {
   lock_guard lock(guard);
   file = store / kName;
-  entries = read(file);
+  bool damaged = false, unreadable = false;
+  entries = read(file, damaged, unreadable);
+  if (unreadable)
+    file.clear(); // don't replace a list we couldn't read
+  return !damaged && !unreadable;
 }
 
 bool WaitingList::gather(const fs::path &root,
@@ -107,12 +124,15 @@ bool WaitingList::gather(const fs::path &root,
   for (const auto &store : others(root, file)) {
     const auto path = store / kName;
     // Without the lock first: most of the time there's nothing to take.
-    const auto seen = read(path);
+    bool damaged = false, unreadable = false;
+    const auto seen = read(path, damaged, unreadable);
     if (none_of(seen.begin(), seen.end(), leaves))
       continue;
     try {
       withStoreLock(store, [&] {
-        auto left = read(path);
+        auto left = read(path, damaged, unreadable);
+        if (unreadable || damaged || file.empty())
+          return; // only its own agent may repair a damaged list
         vector<Waiting> taken;
         if (erase_if(left, [&](const auto &entry) { return entry.at < since; }))
           expired = true;
@@ -151,8 +171,14 @@ bool WaitingList::add(vector<Waiting> more) {
   });
   if (more.empty())
     return true;
+  const auto before = entries.size();
   move(more.begin(), more.end(), back_inserter(entries));
-  return write();
+  if (write())
+    return true;
+  // A transfer that failed still belongs to the original store. Don't
+  // process it here as well when this agent starts its memory worker.
+  entries.resize(before);
+  return false;
 }
 
 void WaitingList::update(const string &task, int seq, bool late, int failed) {
@@ -198,7 +224,8 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
   for (const auto &event : TaskLog::readEventsFor(root, entry.task))
     if (eventField(event, "seq", 0) == entry.seq &&
         eventField<string>(event, "type", "") == "turn_start" &&
-        eventField<string>(event, "at", "") == entry.logged)
+        eventField<string>(event, "at", "") == entry.logged &&
+        eventField<string>(event, "provider", "") == entry.ai)
       if (auto said = eventField<string>(event, "question", ""); !said.empty())
         return said;
   return nullopt;

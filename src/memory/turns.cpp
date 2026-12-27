@@ -474,8 +474,10 @@ void Session::reportMemoryLoss() {
 
 void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
                           const json &logged) {
-  if (text.empty() || characters(text) > 4000)
+  if (text.empty())
     return;
+  if (characters(text) > 4000)
+    return reportMemoryLoss();
   turn.waitingSeq = logged.at("seq");
   if (!waiting.add({{turn.sid, turn.waitingSeq, logged.at("at"), turn.typedAt,
                      judge.who()}}))
@@ -483,7 +485,8 @@ void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
 }
 
 void Session::letGo(Turn &turn) {
-  if (const int seq = exchange(turn.waitingSeq, 0); seq && !closing)
+  if (const int seq = exchange(turn.waitingSeq, 0);
+      seq && (!closing || turn.explicitlyStopped))
     waiting.remove(turn.sid, seq);
 }
 
@@ -500,10 +503,12 @@ void Session::settled(const MemoryWork &work) {
 // isn't in use: nothing leaves the computer. An online one only takes its own.
 void Session::takeUpWaiting(Provider &provider) {
   const auto fits = [&](const Waiting &entry) {
-    return provider.id == "native" || entry.ai == provider.who();
+    return provider.id == "native" ||
+           (!provider.account.empty() && entry.ai == provider.who());
   };
   const fs::path root = nativePath(storeRoot);
-  waitingLost = waiting.gather(root, fits, timestamp(sinceEpoch() - 24h * 7));
+  if (waiting.gather(root, fits, timestamp(sinceEpoch() - 24h * 7)))
+    waitingLost = true;
   auto entries = waiting.all();
   erase_if(entries, [&](const auto &entry) { return !fits(entry); });
   sort(entries.begin(), entries.end(),
@@ -605,7 +610,7 @@ bool Session::remembers(const Provider &provider) const {
 void Session::openMemory(Provider &provider) {
   if (!remembers(provider))
     return;
-  waiting.open(nativePath(provider.store));
+  waitingLost = !waiting.open(nativePath(provider.store));
   auto flag = nativePath(storeRoot) / "memory-enabled";
   if (fs::is_regular_file(fs::symlink_status(flag)) &&
       fs::file_size(flag) == 2) {
@@ -673,8 +678,7 @@ bool shareSubject(const string &a, const string &b) {
 string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
                            string &note) {
   require(remembers(provider));
-  if (characters(text) > 1000)
-    return {};
+  const bool tooLong = characters(text) > 1000;
   bool late = false;
   vector<LeftOver> unsaved;
   currentMemory(); // one that has ended is started again
@@ -690,11 +694,14 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     // What they typed before it was ready, or before Skink was last closed, may
     // be what they ask about now. If it couldn't start, nothing is being saved.
     const auto enough = chrono::steady_clock::now() + 8s;
-    while (memoryBusy && !waitedInVain && catchingUp() && !turn.stopped) {
+    while (!tooLong && memoryBusy && !waitedInVain && catchingUp() &&
+           !turn.stopped) {
       waitedInVain = chrono::steady_clock::now() >= enough;
       memoryChanged.wait_for(guard, 50ms);
     }
     late = memoryTools.is_null();
+    if (!late && tooLong)
+      return {};
     if (!late) {
       size_t total = 0;
       for (const auto &[order, entry] : leftOver) {
@@ -910,6 +917,8 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
         service->isJudging() || nextUnjudged(*save.judge) != unjudged.end()) {
       save.early = !service || memoryStarting || memoryTools.is_null() ||
                    catchingUp();
+      if (save.early && save.seq)
+        leftOver[save.order] = {text, save.at, turn.sid, save.judge->who()};
       memoryWork.push_back(std::move(save));
       beginMemory(guard);
       return;

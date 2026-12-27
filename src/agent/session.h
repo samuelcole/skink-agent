@@ -107,6 +107,7 @@ private:
     unsigned long order = 0;  // its message's place in line: see newestMemory
     std::string typedAt;      // when it came
     int waitingSeq = 0;       // see MemoryWork::seq. Only for run()'s thread
+    std::atomic_bool explicitlyStopped{false};
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
