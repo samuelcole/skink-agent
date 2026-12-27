@@ -1335,10 +1335,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     json undone;
     const bool wasCut = chat.leftCut;
     const bool hasPages = !chat.endpoint.first.empty();
-    if (hasPages && !visible.empty()) {
+    if (!visible.empty()) {
       chat.leftCut = false;
       undone = exchange(chat.leftUndone, json());
-      if (!exchange(chat.leftOffered, false))
+      // A chat without pages cannot take up the step. Retire it so it is not
+      // offered again with the question just asked here.
+      if (!exchange(chat.leftOffered, false) || !hasPages)
         undone = json();
     }
     // Stopped, or failed, what was left can still be handed back: always before

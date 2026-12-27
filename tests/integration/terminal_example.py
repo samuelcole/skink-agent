@@ -299,15 +299,18 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
                        "url": "https://library.example/hours", "asked": "When does the library close?",
                        "text": ""})
     log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-    page = run(store, "Keep going.\n\n", "scripted", "--last",
+    page = run(store, "Write a birthday greeting.\n\n", "scripted", "--last",
                env={"SKINK_TEST_SYSTEM_PROMPT": str(system)})
     assert page.returncode == 0 and "Skink: OK" in page.stdout, page
     instructions = system.read_text(encoding="utf-8")
     page_promise = ("The page you hadn't opened yet is being opened now" in instructions
                     or "search, open its page and read it" in instructions
-                    or "Keep going." not in instructions)
+                    or "Write a birthday greeting." not in instructions)
     assert not guessed and not page_promise, (guessed, instructions if page_promise else "")
-    print("PASS a saved browser step doesn't promise to open a page in the terminal")
+    new_events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()][len(events):]
+    assert new_events and new_events[-1]["type"] == "turn_end", new_events
+    assert not any(event["type"] == "hand_back" for event in new_events), new_events
+    print("PASS a terminal message neither promises nor re-offers a saved browser step")
 
 
 def children(pid):
