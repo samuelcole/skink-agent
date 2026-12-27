@@ -118,7 +118,7 @@ class Skink:
             assert "result" in rpc(CONTROL, action="connect")[0]
 
     @contextmanager
-    def run(self, online="first", slow=False, kill=False):
+    def run(self, online="first", slow=False, kill=False, identified=True):
         """Opens Skink with that AI, or the local one, and closes it. slow: the
         memory service doesn't get ready while it's open, or for that long."""
         (self.home / "slow").unlink(missing_ok=True)
@@ -152,7 +152,8 @@ class Skink:
             try:
                 if online:
                     print(json.dumps(dict(api=f"http://127.0.0.1:{self.server.server_port}/{online}/v1",
-                                          model="stand-in", key="key-" + online)), file=proc.stdin, flush=True)
+                                          model="stand-in", key="key-" + online,
+                                          **(dict(account=online) if identified else {}))), file=proc.stdin, flush=True)
                 assert proc.stdout.readline().strip() == "skink-agent 0.2.0"
                 yield rpc
             finally:
@@ -167,7 +168,7 @@ class Skink:
         signed in to it."""
         route = dict(route=dict(api=f"http://127.0.0.1:{self.server.server_port}/{to}/v1",
                                 model="stand-in", key="key-" + (account or to),
-                                **(dict(account=account) if account else {}))) if to else {}
+                                account=account or to)) if to else {}
         for text in texts:
             sid = rpc.sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
             reply, _ = rpc("_skink/prompt" if to else "session/prompt", sessionId=sid,
@@ -258,6 +259,92 @@ def failed_move_keeps_the_source_list(skink):
         rpc(CONTROL, action="connect")
         assert skink.saved(words) == [(words, False)]
         skink.none_wait()
+
+
+def failed_transfer_does_not_process_a_copy(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "Forget the harp.")
+    target = skink.root / "memory-waiting.json"
+    target.mkdir()
+    (target / "block").touch()
+    try:
+        with skink.run(None) as rpc:
+            assert "result" in rpc(CONTROL, action="connect")[0]
+            assert "result" in rpc(CONTROL, action="call", name="recall", arguments={"query": "harp"})[0]
+            assert not skink.facts(), "judged without owning the durable entry"
+    finally:
+        (target / "block").unlink()
+        target.rmdir()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert skink.saved("Forget the harp.") == [("Forget the harp.", False)]
+
+
+def no_account_cannot_replay_online(skink):
+    with skink.run(slow=True, identified=False) as rpc:
+        skink.say(rpc, "Forget the harp.")
+    skink.server.requests.clear()
+    with skink.run(identified=False) as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "What do I like?")
+        assert "harp" not in json.dumps(skink.server.requests)
+        assert len(skink.waiting()) == 1
+
+
+def above_the_save_limit(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "a" * 4001)
+        assert rpc.failures == [{"memorySaveFailed": True}]
+        assert not skink.waiting()
+
+
+def mismatched_log_provider(skink):
+    with skink.run(None, slow=True) as rpc:
+        skink.say(rpc, "I like brass bells.")
+    local, = skink.waiting()
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like oak.")
+    online = next(p for p in skink.lists() if p.parent != skink.root)
+    entry, = json.loads(online.read_text())["waiting"]
+    online.write_text(json.dumps(dict(waiting=[dict(local, ai=entry["ai"])])))
+    skink.server.requests.clear()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "What do I like?")
+        assert "brass bells" not in json.dumps(skink.server.requests)
+        assert rpc.failures == [{"memorySaveFailed": True}]
+
+
+def stop_then_quit(skink):
+    skink.server.chat_waits = 6
+    with skink.run() as rpc:
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Forget the lyre."))
+        say.start()
+        until(lambda: "Forget the lyre." in skink.asked("first", False))
+        rpc.stop()
+    say.join()
+    assert not skink.waiting(), "quit kept a message the person stopped"
+
+
+def long_question_while_starting(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "Who is my dentist? " + "a" * 1000)
+        assert "memory is still starting" in skink.asked("first", False)
+
+
+def forget_while_starting_with_slow_judge(skink):
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "I like Julie.")
+        skink.saved("I like Julie.")
+    skink.server.judge_waits = 20
+    with skink.run(slow=1, kill=True) as rpc:
+        skink.say(rpc, "Forget Julie.")
+        until(lambda: "Forget Julie." in skink.asked("first", True))
+        skink.server.requests.clear()
+        skink.say(rpc, "Who do I like?")
+        given = skink.asked("first", False)
+        assert "I like Julie." not in given or "The user said: Forget Julie." in given
 
 
 def closed_before_memory_started(skink):
@@ -670,6 +757,7 @@ def a_damaged_list(skink):
             skink.say(rpc, f"I like drums {n}.")
             skink.saved(f"I like drums {n}.")
             skink.none_wait()
+            assert rpc.failures == [{"memorySaveFailed": True}], rpc.failures
 
 
 def its_log_cannot_be_read(skink):
@@ -747,7 +835,10 @@ def check(case):
     return not failed
 
 
-CASES = [chat_does_not_wait_for_startup, retry_skips_its_own_waiting_question,
+CASES = [no_account_cannot_replay_online, above_the_save_limit,
+         failed_transfer_does_not_process_a_copy, mismatched_log_provider, stop_then_quit,
+         long_question_while_starting, forget_while_starting_with_slow_judge,
+         chat_does_not_wait_for_startup, retry_skips_its_own_waiting_question,
          failed_move_keeps_the_source_list, closed_before_memory_started, forgotten_before_the_next_lookup, only_a_pointer_waits,
          only_its_own_ai_judges_it, another_account_never_judges_it,
          stopped_while_it_waits, memory_does_not_start, the_local_ais_words_stay_here,
