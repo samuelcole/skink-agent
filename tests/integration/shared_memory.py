@@ -910,6 +910,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
     # A message that waits because no worker could be started for it isn't
     # overtaken by a later one, which would make it too late to save.
+    slow.unlink()
     blocked = Path(tmp) / "no-worker"
     os.environ["SKINK_TEST_MEMORY_THREAD"] = str(blocked)
     with start("first") as rpc:
