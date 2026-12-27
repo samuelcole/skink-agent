@@ -692,14 +692,57 @@ def after_restart(c):
         return c.reply
 
 
+def disclosure_after_a_crash():
+    for case in ("recall", "plain", "missing", "legacy"):
+        with chat(OWN) as c:
+            c.window.results, c.window.during = [None], c.proc.kill
+            script = [dict(name="pages__webpane_act", arguments=dict(actions=[NEXT]))]
+            prompt = [dict(type="text", text="Go. CALL " + json.dumps(script))]
+            if case == "recall":
+                prompt.insert(0, dict(type="resource", annotations=dict(audience=["assistant"]),
+                                      resource=dict(uri="skink-memory://recall/0", mimeType="text/plain",
+                                                    text="not-for-the-log")))
+            try:
+                c.rpc("session/prompt", sessionId=c.sid, prompt=prompt)
+            except AssertionError as error:
+                assert str(error) == "agent disconnected", error
+            else:
+                raise AssertionError("the agent wasn't killed")
+            assert c.proc.wait() != 0 and len(c.window.calls) == 1
+            c.window.during = None
+            path = next((c.root / "tasks").glob("*.jsonl"))
+            assert b"not-for-the-log" not in path.read_bytes()
+            if case in ("missing", "legacy"):
+                events = [json.loads(line) for line in path.read_bytes().splitlines()]
+                if case == "legacy":
+                    for event in events:
+                        event.pop("priorTurns", None)
+                path.write_text("".join(json.dumps(e) + "\n" for e in events
+                                        if e.get("type") != "disclosure"), encoding="utf-8")
+            after_restart(c)
+            saved = (c.root / "chats.json").read_bytes()
+            assert b"not-for-the-log" not in saved
+            turns = json.loads(saved)[c.sid]["turns"]
+            assert len(turns) == (1 if case == "legacy" else 2), case
+            assert turns[0].get("recalled", False) == (case in ("recall", "missing")), case
+
+
 def only_steps_that_could_have_run_survive():
-    for outcome in ("covered", "unconfirmed", "page_in_use", "deny", "committed", "tool"):
-        with chat(old_window=outcome == "tool") as c:
+    for outcome in ("covered", "unconfirmed", "page_in_use", "deny", "committed", "tool",
+                    "browser_denied", "missing_writes"):
+        with chat(old_window=outcome in ("tool", "browser_denied")) as c:
             if outcome in ("covered", "unconfirmed", "page_in_use"):
                 facts = dict(skink=outcome) if outcome == "page_in_use" else dict(ok=False, reason=outcome)
                 c.window.results = [dict(isError=True, structuredContent=facts)]
             if outcome == "tool":
                 c.do(("webpane_tool_run", dict(name="find", input={})))
+            elif outcome == "browser_denied":
+                c.window.results = [dict(isError=True, content=[dict(type="text", text="The user said no. Nothing was done.")])]
+                c.act(NEXT)
+            elif outcome == "missing_writes":
+                c.window.results = [dict(structuredContent=dict(ok=True)),
+                                    dict(isError=True, structuredContent=dict(ok=False, reason="covered"))]
+                c.act(NEXT, NEXT)
             else:
                 c.act(NEXT, answer="deny" if outcome == "deny" else "allow")
             c.proc.stdin.close()
@@ -708,6 +751,10 @@ def only_steps_that_could_have_run_survive():
             path = next((c.root / "tasks").glob("*.jsonl"))
             lines = path.read_bytes().splitlines(keepends=True)
             assert json.loads(lines[-1])["type"] == "turn_end"
+            if outcome == "missing_writes":
+                # Disk full between the first dispatch and the second result.
+                steps = [i for i, line in enumerate(lines) if json.loads(line)["type"] == "tool_step"]
+                del lines[steps[0]:steps[1]]
             path.write_bytes(b"".join(lines[:-1]))
             if outcome != "committed":
                 path = c.root / "chats.json"
@@ -717,7 +764,7 @@ def only_steps_that_could_have_run_survive():
             history = after_restart(c)
             assert history.count("Go. CALL") == 1, (outcome, history)
             assert ("didn't finish" in history) == (outcome != "committed"), (outcome, history)
-            assert ("Skink's note" in history) == (outcome in ("unconfirmed", "tool")), (outcome, history)
+            assert ("Skink's note" in history) == (outcome in ("unconfirmed", "tool", "missing_writes")), (outcome, history)
             if outcome == "tool":
                 assert "Used “webpane_tool_run”" in history, history
 
@@ -1477,6 +1524,7 @@ for check in (asks_unless_the_person_said_otherwise, the_question_says_who_says_
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
+              disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
               a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, something_they_did_not_ask_for_is_not_pressed, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     try:

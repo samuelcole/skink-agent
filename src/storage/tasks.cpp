@@ -314,6 +314,11 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
   append(std::move(event));
 }
 
+void TaskLog::disclosure(bool recalled) {
+  flushText();
+  append({{"type", "disclosure"}, {"recalled", recalled}});
+}
+
 void TaskLog::toolCall(const string &toolCallId, const string &title,
                        const string &kind, const string &site) {
   flushText();
@@ -360,20 +365,21 @@ void TaskLog::handBack(const string &text, const string &asked, const string &to
 }
 
 void TaskLog::toolStep(const string &toolCallId, const string &text,
-                       const string &status, bool uncertain) {
+                       const string &status, bool uncertain, size_t step) {
   flushText();
   append({{"type", "tool_step"},
           {"toolCallId", toolCallId},
           {"text", text},
+          {"step", step},
           {"uncertain", uncertain},
           {"status", status}});
 }
 
 void TaskLog::pageAction(const string &toolCallId, const string &line,
-                         bool starting) {
+                         bool starting, size_t step) {
   flushText();
   append({{"type", starting ? "action_start" : "action_end"},
-          {"toolCallId", toolCallId}, {"text", line}});
+          {"toolCallId", toolCallId}, {"step", step}, {"text", line}});
 }
 
 void TaskLog::permissionOpen(const string &requestId,

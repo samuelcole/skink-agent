@@ -514,6 +514,8 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
     return; // never started a turn, or already closed
   vector<string> done;
   string pending;
+  size_t pendingStep = 0;
+  bool recalled = true; // A crash may have cut off the disclosure record.
   map<string, string> openRequests; // requestId -> toolCallId, still open
   map<string, string> toolStatus;   // toolCallId -> latest known status
   // Same rule as replayTaskLocked: an event missing an id or a status
@@ -524,17 +526,21 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
   for (size_t i = turnStartIdx + 1; i < events.size(); ++i) {
     auto &e = events[i];
     const string type = eventField<string>(e, "type", "");
-    if (type == "action_start" || type == "action_end" || type == "tool_step") {
+    if (type == "disclosure") {
+      recalled = eventField<bool>(e, "recalled", true);
+    } else if (type == "action_start" || type == "action_end" || type == "tool_step") {
       const auto id = eventField<string>(e, "toolCallId", "");
       const auto line = requiredField<string>(e, "text");
-      if (id.empty() || !line)
+      if (id.empty() || !line || !e.contains("step") || !e.at("step").is_number_unsigned())
         continue;
+      const auto step = e.at("step").get<size_t>();
       // A call can dispatch several steps, one at a time. Keep each attempt
       // until its own result replaces it. A failed tool_status alone says
       // nothing: the person may have refused the call before it was sent.
       if (type == "action_start") {
         if (!line->empty()) {
           pending = id;
+          pendingStep = step;
           done.push_back(*line);
         }
         continue;
@@ -550,7 +556,7 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
           continue;
         keep = status == "completed" || (status == "failed" && *uncertain);
       }
-      if (pending == id)
+      if (pending == id && pendingStep == step)
         done.pop_back();
       pending.clear();
       // A result still counts if writing its start failed.
@@ -584,7 +590,8 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
       (!start.contains("echo") || eventField<bool>(start, "echo", false)) &&
       start.contains("priorTurns") && start.at("priorTurns").is_number_unsigned() &&
       start.at("priorTurns") == chats.turns(key, cwd).size())
-    chats.commit(key, question, noteForStopReason("failed") + alreadyDone(done));
+    chats.commit(key, question, noteForStopReason("failed") + alreadyDone(done),
+                 recalled);
   for (auto &entry : openRequests)
     task.permissionClose(entry.first, "expired");
   for (auto &entry : toolStatus)

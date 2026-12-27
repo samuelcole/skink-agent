@@ -671,7 +671,7 @@ void Session::logPageAction(Turn &turn, const string &key, const string &line,
   lock_guard<mutex> stream(taskStream);
   try {
     if (auto &task = turn.chat->task; task.isOpen())
-      task.pageAction(key, line, starting);
+      task.pageAction(key, line, starting, turn.stepLines.size());
   } catch (...) {
     // Best effort like toolStep: keep reporting the live outcome on a full disk.
   }
@@ -807,7 +807,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       }
       try {
         if (auto &task = turn.chat->task; task.isOpen())
-          task.toolStep(key, line, status, end == StepEnd::Unknown);
+          task.toolStep(key, line, status, end == StepEnd::Unknown,
+                        turn.stepLines.size() - 1);
       } catch (...) {
         // The step has happened. Not being able to save a line about it, on a
         // full disk, must not end the turn as if it hadn't.
@@ -1509,8 +1510,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.contains("structuredContent") &&
              r.at("structuredContent").is_object() &&
              r.at("structuredContent").value("skink", json()) == "page_in_use";
+      // The old window asks after dispatch. Only its own webpane_act
+      // refusal replies count, never error text from a site's tool.
+      const bool declined = browserApprovals && failed && name == "pages__webpane_act" &&
+          (text == "The user said no. Nothing was done." ||
+           text == "The user wants to talk this over first. Nothing was done. "
+                   "Ask them what they'd like changed, then propose again.");
       if (does)
-        logPageAction(turn, key, left ? "" : turn.done.back(), false);
+        logPageAction(turn, key, left || declined ? "" : turn.done.back(), false);
       if (!failed && name == "pages__webpane_open") {
         if (!turn.requestedAddress.empty() && args.contains("url") &&
             args.at("url").is_string() &&

@@ -113,6 +113,7 @@ public:
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
                  bool typed = false, std::optional<size_t> priorTurns = {});
+  void disclosure(bool recalled);
   void text(const std::string &chunk);
   void flushText();
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
@@ -131,10 +132,10 @@ public:
   // One of the things a call did, such as a click. text names what it was
   // done to, never what was typed.
   void toolStep(const std::string &toolCallId, const std::string &text,
-                const std::string &status, bool uncertain);
+                const std::string &status, bool uncertain, size_t step);
   // Model-only dispatch and outcome, never the arguments or the page's reply.
   void pageAction(const std::string &toolCallId, const std::string &line,
-                  bool starting);
+                  bool starting, size_t step);
   // The end of an answer that left a step to the person, and what is taken up
   // again when they hand the page back: the tool, and the address of a page
   // that was to be opened, if it holds no secret. Nothing else the call was
