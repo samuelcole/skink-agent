@@ -375,7 +375,7 @@ def run_turn_with_mid_load(store, outcome, transcript):
 
         final_chunk = agent.recv()["params"]["update"]
         assert final_chunk["sessionUpdate"] == "agent_message_chunk"
-        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Can't search.")
+        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Stopped.")
         assert final_chunk["content"]["text"] == expect_text
 
         idle = agent.recv()
@@ -429,7 +429,7 @@ def run_restart_replay(store, sid, identifier, tool_call_id, request_id, outcome
 
         r_final = agent.recv()["params"]["update"]
         assert r_final["sessionUpdate"] == "agent_message_chunk"
-        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Can't search.")
+        expect_text = "\n\n" + ("Found it." if outcome == "allow" else "Stopped.")
         assert r_final["content"]["text"] == expect_text
 
         idle = agent.recv()
@@ -1120,7 +1120,7 @@ with tempfile.TemporaryDirectory() as root:
 
         final_chunk = agent.recv()["params"]["update"]
         assert final_chunk["sessionUpdate"] == "agent_message_chunk"
-        assert final_chunk["content"]["text"] == "\n\nCan't search."
+        assert final_chunk["content"]["text"] == "\n\nThere was no answer, so Skink stopped there."
 
         idle = agent.recv()
         assert idle["method"] == "_skink/task"
@@ -1151,7 +1151,7 @@ with tempfile.TemporaryDirectory() as root:
         r_update = agent.recv()["params"]["update"]
         assert r_update["status"] == "failed"
         assert r_update["_meta"]["skink"]["permission"] == "expired"
-        agent.recv()  # agent_message_chunk "Can't search."
+        assert agent.recv()["params"]["update"]["content"]["text"] == final_chunk["content"]["text"]
         idle = agent.recv()
         assert idle["params"]["task"]["status"] == "idle"
         # Replay's own final _skink/task carries the ended turn's
@@ -1643,7 +1643,7 @@ with tempfile.TemporaryDirectory() as root:
         agent.answer(request_id, "deny")
         agent.recv()  # _skink/task running
         agent.recv()  # tool_call_update
-        agent.recv()  # agent_message_chunk "Can't search."
+        agent.recv()  # agent_message_chunk "Stopped."
         agent.recv()  # _skink/task idle
         reply = agent.recv()
         assert reply["id"] == 3 and reply["result"]["stopReason"] == "end_turn"
@@ -2701,7 +2701,7 @@ def run_point(store, transcript, trigger, point_response):
 
 
 def run_point_chain(store, transcript, outcome, point_response):
-    """point-chain-please: a search needing permission, then (either way)
+    """point-chain-please: a search needing permission, then (only if allowed)
     a webpane_point call in the same turn, so a passage and an unrelated
     permission are shown never to touch each other's own tool call."""
     server = pages_server()
@@ -2739,11 +2739,16 @@ def run_point_chain(store, transcript, outcome, point_response):
         assert agent.recv()["params"]["task"]["status"] == "running"
         search_update = agent.recv()["params"]["update"]
         assert search_update["sessionUpdate"] == "tool_call_update"
-        point_call = agent.recv()["params"]["update"]
-        assert point_call["sessionUpdate"] == "tool_call"
-        point_update = agent.recv()["params"]["update"]
-        assert point_update["sessionUpdate"] == "tool_call_update"
-        agent.recv()  # agent_message_chunk
+        point_update = None
+        if outcome == "allow":
+            point_call = agent.recv()["params"]["update"]
+            assert point_call["sessionUpdate"] == "tool_call"
+            point_update = agent.recv()["params"]["update"]
+            assert point_update["sessionUpdate"] == "tool_call_update"
+        final = agent.recv()["params"]["update"]
+        assert final["sessionUpdate"] == "agent_message_chunk"
+        if outcome == "deny":
+            assert final["content"]["text"] == "Stopped."
         idle = agent.recv()
         assert idle["params"]["task"]["status"] == "idle"
         reply = agent.recv()
@@ -3018,7 +3023,7 @@ with tempfile.TemporaryDirectory() as root:
 
     # A permission and a passage, each for its own tool call in the same
     # turn, never touch each other; a search denied before the point call
-    # leaves that call denied too, with no passage either.
+    # ends the turn before the model can request a point or show a passage.
     search_allow, point_allow = run_point_chain(store, transcript, "allow", chain_response)
     assert search_allow["_meta"]["skink"]["permission"] == "allowed"
     assert "passage" not in search_allow["_meta"]["skink"]
@@ -3029,7 +3034,7 @@ with tempfile.TemporaryDirectory() as root:
 
     search_deny, point_deny = run_point_chain(store, transcript, "deny", chain_response)
     assert search_deny["_meta"]["skink"]["permission"] == "denied"
-    assert point_deny["status"] == "failed" and passage_of(point_deny) is None
+    assert point_deny is None and passage_of(search_deny) is None
 
     # A step's own id stays unique across a restart, even though the
     # counter that used to make it starts over with every process.
