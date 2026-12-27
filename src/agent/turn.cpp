@@ -1512,9 +1512,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           : visible;
     // The previous answer says nothing about what the person changed.
     // Older clients without snapshots can still resume a lookup.
-    const bool returning = (handedBack || goesOn) && undone.is_object();
-    const bool hadNotice = returning && !chat.leftNotice.empty();
-    bool readOnReturn = returning &&
+    turn.returning = (handedBack || goesOn) && undone.is_object();
+    const bool hadNotice = turn.returning && !chat.leftNotice.empty();
+    bool readOnReturn = turn.returning &&
         (undone.at("name") == "pages__webpane_act" ||
          any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
            return t.at("name") == "pages__webpane_snapshot";
@@ -2492,7 +2492,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // said already.
       // A read can show the person finished the step themselves. Say only
       // what Skink didn't do, even if they took the page again meanwhile.
-      const bool notice = returning && turn.takingUp.is_object() &&
+      const bool notice = turn.returning && turn.takingUp.is_object() &&
                           !turn.triedStep && !turn.replied &&
                           turn.terminalReply.empty() &&
                           (hadNotice || turn.undoneShown.empty()) &&

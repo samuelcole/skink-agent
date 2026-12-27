@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <regex>
 using namespace std;
 using namespace agent_cpp;
@@ -697,13 +698,19 @@ void Session::LeftNotice::remember(const SkippedSteps &candidate, bool stopped) 
 void Session::LeftNotice::defer(const SkippedSteps &steps) {
   if (original.empty())
     return;
+  // Match each earlier control at most once. Two controls in the same
+  // proposal can have the same name, and both were skipped.
+  map<pair<string, string>, size_t> known;
+  for (const auto *list : {&original, &deferred})
+    for (const auto &step : *list)
+      ++known[{step.name, step.action}];
   for (const auto &step : steps) {
-    // Two unnamed buttons aren't necessarily the same button. Nor are two
-    // names that look the same only after cutting them to fit the answer.
-    if (!step.name.empty() &&
-        (ranges::find(original, step.name, &SkippedControl::name) != original.end() ||
-         ranges::find(deferred, step.name, &SkippedControl::name) != deferred.end()))
+    // Match the action and full name, never a shortened or missing label.
+    auto &count = known[{step.name, step.action}];
+    if (!step.name.empty() && count) {
+      --count;
       continue;
+    }
     deferred.push_back(step);
   }
 }
@@ -1007,6 +1014,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         }
         if ((alone || listAsked) && !ask(shown)) {
           tellLeft(i);
+          // Dispatch consumed the old offer. Stop at a later question leaves
+          // only this step and the ones after it, never the completed prefix.
+          if (turn.stoppedAsking && turn.returning && turn.didStep) {
+            remaining(i);
+            // A fresh proposal may add to an earlier unattempted list.
+            turn.chat->leftNotice.defer(out.leftNotice);
+          }
           if (permission == "replied") {
             string rest;
             for (size_t j = i; j < min(steps.size(), i + 10); ++j)
@@ -1465,16 +1479,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             {"level", levelName(result.level->second)}};
       // Keep deferred steps through the final page-use check too. A later
       // dispatch clears this, and without a hand-back it isn't shown.
-      chat.leftNotice.remember(result.leftNotice, turn.stopped);
+      const bool stoppedLater = turn.stoppedAsking && !result.leftOn.empty();
+      chat.leftNotice.remember(result.leftNotice, turn.stopped && !stoppedLater);
       // The person can take the page before even the first target check.
-      if (name == "pages__webpane_act" && !chat.denied && !turn.stopped &&
-          pageUsed(turn, /* reporting */ true)) {
-        if (!result.leftOn.empty()) {
-          left = true;
-          leavePage(turn, name, json::object(), siteOf(result.leftOn),
-                    result.leftSteps,
-                    toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
-        }
+      const bool taken = name == "pages__webpane_act" && !chat.denied &&
+                         !turn.stopped && pageUsed(turn, /* reporting */ true);
+      if ((taken || stoppedLater) && !result.leftOn.empty()) {
+        left = taken; // Stop isn't a takeover; keep the step report as it was.
+        leavePage(turn, name, json::object(), siteOf(result.leftOn),
+                  result.leftSteps,
+                  toolPage(result.leftOn.substr(result.leftOn.find("://") + 3)));
+      }
+      if (taken) {
         turn.takePage();
         turn.leftOnly = true;
         turn.unpointedRead = false;
