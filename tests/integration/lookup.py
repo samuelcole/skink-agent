@@ -312,11 +312,12 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     asked.append(m["params"]["toolCall"]["title"])
                     if recall == "nothing" or (answers == "expire second" and len(asked) == 2):
                         continue
-                    if answers == "stop second" and len(asked) == 2:
+                    if ((answers == "stop second" and len(asked) == 2) or
+                            (answers == "stop third" and len(asked) == 3)):
                         print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                         continue
                     choice = recall.get(asked[-1], "allow") if isinstance(recall, dict) else recall
-                    if answers in ("stop second", "deny second", "expire second"):
+                    if answers in ("stop second", "stop third", "deny second", "expire second"):
                         choice = "deny" if answers == "deny second" and len(asked) == 2 else "allow"
                     if choice == "allow" and asked[-1].removeprefix("pages__") == freed_by:
                         server.taken = None
@@ -2606,6 +2607,26 @@ def _():
             tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
             taken=1, then_free=True, then=HANDED, answers="stop second", again=HANDED)
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot", "webpane_snapshot"], r["calls"]
+    chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
+    assert chunks[-1].endswith("\n\nSkink didn't press “Review”."), chunks
+
+
+@check("Stop after typing offers only the remaining press on Hand back")
+def _():
+    batch = click("e1")
+    batch["args"]["actions"][0]["effect"] = "unsure"
+    review = click("deferred")["args"]["actions"]
+    batch["args"]["actions"] += review
+    typing = dict(ref="box", do="type", text="sample", why="Search", effect="none")
+    resumed = call("webpane_act", actions=[typing, *review])
+    r = run([batch, resumed, ANSWER], online=True, mode="gecko", question="Press Next and Review",
+            tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+            taken=0, then_free=True, then=HANDED, answers="stop third", again=HANDED)
+    assert r["asked"] == ["pages__webpane_act"] * 3, r["asked"]
+    assert [args for name, args in r["calls"] if name == "webpane_act"] == [
+        {"actions": [{"do": "click", "ref": "e1"}]},
+        {"actions": [{"do": "type", "ref": "box", "text": "sample"}]}], r["calls"]
+    assert len(offers(r["resumed"])) == 1 and len(offers(r["replay"])) == 2, offers(r["replay"])
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't press “Review”."), chunks
 
