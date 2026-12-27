@@ -47,13 +47,15 @@ class Server(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, body, then=None):
+    def reply(self, status, body, then=None, *, code=None):
         if then is not None:
             self.server.tools = list(then)
         data = json.dumps(body).encode()
         # Deeper than Python itself can write.
         data = data.replace(b'"NESTED"', b'{"a":' * 20_000 + b"1" + b"}" * 20_000)
         self.send_response(status)
+        if code:
+            self.send_header("Otari-Error-Code", code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -71,7 +73,8 @@ class Server(BaseHTTPRequestHandler):
             s.searching.set()
             s.online_release.wait(30)
         if "refuse" in turn:
-            return self.reply(turn["refuse"], {})
+            code = turn.get("code")
+            return self.reply(turn["refuse"], {"code": code, "detail": "raw service words"}, code=code)
         if "text" in turn:
             delta["content"] = turn["text"]
         if "tool" in turn:
@@ -131,6 +134,8 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": "Search", "role": "textbox"}
                 if ref == "covered_label":
                     return {**plain, "name": "Review_2"}
+                if ref == "entry":
+                    return {**plain, "name": "Read [today’s entry]"}
                 if ref in ("chair", "chair_again"):
                     return {**plain, "name": "Add a chair"}
                 if ref in ("long", "empty_long"):
@@ -323,6 +328,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                     print(json.dumps(dict(jsonrpc="2.0", id=m["id"], result=dict(outcome=dict(
                         outcome="selected", optionId=choice)))), file=proc.stdin, flush=True)
                 elif m.get("id") == n:
+                    if "error" in m and fails and method == "_skink/prompt":
+                        return dict(stopReason="failed", error=m["error"]), updates
                     if "error" in m and fails and method == "session/prompt" and m["error"].get("data") == dict(reason="turn_failed"):
                         return dict(stopReason="failed"), updates
                     if "error" in m:
@@ -419,7 +426,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log, resumed=resumed,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
-                online=server.online_seen, guides=guides, told=told, reopened=reopened,
+                online=server.online_seen, error=ended.get("error"), guides=guides, told=told, reopened=reopened,
                 kept=kept, asked_memory=asked_memory)
 
 
@@ -1543,6 +1550,17 @@ def _():
         r = ask(plan, again, ANSWER)
         assert r["said"] == GAVE_UP and len(r["online"]) == 13, (again, r["said"], len(r["online"]))
         assert [c[0] for c in r["calls"]] == opened, (again, r["calls"])
+    # A key, limit or credit refusal needs the same recovery as earlier in the turn.
+    for refusal, expected in (
+        ({"refuse": 401}, {"reason": "key_refused"}),
+        ({"refuse": 429}, {"reason": "limit_reached"}),
+        ({"refuse": 402, "code": "insufficient_funds"}, {"reason": "model_refused", "refusal": "otari_credit"}),
+    ):
+        r = ask(plan, refusal, ANSWER, fails=True)
+        assert len(r["online"]) == 13 and "tools" not in r["online"][-1], refusal
+        assert [c[0] for c in r["calls"]] == opened, r["calls"]
+        assert r["error"] and r["error"]["data"] == expected, (refusal, r["error"], r["said"])
+        assert not r["said"] and "raw service words" not in json.dumps([r["error"], r["updates"], r["replay"], r["log"]])
     # An answer, or silence, isn't asked again.
     for last, said in ((found, found["text"]), ({"text": ""}, GAVE_UP)):
         r = ask(last, ANSWER)
@@ -2739,6 +2757,20 @@ def _():
     assert [name for name, _ in r["calls"]] == ["webpane_act", "webpane_snapshot"], r["calls"]
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't press “Next”."), chunks
+
+
+@check("descriptions of unchanged pages keep the control's wording")
+def _():
+    snapshot = call("webpane_snapshot")
+    for online in (False, True):
+        r = run([snapshot, click("entry"), snapshot, ANSWER],
+                online=online, mode="gecko", question="Press the Read button", recall="allow",
+                page="Your reading list",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+        assert [name for name, _ in r["calls"]] == ["webpane_snapshot", "webpane_act", "webpane_snapshot"], r["calls"]
+        notes = [m["content"] for request in r["seen"] for m in request["messages"]
+                 if m["role"] == "tool" and "looks exactly as it did before" in m["content"]]
+        assert notes and all("before “Read today’s entry” was pressed" in note for note in notes), notes
 
 
 @check("using the page while the resumed answer is written keeps the notice")
