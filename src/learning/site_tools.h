@@ -12,7 +12,10 @@
 // does. A tool is one the person is asked about on every run, unless the
 // window's own reader proves that it can only read.
 
-constexpr size_t kMostSiteTools = 12;
+inline constexpr const char *kSaveTool = "pages__webpane_tool_save";
+constexpr size_t kMostSavedTools = 12;
+// One that failed this often running isn't offered until it's mended.
+constexpr int kMostToolFailures = 3;
 
 // A tool as an AI sent it, checked into shape: {name, description, inputSchema,
 // code, destructive, readsOnly, source}. Null if it isn't one, with the reason

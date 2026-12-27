@@ -49,7 +49,7 @@ static void kept() {
     bad["code"] = "return input.year";
     bad[key] = value;
     const auto why = guides.keepTool(shop, bad, terms, yes);
-    require(!why.empty() && !has(why, "arlowe") && guides.tools(shop).empty());
+    require(!why.empty() && has(why, "arlowe") && guides.tools(shop).empty());
   }
   // A memory's words too.
   require(!guides.keepTool(shop, tool, {}, yes, {}, {"Ana's orders are late"}).empty());

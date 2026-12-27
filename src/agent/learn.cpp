@@ -4,8 +4,10 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "learning/site_text.h"
+#include "learning/site_tools.h"
 #include "platform/platform.h"
 #include "tools/disclosure.h"
+#include "tools/lookup.h"
 #include <algorithm>
 using namespace std;
 using json = nlohmann::json;
@@ -27,6 +29,57 @@ json guideTool() {
         {"properties",
          {{"topic", words}, {"workflow", words}, {"link", words},
           {"part", {{"type", "integer"}, {"minimum", 1}}}}}}}};
+}
+
+json savedTool(const json &listed) {
+  return listed.value("/_meta/skink/savedTool"_json_pointer, json());
+}
+
+// Offered only for its one save after a turn. The code gets one input.
+static json saveTool(size_t longest) {
+  const json words = {{"type", "string"}}, yes = {{"type", "boolean"}};
+  return {
+      {"name", kSaveTool},
+      {"description",
+       "Save a tool for this site, for later visits. code is the body of an async JavaScript "
+       "function of input, run in the page's own window: it can use the page, its variables and "
+       "functions, and fetch from the site. It must return JSON data. name: lowercase letters, "
+       "digits and underscores, at most " + to_string(longest) + " characters. description: one "
+       "plain sentence for the user, saying what it does. inputSchema: a JSON Schema object. "
+       "readsOnly: true if it changes nothing. destructive: true if it can pay, post, send or "
+       "delete."},
+      {"inputSchema",
+       {{"type", "object"},
+        {"required", {"name", "description", "code", "inputSchema"}},
+        {"properties",
+         {{"name", words}, {"description", words}, {"code", words},
+          {"inputSchema", {{"type", "object"}}}, {"readsOnly", yes}, {"destructive", yes}}}}}};
+}
+
+// Beside the site's own, with the same kind of name. The site's own wins. Only
+// where the window can run them, and the person lets Skink act.
+void Session::addSavedTools(Turn &turn, const json &reply, const vector<string> &sites, json &list) {
+  turn.savedToolsRun = turn.useSteps && memoryEnabled &&
+      reply.value("/_meta/skink/savedTools"_json_pointer, json()) == true;
+  const string origin = "https://" + turn.listedAddress;
+  if (!turn.savedToolsRun || turn.listedAddress.empty() || !publicSite(origin) ||
+      acting(origin).limit < ActingLevel::WithOk)
+    return;
+  size_t bytes = 0;
+  for (const auto &tool : siteGuides.tools(origin)) {
+    const string name = siteToolStart(turn.listedAddress) + tool.at("name").get<string>();
+    const string description = "Made by Skink on an earlier visit, not by the site. The user is "
+        "asked before each use, so don't ask first. " + tool.at("description").get<string>();
+    bytes += description.size() + tool.at("inputSchema").dump().size();
+    if (name.size() > kLongestToolName || siteHasTool(sites, name) || bytes > 8'000 ||
+        tool.value("failures", 0) >= kMostToolFailures)
+      continue;
+    json sent = {{"origin", origin}};
+    for (const char *key : {"name", "description", "code", "inputSchema", "readsOnly", "destructive", "revision"})
+      sent[key] = tool.at(key);
+    list.push_back({{"name", name}, {"description", description}, {"inputSchema", tool.at("inputSchema")},
+                    {"_meta", {{"skink", {{"savedTool", sent}}}}}});
+  }
 }
 
 // The window fetches it from the open page's own site, and only if that's still
@@ -105,7 +158,7 @@ string Session::readGuide(Turn &turn, const json &args) {
 // steps work, nothing is asked. The second time the same AI is asked once for
 // what the steps don't show, and only then is anything saved: Stop before that
 // keeps nothing of the turn. It's this turn's own provider, so the account is
-// the chat's too. Nothing it says is run: its words can only become a topic.
+// the chat's too. Nothing it says is run: it can only become a topic or a tool.
 void Session::learnSites(Turn &turn, Provider &provider) {
   if (!turn.siteTrace)
     return;
@@ -125,16 +178,32 @@ void Session::learnSites(Turn &turn, Provider &provider) {
     terms = userWords[turn.sid].terms;
   }
   const auto check = [&](const string &) { return mayKeep(); };
-  const auto learned = siteGuides.learn(trace, terms, check, chat.recalledTexts, false);
+  // Only for the site that's open: that's whose tools are known.
+  const string open = turn.listedAddress.empty() ? "" : "https://" + turn.listedAddress;
+  const string start = siteToolStart(turn.listedAddress);
+  const bool mayTool = turn.savedToolsRun && start.size() + 8 <= kLongestToolName &&
+                       acting(open).limit >= ActingLevel::WithOk;
+  const auto learned = siteGuides.learn(trace, terms, check, chat.recalledTexts, false, mayTool);
   // At most one question after a turn.
   const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
   string said;
+  json tool;
   if (site != learned.end() && !chat.sawSiteText) try {
     common_chat_msg system, note;
     system.role = "system";
     system.content = instructions(turn);
     note.role = "user";
     note.content = site->request;
+    const bool offers = mayTool && site->origin == open;
+    if (mayTool && !offers) // asked without tools instead
+      note.content = siteGuides.learn(trace, terms, check, chat.recalledTexts, false).at(site - learned.begin()).request;
+    vector<string> sites;
+    for (const auto &t : turn.catalog)
+      if (const string name = t.at("name"); name.starts_with(start) && savedTool(t).is_null())
+        sites.push_back(name.substr(start.size()));
+    if (offers)
+      if (const auto index = siteToolIndex(siteGuides.tools(open), sites); !index.empty())
+        note.content += "\n\n" + framedText(index);
     auto asked = chat.history;
     asked.insert(asked.begin(), system);
     compactResults(asked);
@@ -145,22 +214,59 @@ void Session::learnSites(Turn &turn, Provider &provider) {
     if (!turn.localTurn)
       for (const auto &tool : turn.catalog)
         tools.push_back(page(turn, tool)->get_definition());
-    const auto reply = generate(turn, provider, asked, tools, {}, true);
-    if (reply.tool_calls.empty())
-      said = reply.content;
+    if (offers)
+      tools.push_back(page(turn, saveTool(min<size_t>(48, kLongestToolName - start.size())))->get_definition());
+    if (note.content.empty())
+      throw runtime_error("nothing to ask");
+    // A refused tool can be put right once, from what the refusal says.
+    for (int tries = 2; tries; --tries) {
+      const auto reply = generate(turn, provider, asked, tools, {}, !offers);
+      if (reply.tool_calls.empty()) {
+        said = reply.content;
+        break;
+      }
+      if (!offers || reply.tool_calls.size() != 1 || reply.tool_calls[0].name != kSaveTool)
+        break;
+      const auto sent = json::parse(reply.tool_calls[0].arguments);
+      string why;
+      const string name = sent.is_object() && sent.value("name", json()).is_string() ? sent.at("name") : json("");
+      if (start.size() + name.size() > kLongestToolName)
+        why = "Its name is too long.";
+      else if (siteHasTool(sites, name))
+        why = "The site has a tool with that name.";
+      else
+        why = siteGuides.checkTool(open, sent, terms, chat.recalledTexts);
+      if (why.empty()) {
+        tool = sent;
+        break;
+      }
+      common_chat_msg result;
+      result.role = "tool";
+      result.tool_name = kSaveTool;
+      result.tool_call_id = reply.tool_calls[0].id;
+      result.content = "Not saved. " + why;
+      asked.push_back(reply);
+      asked.push_back(result);
+    }
   } catch (...) {
     // The steps still worked, unless this was Stop.
   }
-  if (!mayKeep() || siteGuides.learn(trace, terms, check, chat.recalledTexts).empty() || said.empty())
+  if (!mayKeep() || siteGuides.learn(trace, terms, check, chat.recalledTexts).empty() ||
+      (said.empty() && tool.is_null()))
     return;
-  const auto refused = siteGuides.takeTopic(
-      site->origin, site->repeated, said, terms,
-      [&](const string &words) {
-        return mayKeep() && !disclosesMemory(json::parse(words), chat.recalledTexts, {});
-      },
-      trace.generation, chat.recalledTexts);
-  if (refused.empty()) {
-    const string saved = "\n\nSkink saved notes about this site for next time.";
+  const auto safe = [&](const string &words) {
+    return mayKeep() && !disclosesMemory(json::parse(words), chat.recalledTexts, {});
+  };
+  if (!tool.is_null()) {
+    if (!siteGuides.keepTool(open, tool, terms, safe, trace.generation, chat.recalledTexts).empty())
+      return;
+    said = "nothing"; // settled: these steps are not asked about again
+  }
+  const auto refused = siteGuides.takeTopic(site->origin, site->repeated, said, terms, safe,
+                                            trace.generation, chat.recalledTexts);
+  if (refused.empty() || !tool.is_null()) {
+    const string saved = tool.is_null() ? "\n\nSkink saved notes about this site for next time."
+        : "\n\nSkink saved a tool for this, so next time should be quicker.";
     lock_guard<mutex> stream(taskStream);
     chat.task.text(saved);
     update(turn.sid, "agent_message_chunk", {{"content", {{"type", "text"}, {"text", saved}}}});

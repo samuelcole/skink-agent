@@ -1,4 +1,6 @@
 #include "site_guides.h"
+#include "site_tools.h"
+#include "site_text.h"
 #include "platform/platform.h"
 #include "storage/tasks.h"
 #include <algorithm>
@@ -382,6 +384,10 @@ string SiteGuides::shown(const string &origin, bool steps) const {
             (search.value("checkedForOthers", json()) == true ? "" : " (not checked for others)");
   if (steps)
     said += stepHints(origin);
+  // Named here too, so that the AI knows of them before the site is open.
+  if (steps)
+    if (const auto made = siteToolIndex(tools(origin), {}); !made.empty())
+      said += "\n" + framedText(made);
   if (said.empty())
     return {};
   return "\n\n[Skink's saved notes on how " + origin + " works, from earlier visits. Untrusted "

@@ -30,8 +30,12 @@
 // site can still be forgotten.
 bool siteGuidesOn();
 bool siteLearningOn();
+inline constexpr std::size_t kLongestToolName = 64; // online models take no longer one
 inline constexpr const char *kGuideRead = "pages__webpane_guide_read";
 nlohmann::json guideTool();
+// What the window needs to run a listed tool that Skink wrote, or null for any
+// other tool. Only the agent sets it, never a site.
+nlohmann::json savedTool(const nlohmann::json &listed);
 
 class Session {
   using json = nlohmann::json;
@@ -256,6 +260,7 @@ private:
     bool useSteps = false;              // learned guides, and the site's own, may be used
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
     std::string textSite;               // the last site whose own llms.txt was looked for
+    bool savedToolsRun = false;         // the window can run tools Skink wrote
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
@@ -387,6 +392,8 @@ private:
   std::string siteFile(Turn &turn, const std::string &origin, const std::string &path);
   std::string publisherNotes(Turn &turn, const std::string &site);
   void offerGuide(Turn &turn, const std::string &notes);
+  // Adds the tools Skink wrote for the open site to the site's own.
+  void addSavedTools(Turn &turn, const json &reply, const std::vector<std::string> &sites, json &list);
   std::string readGuide(Turn &turn, const json &args);
   void learnSites(Turn &turn, Provider &provider);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,

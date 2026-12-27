@@ -112,6 +112,8 @@ class Server(BaseHTTPRequestHandler):
                 page = pages.pop(0) if len(pages) > 1 else pages[0]
                 if page:
                     result["_meta"] = {"skink": {"openPage": page}}
+            if s.runs_tools:
+                result.setdefault("_meta", {}).setdefault("skink", {})["savedTools"] = True
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         if m["method"] == "skink/page_used":
             used = s.taken is not None and len(s.calls) >= s.taken
@@ -212,7 +214,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False,
-        learning=False, private=False, files=None, memory_off=False, preview=False):
+        learning=False, private=False, files=None, memory_off=False, preview=False, runs_tools=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -246,13 +248,15 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     press 59 or that many tool calls.
     learning has it learn how sites work and read their own guides. private is
     what the window says about private browsing. files is what a site has at
-    each path. memory_off turns memory off before again."""
+    each path. memory_off turns memory off before again. runs_tools is a window
+    that can run the tools Skink wrote."""
     recall = answers or recall
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     server.tools, server.search_status = list(tools), search_status
     server.calls, server.searches, server.metas = [], [], []
     server.files, server.asked_files = files or {}, []
+    server.runs_tools, server.questions = runs_tools, []
     server.new_window = learns or learning  # guides are only in the new window
     server.later, server.after_call = later, after_call
     server.taken = taken
@@ -337,6 +341,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 elif m.get("method") == "session/request_permission":
                     assert recall, "asked for permission: " + line
                     asked.append(m["params"]["toolCall"]["title"])
+                    server.questions.append(m["params"]["toolCall"])
                     if recall == "nothing" or (answers == "expire second" and len(asked) == 2):
                         continue
                     if ((answers == "stop second" and len(asked) == 2) or
@@ -458,7 +463,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log, resumed=resumed,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
                 online=server.online_seen, error=ended.get("error"), guides=guides, told=told, reopened=reopened,
-                kept=kept, asked_memory=asked_memory, files=server.asked_files)
+                kept=kept, asked_memory=asked_memory, files=server.asked_files, questions=server.questions)
 
 
 HANDED = "Handed back the page"  # what the window's button sends, for the model only
@@ -4068,6 +4073,67 @@ def _():
     # An online AI is asked in the same chat, with the tools it already had.
     r = run([*ROUTE, *ROUTE, TIP], then="When does it close tomorrow?", online=True, **learn)
     assert SAVED in str(r["resumed"]) and r["seen"][12]["tools"], len(r["seen"])
+
+
+SAVED_TOOL = "Skink saved a tool for this, so next time should be quicker."
+HOURS_TOOL = dict(name="branch_hours", description="Looks up the opening times of one branch.", code="return window.timetable[input.branch];",
+                  inputSchema=dict(type="object", properties=dict(branch=dict(type="string")), required=["branch"]))
+MADE = "pages__library_example_page__branch_hours"
+
+
+def save_tool(**changes):
+    return {"tool": "pages__webpane_tool_save", "args": {**HOURS_TOOL, **changes}}
+
+
+@check("the second time, the AI may save a tool, and the next time it's offered beside the site's own and asked about")
+def _():
+    learn = dict(mode="gecko", learning=True, page=HOURS_PAGE, runs_tools=True, open_page={"host": "library.example", "path": "/timetable"},
+                 then="When does it close tomorrow?", again="What about the Oak branch?")
+    use = {"tool": MADE, "args": {"branch": "Oak"}}
+    for online in (False, True):
+        r = run([*ROUTE, *ROUTE, save_tool(), use, ANSWER], online=online, answers="allow", **learn)
+        assert SAVED_TOOL in str(r["resumed"]) and SAVED not in str(r["replay"]), r["resumed"]
+        assert "webpane_tool_save" in str(r["seen"][12]["tools"]) and "webpane_tool_save" not in str([s["tools"] for s in r["seen"][:12] + r["seen"][13:]])
+        assert MADE in str(r["seen"][13]["tools"]), r["seen"][13]["tools"]
+        # One question, with the exact code and input, though the site may be acted on.
+        (asked,) = r["questions"]
+        saved = asked["_meta"]["skink"]["savedTool"]
+        assert asked["rawInput"] == {"branch": "Oak"} and saved["code"] == HOURS_TOOL["code"] and saved["origin"] == "https://library.example", asked
+        # What runs is what was asked about.
+        assert r["calls"][-1] == ("library_example_page__branch_hours", {"branch": "Oak"}), r["calls"]
+        assert r["metas"][-1]["skink"]["savedTool"] == saved, r["metas"][-1]
+    # No means it doesn't run.
+    r = run([*ROUTE, *ROUTE, save_tool(), use, ANSWER], answers="deny", **learn)
+    assert not [c for c in r["calls"] if "_page__" in c[0]], r["calls"]
+
+
+@check("a saved tool stays out of the way of the site's own, a setting that says no, and a window that can't run it")
+def _():
+    learn = dict(mode="gecko", learning=True, page=HOURS_PAGE, open_page={"host": "library.example"}, then="When does it close tomorrow?")
+    own = dict(name="library_example_page__branch_hours", description="The site's.", inputSchema=dict(type="object", properties={}))
+    # A name the site uses is refused, and the AI can put it right once.
+    r = run([*ROUTE, *ROUTE, save_tool(), save_tool(name="hours_of_branch"), ANSWER], tools=(OPEN, READ, POINT, own), runs_tools=True, again="Thanks", **learn)
+    assert "The site has a tool with that name" in str(r["seen"][13]["messages"]) and SAVED_TOOL in str(r["resumed"]), r["resumed"]
+    # Twice wrong, or another tool, saves nothing and runs nothing.
+    for wrong in ([save_tool(name="Bad Name"), save_tool(name="Bad Name")], [OAK]):
+        r = run([*ROUTE, *ROUTE, *wrong], runs_tools=True, **learn)
+        assert SAVED_TOOL not in str(r["replay"]) and len(r["calls"]) == 10, r["calls"]
+    # Nothing the person said is kept in one.
+    r = run([*ROUTE, *ROUTE, *[save_tool(code="return 'tomorrow';")] * 2], runs_tools=True, **learn)
+    assert SAVED_TOOL not in str(r["replay"]) and "from a memory: tomorrow." in str(r["seen"][13]["messages"]), r["seen"][13]["messages"]
+    # An older window isn't given one, and the AI is asked only for a note.
+    r = run([*ROUTE, *ROUTE, save_tool()], **learn)
+    assert "webpane_tool_save" not in str(r["seen"]) and SAVED_TOOL not in str(r["replay"])
+
+
+@check("a tool Skink made is never given what a memory says")
+def _():
+    learn = dict(mode="gecko", learning=True, page=HOURS_PAGE, runs_tools=True, open_page={"host": "library.example"}, then="When does it close tomorrow?")
+    secret = "The person's sister Rosa lives at 14 Marlowe Terrace in Ghent"
+    r = run([*ROUTE, *ROUTE, save_tool(), {"tool": MADE, "args": {"branch": secret}}, ANSWER], answers="allow", memories=[secret],
+            again="Which branch is nearest to my sister?", **learn)
+    assert SAVED_TOOL in str(r["replay"]) and MADE in str(r["seen"][13]["tools"])
+    assert not [c for c in r["calls"] if "_page__" in c[0]] and not r["asked"], r["calls"]
 
 
 @check("a page from a site's guide opens as it is when the person only named the site")
