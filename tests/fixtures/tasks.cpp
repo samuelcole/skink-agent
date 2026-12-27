@@ -27,6 +27,16 @@ public:
     common_chat_msg reply;
     reply.role = "assistant";
     const auto &last = step.messages.back();
+    // Only room for the system and the original question. A quick control
+    // must still replan; a silent answer's extra reminder cannot fit.
+    for (const auto &message : step.messages) {
+      if (message.content.find("tiny-context") == string::npos)
+        continue;
+      if (step.messages.size() > 2)
+        throw ContextTooLong{};
+      if (last.content.find("silent") != string::npos)
+        return reply;
+    }
     // This turn's own request, even once "last" is a later tool result,
     // and even in a later turn with earlier ones still in history: only
     // "point-chain-please" chains a second tool call onto a search's result.
