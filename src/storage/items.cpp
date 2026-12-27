@@ -160,7 +160,7 @@ bool Items::removalPending() const {
   return filesystem::exists(file.parent_path() / "removing");
 }
 
-void Items::recoverPending(chrono::milliseconds longest) const {
+void Items::recoverPending(chrono::steady_clock::duration longest) const {
   const auto directory = file.parent_path();
   const auto start = chrono::steady_clock::now();
   while (removalPending()) {
