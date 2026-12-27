@@ -8,6 +8,7 @@ using json = nlohmann::json;
 // to the list or change it.
 void Session::itemRequest(const json &id, const json &p) {
   try {
+    items.recoverPending();
     if (!p.contains("action")) {
       const bool search = p.contains("query");
       require(p.empty() ||
@@ -55,6 +56,7 @@ void Session::itemRequest(const json &id, const json &p) {
 // they go nowhere else: no turn, log or model is given them.
 void Session::draftRequest(const json &id, const json &p) {
   try {
+    items.recoverPending();
     if (p.empty()) {
       result(id, drafts.read());
       return;
@@ -130,7 +132,9 @@ void Session::removeItem(const json &id, const string &target) {
   settle();
   if (preview)
     discardPreview();
+  removalPending = true;
   items.remove(target, &removal);
+  removalPending = false;
   for (const auto &[key, home] : removal.chats) {
     live.erase(key);
     turns.erase(key);

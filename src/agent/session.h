@@ -346,6 +346,7 @@ private:
   std::string siteNotes(Turn &turn, const std::string &tool,
                         const std::string &text);
   Items items;
+  bool removalPending = false;
   void itemRequest(const json &id, const json &p);
   Drafts drafts;
   void draftRequest(const json &id, const json &p);

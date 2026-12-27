@@ -133,6 +133,8 @@ void recover(const filesystem::path &folder) {
     removeFile(file);
   for (const auto &backup : backups) {
     if (undo) {
+      if (Removal::checkpoint)
+        Removal::checkpoint("undo");
       renameFile(backup, original(backup));
     } else {
       removeFile(backup);
@@ -149,9 +151,17 @@ void recover(const filesystem::path &folder) {
 void Items::open(const string &root) {
   require(!root.empty());
   file = nativePath(root) / "items" / "items.json";
-  auto folder = file.parent_path() / "removing";
-  if (filesystem::exists(folder))
-    withFileLock(file.parent_path(), [&] { recover(folder); });
+  recoverPending();
+}
+
+void Items::recoverPending() const {
+  const auto directory = file.parent_path();
+  if (filesystem::exists(directory / "removing"))
+    withFileLock(directory, [&] { recoverLocked(directory); });
+}
+
+void Items::recoverLocked(const filesystem::path &directory) {
+  recover(directory / "removing");
 }
 
 bool Items::everUsed() const { return filesystem::exists(file); }
@@ -222,6 +232,7 @@ json Items::add(const json &request) const {
       item["typed"] = true;
   }
   withFileLock(file.parent_path(), [&] {
+    recoverLocked(file.parent_path());
     auto doc = load();
     if (request.contains("parent")) {
       auto parent = request.at("parent").get<string>();
@@ -241,6 +252,7 @@ json Items::update(const json &request, bool byPerson) const {
   auto id = request.at("id").get<string>();
   json result;
   withFileLock(file.parent_path(), [&] {
+    recoverLocked(file.parent_path());
     auto doc = load();
     auto &item = find(doc.at("items"), id);
     if (request.contains("text")) {
@@ -297,7 +309,6 @@ struct Changes {
 
   explicit Changes(const filesystem::path &list)
       : folder(list.parent_path() / "removing") {
-    recover(folder);
     error_code error;
     bool created = filesystem::create_directory(folder, error);
     if (error == errc::no_space_on_device)
@@ -392,6 +403,7 @@ void Removal::commit(const filesystem::path &list, const string &data) const {
 
 void Items::remove(const string &id, const Removal *removal) const {
   withFileLock(file.parent_path(), [&] {
+    recoverLocked(file.parent_path());
     auto doc = load();
     auto &items = doc.at("items");
     find(items, id);

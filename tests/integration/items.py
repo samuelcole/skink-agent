@@ -326,7 +326,7 @@ def restart(store):
         pass
 
 
-points = ["staged", "renaming", "before", "after", "cleanup"]
+points = ["staged", "renaming", "before", "after", "cleanup", "full"]
 if os.name == "posix" and os.geteuid() != 0:
     points.append("denied")
 for point in points:
@@ -345,7 +345,12 @@ for point in points:
             files = [chats, log, store / "chats.json", store / "tasks" / f"{sid}.jsonl",
                      store / "items/items.json", store / "items/drafts.json"]
             before = [file.read_bytes() for file in files]
-            if point == "denied":
+            if point == "full":
+                error = agent.refuse("skink/items", action="remove", id=top)
+                assert error["data"] == {"reason": "no_space"}
+                assert (store / "items/removing/list").exists()
+                agent.call("skink/items", action="remove", id=top)
+            elif point == "denied":
                 # The draft and both transcripts are already replaced when
                 # the first task log cannot be moved. Undo all three.
                 (store / "tasks").chmod(0o500)
@@ -356,11 +361,19 @@ for point in points:
                 assert [file.read_bytes() for file in files] == before
                 agent.call("skink/items", action="remove", id=top)
             else:
-                try:
-                    agent.reply("skink/items", action="remove", id=top)
-                except AssertionError:
-                    pass
-                assert agent.proc.wait(timeout=10) == 73, point
+                other = dict(os.environ, SKINK_TEST_SECOND_STORE="1")
+                with Agent(store, env=other) as survivor:
+                    try:
+                        agent.reply("skink/items", action="remove", id=top)
+                    except AssertionError:
+                        pass
+                    assert agent.proc.wait(timeout=10) == 73, point
+                    if point == "before":
+                        survivor.call("skink/drafts", action="set", id=keep, text="later")
+                        expected = json.loads(before[-1])
+                        expected["items"][keep] = "later"
+                        assert json.loads(files[-1].read_bytes()) == expected
+                        before[-1] = files[-1].read_bytes()
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(restart, [store, store]))
         for _ in range(2):

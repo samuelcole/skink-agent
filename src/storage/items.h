@@ -38,6 +38,9 @@ class Items {
 
 public:
   void open(const std::string &root);
+  void recoverPending() const;
+  // Caller already holds the common items/drafts lock.
+  static void recoverLocked(const std::filesystem::path &directory);
   // True once the list has been written, not merely opened.
   bool everUsed() const;
   // Items on the list, or, with archived, those off it. An item under an

@@ -4,6 +4,7 @@
 // small real model's own, less predictable tool-calling.
 #include "providers/provider.h"
 #include "storage/items.h"
+#include "platform/platform.h"
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -169,8 +170,20 @@ unique_ptr<Provider> selectProvider(const string &, const string &root,
                                     const atomic_bool &stop) {
   Removal::checkpoint = [](const char *point) {
     const char *crash = getenv("SKINK_TEST_REMOVAL_CRASH");
-    if (crash && string(point) == crash)
+    if (!crash)
+      return;
+    if (string(point) == crash)
       std::_Exit(73);
+    // The publish and both immediate attempts at undo run out of space.
+    // The next request can recover, without restarting the provider.
+    static int failures = 3;
+    if (string(crash) == "full" && failures &&
+        (string(point) == "before" || string(point) == "undo")) {
+      --failures;
+      throw NoSpace();
+    }
   };
+  if (getenv("SKINK_TEST_SECOND_STORE"))
+    return make_unique<Scripted>(root + "/second", stop);
   return make_unique<Scripted>(root, stop);
 }

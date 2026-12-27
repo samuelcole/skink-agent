@@ -1,4 +1,5 @@
 #include "store.h"
+#include "items.h"
 #include "agent/check.h"
 #include "platform/platform.h"
 #include <algorithm>
@@ -70,10 +71,15 @@ void ChatStore::persist(json next) {
   saveStore(storePath, next.dump());
   sessions.swap(next);
 }
-void ChatStore::open(const char *dir) {
+void ChatStore::open(const char *dir, const Items &items) {
   require(dir && *dir);
   auto directory = nativePath(dir);
-  lockStore(directory, [&] { load(directory); });
+  lockStore(directory, [&] {
+    // A removal may have been interrupted while we chose this provider.
+    // Once we hold its lock no new removal can move this store aside.
+    items.recoverPending();
+    load(directory);
+  });
 }
 
 void ChatStore::load(const filesystem::path &directory) {
