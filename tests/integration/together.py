@@ -727,6 +727,42 @@ def forget_passes_an_ai_that_hangs():
                          "say task-cat": False}, client.log()
 
 
+def a_cancelled_local_message_is_not_remembered_before_use():
+    with remembering(native=True) as (client, server):
+        a = client.prompt("wait-please", "ann")
+        until(lambda: client.began() == 1, "ann thinks")
+        b = client.prompt("say", "bob", skinkTyped=True)
+        client.reaches("bob", "queued")
+        # Hold Bob at recall even after Cat finishes, before generation.
+        client.silent.add(client.sessions["bob"])
+        c = client.prompt("say", "cat", skinkTyped=True, skinkReply=True)
+        client.reaches("cat", "queued")
+        client.stop("ann")
+        client.ended(a, "cancelled")
+        client.ended(c)
+        client.stop("bob")
+        client.ended(b, "cancelled")
+        assert client.saved() == ["say task-cat"], client.log()
+
+
+def forget_passes_a_save_already_under_way():
+    with remembering() as (client, server):
+        server.mute["ann"] = threading.Event()
+        a = client.prompt("say", "ann", skinkTyped=True)
+        until(lambda: server.asked.count("ann") == 2, "ann's own save")
+        start = time.monotonic()
+        b = client.prompt("Forget it and say", "bob", skinkTyped=True)
+        try:
+            until(lambda: "Forget it and say task-bob" in client.saved(), "the newer forget", 14)
+            assert time.monotonic() - start < 14
+        finally:
+            server.mute["ann"].set()
+        client.ended(a)
+        client.ended(b)
+        until(lambda: "say task-ann" in client.saved(), "ann saved late")
+        assert [entry[3] for entry in client.log() if entry[1] == "saved"] == [False, True], client.log()
+
+
 def words_put_off_are_not_lost():
     """An AI that says nothing about an older task's words. However often they
     make way for newer ones, also once their own task has ended, they're saved
@@ -1072,6 +1108,8 @@ for name, check in [
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
+    ("forget passes a save already under way", forget_passes_a_save_already_under_way),
+    ("no local save before use", a_cancelled_local_message_is_not_remembered_before_use),
     ("words put off are not lost", words_put_off_are_not_lost),
     ("words put off after their task ended", words_put_off_after_their_task_ended),
     ("a reply does not wait for a save behind it", a_reply_does_not_wait_for_a_save_behind_it),
