@@ -109,8 +109,8 @@ json PageStep::request() const {
     out["option"] = option;
   return out;
 }
-// PLACEHOLDER words, pending the maintainer: how a chosen entry's own optgroup
-// is named beside it, as "from" to match the window's own wording (pageAsk.ts).
+// How a chosen entry's own optgroup is named beside it: "from", as in the
+// question (pageAsk.ts).
 // Both are already quoted, by whichever rule the caller uses for the page's
 // words.
 static string withGroup(const string &shown, const string &group) {
@@ -506,7 +506,7 @@ string stepLine(const PageStep &step, StepEnd end) {
                                                 : step.key;
   // Already limited to 80 characters, which may take more than 120 bytes.
   const string entry = chose ? quoted(step.entry, kMostEntry) : "";
-  const string shown = entry.empty() ? "something" : withGroup(entry, quoted(step.group, kMostEntry));
+  const string shown = entry.empty() ? (end == StepEnd::Not ? "anything" : "something") : withGroup(entry, quoted(step.group, kMostEntry));
   const string what = typed ? " in " + on : chose ? " " + shown + " in " + on : pressed ? " " + key + " in " + on : " " + on;
   if (end == StepEnd::Doing)
     return (typed ? "Typing" : chose ? "Choosing" : pressed ? "Pressing" : "Clicking") + what;

@@ -641,6 +641,8 @@ def chooses_an_entry_by_name():
         c.act(choose())
         assert c.reply.startswith("Skink couldn't choose anything in “Country”.") and "Portugal" not in c.reply, c.reply
         assert c.lines == [dict(text="Couldn't choose “Portugal” in “Country”", status="failed")], c.lines
+        saved = (c.root / "tasks" / f"{c.sid}.jsonl").read_text(encoding="utf-8")
+        assert "Couldn't choose anything in “Country”" in saved, "the saved line of a choice that failed"
         # It becomes a card's list while the question is up: a yes to the old one does nothing.
         for step in (choose(), dict(ref="country", do="press", key="ArrowDown", **WHY)):
             c.window.targets["country"] = dict(PLAIN, role="combobox", name="Country")
