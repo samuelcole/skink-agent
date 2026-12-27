@@ -253,12 +253,20 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
                 dict(event, text=words) if i > latest and event.get("type") == "text" else event
                 for i, event in enumerate(events)]
 
+    def action_record(kind):
+        history = fixed("I clicked the button.")
+        history.insert(latest + 1, {"type": kind, "action": 1})
+        return history
+
     guessed = {}
     for case, history in (("missing provider", events),
                           ("missing turn start", events[:latest] + events[latest + 1:]),
                           ("malformed receipt", malformed),
                           ("fixed reply", fixed("That didn't work. Try asking again.")),
                           ("empty fallback", fixed("Nothing to add.")),
+                          ("page fallback", fixed("That didn't work. Check the page before trying again.")),
+                          ("action start only", action_record("action_start")),
+                          ("action end only", action_record("action_end")),
                           ("length fallback", fixed("The AI ran out of room before it could answer. Try asking for something shorter."))):
         log.write_text("".join(json.dumps(event) + "\n" for event in history), encoding="utf-8")
         with connect(store, binary, "scripted", None, "acp") as call:
