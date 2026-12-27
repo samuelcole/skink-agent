@@ -780,6 +780,10 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     bound.levels = std::move(open->second.levels);
     bound.raisesDenied = std::move(open->second.raisesDenied);
     bound.leftNotice = open->second.leftNotice;
+    // Keep the stronger passage refusal alongside the live word exception.
+    bound.recalledTexts = std::move(open->second.recalledTexts);
+    bound.searchWords = std::move(open->second.searchWords);
+    bound.lookedInCompletedTasks = open->second.lookedInCompletedTasks;
   }
   live[key] = std::move(bound);
   sid = key;

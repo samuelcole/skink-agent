@@ -344,6 +344,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       chat.recalled = true;
       noteRecalled(chat, given);
       registerRecall(turn, given);
+      chat.lookedInCompletedTasks = true;
     }
   } catch (const MemoryRefusal &) {
     ends = current_exception(); // the turn does, and says why
