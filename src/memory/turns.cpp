@@ -212,7 +212,7 @@ void Session::closeMemory() {
   refuseMemory(guard);
   guard.lock();
   memoryWork.clear();
-  savingEarly = savesHeldBack = waitedInVain = false;
+  savingEarly = savesHeldBack = waitedInVain = memoryAgain = false;
   unjudged.clear();
   memoryStopped = false;
 }
@@ -374,6 +374,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       beginMemory(guard);
     } else {
       result(id, memoryTools);
+      beginMemory(guard); // for what still waits because no worker started
     }
     return {};
   }
