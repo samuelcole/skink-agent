@@ -527,9 +527,13 @@ void Session::pageReturned(Turn &turn) {
     undone = nullptr;
   }
 }
+static string noteText(const string &text) {
+  static const regex noteMarks("\\[|\\]|\uFF3B|\uFF3D");
+  return regex_replace(text, noteMarks, "");
+}
 string Session::repliedInstead(Turn &turn, const string &proposed,
                                const string &done) {
-  turn.chat->proposed = proposed;
+  turn.chat->proposed = noteText(proposed);
   turn.askedFirst = done.empty()
                         ? "Skink asked first, and hasn't done it."
                         : "Skink did the first part, asked about the rest, "
@@ -1912,7 +1916,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       if (turn.localTurn)
         turn.changedNothing = pressed;
       known += "\n\n[Skink's note, not the page's. The page looks exactly as it "
-               "did before " + pressed + " was pressed. So nothing shows that it "
+               "did before " + noteText(pressed) + " was pressed. So nothing shows that it "
                "worked. Tell the user you tried it and nothing on the page "
                "changed. Never say that it worked.]";
     }
