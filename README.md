@@ -94,6 +94,12 @@ The CI matrix uses a checksum-pinned Qwen 2.5 0.5B Instruct Q4_K_M model on CPU.
 
 The signed-in Codex CLI was exercised on macOS for streaming, cancellation, reconnection and replay. Windows and Linux use the offline CLI fixture. To exercise real remote inference with synthetic prompts, run `python3 tests/integration/compat.py ./build/cpu/skink-agent --codex`. This uses your ChatGPT account.
 
+## Long conversations
+
+When the local model or a gateway explicitly rejects the input for length before producing output, Skink retries that generation with half as many earlier turns, down to none. It keeps the instructions and the entire current turn, including calls and results. The model is told when earlier messages are missing. The saved conversation and what a client can replay don't change. If the input still doesn't fit, `error.data.reason` is `context_too_long`. An answer cut short during generation still ends with `max_tokens`.
+
+For Otari this requires HTTP 400 with `context_length_exceeded` in both `Otari-Error-Code` and the JSON `code`, with no conflicting `error.code`, or a stream error with that `error.code`. The browser's ChatGPT adapter sends the same code with status 400 in its error frame. A generic refusal, a rate limit or HTTP 413 doesn't trigger a retry.
+
 ## Chat Completions gateways
 
 A refused request ends the turn with `key_refused` (401), `limit_reached` (429), or `model_refused` (other 4xx except 408, 409 and 425). An Otari 402 with `insufficient_funds` in both `Otari-Error-Code` and the JSON `code` keeps `error.data.reason` as `model_refused` for older clients and adds `error.data.refusal: "otari_credit"`. Only the client knows which service handled the turn, so the recorded refusal stays generic. Missing or conflicting codes stay generic. The browser’s ChatGPT adapter starts sending keepalives before it knows the status, so it can supply the same number in a `data: {"error":"ChatGPT unavailable","status":401}` event instead. Without a status, the failure stays generic.
