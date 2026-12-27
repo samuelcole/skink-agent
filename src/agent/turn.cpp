@@ -26,16 +26,18 @@ struct Limit : Callback {
   const bool &leftOnly;
   bool &takenThisReply;
   bool (*onPage)(const string &);
+  function<void()> modelAsked; // notes which page it's asked about
   static constexpr auto unavailable =
       "Not done: this tool isn't available now. Use another one you're offered, "
       "or answer from what you have.";
   json initial = catalog;
   Limit(int &n, int &asked, bool &moved, const json &catalog,
         const atomic_bool &stopped, const bool &leftOnly,
-        bool &takenThisReply, bool (*onPage)(const string &))
+        bool &takenThisReply, bool (*onPage)(const string &),
+        function<void()> modelAsked)
       : left(n), asked(asked), moved(moved), catalog(catalog),
         stopped(stopped), leftOnly(leftOnly), takenThisReply(takenThisReply),
-        onPage(onPage) {}
+        onPage(onPage), modelAsked(std::move(modelAsked)) {}
   // The engine finishes a reply's calls before it refreshes the catalog.
   // A lookup can still answer, but not act on the page the person took.
   void before_tool_execution(string &name, string &) override {
@@ -51,6 +53,7 @@ struct Limit : Callback {
     require(!stopped);
     if (initial != catalog)
       throw Refresh{};
+    modelAsked();
     if (exchange(moved, false))
       left = max(left, min(kAfterStep, kMostRequests - asked));
     require(left-- > 0);
@@ -1196,7 +1199,8 @@ void Session::anticipate(Provider &provider, const json &p) {
     return provider.generate({key, messages, definitions, {}, false, stop});
   });
   preview.emplace(
-      Preview{token, key, turn.catalog, std::move(messages), std::move(task)});
+      Preview{token, key, turn.catalog, std::move(messages),
+              turn.listedAddress, std::move(task)});
 }
 void Session::discardPreview() {
   if (!preview)
@@ -1785,6 +1789,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly,
           turn.takenThisReply, [](const string &name) {
             return needsPage(name) || siteTool(name);
+          },
+          [&turn] {
+            turn.shownHost = turn.listedHost;
+            turn.shownAddress = turn.listedAddress;
           }));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
@@ -1932,7 +1940,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                         endsOnPromise(draft.content) ||
                                         onlyOffers(draft.content));
                 if (finished && plan->catalog == turn.catalog &&
-                    plan->messages == messages) {
+                    plan->messages == messages &&
+                    plan->address == turn.listedAddress) {
                   reply = std::move(draft);
                   reused = usedPreview = true;
                 }
