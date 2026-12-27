@@ -115,7 +115,7 @@ class Server(BaseHTTPRequestHandler):
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": result}, then=s.later)
         if m["method"] == "skink/page_used":
             used = s.taken is not None and len(s.calls) >= s.taken
-            if len(s.calls) == 59:
+            if len(s.calls) == s.late_after:
                 used = next(s.late, used)
             return self.reply(200, {"jsonrpc": "2.0", "id": m["id"], "result": {"used": used}})
         name, args = m["params"]["name"], m["params"]["arguments"]
@@ -236,7 +236,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     alone, with nothing remembered. "stop second" says yes, but presses Stop at the
     second. stop_then presses Stop during then, once the
     model has been asked that many things about it. fails says a turn may fail.
-    late is for the page being used while the AI writes its last words."""
+    late is for the page being used while the AI writes its last words, after
+    press 59 or that many tool calls."""
     recall = answers or recall
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
@@ -246,7 +247,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.later, server.after_call = later, after_call
     server.taken = taken
     # Free after press 59, free as the answer starts, taken while it is written.
-    server.late = iter((False, False, True) if late else ())
+    server.late = iter((False, False, True) if late is True else (True,) if late else ())
+    server.late_after = 59 if late is True else late
     server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
     server.online, server.online_seen = list(moved or []), []
     server.results, server.hang, server.page = results, cancel is True, page
@@ -2821,6 +2823,34 @@ def _():
     r = run([batch, first, call("webpane_snapshot"), click("search_button"), ANSWER], **how, again=HANDED)
     chunks = [u["content"]["text"] for u in r["replay"] if u.get("sessionUpdate") == "agent_message_chunk"]
     assert chunks[-1].endswith("\n\nSkink didn't type in “Search”.\n\nNot done yet: “Search”."), chunks
+
+
+@check("a press that finished just before the person took the page is kept for the next turn")
+def _():
+    more = call("webpane_act", actions=[*click("e1")["args"]["actions"],
+                dict(ref="box", do="type", text="sample", why="Search", effect="none")])
+    for press, judged, taken in ((click("e1"), [YES], 1), (more, [YES, YES], 1)):
+        for restart in (None, [ANSWER]):
+            r = run([press, *judged, ANSWER, ANSWER], mode="gecko", question="Press Next and read the total.", recall="allow",
+                    tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                    taken=taken, then_free=True, then=HANDED, restart=restart)
+            assert r["calls"][0] == ("webpane_act", {"actions": [{"do": "click", "ref": "e1"}]}), r["calls"]
+            assert offers(r["updates"]), r["said"]
+            told = told_done(r["seen"][-1])
+            assert DONE + "Clicked \u201cNext\u201d. " + TWICE in told, (len(more), restart, told)
+            assert DONE not in json.dumps(r["replay"]), r["replay"]
+
+
+@check("a press is kept when the person takes the page while the answer is written")
+def _():
+    for restart in (None, [ANSWER]):
+        r = run([click("e1"), YES, *[{"text": "The total is $24."}] * 2, ANSWER, ANSWER], mode="gecko", question="Press Next and read the total.", recall="allow",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)),
+                late=2, then=HANDED, restart=restart)
+        assert [name for name, _ in r["calls"][:2]] == ["webpane_act", "webpane_snapshot"], r["calls"]
+        assert "The total is $24." in r["said"] and offers(r["updates"]), (r["said"], offers(r["updates"]))
+        told = told_done(r["seen"][-1])
+        assert DONE + "Clicked \u201cNext\u201d. " + TWICE in told, (restart, told)
 
 
 def interrupted_click(online, hand_back, current="Selected: $24", queued=None, archived=False, retry=None):

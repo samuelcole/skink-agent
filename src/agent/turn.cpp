@@ -1765,6 +1765,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       priorVisible = asked;
     turn.siteFailed = turn.remoteOnly = false;
     bool spoke = false; // words already shown before a tool call
+    bool takenLate = false; // they used the page while the answer was written
     // Asked this turn to finish: once after silence, once after a promise.
     bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
@@ -2513,6 +2514,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                            {"shown", ""},
                            // Not known when, so a close since may be later.
                            {"closes", closesBefore}};
+        takenLate = true;
       }
       // The AI may say it's all done. After a no, or left to the person, that's
       // said already.
@@ -2557,6 +2559,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       next.back().content += (next.back().content.empty() ? "" : "\n\n") +
                              noteForStopReason("max_turn_requests") +
                              alreadyDone(turn.done);
+    } else if (turn.pageTaken || takenLate) {
+      // The person took the page, so the answer may not say what was done.
+      // Handed back, a local model gets the whole request again.
+      next.back().content += alreadyDone(turn.done);
     }
     // Before the lock, as in the last catch below. The first pass above has
     // always used the preview up, so there's nothing to wait for today.
