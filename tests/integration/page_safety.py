@@ -220,11 +220,19 @@ def search_permission():
 
 def malformed_search():
     with store() as (root, server), agent(root, server) as a:
-        for args in ({}, dict(query=7), dict(query=""), dict(query="  "), dict(query="ferns", extra="other")):
+        for args in ({}, dict(query=7), dict(query=""), dict(query="  "), dict(query="\0"), dict(query="ferns", extra="other")):
             a.open()
             sent = a.ask("Check ferns", ("web_search", args))
             assert not sent and not a.questions, (args, sent, a.questions)
             assert a.tools[0][0] == "failed" and "query" in a.tools[0][1], a.tools
+
+
+def legacy_search():
+    from unittest.mock import patch
+    with patch.dict(os.environ, SKINK_BROWSER_APPROVALS="1"), store() as (root, server), agent(root, server) as a:
+        a.open()
+        call = ("web_search", dict(query="ferns", max_results=3))
+        assert a.ask("Check ferns", call) == [call], a.tools
 
 
 def search_limit():
@@ -465,7 +473,7 @@ def settings_manage_site_searches():
 
 
 failures = 0
-for check in (settings_manage_site_searches, search_permission, search_limit, malformed_search, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
+for check in (settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()

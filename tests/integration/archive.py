@@ -272,11 +272,17 @@ def what_it_read_stays_off_pages():
             a.ask("And?", ("pages__web_search", dict(query="allotment hours")))
             assert a.asked == 1, a.asked
             assert a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks") is True, a.question
+            # Knowing the individual words never overrides the passage refusal.
+            passage = ("pages__web_search", dict(query=SECRET))
+            a.ask(" ".join(reversed(SECRET.split())), passage)
+            assert not server.calls and not a.asked, server.calls
             # Switching tasks rebinds a live chat, not a restored transcript.
             sid = a.sid
             a.open()
             a.ask("Check oranges")
             a.open(sid)
+            a.ask("And?", passage)
+            assert not server.calls and not a.asked, server.calls
             a.ask("And?", ("pages__web_search", dict(query="oranges")))
             assert a.asked == 1, a.asked
             assert a.question.get("_meta", {}).get("skink", {}).get("lookedInCompletedTasks") is True, a.question

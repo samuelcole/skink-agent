@@ -593,7 +593,7 @@ static bool validSearch(const json &args) {
   if (args.size() != 1 || !args.contains("query") || !args.at("query").is_string())
     return false;
   const auto text = codePoints(args.at("query").get_ref<const string &>());
-  return any_of(text.begin(), text.end(), [](auto c) { return !isSpace(c); });
+  return any_of(text.begin(), text.end(), [](auto c) { return c > U' ' && !isSpace(c); });
 }
 
 // Keep accents and whole words. Punctuation can separate typed words, but
@@ -1345,7 +1345,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
-      if (disclosure && name == kSearchTool) {
+      if (disclosure && browserClient && !browserApprovals && name == kSearchTool) {
         if (typedSearch(args.at("query").get_ref<const string &>(), chat.searchWords))
           return false;
         if (chat.lookedInCompletedTasks)
@@ -1432,7 +1432,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         turn.siteFailed = true;
         turn.terminalReply = "Stopped.";
       }
-    } else if (!chat.denied && name == kSearchTool && !validSearch(args)) {
+    } else if (!chat.denied && browserClient && !browserApprovals &&
+               name == kSearchTool && !validSearch(args)) {
       sentBack = failed = true;
       text = "Give only a nonempty query string to search for.";
     } else if (!turn.chat->denied && turn.localTurn && canLookUp(turn) &&
