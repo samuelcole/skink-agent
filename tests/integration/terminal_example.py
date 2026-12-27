@@ -265,6 +265,7 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
                           ("fixed reply", fixed("That didn't work. Try asking again.")),
                           ("empty fallback", fixed("Nothing to add.")),
                           ("page fallback", fixed("That didn't work. Check the page before trying again.")),
+                          ("action correction", fixed("That isn't done. Skink didn't press or type anything on this page.")),
                           ("action start only", action_record("action_start")),
                           ("action end only", action_record("action_end")),
                           ("length fallback", fixed("The AI ran out of room before it could answer. Try asking for something shorter."))):

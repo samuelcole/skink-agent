@@ -302,6 +302,7 @@ string_view Session::replayTaskLocked(const string &key) {
               first, text->find_last_not_of(" \t\r\n") - first + 1);
           if (words == kNothingLeft || words == kActionFailed ||
               words == kControlFailed || words == kAnswerTooLong ||
+              words == kActionNotDone ||
               words == kCheckPageBeforeRetry || words == kNothingToAdd ||
               words == kNoAnswerReply || words == "Stopped.")
             turnKind = {};

@@ -40,6 +40,8 @@ private:
   static constexpr auto kNothingLeft = "There's nothing left to do.";
   static constexpr auto kActionFailed = "That didn't work. Try asking again.";
   static constexpr auto kControlFailed = "That control didn't work.";
+  static constexpr auto kActionNotDone =
+      "That isn't done. Skink didn't press or type anything on this page.";
   static constexpr auto kCheckPageBeforeRetry =
       "That didn't work. Check the page before trying again.";
   static constexpr auto kAnswerTooLong =

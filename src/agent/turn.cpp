@@ -2014,8 +2014,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   lookFirst("look-first");
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content)) {
-                  const string truth = "That isn't done. Skink didn't press or "
-                                       "type anything on this page.";
+                  const string truth = kActionNotDone;
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen
                   got.content = streaming ? got.content + "\n\n" + truth : truth;
