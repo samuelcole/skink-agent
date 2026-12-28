@@ -111,6 +111,9 @@ private:
     // It goes on with a step that was left, so closing the page stops it.
     // Under taskStream.
     bool resuming = false;
+    // The page was closed while this turn waited on a question about something
+    // else. That's still theirs to answer, but the turn ends with that call.
+    std::atomic_bool endsWithCall{false};
     // The chat's count of closes when this turn's latest call began.
     int closes = 0;
     // Joined before a turn is erased: busy clears a moment before it returns.
@@ -148,6 +151,7 @@ private:
     // Empty when there's none to add.
     std::string heldReminder, newestMemory;
     json memoryIds = json::array();
+    bool saysNoMemory = false; // asked to say its memories couldn't be opened
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -171,11 +175,19 @@ private:
     // it may be meant to be empty.
     std::set<std::string> emptyTold;
     // What a small model heard isn't what they asked for. Once: if it still
-    // means it, the person decides.
+    // means it, the person decides, however far it may go by itself.
     std::set<std::string> misfitTold;
+    // Whether they clearly want only to know something. Asked at most once.
+    std::optional<bool> onlyAsking;
     // They asked for something to be done on the page, and a small model was
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
+    // A small model was told it may press a button to find an answer. It can't
+    // tell a question from a request well enough, so no press then goes unasked,
+    // also on another site or at a higher level. A list of them still shares
+    // one question, for they may have asked for all of it. Only in this turn:
+    // from the next message the site's own setting decides.
+    bool asksEachPress = false;
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
     bool unseenStep = false, didStep = false, triedStep = false;
@@ -317,6 +329,10 @@ private:
   std::thread memoryWorker;
   std::atomic_bool memoryStopped{false};
   bool memoryStarting = false, memoryBusy = false;
+  // Why the last start failed: "start", or "unreadable" if the memories are
+  // there and can't be read. Empty once one works, and while there's no
+  // service to start, as during its download.
+  std::string memoryFailed;
   bool memoryAgain = false; // asked for during a start: if it fails, try again
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
@@ -546,6 +562,7 @@ private:
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
+    bool toldNoMemory = false; // the person read that they couldn't be opened
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
@@ -696,6 +713,8 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool onlyAsking(Turn &turn);
+  bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
