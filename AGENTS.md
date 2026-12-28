@@ -6,6 +6,8 @@ For a substantial change, trace a request before coding. In the plan, say who ow
 
 Try rough, reversible approaches, then discard or consolidate them before review. Even in a prototype, hold changes that guess intent or repair replies using keyword lists, semantic regexes or task-specific branches. Parsing a tool call's syntax is fine. Set aside unseen variants, preserve misses and compare the unassisted model with the full system, naming retries and fallbacks. Review both results without relaxing tests or scoring.
 
+Route declared tools and explicitly learned behavior the same way for every publisher. Reject demo shortcuts, tool-name fingerprints, host-specific prompt hints and privileged defaults. Test generality with renamed tools and an unrelated site.
+
 Before readiness, an independent reviewer traces the actual path across callers, agent and services, including companion heads. Check the combination again when landing related changes together. Passing tests don't excuse a material regression: two dispatch paths interpreting the same permission differently warrant a hold. Hand off the reviewed heads, evidence of harm, a simpler fix and the test or inspection that clears it. Recheck only the affected paths; escalate unresolved tradeoffs to the maintainer. Don't block on taste or line counts, require a new abstraction or accept a file split as proof the paths now agree.
 
 ## Commit attribution
