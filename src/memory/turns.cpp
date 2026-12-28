@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fstream>
 #include <functional>
+#include <random>
 #include <regex>
 
 using namespace std;
@@ -19,6 +20,17 @@ size_t characters(const string &text) {
   // nlohmann has already validated the UTF-8 in the protocol message.
   return count_if(text.begin(), text.end(),
                   [](unsigned char c) { return (c & 0xc0) != 0x80; });
+}
+// Tells a message that's sent again from the same words said again. The number
+// in line can't: it starts over with the agent.
+string newTurnId() {
+  static constexpr char digits[] = "0123456789abcdef";
+  random_device random;
+  string id;
+  while (id.size() < 32)
+    for (auto bits = random(), n = 0u; n < 8; ++n, bits >>= 4)
+      id += digits[bits & 15];
+  return id;
 }
 string timestamp() {
   auto now = time(nullptr);
@@ -848,6 +860,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
                    {"site", nullptr},
                    {"fragment", nullptr}}};
   save.order = turn.order;
+  save.turn = newTurnId();
   const auto service = currentMemory();
   {
     unique_lock guard(memoryGuard);
@@ -899,14 +912,26 @@ Session::nextUnjudged(const Provider &judge) {
 // other AI is sent it.
 void Session::leaveUnjudged(MemoryWork &&work) {
   lock_guard guard(memoryGuard);
-  if (!memoryEnabled || memoryStopped || work.failed >= 2)
+  if (!memoryEnabled || memoryStopped)
     return;
+  if (work.failed >= 2)
+    return giveUp(work);
   const auto place =
       find_if(unjudged.begin(), unjudged.end(),
               [&](const auto &other) { return other.order > work.order; });
   unjudged.insert(place, std::move(work));
-  if (unjudged.size() > 100)
+  if (unjudged.size() > 100) {
+    giveUp(unjudged.front());
     unjudged.pop_front();
+  }
+}
+
+// Tells the client, which can ask the person to say it again. It can come long
+// after the message's own turn, and says nothing of what the message was.
+void Session::giveUp(const MemoryWork &) {
+  if (browserClient && memoryEnabled)
+    send({{"method", "_skink/memory"},
+          {"params", {{"memorySaveFailed", true}}}});
 }
 
 // Saves one message, or leaves it for later. Returns false if its AI gave no
@@ -928,14 +953,19 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
                 });
   }
   if (save.late) {
-    if (!takesLate(service))
+    if (!takesLate(service)) {
+      lock_guard guard(memoryGuard);
+      giveUp(save);
       return true;
+    }
     words["late"] = true;
   }
   json result;
   try {
     result = service.call(*save.judge, stop, "retain", std::move(words),
-                          {{"skink/provenance", save.provenance}}, inTurn);
+                          {{"skink/provenance", save.provenance},
+                           {"skink/turn_id", save.turn}},
+                          inTurn);
   } catch (const CallUnsent &) {
     throw;
   } catch (const CallStopped &stopped) {
@@ -955,8 +985,15 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   }
   if (changedSomething("retain", result))
     changedMemories(save.order);
-  if (result.value("stored", true) ||
-      !result.value("reason", "").starts_with("Not judged yet"))
+  if (result.value("stored", true))
+    return true;
+  const auto reason = result.value("reason", "");
+  // "Too late: ..." is also the answer when there was nothing to lose.
+  if (reason.starts_with("The memory couldn't be saved")) {
+    lock_guard guard(memoryGuard);
+    giveUp(save);
+  }
+  if (!reason.starts_with("Not judged yet"))
     return true;
   leaveUnjudged(std::move(save));
   return false;
@@ -1001,6 +1038,9 @@ void Session::retain(MemoryService &service, MemoryWork &save,
     return;
   lock_guard guard(memoryGuard);
   erase_if(unjudged, [&](auto &work) {
-    return work.order == unanswered && ++work.failed >= 2;
+    if (work.order != unanswered || ++work.failed < 2)
+      return false;
+    giveUp(work);
+    return true;
   });
 }
