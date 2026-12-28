@@ -581,6 +581,7 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
   string pending;
   size_t pendingStep = 0;
   bool recalled = true; // A crash may have cut off the disclosure record.
+  bool visited = false; // written before the model is told
   map<string, string> openRequests; // requestId -> toolCallId, still open
   map<string, string> toolStatus;   // toolCallId -> latest known status
   // Same rule as replayTaskLocked: an event missing an id or a status
@@ -593,6 +594,7 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
     const string type = eventField<string>(e, "type", "");
     if (type == "disclosure") {
       recalled = eventField<bool>(e, "recalled", true);
+      visited |= eventField<bool>(e, "visited", false);
     } else if (type == "action_start" || type == "action_end" || type == "tool_step") {
       const auto id = eventField<string>(e, "toolCallId", "");
       const auto line = requiredField<string>(e, "text");
@@ -656,7 +658,7 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
       start.contains("priorTurns") && start.at("priorTurns").is_number_unsigned() &&
       start.at("priorTurns") == chats.turns(key, cwd).size())
     chats.commit(key, question, noteForStopReason("failed") + alreadyDone(done),
-                 recalled);
+                 recalled, visited);
   for (auto &entry : openRequests)
     task.permissionClose(entry.first, "expired");
   for (auto &entry : toolStatus)
@@ -692,6 +694,14 @@ ChatStore &Session::storeFor(const string &key) {
   ChatStore other;
   other.open(directory.c_str(), items);
   return otherStores.emplace(id, std::move(other)).first->second;
+}
+
+// A saved answer, as this AI may see it. The person still sees all of it.
+string Session::answerFor(const Provider &provider, const json &turn) {
+  return provider.id != "native" && turn.value("visited", false)
+             ? "[Skink's note. This answer used something that stays on the "
+               "user's computer, so it isn't here. If they ask about it, say so.]"
+             : turn.at("assistant").get<string>();
 }
 
 void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
@@ -752,7 +762,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   }
 
   vector<common_chat_msg> restored;
-  bool recalled = false;
+  bool recalled = false, visited = false;
   vector<string> guard, recalledTexts;
   vector<vector<string>> typedBefore;
   set<string> placesBefore;
@@ -769,6 +779,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       if (turn.contains("controlId"))
         continue;
       recalled |= turn.value("recalled", false);
+      visited |= turn.value("visited", false);
       if (recalled) {
         recalledTexts.push_back(turn.at("assistant"));
         if (browserClient)
@@ -780,13 +791,14 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
-        message.content = turn.at(role).get<string>();
+        message.content = role == "user"s ? turn.at(role).get<string>()
+                                          : answerFor(provider, turn);
         restored.push_back(message);
       }
     }
   }
   // A reload is the same chat: what the person agreed to in it still holds.
-  LiveChat bound{std::move(fresh), std::move(restored), false, recalled,
+  LiveChat bound{std::move(fresh), std::move(restored), false, recalled, visited,
                  std::move(guard), cwd, provider.id, std::move(task)};
   if (const auto open = live.find(key); open != live.end()) {
     bound.levels = std::move(open->second.levels);

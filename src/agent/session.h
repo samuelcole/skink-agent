@@ -482,6 +482,9 @@ private:
     std::vector<common_chat_msg> history;
     bool denied = false;
     bool recalled = false;
+    // The local model was told which sites the person visited, and any answer
+    // since can repeat it. No online one gets those: see answerFor().
+    bool visited = false;
     std::vector<std::string> restoreGuard;
     std::string cwd, lastProvider;
     // The agent's own durable record of this task, replayed to any client
@@ -675,6 +678,7 @@ private:
   // session/load of the session currently busy running a turn in this
   // very process, for that same session. Any other combination of load
   // and busy must already have been refused before this is called.
+  static std::string answerFor(const Provider &provider, const json &turn);
   void openChat(Provider &provider, const json &p, bool load, bool peek,
                json id, const std::string &modelName);
   void run(Turn &turn, std::shared_ptr<Provider> judge, json id, std::string question,

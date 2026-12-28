@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from memory_runtime import make_runtime
 
@@ -308,6 +309,30 @@ def an_answer_to_a_question_keeps_the_request():
             assert a.asked == 1, a.asked
             a.share = True
             assert "stuffed" in (a.ask("Yes, go ahead", others) or [("", "refused")])[0][1] and a.asked == 1, a.results
+
+
+def what_used_the_visited_sites_stays_on_this_computer():
+    site = "lantern-shop.example"
+    with store() as (root, server), tempfile.TemporaryDirectory() as tmp:
+        make_runtime(Path(tmp, "runtime"), MEMORY)
+        (root / "visits.json").write_text(json.dumps(dict(version=1, visits=[dict(site="https://" + site, at=int(time.time() * 1000))])))
+        look = (SEARCH, dict(query="sites", others=True))
+        with agent(root, server, SKINK_VISITS="1", SKINK_MEMORY_RUNTIME=str(Path(tmp, "runtime"))) as a:
+            assert "result" in a.rpc("_skink/memory", action="enable")
+            assert "result" in a.rpc("_skink/memory", action="connect")
+            assert "result" in a.rpc("skink/visits", action="remove", visits=[])
+            a.complete("My sites", ("Which sites FROM BEFORE? SHOW",))
+            # Here it can be read, and then that task holds it too.
+            a.open()
+            found = a.ask("What sites did I find FROM BEFORE?", look, (READ, dict(task=1)))
+            assert site in found[1][1], found
+            task, sid = a.item(action="add", text="Those sites again")["identifier"], a.sid
+            a.item(action="update", id=task, sessionId=sid, state="archived")
+            assert json.loads((root / "chats.json").read_text(encoding="utf-8"))[sid]["turns"][-1].get("visited"), "not marked"
+        with agent(root, server, ai="codex") as a:
+            a.open()
+            found = a.ask("What sites did I find FROM BEFORE?", look, (READ, dict(task=1)))
+            assert site not in json.dumps(found) and not a.asked, (found, a.asked)
 
 
 def a_crash_after_search_keeps_disclosure():
@@ -642,7 +667,7 @@ def a_prompt(a):
     return a.answer
 
 
-for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
+for check in (finds_and_reads_one, what_used_the_visited_sites_stays_on_this_computer, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
               losing_page_tools_does_not_lose_the_archive,

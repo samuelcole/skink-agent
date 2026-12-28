@@ -188,7 +188,8 @@ void Session::visitRequest(const json &id, const json &p) {
   const string action = p.at("action");
   if (action == "visit") {
     require(p.size() == 3);
-    result(id, {{"kept", visitsOn() && memoryEnabled && visits.keep(p.at("site"), p.at("at"))}});
+    result(id, {{"kept", visitsOn() && memoryEnabled && currentMemory() &&
+                             visits.keep(p.at("site"), p.at("at"))}});
   } else if (action == "list") {
     require(p.size() == 1);
     result(id, {{"visits", visits.list()}});
@@ -204,7 +205,7 @@ void Session::visitRequest(const json &id, const json &p) {
 
 // Asked first, so that where they've been isn't put beside every question.
 string Session::visited(Turn &turn, const string &text) {
-  if (!visitsOn() || !turn.localTurn || !turn.judge || !visits.any())
+  if (!visitsOn() || !turn.localTurn || !turn.judge || !visits.any() || !currentMemory())
     return {};
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
   if (yesOrNo(turn, *turn.judge,
@@ -217,6 +218,12 @@ string Session::visited(Turn &turn, const string &text) {
   const string known = visits.shown(sites);
   if (known.empty())
     return {};
+  // Before the model is told: if this can't be saved, it isn't.
+  {
+    lock_guard<mutex> stream(taskStream);
+    turn.chat->task.disclosure(true, true);
+  }
+  turn.chat->visited = true;
   // As with any memory, the window asks before a site is sent these.
   registerRecall(turn, sites, json::array());
   noteRecalled(*turn.chat, sites);

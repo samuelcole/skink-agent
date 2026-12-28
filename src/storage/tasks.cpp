@@ -314,9 +314,12 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
   append(std::move(event));
 }
 
-void TaskLog::disclosure(bool recalled) {
+void TaskLog::disclosure(bool recalled, bool visited) {
   flushText();
-  append({{"type", "disclosure"}, {"recalled", recalled}});
+  json event = {{"type", "disclosure"}, {"recalled", recalled}};
+  if (visited)
+    event["visited"] = true;
+  append(std::move(event));
 }
 
 void TaskLog::toolCall(const string &toolCallId, const string &title,

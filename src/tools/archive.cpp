@@ -256,9 +256,17 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
     items.locked([&] { found = searchTasks(tasks, query, storeRoot); });
     return found;
   };
+  // Not theirs to share with an online AI either.
+  const auto visits = [&](const json &item) {
+    bool tells = false;
+    items.locked([&] { tells = tellsVisits(storeRoot, item); });
+    return tells;
+  };
   const auto hidden = [&](const json &item) {
-    return !turn.localTurn && !turn.othersShared.value_or(false) &&
-           item.contains("sessionId") && with(item) != SaidTo::Same;
+    return !turn.localTurn &&
+           (visits(item) ||
+            (!turn.othersShared.value_or(false) &&
+             item.contains("sessionId") && with(item) != SaidTo::Same));
   };
   string asked; // what became of the question, if there was one
   vector<string> given; // what the model learns, which no page may be sent
@@ -278,7 +286,10 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
           wanted.is_string() ? wanted.get<string>() : "";
       // What another AI was told isn't this one's to see until they say so.
       // The model on this computer sends nothing anywhere.
-      json tasks = completedTasks(turn), others = json::array(), own = tasks;
+      json tasks = completedTasks(turn);
+      if (!turn.localTurn)
+        erase_if(tasks.get_ref<json::array_t &>(), visits);
+      json others = json::array(), own = tasks;
       if (!turn.localTurn) {
         own = json::array();
         for (auto &item : tasks)
@@ -394,11 +405,17 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
     if (!failed && !given.empty()) {
       // The prompt may have started without recall. Record the change
       // before giving the model any of the search results.
-      if (!chat.recalled) {
+      const bool tells = turn.localTurn &&
+                         (chat.visited ||
+                          (reading ? visits(chosen)
+                                   : any_of(turn.foundTasks.begin(),
+                                            turn.foundTasks.end(), visits)));
+      if (!chat.recalled || (tells && !chat.visited)) {
         lock_guard<mutex> stream(taskStream);
         if (chat.task.isOpen())
-          chat.task.disclosure(true);
+          chat.task.disclosure(true, tells);
       }
+      chat.visited |= tells;
       chat.recalled = true;
       noteRecalled(chat, given);
       registerRecall(turn, given);

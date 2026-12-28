@@ -1251,7 +1251,8 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
   if (visible.empty())
     return;
   auto &chat = *turn.chat;
-  storeFor(turn.sid).commit(turn.sid, visible, note, chat.recalled);
+  storeFor(turn.sid).commit(turn.sid, visible, note, chat.recalled,
+                            turn.localTurn && chat.visited);
   common_chat_msg user, assistant;
   user.role = "user";
   user.content = visible;
@@ -1448,7 +1449,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         for (auto role : {"user", "assistant"}) {
           common_chat_msg item;
           item.role = role;
-          item.content = saved.at(role).get<string>();
+          item.content = role == "user"s ? saved.at(role).get<string>()
+                                         : answerFor(provider, saved);
           next.push_back(std::move(item));
         }
       }
@@ -1605,8 +1607,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         require(!turn.stopped);
         recall.clear();
       }
+      // If the lookup failed, memory doesn't work, and these are part of it.
       try {
-        recall += visited(turn, asked);
+        if (memoryNote.empty())
+          recall += visited(turn, asked);
       } catch (const ModelMissing &) {
         throw;
       } catch (const MemoryRefusal &) {
@@ -1658,7 +1662,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (!visible.empty()) {
       lock_guard<mutex> stream(taskStream);
       try {
-        chat.task.disclosure(chat.recalled);
+        chat.task.disclosure(chat.recalled, turn.localTurn && chat.visited);
       } catch (...) {
         // Recovery requires disclosure unless it reads an explicit false.
       }
@@ -2654,7 +2658,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                            : kLooked;
     if (!said.empty())
       storeFor(turn.sid).commit(turn.sid, said, next.back().content,
-                                turn.chat->recalled);
+                                turn.chat->recalled,
+                                turn.localTurn && chat.visited);
     if (turn.localTurn) {
       auto receipt = next.back().content;
       next.resize(userIndex);

@@ -281,6 +281,20 @@ SaidTo saidTo(const string &provider, const string &root, const json &item) {
   return said && !unknown ? SaidTo::Same : SaidTo::Unknown;
 }
 
+bool tellsVisits(const string &root, const json &item) {
+  if (!item.contains("sessionId"))
+    return false;
+  try {
+    const auto events = TaskLog::readEventsFor(root, item.at("sessionId"));
+    return ranges::any_of(events, [](const json &event) {
+      return eventField<string>(event, "type", "") == "disclosure" &&
+             eventField<bool>(event, "visited", false);
+    });
+  } catch (...) {
+    return true;
+  }
+}
+
 string taskTranscript(const string &root, const json &item) {
   string out;
   bool answering = false; // the answer is logged in parts

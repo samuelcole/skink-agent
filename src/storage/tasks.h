@@ -113,7 +113,8 @@ public:
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
                  bool typed = false, std::optional<size_t> priorTurns = {});
-  void disclosure(bool recalled);
+  // visited: what follows can tell which sites the person visited.
+  void disclosure(bool recalled, bool visited = false);
   void text(const std::string &chunk);
   void flushText();
   // The person closed the task's last page. Words still being written stay

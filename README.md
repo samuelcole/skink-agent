@@ -317,7 +317,7 @@ With memory on, Skink can remember which sites the person visits and when. This 
 - `{"action": "remove", "visits": [{"site", "at"}]}` erases the visits that the browser's history no longer has. The window sends it at every start, with an empty list if there are none. No model is told of any visit before that.
 - `{"action": "forget", "site"}` erases a site's visits.
 
-The last three work with memory off too. Visits are in `STORE/visits.json`, not in the memory service, which keeps what it forgets on disk. Only the local model is told of them, and only when a message is about sites the person visited. Online models never are.
+The last three work with memory off too. Visits are in `STORE/visits.json`, not in the memory service, which keeps what it forgets on disk. Only the local model is told of them, and only when a message is about sites the person visited. Online models never are: from then on, that task's answers are left out of what an online model is sent, and it can't find or read the task. Nothing is kept or told while the memory service isn't working.
 
 If the person only named the site, a search from its guide opens as it is. A page they typed on that site still comes first (see `asTyped`). If the site has no such page (404 or 410), the model is told to open the typed address. If the search fails in any other way and that's the only site they named, the turn ends, so nothing opens another site instead. A search that fails three times in a row is dropped.
 

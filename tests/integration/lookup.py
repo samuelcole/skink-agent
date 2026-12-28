@@ -206,7 +206,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
-        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn"):
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn", visits=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -224,6 +224,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     memories are what the memory service recalls, newest last. Without recalls it
     has them, but finds none like the question. source is where they're from.
     after_call is what the window offers once a tool has run.
+    visits are the sites the person visited today.
     trusted is a site the person's saved permissions let Skink use.
     nudge is a message for the model alone, that the person never sees, sent
     before then. lists_fail says which of the window's lists of tools fail,
@@ -285,6 +286,11 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             if not recalls:
                 Path(root, "store/memory/quiet").touch()
             env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
+        env.pop("SKINK_VISITS", None)
+        if visits:
+            env["SKINK_VISITS"] = "1"
+            Path(root, "store/visits.json").write_text(json.dumps(dict(version=1, visits=[
+                dict(site=site, at=int(time.time() * 1000)) for site in visits])))
             meta = dict(_meta=dict(skinkTyped=True))
         if trusted or on_own:
             Path(root, "store/permissions").mkdir(parents=True)
@@ -358,6 +364,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if archived:
             item = rpc("skink/items", action="add", text="Library hours")[0]["item"]
             rpc("skink/items", action="update", id=item["identifier"], state="archived")
+        if visits:
+            rpc("skink/visits", action="remove", visits=[])  # compared with the history
         told = [rpc("_skink/memory" if what["action"].startswith("site_search_") else
                     "skink/site-guides", **what)[0] for what in tell]
         prompt = [part(question)]
@@ -3947,6 +3955,26 @@ def _():
         r = run(script, **ask)
         assert r["said"] == ANSWER["text"] and not r["asked"] and not r["calls"], (script, r["said"], r["asked"], r["calls"])
         assert len(r["seen"]) == len(script), (script, len(r["seen"]))
+
+
+@check("an online AI is never sent an answer that used the list of visited sites, in this task or from another")
+def _():
+    site, said = "lantern-shop.example", "You were on lantern-shop.example today."
+    ask = dict(mode="gecko", question="Which sites was I on today?", memories=["The user takes the 8:10 train."], recalls=False,
+               visits=["https://" + site])
+    # The list is given to the local AI, so its answer can repeat it.
+    r = run([{"text": "Yes"}, {"text": said}, ANSWER], moved=[ANSWER], **ask)
+    assert site in json.dumps(r["seen"]), r["seen"]
+    assert r["online"] and site not in json.dumps(r["online"]), r["online"]
+    assert said in json.dumps(r["replay"]), "the person still sees it"
+    # Nor a later answer in that task, which can repeat it, nor after a restart.
+    r = run([{"text": "Yes"}, {"text": said}, {"text": "No"}, {"text": "As I said, " + site}], then="And before that?", moved=[ANSWER], **ask)
+    assert r["online"] and site not in json.dumps(r["online"]), r["online"]
+    r = run([{"text": "Yes"}, {"text": said}], restart=[ANSWER], moved=[ANSWER], **ask)
+    assert r["online"] and site not in json.dumps(r["online"]), r["online"]
+    # An answer that had nothing to do with it goes along, as ever.
+    r = run([{"text": "No"}, {"text": "Seven is a prime."}], moved=[ANSWER], **ask)
+    assert "Seven is a prime." in json.dumps(r["online"]), r["online"]
 
 
 @check("the window is told which addresses the person typed, in this task only")

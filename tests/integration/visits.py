@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory(prefix="skink 待 ") as tmp:
         assert visits(rpc, "visit", site=SHOP, at=NOW) == dict(kept=False)
         assert not file.exists()
         assert "result" in rpc("_skink/memory", action="enable")[0]
+        assert "result" in rpc("_skink/memory", action="connect")[0]
         assert visits(rpc, "visit", site=SHOP, at=NOW) == dict(kept=True)
         assert visits(rpc, "visit", site=SHOP, at=NOW + 1000) == dict(kept=False)  # one a day
         assert visits(rpc, "visit", site=NEWS, at=NOW) == dict(kept=True)
@@ -110,7 +111,20 @@ with tempfile.TemporaryDirectory(prefix="skink 待 ") as tmp:
         visits(rpc, "remove", visits=[dict(site=NEWS, at=at) for at in days])
         assert NEWS not in file.read_text() and SHOP in file.read_text()
 
-    # An online model is told nothing, whatever the message.
+    # Memory that's on but doesn't work remembers nothing, and nothing is told.
+    broken = base / "broken"
+    make_runtime(broken, "raise SystemExit(3)\n")
+    before = file.read_bytes()
+    with start(root, broken) as rpc:
+        assert "error" in rpc("_skink/memory", action="connect")[0]
+        assert visits(rpc, "visit", site="https://later.example", at=NOW) == dict(kept=False)
+        visits(rpc, "remove", visits=[])
+        said, guarded = ask(rpc)
+        assert SHOP not in said and SHOP not in guarded, said
+    assert file.read_bytes() == before
+
+    # An online model is told nothing, whatever the message. lookup.py has one
+    # that may use memory, and a chat that goes from the local model to it.
     with start(root, runtime, "codex") as rpc:
         visits(rpc, "remove", visits=[])
         said, guarded = ask(rpc)
