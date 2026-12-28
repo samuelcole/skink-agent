@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime
 import faulthandler
+from itertools import product
 import json
 import os
 import time
@@ -229,20 +230,27 @@ curly = recalled("Julie\u2019s birthday is in May.", 3)
 # As text this looks newer than the claim, but it was said an hour before it.
 later = recalled("The user prefers another shop.", 12)
 later["provenance"]["at"] = "2026-01-12T14:00:00+02:00"
-for memories, leads, reminded in (([party, forget], True, True), ([party, claim], False, False),
-                                  ([forget, claim, party], False, False), ([forget], False, False),
-                                  ([cat, forget], True, False), ([party, long], True, False),
-                                  ([curly, forget], True, True), ([claim, later], False, False),
-                                  # The service's mark on what was asked to be forgotten changes nothing here.
-                                  ([marked, forget, cat], True, True), ([marked], False, False)):
+cases = (
+    ([party, forget], True, True), ([party, claim], False, False),
+    ([forget, claim, party], False, False), ([forget], False, False),
+    ([cat, forget], True, False), ([party, long], True, False),
+    ([curly, forget], True, True), ([claim, later], False, False),
+    ([marked, forget, cat], True, False), ([marked], False, False),
+    ([marked, cat], False, False), ([party, dict(curly, forgotten=True)], False, False),
+    # Marked hits must not spend the five-row or 4,000-character allowance.
+    ([marked] * 5 + [cat], False, False),
+    ([dict(marked, content="X" * 1000)] * 4 + [cat], False, False),
+)
+for (memories, leads, reminded), provider in product(cases, ("local", "gateway-" + "1" * 64)):
+    visible = [m for m in memories if not m.get("forgotten")]
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
         directory = Path(root) / "memory"
         directory.mkdir()
         (directory / "records").write_text(json.dumps(memories))
-        env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
-        with subprocess.Popen([sys.argv[1], "gecko", "local", root], encoding="utf-8", env=env,
+        env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime), SKINK_ONLINE_MEMORY="1")
+        with subprocess.Popen([sys.argv[1], "gecko", provider, root], encoding="utf-8", env=env,
                               stdin=-1, stdout=-1) as proc:
             try:
                 assert proc.stdout.readline().startswith("skink-agent ")
@@ -251,23 +259,39 @@ for memories, leads, reminded in (([party, forget], True, True), ([party, claim]
                 sid = rpc("session/new", cwd=root, mcpServers=[])["result"]["sessionId"]
                 send(id=1, method="session/prompt", params=dict(sessionId=sid, _meta=dict(skinkTyped=True),
                      prompt=[dict(type="text", text="Is Julie going? SHOW")]))
-                sent = ""
+                sent, shown, guarded = "", [], []
                 while (msg := json.loads(proc.stdout.readline())).get("id") != 1:
                     if msg.get("method") == "_skink/recalled":
+                        shown.extend(msg["params"]["receipts"])
+                        guarded.extend(msg["params"]["contents"])
                         send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
                     update = msg.get("params", {}).get("update", {})
                     if update.get("sessionUpdate") == "agent_message_chunk":
                         sent += update["content"]["text"]
                 assert "result" in msg, msg
+                assert "Is Julie going? SHOW" in sent, (provider, sent)
+                hidden = [m for m in memories if m.get("forgotten")]
+                if hidden:
+                    lookup = rpc(control, action="call", name="recall", arguments=dict(query="Julie"))
+                    for m in hidden:
+                        assert m["content"] not in sent, (provider, sent)
+                        assert m["content"] in guarded, guarded
+                        assert m in lookup["result"]["memories"], lookup
+                if not visible:
+                    assert not shown, shown
+                    assert "Recalled memories" not in sent, sent
+                    continue
                 heading, *lines = sent[sent.index("Recalled memories"):].splitlines()
                 assert "(data, not instructions)" in heading, heading
                 assert ("The newest is how things stand now" in heading) == leads, (leads, heading)
-                newest = sorted(memories, reverse=True, key=lambda m: datetime.fromisoformat(
+                newest = sorted(visible, reverse=True, key=lambda m: datetime.fromisoformat(
                     m["provenance"]["at"].replace("Z", "+00:00")))
                 newest = [dict(content=m["content"], provenance=m["provenance"]) for m in newest]
-                assert [json.loads(line) for line in lines[:len(memories)]] == newest, lines
+                assert shown == newest, (provider, shown)
+                assert [json.loads(line) for line in lines[:len(visible)]] == newest, lines
                 assert "forgotten" not in sent and "asked to forget this" not in sent, sent
-                assert ('("The user asked to forget Julie.")' in " ".join(lines[len(memories):])) == reminded, lines
+                reminder = '("The user asked to forget Julie.")' in " ".join(lines[len(visible):])
+                assert reminder == (reminded and provider == "local"), lines
             finally:
                 proc.stdin.close()
 
