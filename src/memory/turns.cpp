@@ -384,9 +384,11 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
     require(!busy);
     // It was off. An agent that was running then can have kept its own list.
     // Unless another one has turned it on since: what waits there now is new.
-    if (!memoryEnabled && !turnedOn(flag))
-      require(waiting.clear(nativePath(storeRoot)));
-    saveStore(flag, "1\n");
+    WaitingList::inTurn(nativePath(storeRoot), [&] {
+      if (!memoryEnabled && !turnedOn(flag))
+        require(waiting.clear(nativePath(storeRoot)));
+      saveStore(flag, "1\n");
+    });
     memoryEnabled = true;
     result(id, json::object());
     return {};
@@ -539,8 +541,17 @@ void Session::changedMemories(const MemoryWork &work) {
     return;
   newestMemory = work.order;
   keepClock(); // or a clock set back would make this look wrong after a restart
-  if (!WaitingList::setNewest(nativePath(storeRoot), work.at,
-                              timestamp(max(sinceEpoch(), lastTime))))
+  bool noted = false;
+  const auto note = [&] {
+    noted = WaitingList::setNewest(nativePath(storeRoot), work.at,
+                                   timestamp(max(sinceEpoch(), lastTime)));
+  };
+  try {
+    WaitingList::inTurn(nativePath(storeRoot), note);
+  } catch (...) {
+    note(); // better than not at all
+  }
+  if (!noted)
     reportMemoryLoss();
 }
 
@@ -566,7 +577,17 @@ void Session::readClock() {
 }
 
 void Session::keepClock() {
-  readClock();
+  try {
+    WaitingList::inTurn(nativePath(storeRoot), [&] {
+      readClock();
+      writeClock();
+    });
+  } catch (...) {
+    writeClock(); // better than not at all
+  }
+}
+
+void Session::writeClock() {
   try {
     saveStore(nativePath(storeRoot) / "memory-clock", to_string(lastTime.count()));
   } catch (...) {
@@ -577,8 +598,22 @@ void Session::keepClock() {
 // When something was typed or changed. No two are the same, and none is before
 // an earlier one, also when the clock is set back. With memoryGuard.
 string Session::nextTime() {
-  readClock();
-  lastTime = max(lastTime + 1ms, sinceEpoch());
+  // Nor of another agent's. On disk before anything is done with it.
+  const auto next = [&] {
+    readClock();
+    lastTime = max(lastTime + 1ms, sinceEpoch());
+    if (memoryEnabled)
+      writeClock();
+  };
+  if (!memoryEnabled) {
+    next();
+    return timestamp(lastTime);
+  }
+  try {
+    WaitingList::inTurn(nativePath(storeRoot), next);
+  } catch (...) {
+    next(); // better than not at all
+  }
   return timestamp(lastTime);
 }
 
@@ -607,7 +642,7 @@ void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
     return;
   turn.waitingSeq = logged.at("seq");
   if (!waiting.add({{turn.sid, turn.waitingSeq, logged.at("at"), turn.typedAt,
-                     judge.who(), false, 0, turn.memoryId}}))
+                     judge.who(), false, 0, turn.memoryId, turn.memoryAgain}}))
     reportMemoryLoss();
 }
 
@@ -677,7 +712,8 @@ void Session::takeUpWaiting(Provider &provider) {
     save.at = entry.at;
     save.seq = entry.seq;
     save.turn = entry.id;
-    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai, save.late, {}};
+    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai,
+                            save.late || entry.again, {}};
     memoryWork.push_back(std::move(save));
   }
 }
@@ -687,8 +723,6 @@ void Session::takePlace(Turn &turn) {
   lock_guard guard(memoryGuard);
   turn.order = ++memoryOrder;
   turn.typedAt = nextTime();
-  if (memoryEnabled)
-    keepClock();
   turn.duringStartup = memoryStarting || memoryTools.is_null();
 }
 
@@ -847,7 +881,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
       for (const auto &[order, entry] : leftOver) {
         total += characters(entry.words);
         // Only the AI it was typed to may see it. Too much to give, or
-        // something newer may have corrected it: as if memory were still
+        // something may have corrected it since it was typed or first tried: as if memory were still
         // starting.
         late = late || entry.late || order < newestMemory ||
                newerThan(entry.at) || entry.ai != provider.who() ||
@@ -1091,7 +1125,7 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     save.early = turn.duringStartup || !service || memoryStarting ||
                  memoryTools.is_null() || catchingUp();
     if (save.early && save.seq)
-      leftOver[save.order] = {text, save.at, turn.sid, save.judge->who(), false,
+      leftOver[save.order] = {text, save.at, turn.sid, save.judge->who(), turn.memoryAgain,
                               save.judge};
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.

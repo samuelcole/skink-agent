@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <regex>
 #include <stdexcept>
+#include <thread>
 
 using namespace std;
 using json = nlohmann::json;
@@ -49,7 +50,8 @@ vector<Waiting> read(const fs::path &file, bool &damaged, bool &unreadable) {
       try {
         Waiting entry{item.at("task"), item.at("seq"),  item.at("logged"),
                       item.at("at"),   item.at("ai"),   item.at("late"),
-                      item.at("failed"), item.at("id")};
+                      item.at("failed"), item.at("id"),
+                      item.value("again", false)};
         if (entry.seq > 0 && isTime(entry.at) && isId(entry.id) &&
             none_of(found.begin(), found.end(), [&](const auto &other) {
               return same(other, entry.task, entry.seq);
@@ -72,7 +74,7 @@ void save(const fs::path &file, const vector<Waiting> &entries) {
   if (entries.empty())
     return removeFile(file);
   auto items = json::array();
-  for (const auto &entry : entries)
+  for (const auto &entry : entries) {
     items.push_back({{"task", entry.task},
                      {"seq", entry.seq},
                      {"logged", entry.logged},
@@ -81,6 +83,9 @@ void save(const fs::path &file, const vector<Waiting> &entries) {
                      {"late", entry.late},
                      {"failed", entry.failed},
                      {"id", entry.id}});
+    if (entry.again)
+      items.back()["again"] = true;
+  }
   saveStore(file, json{{"waiting", std::move(items)}}.dump());
 }
 
@@ -257,10 +262,7 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
     if (words) {
       const auto type = eventField<string>(event, "type", "");
       if (type == "turn_end")
-        return eventField(event, "stoppedByUser", false) ||
-                       eventField(event, "notRemembered", false)
-                   ? ""
-                   : words;
+        return eventField(event, "notRemembered", false) ? "" : words;
       if (type == "turn_start")
         break;
     }
@@ -272,6 +274,24 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
         words = std::move(said);
   }
   return words;
+}
+
+void WaitingList::inTurn(const fs::path &root,
+                         const function<void()> &critical) {
+  const auto lock = root / "memory-order"; // a folder, for its lock file
+  fs::create_directories(lock);
+  bool ran = false;
+  for (int tries = 0; !ran; ++tries)
+    try {
+      withStoreLock(lock, [&] {
+        ran = true;
+        critical();
+      });
+    } catch (const StoreInUse &) {
+      if (ran || tries == 200)
+        throw;
+      this_thread::sleep_for(chrono::milliseconds(5));
+    }
 }
 
 void WaitingList::taking(const string &at) {

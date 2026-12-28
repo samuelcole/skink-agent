@@ -1158,6 +1158,115 @@ def no_account_recalls_its_own(skink):
         assert "The user said: Forget the harp." in skink.asked("first", False), skink.asked("first", False)
 
 
+def list_change_killed_before_the_clock_goes_back(skink):
+    (skink.root / "memory-clock").write_text(str(int(time.time() * 1000) + 60000))
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "Julie is my cousin.")
+    text = "Forget Julie. No linger."
+    now = dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)
+    with skink.run("second", kill=True) as rpc:
+        rpc(CONTROL, action="connect")
+        call = threading.Thread(target=lambda: quietly(lambda: rpc(
+            CONTROL, action="call", name="retain", arguments=dict(content=text), _meta={"skink/provenance": now})))
+        call.start()
+        until(lambda: text in dict(skink.facts()))
+    call.join()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.none_wait()
+        assert "Julie is my cousin." not in dict(skink.facts()), skink.facts()
+
+
+def stopped_after_its_answer(skink):
+    """The answer is there, so what was asked still counts, also after a restart."""
+    skink.server.judge_waits = 6
+    with skink.run(kill=True) as rpc:
+        rpc(CONTROL, action="connect")
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, "Forget the lyre."))
+        say.start()
+        until(lambda: "the lyre" in skink.asked("first", True))
+        rpc.stop()
+        say.join()
+        assert len(skink.waiting()) == 1
+    skink.server.judge_waits = 0
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.saved("Forget the lyre.")
+
+
+def crashed_then_forgotten(skink, text):
+    """A task whose question was saved after a crash, and then forgotten."""
+    skink.server.chat_waits = 6
+    with skink.run(kill=True) as rpc:
+        rpc(CONTROL, action="connect")
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, text))
+        say.start()
+        until(lambda: text in skink.asked("first", False))
+        sid = rpc.sid
+    say.join()
+    skink.server.chat_waits = 0
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.saved(text)
+        skink.say(rpc, "Forget Julie.")
+        skink.saved("Forget Julie.")
+    return sid
+
+
+def try_again(rpc, sid, text):
+    return rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=text)],
+               _meta=dict(skinkTyped=True, skinkRetry=True))[0]
+
+
+def tried_again_words_are_not_recalled(skink):
+    text = "Julie is my cousin."
+    sid = crashed_then_forgotten(skink, text)
+    skink.server.judge_waits = 14
+    for slow in (1, False):  # and still not after another restart
+        with skink.run(slow=slow, kill=True) as rpc:
+            if slow:
+                skink.say(rpc, "I like tin cups.")
+                assert "result" in rpc("session/load", sessionId=sid, cwd="/", mcpServers=[])[0]
+                assert "result" in try_again(rpc, sid, text)
+            rpc(CONTROL, action="connect")
+            skink.server.requests.clear()
+            skink.say(rpc, "Who is Julie?")
+            given = skink.asked("first", False)
+            assert "Who is Julie?" in given and "my cousin" not in given, given
+
+
+def tried_again_while_memory_was_off(skink):
+    text = "Julie is my cousin."
+    sid = crashed_then_forgotten(skink, text)
+    with skink.run() as rpc:
+        assert "result" in rpc(CONTROL, action="disable")[0]
+        assert "result" in rpc("session/load", sessionId=sid, cwd="/", mcpServers=[])[0]
+        skink.server.chat_fails = True
+        assert "error" in try_again(rpc, sid, text)
+        skink.server.chat_fails = False
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        rpc(CONTROL, action="connect")
+        assert "result" in try_again(rpc, sid, text)
+        skink.none_wait()
+        time.sleep(.5)
+        assert [t for t, _ in skink.facts()] == [text, "Forget Julie."], skink.facts()
+
+
+def turned_on_while_another_does(skink):
+    """Agents take turns to turn memory on, so none clears what another began."""
+    if os.name != "posix":
+        return
+    import fcntl
+    with skink.run() as rpc:
+        assert "result" in rpc(CONTROL, action="disable")[0]
+        turn = skink.root / "memory-order"
+        turn.mkdir(exist_ok=True)
+        with open(turn / "chats.json.lock", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            assert "error" in rpc(CONTROL, action="enable")[0]
+        assert "result" in rpc(CONTROL, action="enable")[0]
+
+
 def quietly(call, *args):
     try:
         call(*args)
@@ -1200,7 +1309,8 @@ CASES = [rollback_between_fact_and_forget, anonymous_routes_are_distinct, servic
          its_log_cannot_be_read, turned_off, turned_off_with_another_ai,
          killed_before_it_heard_of_a_save, turned_on_by_two, superseded_words_are_not_recalled,
          try_again_saves_once, clock_back_between_two_running, failed_answer_with_unwritable_list,
-         no_account_recalls_its_own,
+         no_account_recalls_its_own, list_change_killed_before_the_clock_goes_back, stopped_after_its_answer,
+         tried_again_words_are_not_recalled, tried_again_while_memory_was_off, turned_on_while_another_does,
          another_agent_forgets_meanwhile, list_change_before_the_clock_goes_back,
          *([] if sys.platform == "win32" else [turned_off_with_a_hidden_list])]
 wanted = sys.argv[3:]

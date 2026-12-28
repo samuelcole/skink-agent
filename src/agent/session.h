@@ -136,6 +136,7 @@ private:
     bool duringStartup = false;
     int waitingSeq = 0;       // see MemoryWork::seq. Only for run()'s thread
     std::string memoryId;     // see MemoryWork::turn. The same
+    bool memoryAgain = false; // it's from an earlier try: see Waiting::again
     std::atomic_bool explicitlyStopped{false};
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
@@ -355,6 +356,7 @@ private:
   std::chrono::milliseconds lastTime{}; // the last nextTime(), same guard
   std::string nextTime();
   void readClock(); // another agent's can be further on
+  void writeClock();
   void keepClock();
   bool newerThan(const std::string &at);
   // The same messages on disk, but for those nobody typed or that are too long

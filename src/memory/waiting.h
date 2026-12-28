@@ -18,6 +18,9 @@ struct Waiting {
   bool late = false;  // see Session::MemoryWork
   int failed = 0;
   std::string id; // the memory service saves what has the same one only once
+  // Tried again after a failed answer. Memory may have had it since the first
+  // time, and the person may have had it forgotten.
+  bool again = false;
 };
 
 // What's still to be saved when Skink closes, for the next time it runs. Each
@@ -57,6 +60,10 @@ public:
   // there and can't be read, which may pass.
   static std::optional<std::string> words(const std::string &root,
                                           const Waiting &entry);
+  // Runs this while no other agent runs one in this root, waiting up to a
+  // second. Throws if it couldn't.
+  static void inTurn(const std::filesystem::path &root,
+                     const std::function<void()> &critical);
   // When the newest message or change that memory has taken in was typed, for
   // every AI. What was typed before is late. One after now, from a clock that
   // was wrong, is replaced by the next.

@@ -1351,8 +1351,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         const bool failedOpenRequest =
             turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
-        chat.task.turnEnd(stopReason, tool, failedOpenRequest,
-                          turn.explicitlyStopped, dropped);
+        chat.task.turnEnd(stopReason, tool, failedOpenRequest, dropped);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -1424,14 +1423,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // A button's words aren't the person's, and another program's aren't
       // known to be.
       const bool marked = userTyped && browserClient && !handedBack;
-      turn.memoryId.clear();
-      if (typed && memoryEnabled) {
-        if (turn.retry)
-          turn.memoryId = triedMemoryId(
-              TaskLog::readEventsFor(storeRoot, turn.sid), visible);
-        if (turn.memoryId.empty())
-          turn.memoryId = newTurnId();
-      }
+      // Also with memory off: it can be on when this is tried again.
+      turn.memoryId = turn.retry && typed
+          ? triedMemoryId(TaskLog::readEventsFor(storeRoot, turn.sid), visible)
+          : "";
+      turn.memoryAgain = !turn.memoryId.empty();
+      if (turn.memoryId.empty() && typed && memoryEnabled)
+        turn.memoryId = newTurnId();
       const json logged = chat.task.turnStart(visible, handedBack, turn.looks,
                                               provider.who(), marked, priorTurns,
                                               turn.memoryId);

@@ -404,16 +404,13 @@ void TaskLog::permissionClose(const string &requestId,
 }
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
-                      bool openedRequest, bool stoppedByUser,
-                      bool notRemembered) {
+                      bool openedRequest, bool notRemembered) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
     event["tool"] = tool;
   if (openedRequest)
     event["openedRequest"] = true;
-  if (stoppedByUser)
-    event["stoppedByUser"] = true;
   if (notRemembered) // also if the list of what waits can't be changed
     event["notRemembered"] = true;
   append(std::move(event));
