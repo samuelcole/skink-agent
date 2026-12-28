@@ -21,17 +21,6 @@ size_t characters(const string &text) {
   return count_if(text.begin(), text.end(),
                   [](unsigned char c) { return (c & 0xc0) != 0x80; });
 }
-// Tells a message that's sent again from the same words said again. The number
-// in line can't: it starts over with the agent.
-string newTurnId() {
-  static constexpr char digits[] = "0123456789abcdef";
-  random_device random;
-  string id;
-  while (id.size() < 32)
-    for (auto bits = random(), n = 0u; n < 8; ++n, bits >>= 4)
-      id += digits[bits & 15];
-  return id;
-}
 // UTC, to the millisecond.
 string timestamp(chrono::milliseconds at) {
   const auto seconds = static_cast<time_t>(at.count() / 1000);
@@ -359,6 +348,15 @@ bool Session::doMemoryWork() {
   }
 }
 
+static bool turnedOn(const fs::path &flag) {
+  error_code failed;
+  if (!fs::is_regular_file(fs::symlink_status(flag, failed)) ||
+      fs::file_size(flag, failed) != 2 || failed)
+    return false;
+  ifstream input(flag, ios::binary);
+  return input.get() == '1' && input.get() == '\n';
+}
+
 // The client's requests about memory. None of them keeps a message waiting.
 // Returns what's left for the agent's own thread to do, if anything.
 function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
@@ -385,7 +383,8 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   if (action == "enable") {
     require(!busy);
     // It was off. An agent that was running then can have kept its own list.
-    if (!memoryEnabled)
+    // Unless another one has turned it on since: what waits there now is new.
+    if (!memoryEnabled && !turnedOn(flag))
       require(waiting.clear(nativePath(storeRoot)));
     saveStore(flag, "1\n");
     memoryEnabled = true;
@@ -513,6 +512,12 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const bool changes = tool == "retain" || tool == "delete" ||
                        tool == "memory_edit" || tool == "memory_forget" ||
                        tool == "memory_restore";
+  if (changes)
+    waiting.taking(work.at);
+  const shared_ptr<void> known(nullptr, [&](void *) {
+    if (changes)
+      waiting.took();
+  });
   try {
     const auto answer =
         service.call(provider, memoryStopped, tool, arguments, meta);
@@ -541,15 +546,27 @@ void Session::changedMemories(const MemoryWork &work) {
 
 // Whether memory took in anything typed or changed after this, by any agent:
 // another AI's can have run since this one started. With memoryGuard.
-bool Session::newerThan(const string &at) const {
-  const auto newest = WaitingList::newest(nativePath(storeRoot));
+bool Session::newerThan(const string &at) {
+  readClock();
+  auto times = waiting.othersTaking(nativePath(storeRoot));
+  times.push_back(WaitingList::newest(nativePath(storeRoot)));
   const auto now = timestamp(max(sinceEpoch(), lastTime));
   // A time after now is from a clock that was wrong. It still tells what was
   // typed with that clock apart, but makes nothing else late.
-  return at < newest && (newest <= now || at > now);
+  return any_of(times.begin(), times.end(), [&](const auto &newest) {
+    return at < newest && (newest <= now || at > now);
+  });
+}
+
+void Session::readClock() {
+  long long stamp = 0;
+  if (ifstream(nativePath(storeRoot) / "memory-clock") >> stamp && stamp > 0 &&
+      stamp < 253402300799000LL)
+    lastTime = max(lastTime, chrono::milliseconds(stamp));
 }
 
 void Session::keepClock() {
+  readClock();
   try {
     saveStore(nativePath(storeRoot) / "memory-clock", to_string(lastTime.count()));
   } catch (...) {
@@ -560,6 +577,7 @@ void Session::keepClock() {
 // When something was typed or changed. No two are the same, and none is before
 // an earlier one, also when the clock is set back. With memoryGuard.
 string Session::nextTime() {
+  readClock();
   lastTime = max(lastTime + 1ms, sinceEpoch());
   return timestamp(lastTime);
 }
@@ -571,22 +589,37 @@ void Session::reportMemoryLoss() {
     send({{"method", "_skink/memory"}, {"params", {{"memorySaveFailed", true}}}});
 }
 
+// Tells a message that's sent again from the same words said again. The number
+// in line can't: it starts over with the agent.
+string Session::newTurnId() {
+  static constexpr char digits[] = "0123456789abcdef";
+  random_device random;
+  string id;
+  while (id.size() < 32)
+    for (auto bits = random(), n = 0u; n < 8; ++n, bits >>= 4)
+      id += digits[bits & 15];
+  return id;
+}
+
 void Session::keepWaiting(Turn &turn, const Provider &judge, const string &text,
                           const json &logged) {
   if (text.empty() || characters(text) > 4000)
     return;
   turn.waitingSeq = logged.at("seq");
-  turn.memoryId = newTurnId();
   if (!waiting.add({{turn.sid, turn.waitingSeq, logged.at("at"), turn.typedAt,
                      judge.who(), false, 0, turn.memoryId}}))
     reportMemoryLoss();
 }
 
-void Session::letGo(Turn &turn) {
+bool Session::letGo(Turn &turn) {
+  bool dropped = false;
   if (const int seq = exchange(turn.waitingSeq, 0);
-      seq && (!closing || turn.explicitlyStopped))
+      seq && (!closing || turn.explicitlyStopped)) {
     waiting.remove(turn.sid, seq);
+    dropped = true;
+  }
   turn.memoryId.clear();
+  return dropped;
 }
 
 void Session::settled(const MemoryWork &work) {
@@ -626,6 +659,10 @@ void Session::takeUpWaiting(Provider &provider) {
       waiting.remove(entry.task, entry.seq);
       continue;
     }
+    if (text->empty()) {
+      waiting.remove(entry.task, entry.seq);
+      continue;
+    }
     // The session's own provider outlives every use of it.
     MemoryWork save{shared_ptr<Provider>(shared_ptr<void>(), &provider), *text,
                     {{"source", "user_turn"},
@@ -640,7 +677,7 @@ void Session::takeUpWaiting(Provider &provider) {
     save.at = entry.at;
     save.seq = entry.seq;
     save.turn = entry.id;
-    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai, {}};
+    leftOver[save.order] = {*text, entry.at, entry.task, entry.ai, save.late, {}};
     memoryWork.push_back(std::move(save));
   }
 }
@@ -712,15 +749,12 @@ void Session::openMemory(Provider &provider) {
     return;
   waitingLost = !waiting.open(nativePath(provider.store));
   const auto root = nativePath(storeRoot);
-  long long stamp = 0;
-  if (ifstream(root / "memory-clock") >> stamp && stamp > 0 && stamp < 253402300799000LL)
-    lastTime = chrono::milliseconds(stamp);
-  auto flag = nativePath(storeRoot) / "memory-enabled";
-  if (fs::is_regular_file(fs::symlink_status(flag)) &&
-      fs::file_size(flag) == 2) {
-    ifstream input(flag, ios::binary);
-    memoryEnabled = input.get() == '1' && input.get() == '\n';
-  }
+  readClock();
+  if (const auto at = waiting.leftTaking();
+      !at.empty() &&
+      WaitingList::setNewest(root, at, timestamp(max(sinceEpoch(), lastTime))))
+    waiting.took();
+  memoryEnabled = turnedOn(root / "memory-enabled");
   if (memoryEnabled)
     takeUpWaiting(provider);
 }
@@ -812,11 +846,13 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
       size_t total = 0;
       for (const auto &[order, entry] : leftOver) {
         total += characters(entry.words);
-        // Only the AI it was typed to may see it. Too much to give: as if
-        // memory were still starting.
-        late = late || entry.ai != provider.who() ||
+        // Only the AI it was typed to may see it. Too much to give, or
+        // something newer may have corrected it: as if memory were still
+        // starting.
+        late = late || entry.late || order < newestMemory ||
+               newerThan(entry.at) || entry.ai != provider.who() ||
                (provider.id != "native" && provider.account.empty() &&
-                entry.original.lock().get() != &provider) ||
+                entry.original.get() != &provider) ||
                total > 2000 ||
                unsaved.size() == 5;
         if (late)
@@ -1055,7 +1091,8 @@ void Session::retainTurn(Turn &turn, shared_ptr<Provider> provider,
     save.early = turn.duringStartup || !service || memoryStarting ||
                  memoryTools.is_null() || catchingUp();
     if (save.early && save.seq)
-      leftOver[save.order] = {text, save.at, turn.sid, save.judge->who(), save.judge};
+      leftOver[save.order] = {text, save.at, turn.sid, save.judge->who(), false,
+                              save.judge};
     // A save that was stopped can still be with the service, and this one
     // would wait for it. The turn doesn't: it may hold the local model.
     // Nor does it wait for earlier messages to be asked about again.
@@ -1154,6 +1191,9 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     words["late"] = true;
   }
   json result;
+  waiting.taking(save.at);
+  // Once what came of it is known, and changedMemories has noted that.
+  const shared_ptr<void> known(nullptr, [&](void *) { waiting.took(); });
   try {
     result = service.call(*save.judge, stop, "retain", std::move(words),
                           {{"skink/provenance", save.provenance},

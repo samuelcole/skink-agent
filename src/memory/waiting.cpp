@@ -13,6 +13,7 @@ namespace fs = std::filesystem;
 
 namespace {
 const char *const kName = "memory-waiting.json";
+const char *const kTaking = "memory-taking";
 
 bool isTime(const string &at) {
   static const regex time(
@@ -83,9 +84,16 @@ void save(const fs::path &file, const vector<Waiting> &entries) {
   saveStore(file, json{{"waiting", std::move(items)}}.dump());
 }
 
-// The stores in this root that have a list, but for this one. `sure`: false if
+string timeIn(const fs::path &file) {
+  ifstream in(file);
+  string at;
+  return getline(in, at) && isTime(at) ? at : "";
+}
+
+// The stores in this root that have this file, but for this one. `sure`: false if
 // there may be more, in a folder that can't be read.
-vector<fs::path> others(const fs::path &root, const fs::path &own, bool &sure) {
+vector<fs::path> others(const fs::path &root, const fs::path &own, bool &sure,
+                        const char *name = kName) {
   const auto missing = [](const error_code &error) {
     return error == errc::no_such_file_or_directory;
   };
@@ -97,11 +105,11 @@ vector<fs::path> others(const fs::path &root, const fs::path &own, bool &sure) {
   sure = !error || missing(error);
   erase_if(stores, [&](const auto &store) {
     error_code unknown, ignored;
-    const auto status = fs::symlink_status(store / kName, unknown);
+    const auto status = fs::symlink_status(store / name, unknown);
     if (unknown && !missing(unknown) && unknown != errc::not_a_directory)
       sure = false;
     return !fs::is_regular_file(status) ||
-           fs::equivalent(store / kName, own, ignored);
+           fs::equivalent(store / name, own, ignored);
   });
   return stores;
 }
@@ -249,7 +257,10 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
     if (words) {
       const auto type = eventField<string>(event, "type", "");
       if (type == "turn_end")
-        return eventField(event, "stoppedByUser", false) ? nullopt : words;
+        return eventField(event, "stoppedByUser", false) ||
+                       eventField(event, "notRemembered", false)
+                   ? ""
+                   : words;
       if (type == "turn_start")
         break;
     }
@@ -263,13 +274,42 @@ optional<string> WaitingList::words(const string &root, const Waiting &entry) {
   return words;
 }
 
+void WaitingList::taking(const string &at) {
+  if (file.empty())
+    return;
+  try {
+    saveStore(file.parent_path() / kTaking, at + "\n");
+  } catch (const exception &) {
+    // Then only a kill at the wrong moment goes unnoticed.
+  }
+}
+
+void WaitingList::took() {
+  if (file.empty())
+    return;
+  try {
+    removeFile(file.parent_path() / kTaking);
+  } catch (const exception &) {
+  }
+}
+
+string WaitingList::leftTaking() const {
+  return file.empty() ? "" : timeIn(file.parent_path() / kTaking);
+}
+
+vector<string> WaitingList::othersTaking(const fs::path &root) const {
+  vector<string> times;
+  bool sure;
+  for (const auto &store : others(root, file.parent_path() / kTaking, sure, kTaking))
+    if (auto at = timeIn(store / kTaking); !at.empty())
+      times.push_back(std::move(at));
+  return times;
+}
+
 string WaitingList::newest(const fs::path &root) {
   string latest;
   for (const auto name : {"memory-newest", "memory-newest-fallback"}) {
-    ifstream in(root / name);
-    string at;
-    if (getline(in, at) && isTime(at))
-      latest = max(latest, at);
+    latest = max(latest, timeIn(root / name));
   }
   return latest;
 }

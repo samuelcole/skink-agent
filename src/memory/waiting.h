@@ -44,8 +44,17 @@ public:
   bool remove(const std::string &task, int seq);
   bool clear(const std::filesystem::path &root); // the others' too
 
-  // Its words, or nothing if its task was deleted. Throws if the log is there
-  // and can't be read, which may pass.
+  // The time of what the memory service is being asked to take in, on disk
+  // until its answer is known. If this agent is killed first, it counts as
+  // taken in: here once it starts again, for other AIs at once.
+  void taking(const std::string &at);
+  void took();
+  std::string leftTaking() const; // by the last run, or empty
+  std::vector<std::string> othersTaking(const std::filesystem::path &root) const;
+
+  // Its words, or nothing if its task was deleted. Empty if there's nothing to
+  // remember: the person stopped it, or its answer failed. Throws if the log is
+  // there and can't be read, which may pass.
   static std::optional<std::string> words(const std::string &root,
                                           const Waiting &entry);
   // When the newest message or change that memory has taken in was typed, for

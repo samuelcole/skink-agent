@@ -113,7 +113,8 @@ public:
   // Returns the event as it was written.
   json turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
-                 bool typed = false, std::optional<size_t> priorTurns = {});
+                 bool typed = false, std::optional<size_t> priorTurns = {},
+                 const std::string &memoryId = "");
   void disclosure(bool recalled);
   void text(const std::string &chunk);
   void flushText();
@@ -156,7 +157,8 @@ public:
   // A failed request may already have opened the address in its question.
   // Keep that fact, never another copy of the address or tool arguments.
   void turnEnd(const std::string &stopReason, const std::string &tool = "",
-               bool openedRequest = false, bool stoppedByUser = false);
+               bool openedRequest = false, bool stoppedByUser = false,
+               bool notRemembered = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact

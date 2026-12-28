@@ -354,8 +354,9 @@ private:
   void changedMemories(const MemoryWork &work);
   std::chrono::milliseconds lastTime{}; // the last nextTime(), same guard
   std::string nextTime();
+  void readClock(); // another agent's can be further on
   void keepClock();
-  bool newerThan(const std::string &at) const;
+  bool newerThan(const std::string &at);
   // The same messages on disk, but for those nobody typed or that are too long
   // to save: from before their AI is asked until they're judged or given up.
   WaitingList waiting;
@@ -365,13 +366,15 @@ private:
   // Under memoryGuard.
   struct LeftOver {
     std::string words, at, task, ai;
-    std::weak_ptr<Provider> original; // only this instance for anonymous online routes
+    bool late;
+    std::shared_ptr<Provider> original; // only this instance for anonymous online routes
   };
   std::map<unsigned long, LeftOver> leftOver;
   std::atomic_bool closing{false}; // a turn it stops is remembered later
   void keepWaiting(Turn &turn, const Provider &judge, const std::string &text,
                    const json &logged);
-  void letGo(Turn &turn); // nothing of it is to be remembered
+  static std::string newTurnId();
+  bool letGo(Turn &turn); // nothing of it is to be remembered; false if it is
   void settled(const MemoryWork &work); // with memoryGuard
   void takeUpWaiting(Provider &provider);
   // Whether some of what was typed while the service started, or before Skink

@@ -102,8 +102,8 @@ class Online(BaseHTTPRequestHandler):
         self.server.requests.append((name, judging, json.dumps(request)))
         time.sleep(self.server.judge_waits if judging else self.server.chat_waits)
         try:
-            if judging and self.server.judge_fails:
-                self.send_response(503)
+            if self.server.judge_fails if judging else self.server.chat_fails:
+                self.send_response(503 if judging else 401)
                 self.end_headers()
                 return
             self.send_response(200)
@@ -125,6 +125,7 @@ class Skink:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Online)
         self.server.daemon_threads = True
         self.server.requests, self.server.judge_waits, self.server.chat_waits, self.server.judge_fails = [], 0, 0, False
+        self.server.chat_fails = False
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         with self.run() as rpc:
             assert "result" in rpc(CONTROL, action="enable")[0]
@@ -305,10 +306,12 @@ def no_account_cannot_replay_online(skink):
 
 
 def anonymous_routes_are_distinct(skink):
-    with skink.run(None) as rpc:
-        rpc(CONTROL, action='connect')
+    with skink.run(None, slow=1) as rpc:
         skink.server.judge_fails = True
         skink.say(rpc, 'Forget the harp.', to='first', account='', key='key-a')
+        rpc(CONTROL, action='connect')
+        until(lambda: 'the harp' in skink.asked('first', True))
+        time.sleep(.5)
         skink.server.requests.clear()
         skink.server.judge_fails = False
         skink.say(rpc, 'What do I like?', to='first', account='', key='key-b')
@@ -1026,6 +1029,135 @@ def turned_off(skink):
         assert skink.saved("I like cymbals.") == [("I like cymbals.", False)]
 
 
+def killed_before_it_heard_of_a_save(skink):
+    """Another AI's message may be in memory though its agent never heard so."""
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "Forget Julie.")
+    newer = "Julie and I linger together."
+    with skink.run("second", kill=True) as rpc:
+        rpc(CONTROL, action="connect")
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, newer))
+        say.start()
+        until(lambda: newer in dict(skink.facts()))
+    say.join()
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        assert ("Forget Julie.", True) in skink.saved("Forget Julie."), skink.facts()
+
+
+def turned_on_by_two(skink):
+    """Turning on what another agent already turned on takes nothing from it."""
+    with skink.run() as rpc:
+        assert "result" in rpc(CONTROL, action="disable")[0]
+    with skink.run("second") as second:
+        with skink.run(slow=True) as first:
+            assert "result" in first(CONTROL, action="enable")[0]
+            skink.say(first, "Forget Julie.")
+        assert len(skink.waiting()) == 1
+        assert "result" in second(CONTROL, action="enable")[0]
+        assert len(skink.waiting()) == 1, "it was dropped"
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.saved("Forget Julie.")
+
+
+def superseded_words_are_not_recalled(skink):
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "Julie is my cousin.")
+    with skink.run("second") as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "Forget Julie.")
+        skink.saved("Forget Julie.")
+    skink.server.judge_waits = 14
+    skink.server.requests.clear()
+    with skink.run(kill=True) as rpc:
+        rpc(CONTROL, action="connect")
+        skink.say(rpc, "Who is Julie?")
+        given = skink.asked("first", False)
+        assert "Who is Julie?" in given and "my cousin" not in given, given
+        assert "isn't ready yet" in given, given
+
+
+def try_again_saves_once(skink):
+    """After a crash the message is saved, and Try again is the same message."""
+    text = "Julie is my cousin."
+    skink.server.chat_waits = 6
+    with skink.run(kill=True) as rpc:
+        rpc(CONTROL, action="connect")
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, text))
+        say.start()
+        until(lambda: text in skink.asked("first", False))
+        sid = rpc.sid
+    say.join()
+    skink.server.chat_waits = 0
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.saved(text)
+        skink.say(rpc, "Forget Julie.")
+        skink.saved("Forget Julie.")
+        assert "result" in rpc("session/load", sessionId=sid, cwd="/", mcpServers=[])[0]
+        for fails in (True, False):  # also when trying again fails first
+            skink.server.chat_fails = fails
+            reply, _ = rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=text)],
+                           _meta=dict(skinkTyped=True, skinkRetry=True))
+            assert ("error" in reply) == fails, reply
+        skink.none_wait()
+        time.sleep(.5)
+        assert [t for t, _ in skink.facts()] == [text, "Forget Julie."], skink.facts()
+        # Said again, not tried again, it's a new message.
+        rpc("session/prompt", sessionId=sid, prompt=[dict(type="text", text=text)], _meta=dict(skinkTyped=True))
+        until(lambda: len(skink.facts()) == 3)
+
+
+def clock_back_between_two_running(skink):
+    ahead = int(time.time() * 1000) + 60000
+    (skink.root / "memory-clock").write_text(str(ahead))
+    with skink.run(slow=6) as first:
+        skink.say(first, "Forget Julie.")
+        time.sleep(1)  # until its service has read how long to wait
+        with skink.run("second") as second:
+            second(CONTROL, action="connect")
+            skink.say(second, "Julie and I are back together.")
+            assert skink.saved("Julie and I are back together.") == [("Julie and I are back together.", False)]
+        assert ("Forget Julie.", True) in skink.saved("Forget Julie."), skink.facts()
+
+
+def failed_answer_with_unwritable_list(skink):
+    """An answer that failed leaves nothing to remember, whatever the list says."""
+    with skink.run(slow=True) as rpc:
+        skink.say(rpc, "I like tin cups.")
+        skink.server.chat_waits, skink.server.chat_fails = 3, True
+        say = threading.Thread(target=lambda: quietly(skink.say, rpc, "I like stale bread."))
+        say.start()
+        until(lambda: len(skink.waiting()) == 2 and "stale bread" in skink.asked("first", False))
+        path, = skink.lists()
+        backup = path.read_bytes()
+        path.unlink()
+        path.mkdir()
+        (path / "obstruction").touch()
+        say.join()
+    (path / "obstruction").unlink()
+    path.rmdir()
+    path.write_bytes(backup)
+    skink.server.chat_waits, skink.server.chat_fails = 0, False
+    with skink.run() as rpc:
+        rpc(CONTROL, action="connect")
+        skink.none_wait()
+        assert skink.facts() == [("I like tin cups.", False)], skink.facts()
+        rpc(CONTROL, action="status")
+        assert rpc.failures == [], "nothing was lost"
+
+
+def no_account_recalls_its_own(skink):
+    skink.server.judge_waits = 20
+    with skink.run(slow=.25, kill=True, identified=False) as rpc:
+        skink.say(rpc, "Forget the harp.")
+        until(lambda: "the harp" in skink.asked("first", True))
+        skink.server.requests.clear()
+        skink.say(rpc, "Which one do I like?")
+        assert "The user said: Forget the harp." in skink.asked("first", False), skink.asked("first", False)
+
+
 def quietly(call, *args):
     try:
         call(*args)
@@ -1066,6 +1198,9 @@ CASES = [rollback_between_fact_and_forget, anonymous_routes_are_distinct, servic
          nobody_judged_it_for_a_week, killed_while_saving,
          killed_while_answering, closed_while_answering, its_line_was_lost, a_damaged_list,
          its_log_cannot_be_read, turned_off, turned_off_with_another_ai,
+         killed_before_it_heard_of_a_save, turned_on_by_two, superseded_words_are_not_recalled,
+         try_again_saves_once, clock_back_between_two_running, failed_answer_with_unwritable_list,
+         no_account_recalls_its_own,
          another_agent_forgets_meanwhile, list_change_before_the_clock_goes_back,
          *([] if sys.platform == "win32" else [turned_off_with_a_hidden_list])]
 wanted = sys.argv[3:]

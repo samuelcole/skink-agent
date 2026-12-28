@@ -299,7 +299,8 @@ void TaskLog::flushText() {
 }
 
 json TaskLog::turnStart(const string &question, bool handedBack, bool looked,
-                        const string &provider, bool typed, optional<size_t> priorTurns) {
+                        const string &provider, bool typed, optional<size_t> priorTurns,
+                        const string &memoryId) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
   if (priorTurns)
@@ -312,6 +313,8 @@ json TaskLog::turnStart(const string &question, bool handedBack, bool looked,
     event["looked"] = true;
   if (typed)
     event["typed"] = true;
+  if (!memoryId.empty())
+    event["memoryId"] = memoryId; // for Try again: see Session::MemoryWork
   return append(std::move(event));
 }
 
@@ -401,7 +404,8 @@ void TaskLog::permissionClose(const string &requestId,
 }
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
-                      bool openedRequest, bool stoppedByUser) {
+                      bool openedRequest, bool stoppedByUser,
+                      bool notRemembered) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
@@ -410,6 +414,8 @@ void TaskLog::turnEnd(const string &stopReason, const string &tool,
     event["openedRequest"] = true;
   if (stoppedByUser)
     event["stoppedByUser"] = true;
+  if (notRemembered) // also if the list of what waits can't be changed
+    event["notRemembered"] = true;
   append(std::move(event));
 }
 
