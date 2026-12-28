@@ -81,6 +81,9 @@ def call(req):
             if p["arguments"].get("late") and not text.startswith("Forget"):
                 send(id=req["id"], result=dict(structuredContent=dict(stored=False, reason="Too late: newer.")))
                 return
+            if "full disk" in text:
+                send(id=req["id"], result=dict(structuredContent=dict(stored=False, reason="The memory couldn't be saved.")))
+                return
             if "Small talk" in text:
                 send(id=req["id"], result=dict(structuredContent=dict(stored=True, kept=False)))
                 return
@@ -212,6 +215,9 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                         continue
                     if "method" not in msg:
                         return msg, "".join(chunks)
+                    if msg.get("method") == "_skink/memory":
+                        assert "id" not in msg and msg["params"] == dict(memorySaveFailed=True), msg
+                        lost.append(msg)
                     if msg.get("method") == "_skink/recalled" and not ignored:
                         write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
                     if msg.get("method") == "session/request_permission":
@@ -235,6 +241,20 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             finally:
                 proc.stdin.close()
                 proc.wait(timeout=15)
+
+    lost = []  # what the client was told about messages that are lost
+
+    def losses(rpc, wanted=0):
+        """How often it was told since the last look. Older messages are asked
+        about behind the chat, so it can take a moment."""
+        deadline = time.monotonic() + 30
+        while True:
+            time.sleep(.3)
+            rpc(CONTROL, action="status")
+            if len(lost) >= wanted or time.monotonic() > deadline:
+                break
+        told, lost[:] = len(lost), []
+        return told
 
     def say(rpc, text, typed=True, sid=None, **params):
         sid = sid or rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
@@ -471,6 +491,12 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like horns.")
         saved("I like horns.")
         assert list(facts())[-2:] == ["I like oboes.", "I like horns."] and "Small talk?" not in facts()
+        # None of these was given up. The late fact was, but the service gives
+        # the same answer when nothing is lost, so nobody is told.
+        assert losses(rpc) == 0
+        # The service couldn't store it, and nobody asks again.
+        say(rpc, "I like a full disk.")
+        assert losses(rpc, 1) == 1 and "I like a full disk." not in facts()
         # One it never answers about, though it does about others, is given up.
         server.requests.clear()
         server.judge_skips = "I like glass beads."
@@ -484,6 +510,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.judge_skips = None
         asked_about = [r for r in received("first", judging=True) if r["messages"][-1]["content"] == "I like glass beads."]
         assert len(asked_about) == 3 and "I like glass beads." not in facts(), len(asked_about)
+        assert losses(rpc, 1) == 1
+
+    # Only so many wait. The oldest goes for each that comes after that.
+    with start("second") as rpc:
+        server.judge_fails = True
+        for n in range(100):
+            say(rpc, f"I like number {n}.")
+        assert losses(rpc) == 0
+        say(rpc, "I like number 100.")
+        assert losses(rpc, 1) == 1
+        server.judge_fails = False
 
     # The local AI has the same memory, and what it's told goes in it too.
     checked_only()
@@ -928,6 +965,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like agate.")
         until(lambda: "I like agate." in facts(), "it was never saved")
         assert "I like quartz." not in facts() and sent("I like quartz.") == 1
+        assert losses(rpc, 1) == 1
     (root / "memory/old").unlink()
 
     # It ends while a save waits for a cancelled one's place, or while nobody
