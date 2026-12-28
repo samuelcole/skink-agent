@@ -51,8 +51,7 @@ public:
     Held() : runtime_error("Another process has the list") {}
   };
   bool removalPending() const;
-  // Recovery and the reads that depend on it share the writers' lock. The
-  // caller may be what hears Stop, so this gives up too: Held, as above.
+  // Recovery and the reads that depend on it share the writers' lock.
   void locked(const std::function<void()> &operation) const;
   // True once the list has been written, not merely opened.
   bool everUsed() const;

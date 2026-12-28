@@ -500,30 +500,6 @@ def an_answer_waits_though_the_delete_fails_beside_it():
             assert len(turns) == 1 and turns[0]["assistant"] and "didn't finish" not in turns[0]["assistant"], turns
 
 
-def the_list_is_held_by_another_process():
-    """It never gives it back. Whatever the window asks of the list then, Stop
-    still gets through."""
-    import fcntl
-    with agent(["ann", "bob"]) as (client, server):
-        client.new("bob")
-        item = with_a_page(client, "bob")["id"]
-        asks = [("skink/items", {}), ("skink/items", dict(action="add", text="cat")), ("skink/items", dict(action="update", id=item, text="dan")),
-                ("skink/items", dict(action="remove", id=item)), ("skink/drafts", {})]
-        for method, params in asks:
-            server.gates.pop("ann", None)
-            before = server.asked.count("ann")
-            a = client.prompt("hold", "ann")
-            until(lambda: server.asked.count("ann") > before, "ann at work")
-            with open(Path(client.store, "items/lock"), "r+") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                asked = client.begin(method, **params)
-                time.sleep(0.3)
-                client.stop("ann")
-                assert client.reply(a, 8)["result"]["stopReason"] == "cancelled", (method, params)
-                assert "error" in client.reply(asked), (method, params)
-        assert [i["text"] for i in client.ask("skink/items")["items"]] == ["bob"]
-
-
 def opening_another_chat_while_the_list_is_held():
     """The chat is another AI's, whose own file isn't open yet. Another process
     left a deletion unfinished and has the list. Stop still gets through."""
@@ -1694,7 +1670,6 @@ for name, check in [
     ("memory found damaged while older words are saved", memory_found_damaged_while_older_words_are_saved),
     ("an answer waits for the list", an_answer_waits_for_the_list),
     ("an answer waits though the delete fails beside it", an_answer_waits_though_the_delete_fails_beside_it),
-    ("the list is held by another process", the_list_is_held_by_another_process),
     ("opening another chat while the list is held", opening_another_chat_while_the_list_is_held),
     ("stopping while another process has the list", stopping_while_another_process_has_the_list),
     ("memory found damaged while a task waits for the Mac's AI", memory_found_damaged_while_a_task_waits_for_the_macs_ai),

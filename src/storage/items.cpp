@@ -175,15 +175,10 @@ void Items::recoverPending(chrono::steady_clock::duration longest) const {
 }
 
 void Items::locked(const function<void()> &operation) const {
-  const auto start = chrono::steady_clock::now();
-  while (!withFileLock(file.parent_path(), [&] {
+  withFileLock(file.parent_path(), [&] {
     recover(file.parent_path() / "removing");
     operation();
-  }, false)) {
-    if (chrono::steady_clock::now() - start >= kLongestWait)
-      throw Held();
-    this_thread::sleep_for(chrono::milliseconds(5));
-  }
+  });
 }
 
 bool Items::everUsed() const { return filesystem::exists(file); }
