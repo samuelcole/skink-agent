@@ -35,6 +35,10 @@ struct SiteTrace {
   void read(const std::string &url, const std::string &title = "");
 };
 
+// The site whose page a tool's result shows, by the browser's own word. Empty
+// if the result doesn't say.
+std::string resultSite(const std::string &tool, const std::string &result);
+
 // What a trace teaches about one site, before anything personal is taken out:
 // {sections, workflows}. Null if it teaches nothing.
 // `own` is the words that belong to the person. They're left out, unless
