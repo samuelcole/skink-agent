@@ -56,6 +56,7 @@ class MemoryService {
   // the AI of the next.
   std::shared_ptr<Call> judging;
   int serial = 0;
+  int asked = 0, looked = 0; // for isThere()
   bool ended = false;
   bool unreadable = false; // that's why it ended
 
@@ -91,7 +92,11 @@ public:
             bool inTurn = false);
   // Whether a save made now would have to wait for another's judge.
   bool isJudging();
+  // What's known: the pipe isn't read while nothing is asked.
   bool hasEnded();
+  // Reads the pipe first, for whether the process is still there. Says no if
+  // that takes over a second.
+  bool isThere();
   // Only meaningful once hasEnded(): whether it ended because the store
   // couldn't be read, as opposed to any other failure.
   bool isUnreadable();

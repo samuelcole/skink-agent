@@ -107,6 +107,14 @@ bool MemoryService::hasEnded() {
   return ended;
 }
 
+bool MemoryService::isThere() {
+  unique_lock lock(guard);
+  const int look = ++asked;
+  changed.notify_all();
+  return changed.wait_for(lock, 1s, [&] { return ended || looked >= look; }) &&
+         !ended;
+}
+
 bool MemoryService::isUnreadable() {
   lock_guard lock(guard);
   return unreadable;
@@ -136,14 +144,16 @@ void MemoryService::run() {
     string buffer;
     for (;;) {
       deque<string> out;
+      int look;
       {
         unique_lock lock(guard);
         changed.wait(lock, [this] {
-          return ended || !outbox.empty() || !calls.empty();
+          return ended || !outbox.empty() || !calls.empty() || looked != asked;
         });
         if (ended)
           return;
         out.swap(outbox);
+        look = asked;
         // Without this, a service that hangs would only make lookups late.
         const auto now = Clock::now();
         for (const auto &[id, call] : calls)
@@ -158,6 +168,11 @@ void MemoryService::run() {
         require(message.at("jsonrpc") == "2.0");
         if (message.contains("id"))
           route(std::move(message));
+      }
+      lock_guard lock(guard);
+      if (looked != look) {
+        looked = look;
+        changed.notify_all();
       }
     }
   } catch (...) {

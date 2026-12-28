@@ -188,7 +188,9 @@ void Session::visitRequest(const json &id, const json &p) {
   const string action = p.at("action");
   if (action == "visit") {
     require(p.size() == 3);
-    result(id, {{"kept", visitsOn() && memoryEnabled && currentMemory() &&
+    const auto service = visitsOn() && memoryEnabled ? currentMemory() : nullptr;
+    // In this order: one that started since has a later memorySince.
+    result(id, {{"kept", service && service->isThere() &&
                              p.at("at").get<int64_t>() >= memorySince &&
                              visits.keep(p.at("site"), p.at("at"))}});
   } else if (action == "list") {

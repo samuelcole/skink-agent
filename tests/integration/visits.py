@@ -1,6 +1,7 @@
 """Sites the person visits: kept with memory on, erased for good, told only to the local model."""
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,26 @@ with tempfile.TemporaryDirectory(prefix="skink 待 ") as tmp:
         said, guarded = ask(rpc)
         assert SHOP not in said and SHOP not in guarded, said
     assert file.read_bytes() == before
+
+    # The service dies while nothing is asked of it. Nobody has noticed yet, and
+    # the window still thinks that memory works.
+    dies, frail = base / "dies", base / "frail"
+    make_runtime(frail, "import os, sys\nfrom pathlib import Path\n"
+                 "Path(sys.argv[sys.argv.index('--storage') + 1], 'pid').write_text(str(os.getpid()))\n"
+                 + Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
+    with start(dies, frail) as rpc:
+        assert "result" in rpc("_skink/memory", action="enable")[0]
+        assert "result" in rpc("_skink/memory", action="connect")[0]
+        assert visits(rpc, "visit", site=SHOP, at=int(time.time() * 1000) + 1) == dict(kept=True)
+        os.kill(int((dies / "memory/pid").read_text()), signal.SIGTERM)
+        time.sleep(1)
+        missed = int(time.time() * 1000)
+        assert visits(rpc, "visit", site=NEWS, at=missed) == dict(kept=False)
+        # Nor once it's back. A later one is.
+        assert "result" in rpc("_skink/memory", action="connect")[0]
+        assert visits(rpc, "visit", site=NEWS, at=missed) == dict(kept=False)
+        assert visits(rpc, "visit", site=NEWS, at=int(time.time() * 1000) + 1) == dict(kept=True)
+        assert [each["site"] for each in visits(rpc, "list")["visits"]] == [SHOP, NEWS]
 
     # An online model is told nothing, whatever the message. lookup.py has one
     # that may use memory, and a chat that goes from the local model to it.
