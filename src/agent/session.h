@@ -385,11 +385,11 @@ private:
               const Corrections::Corrected &wanted,
               std::chrono::steady_clock::time_point deadline);
   // The tasks where Skink, using its memory, answered with these words.
-  std::vector<std::string> answeredWith(const std::string &id,
+  std::vector<std::string> answeredWith(MemoryService &service, const std::string &id,
                                         const std::set<std::string> &words);
   // Before memory_edit is sent: the edit's name in corrections, or empty.
-  std::string beginCorrection(const json &before, const json &arguments,
-                              const json &meta);
+  std::string beginCorrection(MemoryService &service, const json &before,
+                              const json &arguments, const json &meta);
   // What the person has corrected in their list since this task had it.
   std::string correctedSince(Turn &turn, Provider &provider);
   std::string recallTurn(Turn &turn, Provider &provider,

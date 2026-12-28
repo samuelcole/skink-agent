@@ -238,6 +238,22 @@ with tempfile.TemporaryDirectory(prefix="skink corrections ") as tmp:
         said, _ = ask(rpc, origin, diet)
         assert not (root / "memory/race").exists() and not note(said), said
         (root / "memory/outranked").unlink()
+    root = Path(tmp) / "two-edits"
+    with start(root, runtime) as rpc:
+        owner, reader = new(rpc), new(rpc)
+        ask(rpc, owner, "My sister Ana lives in Porto.", show=False)
+        assert "Ana lives in Porto" in ask(rpc, reader, "Which sister?")[0]
+    # SHOW echoes everything. Give the saved answer just the part it used.
+    path = root / "chats.json"
+    chats = json.loads(path.read_text())
+    chats[reader]["turns"][0]["assistant"] = "Your sister lives in Porto."
+    path.write_text(json.dumps(chats))
+    with start(root, runtime) as rpc:
+        rpc("session/load", sessionId=reader, cwd="/", mcpServers=[])
+        call(rpc, "memory_edit", id=find("Ana lives"), content="My sister Anna lives in Porto.")
+        assert not note(ask(rpc, reader, diet)[0])
+        call(rpc, "memory_edit", id=find("Anna lives"), content="My sister Anna lives in Madrid.")
+        assert note(ask(rpc, reader, diet)[0]) == ["My sister Anna lives in Madrid."]
     root = Path(tmp) / "replaced"
     # The answer to an edit is lost, and before its task is opened again, another
     # one replaces the new words.

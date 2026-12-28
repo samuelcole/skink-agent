@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <regex>
 
 using namespace std;
@@ -502,7 +503,7 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
     }
   }
   const string edit =
-      tool == "memory_edit" ? beginCorrection(before, arguments, meta) : "";
+      tool == "memory_edit" ? beginCorrection(service, before, arguments, meta) : "";
   try {
     const auto answer =
         service.call(provider, memoryStopped, tool, arguments, meta);
@@ -736,10 +737,36 @@ static set<string> factWords(const string &text) {
   return found;
 }
 
-vector<string> Session::answeredWith(const string &id, const set<string> &words) {
+vector<string> Session::answeredWith(MemoryService &service, const string &id,
+                                     const set<string> &words) {
   vector<string> tasks;
   if (words.empty())
     return tasks;
+  // A turn may have used a part left unchanged by an earlier edit. Check
+  // its original id against the live chain, once per id across all tasks.
+  const bool follows = takesArgument(service, "memory_list", "current_of");
+  const auto deadline = chrono::steady_clock::now() + 2500ms;
+  map<string, bool> matches;
+  auto leadsHere = [&](const json &old) {
+    if (!follows || !old.is_string())
+      return false;
+    const string key = old;
+    if (auto it = matches.find(key); it != matches.end())
+      return it->second;
+    const auto left = chrono::duration_cast<chrono::milliseconds>(
+        deadline - chrono::steady_clock::now());
+    if (left <= 0ms)
+      return false;
+    bool same = false;
+    try {
+      const auto current = service.look(memoryStopped, "memory_list",
+          {{"current_of", key}, {"limit", 1}}, left).at("memories");
+      same = current.size() == 1 && current.front().at("id") == id;
+    } catch (...) { // No evidence that the task was given this memory.
+    }
+    matches.emplace(key, same);
+    return same;
+  };
   // Read from the files, because the chats in memory belong to other threads.
   const auto root = nativePath(storeRoot);
   vector<filesystem::path> stores{root, root / "codex"};
@@ -755,7 +782,7 @@ vector<string> Session::answeredWith(const string &id, const set<string> &words)
       for (const auto &[key, chat] : chats.items())
         for (const auto &turn : chat.at("turns")) {
           const auto ids = turn.value("memoryIds", json::array());
-          if (find(ids.begin(), ids.end(), id) == ids.end())
+          if (ids.empty())
             continue;
           const auto said = factWords(turn.at("assistant"));
           // More than half: one shared name doesn't make it the same fact.
@@ -763,6 +790,9 @@ vector<string> Session::answeredWith(const string &id, const set<string> &words)
                       count_if(words.begin(), words.end(),
                                [&](const auto &w) { return said.contains(w); })) >
               words.size()) {
+            if (find(ids.begin(), ids.end(), id) == ids.end() &&
+                !any_of(ids.begin(), ids.end(), leadsHere))
+              continue;
             tasks.push_back(key);
             break;
           }
@@ -773,8 +803,8 @@ vector<string> Session::answeredWith(const string &id, const set<string> &words)
   return tasks;
 }
 
-string Session::beginCorrection(const json &before, const json &arguments,
-                                const json &meta) {
+string Session::beginCorrection(MemoryService &service, const json &before,
+                                const json &arguments, const json &meta) {
   try {
     vector<string> tasks;
     if (before.is_object()) {
@@ -783,7 +813,8 @@ string Session::beginCorrection(const json &before, const json &arguments,
       for (const auto &word : factWords(arguments.at("content")))
         words.erase(word);
       // An addition, including a negation, can change the whole meaning.
-      tasks = answeredWith(arguments.at("id"), words.empty() ? original : words);
+      tasks = answeredWith(service, arguments.at("id"),
+                           words.empty() ? original : words);
       // Written in the list itself, it has no task of its own. An imported one
       // may have no provenance.
       if (const auto p = before.value("provenance", json());
