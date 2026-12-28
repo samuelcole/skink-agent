@@ -653,7 +653,8 @@ class Together:
             msg = json.loads(self.a.proc.stdout.readline())
             params, id_ = msg.get("params", {}), msg.get("id")
             sid, update = params.get("sessionId"), params.get("update", {})
-            if msg.get("method") == "_skink/recalled":
+            # The window answers both itself. The second chat waits for this AI.
+            if msg.get("method") in ("_skink/recalled", "_skink/may_send"):
                 self.answer(id_, "allow")
             elif msg.get("method") == "session/request_permission":
                 assert sid not in self.asks, "asked twice"
