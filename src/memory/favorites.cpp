@@ -27,7 +27,7 @@ string listed(const vector<string> &facts, bool numbered) {
 }
 
 // The lines a reply names, each once, in its order.
-vector<size_t> numbers(const string &said, size_t count) {
+vector<size_t> numbersIn(const string &said, size_t count) {
   vector<size_t> found;
   for (size_t at = 0; at < said.size();) {
     if (said[at] < '0' || said[at] > '9') {
@@ -130,7 +130,7 @@ Session::Favorite Session::favorite(Turn &turn, Provider &provider,
   for (const auto &site : sites)
     choices.push_back(site.fact);
   const auto picked =
-      numbers(askAlone(turn, provider,
+      numbersIn(askAlone(turn, provider,
                        "What an assistant remembers about websites its user "
                        "likes:\n" +
                            listed(choices, true) + "\nThe user now writes: " +
@@ -152,7 +152,7 @@ Session::Favorite Session::favorite(Turn &turn, Provider &provider,
   for (size_t at = 0; at < facts.size(); at += kPiece) {
     const vector<string> piece(facts.begin() + at,
                                facts.begin() + min(at + kPiece, facts.size()));
-    for (const size_t i : numbers(
+    for (const size_t i : numbersIn(
              askAlone(turn, provider,
                       "What an assistant remembers, one per line:\n" +
                           listed(piece, true) +
