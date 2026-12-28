@@ -722,10 +722,11 @@ def _():
         assert r["said"].strip() == FILMS.strip() and len(r["seen"]) == 5, r["said"]
 
 
-@check("a promise at the end of a turn is carried out")
+@check("a promise can recover an answer but cannot start a search")
 def _():
     r = run([{"text": "I'll search for the library's hours."}, call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])
-    assert len(r["searches"]) == 1 and r["said"] == ANSWER["text"], r["said"]
+    expect_terminal(r, GAVE_UP, 2)
+    assert not r["searches"] and not r["calls"] and not r["seen"][-1]["tools"]
     r = run([GOOD, READ_IT, FOUND, {"text": FILMS + PROMISE}, ANSWER])
     assert r["said"] == FILMS + PROMISE + "\n\n" + ANSWER["text"], r["said"]
     replayed = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
@@ -772,7 +773,9 @@ def _():
 @check("silence later in a turn, blank text and a bare 'Opened' aren't answers")
 def _():
     r = run([GOOD, READ_IT, {"text": PROMISE}, FOUND, {"text": ""}, ANSWER])
-    assert r["said"] == ANSWER["text"], r["said"]
+    expect_terminal(r, GAVE_UP, 4)
+    assert [name for name, _ in r["calls"]] == ["webpane_open", "webpane_read"]
+    assert not r["seen"][-1]["tools"]
     r = run([GOOD, dict(READ_IT, text=FILMS), FOUND, {"text": ""}, ANSWER])
     assert r["said"] == FILMS + "\n\n" + ANSWER["text"], r["said"]
     r = run([GOOD, READ_IT, FOUND, {"text": " \n"}, ANSWER])
@@ -798,12 +801,7 @@ def _():
         expect_terminal(r, "Stopped.")
 
 
-NOT_DONE = "Not done: the user didn't answer in time. They didn't say no."
 LEFT_IT = "There was no answer, so Skink stopped there."
-
-
-def told_last(r):
-    return [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
 
 
 @check("no answer about a page's own tool isn't a no, for any AI")
@@ -812,18 +810,17 @@ def _():
     for where in ({}, dict(mode="gecko"), ONLINE):
         r = run([call("site_page__save", id="3"), {"text": "I will save it."}], tools=(OPEN, READ, POINT, act), recall="nothing", **where)
         assert len(r["asked"]) == 1 and r["calls"] == [], (where, r["asked"])
-        if where == ONLINE:
-            assert told_last(r).startswith(NOT_DONE), told_last(r)
-        else:
-            expect_terminal(r, LEFT_IT)
+        expect_terminal(r, LEFT_IT)
 
 
 @check("no answer about a search isn't a no")
 def _():
     # Asked about because something remembered is in the chat.
     r = run([ANSWER], moved=[call("web_search", query="library hours"), ANSWER], recall="nothing", mode="gecko")
-    told = [m["content"] for m in r["online"][1]["messages"] if m["role"] == "tool"][-1]
-    assert len(r["asked"]) == 1 and r["searches"] == [] and told.startswith(NOT_DONE), (r["asked"], told)
+    assert len(r["asked"]) == len(r["online"]) == 1 and not r["searches"] and not r["calls"]
+    assert r["said"] == LEFT_IT and r["stop"] == "end_turn"
+    replay = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
+    assert replay == ANSWER["text"] + LEFT_IT, replay
 
 
 @check("an AI with nothing to say after no answer doesn't make it a no")
@@ -924,7 +921,8 @@ def _():
                   "Successfully opened the page.", "Successfully opened https://library.example/hours on the right.",
                   "pages__webpane_open(url='https://library.example/hours')", "pages__webpane_read", BROKEN_CALL):
         r = run([{"text": wrong}, GOOD, {"text": "Here it is."}], question=ask)
-        assert [c[0] for c in r["calls"]] == ["webpane_open"] and r["said"] == "Here it is.", (wrong, r["calls"], r["said"])
+        expect_terminal(r, GAVE_UP, 2)
+        assert not r["calls"] and not r["seen"][1]["tools"], wrong
         if "pages__" in wrong:  # shown its own broken call, the model writes it again
             assert wrong not in [m["content"] for m in r["seen"][1]["messages"]], "handed back: " + wrong
         r = run([{"text": wrong}, {"text": wrong}], question=ask)
@@ -937,7 +935,8 @@ def _():
         assert not r["seen"][-1]["tools"], "could act again"
     long = "I have opened the page. " + "The library's hours are on it, and it says when each branch closes. " * 5
     r = run([{"text": long}, GOOD, {"text": "Here it is."}], question=ask)
-    assert r["said"] == "Here it is.", ("shown while it streamed", r["said"])
+    expect_terminal(r, GAVE_UP, 2)
+    assert not r["calls"] and not r["seen"][1]["tools"]
     for fine in ("The library is now open until 5 p.m.", "Opened at 9 a.m., and it closes at 5 p.m.",
                  "Opened the doors at 9 a.m.", "Opened this morning at 8."):
         r = run([{"text": fine}], question="when does the library open?")
@@ -971,7 +970,8 @@ def _():
 @check("the last allowed step can't start another")
 def _():
     r = run([GOOD, READ_IT] + [FOUND] * 9 + [{"text": PROMISE}, FOUND, ANSWER])
-    assert r["said"] == GAVE_UP and len(r["seen"]) == 13, (r["said"], len(r["seen"]))
+    expect_terminal(r, GAVE_UP, 12)
+    assert not r["seen"][-1]["tools"] and len(r["calls"]) == 11
 
 
 @check("offers and plain answers aren't taken for promises")
@@ -1024,12 +1024,11 @@ def _():
     assert r["asked"][0] == "pages__web_search" and len(r["searches"]) == 1, r["asked"]
     r = run(script, recall="deny")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [] and r["calls"] == [], r["asked"]
-    # Unlike a site's own tool, a refused built-in search still lets the
-    # local model answer without making another call.
+    # The model cannot explain away a refusal with another generation.
     reply = "I didn't search."
     r = run([script[0], {"text": reply}], recall="deny", mode="gecko")
     assert r["asked"] == ["pages__web_search"] and not r["searches"]
-    expect_terminal(r, reply, 2)
+    expect_terminal(r, "Stopped.")
     # A browser guards its own tools itself, but it never sees this search.
     r = run(script, recall="deny", mode="gecko")
     assert r["asked"] == ["pages__web_search"] and r["searches"] == [], (r["asked"], r["searches"])
@@ -1682,8 +1681,8 @@ def _():
     for last in (call("webpane_act", id="3"), {"text": "Let me look once more.", **GOOD}, {"text": "I will search again."},
                  {"text": ""}, {"text": 'pages__web_search{"query": "hours"}'}):
         r = run(looking + [last, GOOD], tools=(OPEN, READ, POINT, act), **ONLINE)
-        # Anything but silence is asked about once more. The next one in the script is a call.
-        assert r["said"] == GAVE_UP and len(r["seen"]) == (12 if last == {"text": ""} else 13), (last, r["said"], len(r["seen"]))
+        expect_terminal(r, GAVE_UP, 12)
+        assert r["seen"][-1]["speakOnly"] and len(r["searches"]) == 9
         assert [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["calls"])
     # After an action it doesn't suggest asking again, which could do it twice.
     click = call("webpane_act", actions=[dict(ref="e1", do="click", why="To go on", effect="none")])
@@ -1705,15 +1704,15 @@ def _():
     # What it did find stays when only the end is a plan.
     r = run(looking + [{"text": "The site lists Tuesday only. I will search again."}], **ONLINE)
     assert r["said"].strip() == "The site lists Tuesday only.", r["said"]
-    # The local model, which is asked once more to speak, can't act either.
+    # The local model has no tools on request twelve and no thirteenth request.
     for last in (GOOD, {"text": ""}, {"text": PROMISE}, {"text": BROKEN_CALL}):
         r = run(looking + [last, {"text": ""}])
         assert r["said"] == GAVE_UP and [c[0] for c in r["calls"]] == ["webpane_open", "webpane_read"], (last, r["said"], r["calls"])
-        asked = r["seen"][12]
-        assert asked["tools"] == [] and "Give it now" in asked["messages"][-1]["content"], (last, asked["messages"][-1])
+        expect_terminal(r, GAVE_UP, 12)
+        assert not r["seen"][-1]["tools"] and len(r["searches"]) == 9
 
 
-@check("a last reply that still calls a tool is asked once more, with no tools listed")
+@check("only an in-budget recovery can ask again, without tools")
 def _():
     looking = [GOOD, READ_IT, FOUND] + [call("web_search", query="library hours")] * 8
     plan = {"text": "Let me try a few more ways to reach the catalog.", **GOOD}
@@ -1724,14 +1723,30 @@ def _():
         return run([ANSWER], moved=looking + list(last), mode="gecko", recall="allow", **where)
 
     r = ask(plan, found, ANSWER)
-    assert r["said"] == found["text"], r["said"]
-    assert plan["text"] not in json.dumps(r["replay"]) + json.dumps(r["online"][12]), "the plan was kept"
-    assert r["online"][11]["tools"] and "tools" not in r["online"][12] and "tool_choice" not in r["online"][12], r["online"][12].keys()
-    assert r["online"][12]["messages"] == r["online"][11]["messages"], "asked something else"
+    assert r["said"] == GAVE_UP and len(r["online"]) == 12 and r["stop"] == "end_turn"
+    assert plan["text"] not in json.dumps(r["replay"]) and r["online"][-1]["tool_choice"] == "none"
+    assert [name for name, _ in r["calls"]] == opened and len(r["searches"]) == 8
+
+    def recover(again, **where):
+        # A written call on request eleven leaves room for exactly one answer.
+        script = looking[:-1] + [{"text": "pages__webpane_read()"}, again, ANSWER]
+        result = run([ANSWER], moved=script, mode="gecko", recall="allow", **where)
+        assert len(result["online"]) == 12 and "tools" not in result["online"][-1]
+        assert "tool_choice" not in result["online"][-1] and len(result["searches"]) == 7
+        assert [name for name, _ in result["calls"]] == opened
+        before, after = [request["messages"] for request in result["online"][-2:]]
+        assert before[:-1] == after[:-1] and after[-1]["content"].startswith(before[-1]["content"])
+        assert "This was the last step" in after[-1]["content"]
+        return result
+
+    r = recover(found)
+    assert r["said"] == found["text"] and "pages__webpane_read()" not in json.dumps(r["replay"])
     # A server that refuses a chat without its tools, silence, and another call or plan. Never a third time.
     for again in ({"refuse": 400}, {"text": ""}, plan, {"text": "I will search again."}):
         r = ask(plan, again, ANSWER)
-        assert r["said"] == GAVE_UP and len(r["online"]) == 13, (again, r["said"], len(r["online"]))
+        assert r["said"] == GAVE_UP and len(r["online"]) == 12, (again, r["said"], len(r["online"]))
+        r = recover(again)
+        assert r["said"] == GAVE_UP, (again, r["said"])
         assert [c[0] for c in r["calls"]] == opened, (again, r["calls"])
     # A key, limit or credit refusal needs the same recovery as earlier in the turn.
     for refusal, expected in (
@@ -1739,8 +1754,7 @@ def _():
         ({"refuse": 429}, {"reason": "limit_reached"}),
         ({"refuse": 402, "code": "insufficient_funds"}, {"reason": "model_refused", "refusal": "otari_credit"}),
     ):
-        r = ask(plan, refusal, ANSWER, fails=True)
-        assert len(r["online"]) == 13 and "tools" not in r["online"][-1], refusal
+        r = recover(refusal, fails=True)
         assert [c[0] for c in r["calls"]] == opened, r["calls"]
         assert r["error"] and r["error"]["data"] == expected, (refusal, r["error"], r["said"])
         assert not r["said"] and "raw service words" not in json.dumps([r["error"], r["updates"], r["replay"], r["log"]])
@@ -1755,11 +1769,12 @@ def _():
     except AssertionError as error:
         assert "model_refused" in str(error), error
     # The person can stop it while it's asked again.
-    r = ask(plan, {"text": "Too late.", "hang": True}, cancel="online")
+    r = recover({"text": "Too late.", "hang": True}, cancel="online")
     assert r["stop"] == "cancelled" and "Too late" not in r["said"] and GAVE_UP not in r["said"], (r["stop"], r["said"])
     # The local model's words before such a call aren't its answer either.
     r = run(looking + [plan, found])
-    assert r["said"] == found["text"] and len(r["seen"]) == 13, (r["said"], len(r["seen"]))
+    expect_terminal(r, GAVE_UP, 12)
+    assert not r["seen"][-1]["tools"] and [name for name, _ in r["calls"]] == opened
 
 
 # What Mistral Large 4 wrote on its last request, word for word but shortened.
@@ -1791,15 +1806,15 @@ def _():
         'web_search library hours',
     )
     for text in shapes:
-        # Asked once more, and that's the answer.
+        # At the limit, even a useful answer queued behind it is unreachable.
         r = ask({"text": text}, found, ANSWER)
-        assert r["said"] == found["text"] and len(r["online"]) == 13 and r["stop"] == "end_turn", (text, r["said"], len(r["online"]))
-        assert "tools" not in r["online"][12], text
+        assert r["said"] == GAVE_UP and len(r["online"]) == 12 and r["stop"] == "end_turn", (text, r["said"], len(r["online"]))
+        assert r["online"][-1]["tool_choice"] == "none" and "Let me try" not in r["kept"], text
         # The same again is no answer, and never a third request.
         r = ask({"text": text}, {"text": text}, ANSWER)
-        assert r["said"] == GAVE_UP and len(r["online"]) == 13, (text, r["said"])
+        assert r["said"] == GAVE_UP and len(r["online"]) == 12, (text, r["said"])
         assert "query" not in r["said"] and "Let me try" not in r["kept"], (text, r["kept"])
-    # What it did find out stays when asking again brings nothing.
+    # What it did find out stays without asking again.
     r = ask({"text": "The site lists Tuesday only. " + RAW_CALLS[0]}, {"text": ""})
     assert r["said"].strip() == "The site lists Tuesday only.", r["said"]
     # Ordinary answers with odd marks in them are answers, and asked for once.
@@ -1828,14 +1843,18 @@ def _():
     raw = '{"name": "pages__webpane_open", "arguments": {"url": "https://a.example"}}'
     r = run([{"text": raw}], question=LOOK_HERE, **ONLINE)
     assert r["said"] == GAVE_UP and len(r["seen"]) == 1, (r["said"], len(r["seen"]))
-    # The plan before it is on screen by then, so what became of it is said.
+    # A denial cuts off generation before even the plan can stream.
     plan = [call("web_search", query="library hours"), {"text": "I'll search again. " + raw}]
     r = run([ANSWER], moved=plan + [ANSWER], recall="deny", mode="gecko")
-    assert r["said"] == "I'll search again.\n\nStopped." and len(r["online"]) == 2, (r["said"], len(r["online"]))
+    assert r["said"] == "Stopped." and len(r["online"]) == 1 and not r["searches"]
+    assert "I'll search again" not in json.dumps(r["replay"])
     looking = [GOOD, READ_IT] + [call("web_search", query="library hours")] * 9
-    for script in (looking + [{"text": "I will search again."}], [call("web_search", query="library hours"), {"text": raw}]):
+    for script, before in ((looking + [{"text": "I will search again."}], ["webpane_open", "webpane_read"]),
+                           ([call("web_search", query="library hours"), {"text": raw}], [])):
         r = run([ANSWER], moved=script + [ANSWER], recall="deny", mode="gecko")
-        assert r["said"] == "Stopped." and len(r["online"]) == len(script), (r["said"], len(r["online"]))
+        assert r["said"] == "Stopped." and r["stop"] == "end_turn" and not r["searches"]
+        assert [name for name, _ in r["calls"]] == before and len(r["online"]) == len(before) + 1
+        assert r["asked"] == ["pages__web_search"] and r["steps"] == r["replayed"]
 
 
 @check("a last reply that's cut off shows an answer or says so, never a plan or Skink's note")
@@ -1850,9 +1869,9 @@ def _():
     for text in (RAMBLE, RAMBLE + note, ""):
         cut = {"text": text, "cut": True}
         r = ask(cut, found)
-        assert r["said"] == found["text"] and len(r["online"]) == 13, (text, r["said"])
+        assert r["said"] == NO_ROOM and len(r["online"]) == 12, (text, r["said"])
         r = ask(cut, cut, found)
-        assert r["said"] == NO_ROOM and len(r["online"]) == 13, (text, r["said"])
+        assert r["said"] == NO_ROOM and len(r["online"]) == 12, (text, r["said"])
     # A plan said out loud earlier isn't an answer that was cut short.
     cut = {"text": RAMBLE, "cut": True}
     r = ask(cut, cut, first={"text": "I'll look that up.", **GOOD})
@@ -2720,9 +2739,13 @@ def _():
     # A small model is asked before each press if that's what they wanted.
     asks = lambda online: [press] if online else [press, YES]
     # Its own words, none worth showing, and one more call, which never runs.
-    for online, last, says in ((True, [{"text": left}], left + "\n\n" + stops), (True, [{"text": ""}], stops), (True, [press, {"text": left}], left + "\n\n" + stops), (False, [], stops)):
+    for online, last, says in ((True, [{"text": left}], left + "\n\n" + stops), (True, [{"text": ""}], stops), (True, [press], stops), (False, [], stops)):
         for again in (False, True):
             script, after = asks(online) * 59 + last, asks(online) + [whole]
+            # A fresh process has its own script. Leave a useful 61st reply
+            # queued in the old one to prove that it was never requested.
+            if again and last == [press]:
+                script.append({"text": left})
             r = run(script if again else script + after, restart=after if again else None, online=online, then="Go on", **how)
             case = (online, last, again)
             assert [c[0] for c in r["calls"]] == ["webpane_act"] * 60, (case, len(r["calls"]))  # 59, and one after going on

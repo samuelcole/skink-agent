@@ -627,7 +627,10 @@ def exercise(server, store):
                 assert "error" in response and not chunks
             assert prompt("world")[1] == "hello world"
             before = server.calls
-            assert prompt("search")[1] == "hello denied"
+            requests = len(server.paths)
+            reply, chunks = prompt("search")
+            assert reply["result"]["stopReason"] == "end_turn" and chunks == "Stopped.", chunks
+            assert len(server.paths) == requests + 1, "asked again after denial"
             assert server.calls == before
             # An automatic highlight is not consent to retry a denied tool.
             reply, chunks = rpc(p, "session/prompt", {
