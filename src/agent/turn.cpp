@@ -1179,8 +1179,12 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
         for (; current != messages.end(); ++current)
           for (const auto &past : current->tool_calls)
             for (const auto &call : reply.tool_calls)
-              if (past.id == call.id && past.name == call.name)
-                require(json::parse(past.arguments) != json::parse(call.arguments));
+              if (past.id == call.id && past.name == call.name) {
+                // A site call's model-only observation can change without
+                // changing the action. Require a fresh ID for a new step.
+                require(!siteTool(call.name) &&
+                        json::parse(past.arguments) != json::parse(call.arguments));
+              }
       }
       return reply;
     } catch (const ContextTooLong &) {

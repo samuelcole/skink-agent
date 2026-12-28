@@ -1416,6 +1416,25 @@ def _():
     expect_terminal(r, "May 8", 2)
 
 
+@check("an online proposed action ends on failure or denial without another generation")
+def _():
+    for answer, expected in (("allow", 'Skink got this error: "Not available."'), ("deny", "Stopped.")):
+        action = call(ORDERS["name"], id="error:Not available.", skinkExpectedEffect="mediaStart")
+        r = run([ANSWER], moved=[action, action, ANSWER], tools=(OPEN, READ, POINT, ORDERS),
+                answers=answer, mode="gecko")
+        assert len(r["online"]) == 1 and len(r["calls"]) == int(answer == "allow"), (answer, r["calls"], r["said"])
+        assert r["said"] == expected, r["said"]
+
+
+@check("an indirect schema declaration keeps the site's own observation-named argument")
+def _():
+    for extra in ({"required": ["skinkExpectedEffect"]}, {"allOf": [{"properties": {"skinkExpectedEffect": STR}}]}):
+        own = {**ORDERS, "inputSchema": {**ORDERS["inputSchema"], **extra}}
+        args = dict(id="3", skinkExpectedEffect="original")
+        r = run([call(own["name"], **args), ANSWER], tools=(OPEN, READ, POINT, own), answers="allow", mode="gecko")
+        assert r["calls"] == [(own["name"], args)] and r["metas"] == [None], r["calls"]
+
+
 @check("a failed site tool stops without letting the model contradict it")
 def _():
     for name in ("shop_example_page__play", "radio_example_page__select_episode", "tale_fyi_page__go_to"):

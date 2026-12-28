@@ -215,10 +215,23 @@ namespace {
 // used for permission, or pass an observation request to the site.
 constexpr auto effectKey = "skinkExpectedEffect";
 bool canPropose(const json &schema) {
-  return schema.is_object() && schema.value("type", json()) == "object" &&
-         (!schema.contains("properties") ||
-          (schema.at("properties").is_object() &&
-           !schema.at("properties").contains(effectKey)));
+  if (!schema.is_object() || schema.value("type", json()) != "object")
+    return false;
+  // Only extend simple object schemas. A composition, reference or pattern
+  // can define a site argument without listing it under properties.
+  for (const auto &[key, value] : schema.items()) {
+    if (key == "properties") {
+      if (!value.is_object() || value.contains(effectKey))
+        return false;
+    } else if (key == "required") {
+      if (!value.is_array() || find(value.begin(), value.end(), effectKey) != value.end())
+        return false;
+    } else if (key != "type" && key != "description" && key != "title" &&
+               key != "$schema" && !(key == "additionalProperties" && value.is_boolean())) {
+      return false;
+    }
+  }
+  return true;
 }
 json withObservation(json schema) {
   if (canPropose(schema))
@@ -1843,8 +1856,8 @@ string Session::execute(Turn &turn, const string &name, const json &given,
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && siteTool(name) && !turn.replied &&
-             turn.terminalReply.empty() && (ran || chat.denied)) {
+  } else if ((turn.localTurn || !expectedEffect.empty()) && siteTool(name) &&
+             !turn.replied && turn.terminalReply.empty() && (ran || chat.denied)) {
     // The tool may have acted. Do not let a later call or the model
     // contradict a refusal or a failure, even on a truncated turn.
     if (ran)
