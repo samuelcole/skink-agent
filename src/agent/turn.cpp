@@ -756,16 +756,13 @@ std::string Session::instructions(const Turn &turn) const {
                       "what you have, and from search results as they are."
                     : "");
 }
-// The model's answer to a yes-or-no question, asked alone: "yes", "no", or empty
-// if it said something else. Beside a message, a small one overlooked it. A yes
-// starts work, so it has to be the whole reply. So does a no with plain.
-string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
-                        bool plain) {
+string Session::askAlone(Turn &turn, Provider &provider,
+                         const string &question) {
   if (chrono::steady_clock::now() >= turn.judgeBy)
     return "";
   common_chat_msg asked;
   asked.role = "user";
-  asked.content = question + " Answer with one word, yes or no.";
+  asked.content = question;
   // Ends the question once time is up, or the person stops the turn.
   atomic_bool over{false}, done{false};
   thread clock([&] {
@@ -781,22 +778,32 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
       clock.join();
     }
   } join{done, clock};
-  string word, first;
+  string said;
   try {
-    for (const unsigned char c :
-         provider.generate({turn.sid, {asked}, {}, {}, false, &over}).content)
-      if (isalpha(c) || c >= 0x80)
-        word += static_cast<char>(tolower(c));
-      else if (first.empty())
-        first = word;
+    said = provider.generate({turn.sid, {asked}, {}, {}, false, &over}).content;
   } catch (const ModelMissing &) {
     throw;
   } catch (const MemoryRefusal &) {
     throw;
   } catch (...) {
-    word.clear(); // no answer, so nothing is concluded from it
+    // No answer, so nothing is concluded from it.
   }
   require(!turn.stopped);
+  return said;
+}
+// The model's answer to a yes-or-no question, asked alone: "yes", "no", or empty
+// if it said something else. Beside a message, a small one overlooked it. A yes
+// starts work, so it has to be the whole reply. So does a no with plain.
+string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
+                        bool plain) {
+  string word, first;
+  for (const unsigned char c :
+       askAlone(turn, provider,
+                question + " Answer with one word, yes or no."))
+    if (isalpha(c) || c >= 0x80)
+      word += static_cast<char>(tolower(c));
+    else if (first.empty())
+      first = word;
   if (word == "yes" || word == "no")
     return word;
   return !plain && first == "no" ? first : "";
@@ -1604,6 +1611,21 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         require(!turn.stopped);
       }
     }
+    Favorite favored;
+    // Their own question, with nothing left over and no page or site in it.
+    if (typed && memoryEnabled && turn.localTurn && browserClient &&
+        !browserApprovals && !undone.is_object() && !turn.looks && !turn.retry &&
+        turn.openPageHost.empty() && addressesIn(visible).empty())
+      try {
+        favored = favorite(turn, provider, visible);
+        recall += favored.context;
+      } catch (const ModelMissing &) {
+        throw;
+      } catch (const MemoryRefusal &) {
+        throw;
+      } catch (...) {
+        require(!turn.stopped); // otherwise it's answered without
+      }
     if (!recall.empty())
       chat.recalled = true; // a memory can quote a page
     catalogSession = turn.sid;
@@ -1753,6 +1775,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           return t.at("name") == "pages__webpane_open";
         }))
       opening = {};
+    if (opening.url.empty())
+      opening.url = favored.url;
+    else
+      favored.search.clear();
     turn.onlyOpening = opening.whole;
     int left = kRequests, requests = 0;
     turn.movedOn = false;
@@ -1952,7 +1978,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               auto &call = reply.tool_calls.emplace_back();
               call.id = "open-address";
               call.name = "pages__webpane_open";
-              call.arguments = json{{"url", exchange(opening.url, "")}}.dump();
+              json arguments = {{"url", exchange(opening.url, "")}};
+              if (!favored.search.empty())
+                arguments["search"] = exchange(favored.search, "");
+              call.arguments = arguments.dump();
               return reply;
             }
             // A run of identical confirmations can teach a small model to

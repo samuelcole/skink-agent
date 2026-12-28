@@ -798,8 +798,6 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
   }
-  for (auto &step : steps)
-    step.asksAlone = turn.asksEachPress && step.act != "type";
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
@@ -939,7 +937,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       step.effect = "none";
     if (!alwaysAsks(step) &&
         (step.act == "click" || step.key == "Enter" || step.key == "Space") &&
-        (steps.size() > 1 || levelNow() == ActingLevel::OnOwn) &&
+        (steps.size() > 1 || (levelNow() == ActingLevel::OnOwn && !turn.asksEachPress)) &&
         !surelyHarmless(turn, *page, step))
       step.effect = "unsure";
   };
@@ -1024,7 +1022,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           }
           shown = {step};
         } else {
-          listAsked = !level || *level < ActingLevel::OnOwn;
+          listAsked = !level || *level < ActingLevel::OnOwn ||
+                      (turn.asksEachPress &&
+                       any_of(steps.begin() + i, steps.end(),
+                              [](const auto &s) { return s.act != "type"; }));
           for (listEnd = i; listEnd < steps.size(); ++listEnd) {
             if (listAsked && listEnd > i)
               secondLook(steps[listEnd]);
@@ -1289,6 +1290,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
              "brackets.";
   return out;
 }
+constexpr size_t kLongestSiteSearch = 200;
 bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
 string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   if (!siteGuidesOn() || tool != "pages__webpane_open")
@@ -1311,6 +1313,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
+  bool siteSearch = false;   // looks for something with a site's own search
   if (name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
@@ -1334,6 +1337,20 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     guidedSearch = guided && address == wanted;
     args["url"] = address;
     turn.typedOpened.push_back(address);
+    // Words for the site's own search. The window finds its box on this page and
+    // opens the results, without typing on it. A page they typed themselves is
+    // opened as it is, and so is any page when the window doesn't offer this.
+    const bool offered = any_of(turn.shown.begin(), turn.shown.end(), [&](const json &tool) {
+      return tool.at("name") == name &&
+             tool.value("inputSchema", json::object()).value("properties", json::object()).contains("search");
+    });
+    if (args.contains("search") &&
+        (!offered || !args.at("search").is_string() ||
+         args.at("search").get<string>().find_first_not_of(" \t\r\n") == string::npos ||
+         (address != wanted &&
+          address.find_first_of("/?#", address.find("://") + 3) < address.size() - 1)))
+      args.erase("search");
+    siteSearch = args.contains("search");
   }
   string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
@@ -1391,7 +1408,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       const bool disclosure =
           turn.chat->recalled &&
           (!browserClient ||
-           (name == kSearchTool && (turn.ownSearch || !browserApprovals)));
+           (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
+           // A site's own search tells that site what's looked for. It asks
+           // even about words the person typed: a web search doesn't.
+           (siteSearch && !browserApprovals));
       if (disclosure && browserClient && !browserApprovals && name == kSearchTool) {
         if (typedSearch(args.at("query").get_ref<const string &>(), chat.searchWords))
           return false;
@@ -1474,6 +1494,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Another call in the same reply, after a lost catalog or an uncertain action.
       sentBack = failed = true;
       text = "Not done.";
+    } else if (siteSearch && args.at("search").get<string>().size() > kLongestSiteSearch) {
+      // Words to look for, never a passage or what they wrote.
+      sentBack = true;
+      text = "Too much to search for. Give only the few words to look for.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
       // Nor is this one made, and no hint should suggest a way around it.
