@@ -1,6 +1,7 @@
 """One memory for every AI: local and online ones save to it, use it and judge for it."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,9 @@ for line in sys.stdin:
         only = p["arguments"].pop("checked_only", False)
         with open(records.with_name("checked-only"), "a") as told:
             told.write(json.dumps([p["name"], only]) + "\\n")
+        if p["name"] == "retain":
+            with open(records.with_name("turns"), "a") as turns:
+                turns.write(json.dumps([p["arguments"]["content"], p["_meta"].get("skink/turn_id")]) + "\\n")
         with open(records.with_name("calls"), "a") as calls:
             calls.write(json.dumps([req["params"]["name"], req["params"]["arguments"]]) + "\\n")
         threading.Thread(target=call, args=(req,), daemon=True).start()
@@ -404,7 +408,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like brick walls.", route=route("second"))
         time.sleep(1)
         assert "I like oat bread." not in facts() and "oat bread" not in json.dumps(received("second", judging=True))
-        assert "oat bread" not in "".join(p.read_text() for p in (root / "memory").iterdir() if p.is_file() and p.name != "calls")
+        assert "oat bread" not in "".join(p.read_text() for p in (root / "memory").iterdir() if p.is_file() and p.name not in ("calls", "turns"))
         def saved(text):
             deadline = time.monotonic() + 10
             while text not in facts():
@@ -950,6 +954,27 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like pearls.")
         until(lambda: "I like pearls." in facts(), "it was never saved")
         assert sent("I like amber.") == 1 and "I like amber." not in facts()
+
+    # Each message has a random ID, and keeps it however often it's sent, so
+    # that the service can tell it from the same words said again.
+    sends = {}
+    for line in (root / "memory/turns").read_text().splitlines():
+        text, turn = json.loads(line)
+        if text in ("I like felt hats.", "I like wool hats."):
+            assert turn is None  # the window's own call, passed on as it came
+            continue
+        assert re.fullmatch("[0-9a-f]{32}", turn or ""), (text, turn)
+        sends.setdefault(text, []).append(turn)
+    for text in ("The line went quiet.", "I like to compare maps.", "Forget to compare globes."):
+        assert len(sends[text]) == 2 and len(set(sends[text])) == 1, sends[text]
+    owners = {turn: text for text, turns in sends.items() for turn in turns}
+    assert len(owners) == sum(len(set(turns)) for turns in sends.values()), "two messages share an ID"
+    with start("first") as rpc:
+        for n in (1, 2):
+            say(rpc, "I like jet beads.")
+            until(lambda: sent("I like jet beads.") == n, "it was never sent")
+    said = [turn for text, turn in map(json.loads, (root / "memory/turns").read_text().splitlines()) if "jet beads" in text]
+    assert len(set(said)) == 2, "said twice, it's two messages"
 
     # A service that doesn't know of late messages isn't sent any.
     # What is isn't sent at all then.
