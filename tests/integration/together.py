@@ -1123,6 +1123,26 @@ def forget_passes_a_save_that_tried_another_again_first():
         assert late["say task-bob"] and not late["Forget it and say task-cat"], client.log()
 
 
+def forget_passes_a_save_that_was_put_off_before():
+    """As above, but ann's words take longer than the time there is. They had
+    theirs, and don't get it again before cat's "Forget ..."."""
+    with remembering() as (client, server):
+        server.vague["ann"] = 1
+        client.ended(client.prompt("say", "ann", skinkTyped=True))
+        until(lambda: "unjudged" in [entry[1] for entry in client.log()], "ann's words to stay unjudged")
+        client.new("cat")
+        server.slow.update(ann=15, bob=8)
+        asked = len(server.keys)
+        client.ended(client.prompt("say", "bob", skinkTyped=True))
+        until(lambda: len(server.keys) > asked, "ann's words to be asked about again")
+        start = time.monotonic()
+        client.prompt("Forget it and say", "cat", skinkTyped=True)
+        until(lambda: "Forget it and say task-cat" in client.saved(), "the newer forget", 40)
+        took = time.monotonic() - start
+        assert took < 15, took
+        until(lambda: {"say task-ann", "say task-bob"} <= set(client.saved()), "the older ones", 60)
+
+
 def a_third_no_answer_is_the_last():
     """Ann waits for the person, so her words are asked about ahead of bob's,
     and by themselves after them. Those count too."""
@@ -1662,6 +1682,7 @@ for name, check in [
     ("forget passes a save that is tried again", forget_passes_a_save_that_is_tried_again),
     ("forget passes all that is tried again", forget_passes_all_that_is_tried_again),
     ("forget passes a save that tried another again first", forget_passes_a_save_that_tried_another_again_first),
+    ("forget passes a save that was put off before", forget_passes_a_save_that_was_put_off_before),
     ("a third no answer is the last", a_third_no_answer_is_the_last),
     ("nor a fourth once its task ends", nor_a_fourth_once_its_task_ends),
     ("forget passes what went ahead and what is tried again", forget_passes_what_went_ahead_and_what_is_tried_again),

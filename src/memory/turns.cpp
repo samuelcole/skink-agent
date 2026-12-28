@@ -400,8 +400,9 @@ bool Session::doMemoryWork() {
           until = chrono::steady_clock::now() + aheadTime;
         saveAhead(*service, next, memoryStopped, false, *until);
       } else if (next.yields) {
+        // It has had its time, so only what's left while nothing newer waits.
         saveAhead(*service, next, memoryStopped, false,
-                  chrono::steady_clock::now() + aheadTime);
+                  chrono::steady_clock::now());
       } else {
         until.reset();
         retain(*service, next, memoryStopped, false);
