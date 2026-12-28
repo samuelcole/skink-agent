@@ -54,6 +54,9 @@ public:
   // share its id, but not what they were told.
   std::string account;
   std::string who() const { return account.empty() ? id : id + "/" + account; }
+  // Whether the other is reached with the very same key, so that only its model
+  // can differ. The window's service for ChatGPT has one for each message.
+  virtual bool sameKey(const Provider &) const { return false; }
   virtual ~Provider() = default;
   // Called once after locking the store. Returns the model ID for this
   // connection.

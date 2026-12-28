@@ -36,6 +36,10 @@ public:
                  root + "/gateways/" + identity, stop),
         api(gatewayRequestApi(endpoint)), model(model), key(key) {}
   string start() override { return model; }
+  bool sameKey(const Provider &other) const override {
+    const auto *gateway = dynamic_cast<const Gateway *>(&other);
+    return gateway && gateway->key == key;
+  }
   common_chat_msg generate(const Generation &step) override {
     const auto &stop = step.stop ? *step.stop : stopped;
     // Several tasks at once can be more than the server takes. It says so

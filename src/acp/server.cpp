@@ -463,6 +463,10 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
         }
         turn.localTurn = target->id == "native";
+        if (!turn.localTurn) {
+          lock_guard guard(memoryGuard);
+          newestJudges[target->who()] = target;
+        }
         turn.alternate = alternateLocal && target.get() == alternateLocal.get();
         turn.line = severalTasks ? &lineFor(*target) : nullptr;
         const bool reply =

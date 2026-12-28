@@ -60,6 +60,7 @@ class Server(ThreadingHTTPServer):
         self.vague = {}  # task: how many times more it gives no answer to that
         self.told = []  # [task, the last thing it was told]
         self.keys = []  # [task, key] of each question whether to keep words
+        self.models = []  # [task, model, whether it's that question], of everything asked
         self.base = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -91,6 +92,7 @@ class Handler(BaseHTTPRequestHandler):
         with server.guard:
             server.asked.append(task)
             server.told.append([task, words])
+            server.models.append([task, request["model"], words.startswith("Keep this? ")])
             if words.startswith("Keep this? "):
                 server.keys.append([task, self.headers["Authorization"].removeprefix("Bearer ")])
             refuse = server.refusals.get(task)
@@ -1239,6 +1241,33 @@ def each_is_asked_about_with_its_own_key():
             assert server.keys == [["ann", "key-of-ann"], ["ann", "key-of-ann"], ["bob", "key-of-bob"]], server.keys
 
 
+def a_replaced_model_is_asked_nothing_more():
+    """The person changes Otari's model, perhaps because the old one may store
+    what it's sent. What that one hadn't judged goes to the new one instead."""
+    for together in (False, True):
+        with remembering(together=together) as (client, server):
+            def say(task, model, account="one", what="say"):
+                client.new(task)
+                return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=True),
+                                    prompt=[dict(type="text", text=f"{what} task-{task}")],
+                                    route=dict(api=server.base + "/other/v1", model=model, key="key-" + account, account=account))
+            server.vague["ann"] = 1
+            client.ended(say("ann", "old"))
+            until(lambda: "unjudged" in [entry[1] for entry in client.log()], "ann's words to stay unjudged")
+            before = len(server.models)
+            b = say("bob", "new", what="hold")
+            until(lambda: "bob" in server.asked, "bob's turn")
+            if together:  # one for another account, meanwhile
+                client.ended(say("cat", "third", "two"))
+            server.gate("bob").set()
+            client.ended(b)
+            client.ended(say("dan", "new"))  # cat's can have taken bob's words along
+            until(lambda: {"say task-ann", "hold task-bob"} <= set(client.saved()), "both")
+            after = [one for one in server.models[before:] if one[0] != "cat"]
+            assert {model for _, model, _ in after} == {"new"}, (together, after)
+            assert {"ann", "bob"} <= {task for task, _, keeps in after if keeps}, (together, after)
+
+
 def memory_found_damaged_while_older_words_are_saved():
     """Bob asks to forget something, and ann's words go first. That's when the
     memories turn out to be damaged, and bob's AI has to know."""
@@ -1688,6 +1717,7 @@ for name, check in [
     ("forget passes what went ahead and what is tried again", forget_passes_what_went_ahead_and_what_is_tried_again),
     ("what the time ran out for is not lost", what_the_time_ran_out_for_is_not_lost),
     ("each is asked about with its own key", each_is_asked_about_with_its_own_key),
+    ("a replaced model is asked nothing more", a_replaced_model_is_asked_nothing_more),
     ("memory found damaged while older words are saved", memory_found_damaged_while_older_words_are_saved),
     ("an answer waits for the list", an_answer_waits_for_the_list),
     ("an answer waits though the delete fails beside it", an_answer_waits_though_the_delete_fails_beside_it),

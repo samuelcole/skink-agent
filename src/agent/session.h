@@ -381,6 +381,7 @@ private:
     // The next answer about another decides: see retain().
     bool spent() const { return refused >= 3 && passed; }
     bool early = false; // typed before the service had seen to all before it
+    bool again = false; // left for later before: see newestJudges
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
@@ -414,6 +415,10 @@ private:
   // Also what may or may not have been saved, as late. In order.
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
+  // The online AI the latest message to each account went to, by who(). What is
+  // asked again goes to it if only the model changed since: the person may have
+  // replaced one that could store what it's sent. Under memoryGuard.
+  std::map<std::string, std::shared_ptr<Provider>> newestJudges;
   void leaveUnjudged(MemoryWork &&work);
   // A message won't be remembered: its AI gave no answer about it three times,
   // or too many wait. Every such loss comes here, with memoryGuard held, so

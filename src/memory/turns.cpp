@@ -1319,6 +1319,7 @@ void Session::leaveUnjudged(MemoryWork &&work) {
   const bool ended = endedMeanwhile.erase(work.order);
   if (!memoryEnabled || memoryStopped)
     return;
+  work.again = true;
   if (work.failed >= 2)
     return giveUp(work);
   if (work.yields || (ended && work.ahead)) {
@@ -1351,6 +1352,11 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   json words = {{"content", save.text}};
   {
     lock_guard guard(memoryGuard);
+    if (const auto newest = newestJudges.find(save.judge->who());
+        save.again && newest != newestJudges.end() &&
+        sameJudge(*save.judge, *newest->second) &&
+        save.judge->sameKey(*newest->second))
+      save.judge = newest->second;
     // Another AI's later message may be a "Forget ..." that's still waiting.
     save.late = save.late || save.order < newestMemory ||
                 any_of(unjudged.begin(), unjudged.end(), [&](const auto &other) {
@@ -1425,8 +1431,8 @@ void Session::retain(MemoryService &service, MemoryWork &save,
       earlier = std::move(*next);
       unjudged.erase(next);
     }
-    // Asked with its own key, never with this one's: the window goes by the
-    // key when it says what ChatGPT may still be asked about.
+    // Never asked with this one's key if it had another: the window goes by
+    // the key when it says what ChatGPT may still be asked about.
     try {
       if (!store(earlier, true, until))
         break;
