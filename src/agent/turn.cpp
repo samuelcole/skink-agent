@@ -123,45 +123,6 @@ bool silent(const string &text) {
   return text.find_first_not_of(" \t\r\n") == string::npos ||
          text == kNothingToAdd;
 }
-size_t lastSentence(const string &text, size_t end) {
-  const auto start = text.find_last_of(".!?:\n", end);
-  return start == string::npos ? 0 : start + 1;
-}
-// Whether a reply stops at saying what it's about to do: its last sentence is
-// "I will summarize…" and nothing follows. An offer that waits for the person
-// ("I'll look again if you like") is a fine place to stop. It may call itself
-// Skink, as the agent's own replies do.
-bool endsOnPromise(const string &text, bool includePress = false) {
-  const auto end = text.find_last_not_of(" \t\r\n.!:*");
-  if (end == string::npos)
-    return false;
-  const auto start = lastSentence(text, end);
-  // Bounded before matching: std::regex recurses on long input.
-  if (end - start > 300)
-    return false;
-  const string last = text.substr(start, end - start + 1);
-  // Building the patterns takes milliseconds on Linux, and few replies need it.
-  string lower = last;
-  for (char &c : lower)
-    c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-  if (lower.find("i will ") == string::npos &&
-      lower.find("skink ") == string::npos &&
-      lower.find("ll ") == string::npos &&
-      lower.find(" going to ") == string::npos &&
-      lower.find("let me ") == string::npos)
-    return false;
-  static const string opening =
-      R"(^\W*((now|next|first|then|ok|okay|so|sure|great|alright),? )?(i will|i('|’)ll|i('|’)m going to|i am going to|let me|skink will|skink('|’)ll|skink( is|('|’)s) going to) (now |then |first |also |just |go ahead and )?)";
-  static const regex promise(
-      opening + R"((search|try|keep (looking|searching|trying)|look|check|find|open|read|summari[sz]e|use|get|give|provide|list|answer|review|gather|fetch|explain|pick|point|start|call)\b.*)",
-      regex::icase);
-  static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
-                           regex::icase);
-  static const regex press(opening + R"((click|press)\b.*)", regex::icase);
-  return (regex_match(last, promise) ||
-          (includePress && regex_match(last, press))) &&
-         !regex_match(last, waits);
-}
 // A tool call written out as text instead of made: "pages__webpane_open(url='…')",
 // "pages__webpane_point{…}", or a tool's name with nothing after it. Nothing
 // ran, and a person must never see it. A sentence that mentions a tool is fine.
@@ -185,34 +146,6 @@ bool writesCommand(const string &text) {
       return true;
   }
   return false;
-}
-// Whether the person asked for a page and the reply says it's open. Only for a
-// reply no tool came before: then nothing opened. "The library is now open
-// until 5" and "Opened at 9 a.m." are answers, not claims.
-bool claimsOpened(const string &asked, const string &text) {
-  static const regex ask(
-      R"(\b(open|go to|take me to|bring up|pull up|show me|visit|load)\b)",
-      regex::icase);
-  static const regex claim(
-      R"((\b(i|skink)( have| has|('|’)ve|('|’)s)?( now| just)? opened\b|^\W*(successfully )?opened (the (page|site|website|link)|your|that|this (page|site|website|link)|it\b|https?:|[a-z0-9-]+\.[a-z])|\bsuccessfully opened\b|\b(page|site|website|link) is (now )?open(ed)?\W*$))",
-      regex::icase);
-  const string start = text.substr(0, 300);
-  return regex_search(asked.substr(0, 300), ask) && regex_search(start, claim);
-}
-// "I can write a toast for you." or "Here is a toast for you." and nothing else:
-// what was asked for never came. After an answer, the same words offer more.
-bool onlyOffers(const string &text) {
-  const auto end = text.find_last_not_of(" \t\r\n.!:*");
-  if (end == string::npos || end > 300 || lastSentence(text, end) != 0 ||
-      (text.find(" can ") == string::npos && text.find("ere") == string::npos))
-    return false;
-  static const regex offer(
-      R"(^\W*((yes|sure|okay|ok|of course|absolutely),? )?(i|we|skink) can (help you |help )?(draft|write|word|rewrite|compose|plan)\b.*|^\W*here( is|('|’)s) (a|an|your|the) ([a-z-]+ ){0,3}(draft|toast|email|note|text|message|letter|speech|card)( (for|to)( [^ ,;:"“\n]+){1,6})?)",
-      regex::icase);
-  static const regex waits(R"(.*(\b(if|once|when|after|unless|whenever) you|\?).*)",
-                           regex::icase);
-  const string only = text.substr(0, end + 1);
-  return regex_match(only, offer) && !regex_match(only, waits);
 }
 // Added to the last result when a turn has no steps left. Not a message of its
 // own: some models refuse one right after a tool's.
@@ -408,21 +341,12 @@ void dropNotes(string &said) {
     said.erase(at, end == string::npos ? end : end + 1 - at);
   }
 }
-// What a last reply is worth to the person: never a call, or a plan that
-// nothing will carry out. Empty when nothing is left.
+// Remove protocol text, not sentences from the answer.
 string lastWords(string said) {
   dropNotes(said);
   if (silent(said) || writesCommand(said))
     return {};
-  while (endsOnPromise(said))
-    said.erase(lastSentence(said, said.find_last_not_of(" \t\r\n.!:*")));
-  return silent(said) ? string{} : said;
-}
-// Whether a reply begins with what it's about to do. Cut off, that's all it is.
-bool startsOnPromise(const string &said) {
-  const auto start = said.find_first_not_of(" \t\r\n");
-  return start != string::npos &&
-         endsOnPromise(said.substr(0, said.find_first_of(".!?:\n", start)));
+  return said;
 }
 // What a look asks for. The page's text comes first, in the same message.
 constexpr auto kLook =
@@ -578,26 +502,11 @@ bool Session::asksBeforePress(const Turn &turn) const {
     return false; // settings that can't be read
   }
 }
-std::string Session::hint(const Turn &turn, const string &asked) const {
+std::string Session::hint(const Turn &turn) const {
   std::string prefix;
   // The date is in the instructions too. A small model needs it close by to
   // pick the right line of an hours table.
-  // A page's own tools are offered only once it's open. Asked for one by the
-  // page's address, the model saw no such tool and refused to open the page.
-  static const regex address(R"(\bhttps?://)", regex::icase);
-  static const regex named(R"(\btools?\b)", regex::icase);
-  if (turn.localTurn && canLookUp(turn) && regex_search(asked, address) &&
-      regex_search(asked, named))
-    prefix =
-        "[Today is " + today() + ". Tomorrow is " + tomorrow() +
-        ". The page to open is the address they gave: call "
-        "pages__webpane_open with it first. If they asked for one of the "
-        "page's own tools, it's offered once the page is open: call it then. "
-        "Otherwise read it with pages__webpane_read, point at the shortest "
-        "exact words that answer with pages__webpane_point, then answer in "
-        "one or two sentences from that page, without describing your "
-        "steps.]\n";
-  else if (turn.localTurn && canLookUp(turn)) {
+  if (turn.localTurn && canLookUp(turn)) {
     // Said before the general lookup note, so that still covers anything the
     // open page isn't about.
     if (!turn.openPageHost.empty())
@@ -1209,7 +1118,7 @@ void Session::anticipate(Provider &provider, const json &p) {
   system.role = "system";
   system.content = instructions(turn);
   user.role = "user";
-  user.content = hint(turn, words) + words;
+  user.content = hint(turn) + words;
   messages.insert(messages.begin(), system);
   messages.push_back(user);
   vector<common_chat_tool> definitions;
@@ -1384,9 +1293,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
   };
   try {
-    const auto requested = openRequest(visible);
-    turn.requestedAddress = withRootPath(requested.url);
-    if (turn.retry && !requested.url.empty())
+    // A typed address identifies a successful open on retry. Its presence
+    // alone never requests navigation.
+    turn.typedNow = addressesIn(visible);
+    if (!turn.typedNow.empty())
+      turn.requestedAddress = withRootPath(turn.typedNow.front());
+    if (turn.retry && !turn.requestedAddress.empty())
       turn.openedRequest = openedBeforeFailure(
           TaskLog::readEventsFor(storeRoot, turn.sid), visible);
     // Record the task's own turn_start first, and also stream it live as a
@@ -1632,7 +1544,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         // Recovery requires disclosure unless it reads an explicit false.
       }
     }
-    user.content = turn.localTurn ? hint(turn, asked) : onlineHint(turn);
+    user.content = turn.localTurn ? hint(turn) : onlineHint(turn);
     // If a page's title has the same words, it only asks more.
     turn.asksEachPress = turn.localTurn && user.content.find(kMayPress) != string::npos;
     user.content += memoryNote + recall + note;
@@ -1735,20 +1647,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (stillLeft)
       unlessDone.back = [&] { offerHandBack(turn, ""); };
     bool usedPreview = false;
-    // Opening an address the person typed needs no model to decide it.
-    // One in a question they've just corrected isn't wanted any more.
-    auto opening = corrected || asked == visible ? requested : openRequest(asked);
-    if (goesOn && undone.at("name") != "pages__webpane_open")
-      opening = {}; // opened before: again, it would undo what they did there
-    if (reopens)
-      opening.url = undone.at("arguments").at("url").get<string>();
-    if (turn.openedRequest && withRootPath(opening.url) == turn.requestedAddress)
-      opening = {};
-    if (none_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
+    // Only a structured, unfinished open can resume without a new call.
+    string resumeOpen;
+    if (reopens && any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
           return t.at("name") == "pages__webpane_open";
-        }))
-      opening = {};
-    turn.onlyOpening = opening.whole;
+        })) {
+      const auto url = undone.at("arguments").at("url").get<string>();
+      if (!turn.openedRequest || withRootPath(url) != turn.requestedAddress)
+        resumeOpen = url;
+    }
     int left = kRequests, requests = 0;
     turn.movedOn = false;
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
@@ -1769,12 +1676,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.changedNothing.clear();
     turn.yours.clear();
     turn.failedOpens = 0;
-    turn.typedNow = addressesIn(visible);
     turn.asked = asked;
     turn.typedOpened.clear();
     // asTyped must see the original spelling just as if we had opened it now.
     if (turn.openedRequest)
-      turn.typedOpened.push_back(requested.url);
+      turn.typedOpened.push_back(turn.typedNow.front());
     turn.chat->noteTyped(turn.typedNow);
     notePlaces(visible, turn.chat->typedPlaces);
     turn.unpointedRead = false;
@@ -1801,8 +1707,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.siteFailed = turn.remoteOnly = false;
     bool spoke = false; // words already shown before a tool call
     bool takenLate = false; // they used the page while the answer was written
-    // Asked this turn to finish: once after silence, once after a promise.
-    bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
+    // One text-only recovery per turn.
+    bool askedToSpeak = false, askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
     bool stopsHere = false; // at kMostRequests, while it was getting somewhere
     while (true) {
@@ -1934,11 +1840,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 chunk(reply.content);
               return reply;
             }
-            if (!opening.url.empty()) {
+            if (!resumeOpen.empty()) {
               if (plan && plan->generation.valid()) {
                 // The provider answers one request at a time.
                 try {
-                  plan->generation.get();
+                  (void)plan->generation.get();
                 } catch (...) {
                 }
                 require(!turn.stopped);
@@ -1947,7 +1853,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               auto &call = reply.tool_calls.emplace_back();
               call.id = "open-address";
               call.name = "pages__webpane_open";
-              call.arguments = json{{"url", exchange(opening.url, "")}}.dump();
+              call.arguments = json{{"url", exchange(resumeOpen, "")}}.dump();
               return reply;
             }
             // A run of identical confirmations can teach a small model to
@@ -1962,10 +1868,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 const bool finished = !draft.tool_calls.empty() ||
                                       !((turn.localTurn && pressable(turn)) ||
                                         silent(draft.content) ||
-                                        writesCommand(draft.content) ||
-                                        claimsOpened(visible, draft.content) ||
-                                        endsOnPromise(draft.content) ||
-                                        onlyOffers(draft.content));
+                                        writesCommand(draft.content));
                 if (finished && plan->catalog == turn.catalog &&
                     plan->messages == messages &&
                     plan->address == turn.listedAddress) {
@@ -1997,33 +1900,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               const bool mustLook =
                   (corrected || (goesOn && !actsOnSite(undone.at("name")))) &&
                   ranNothing && !lastRequest && canLookUp(turn);
-              // Said, but not true: never an answer.
-              const auto untrue = [&](const string &said) {
-                return writesCommand(said) ||
-                       (ranNothing && claimsOpened(visible, said));
-              };
               // While a reminder waits, nothing is shown until the whole
               // answer is here: what the newest memory is about can come up
               // late in it.
               bool reminderWaits = ranNothing && !turn.heldReminder.empty();
-              // A linked service can't confirm that a page opened here.
-              // Hold its answer until we can check the claim, but keep plain
-              // lookup answers without adding a warning to them.
-              const auto checkOpen = [&](common_chat_msg &answer) {
-                if (!turn.remoteOnly || !answer.tool_calls.empty())
-                  return;
-                // A linked lookup can be about an open ticket, not a page.
-                // This English check is imperfect. Never discard the answer.
-                static const regex navigate(
-                    R"(^\s*(open|go to|take me to|bring up|pull up|visit|load)\s+\S)",
-                    regex::icase);
-                static const regex opened(
-                    R"(\b(is|'s|’s) (now )?open(ed)?[.!]?$)", regex::icase);
-                if (claimsOpened(visible, answer.content) ||
-                    (regex_search(visible.substr(0, 300), navigate) &&
-                     regex_search(answer.content, opened)))
-                  answer.content += "\n\n"s + kUnconfirmed;
-              };
               const auto ask = [&] {
                 common_chat_msg said;
                 try {
@@ -2036,7 +1916,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           (ranNothing && opening.size() <= 3 * kOpening &&
                            pressable(turn)) ||
                           turn.remoteOnly || turn.unseenStep || !turn.changedNothing.empty() ||
-                          opening.size() <= limit || untrue(opening))
+                          opening.size() <= limit || writesCommand(opening))
                         return;
                       streaming = true;
                       chunk(opening);
@@ -2054,12 +1934,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   // few words are new, whatever `limit` is.
                   if (!streaming && !reminderWaits && !mustLook &&
                       opening.size() > (turn.remoteOnly ? 0 : limit) &&
-                      !untrue(opening)) {
+                      !writesCommand(opening)) {
                     streaming = true;
-                    common_chat_msg part;
-                    part.content = opening;
-                    checkOpen(part);
-                    chunk(part.content);
+                    chunk(opening);
                   }
                   throw;
                 }
@@ -2166,7 +2043,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (!streaming)
                   got.content.clear();
               }
-              checkOpen(got);
               if (got.tool_calls.empty()) {
                 // Only this turn's tool results are in the messages.
                 bool usedSearch = false, acted = false;
@@ -2191,61 +2067,30 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // again. After an action, it's asked as after silence and can
                 // only speak, so nothing is done twice.
                 const bool wroteCall = writesCommand(got.content);
-                // After an action, "I'll start the book" describes what was
-                // done. Asking again could do it twice.
                 const bool denied = turn.chat->denied;
-                const auto unfinished = [&](const string &said) {
-                  return endsOnPromise(said) || untrue(said);
-                };
-                const bool promised =
-                    (!acted || denied) && unfinished(got.content);
-                // Once a tool has run, "Here is the email" may be the answer.
-                const bool offered = left == 11 && !acted && !denied &&
-                                     !askedToAct && onlyOffers(got.content);
-                if (quiet || promised || offered || wroteCall) {
-                  const bool speakOnly =
-                      quiet || lastRequest || (wroteCall && !promised);
-                  bool &asked = speakOnly ? askedToSpeak : askedToAct;
+                if (quiet || wroteCall) {
                   common_chat_msg rest;
-                  if (!asked && !denied) {
-                    // Ask for the rest. After silence it can only speak, so
-                    // no action is repeated just to get a last message.
-                    asked = true;
-                    const bool canAct = promised && !lastRequest;
-                    // Without tools it can't read the open page either.
-                    if (reminderWaits && !canAct)
+                  if (!askedToSpeak && !denied) {
+                    // Recover missing text once. A retry to supply words
+                    // cannot initiate an action, even if the model tries.
+                    askedToSpeak = true;
+                    if (reminderWaits)
                       remind();
                     auto again = sent;
-                    if (!speakOnly && !wroteCall)
-                      again.push_back(got);
                     common_chat_msg note;
                     note.role = "user";
                     note.content =
-                        speakOnly ? "[Skink's note, not the user's: the user has "
-                                "seen no answer yet. Give it now, in one or "
-                                "two sentences, from " +
-                                    string(acted ? "what the tools returned."
-                                                 : "what you found. If you "
-                                                   "found nothing, say so.") +
-                                    (draft.empty() ? string{}
-                                                   : " Your unseen draft: " +
-                                                         draft) +
-                                    "]"
-                        : offered
-                            ? "[Skink's note, not the user's: you only offered. "
-                              "Do what the user asked now. If it's something "
-                              "to write, write it out in full.]"
-                        : wroteCall
-                            ? "[Skink's note, not the user's: the user has "
-                              "seen no answer yet. Use a tool if you need one, "
-                              "then answer the user in plain words.]"
-                              : "[Skink's note, not the user's: you said what "
-                                "you would do and stopped. Do it now, then "
-                                "give the user the answer.]";
+                        "[Skink's note, not the user's: the user has "
+                        "seen no answer yet. Give it now, in one or "
+                        "two sentences, from " +
+                        string(acted ? "what the tools returned."
+                                     : "what you found. If you found nothing, "
+                                       "say so.") +
+                        (draft.empty() ? string{} : " Your unseen draft: " + draft) +
+                        "]";
                     again.push_back(note);
                     try {
-                      rest = generate(turn, provider, again,
-                                      canAct ? tools : decltype(tools){});
+                      rest = generate(turn, provider, again, {});
                     } catch (const ContextTooLong &) {
                       throw;
                     } catch (...) {
@@ -2253,32 +2098,22 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       rest = {};
                     }
                     require(!turn.stopped);
-                    if (!canAct)
-                      rest.tool_calls.clear();
+                    rest.tool_calls.clear();
                   }
                   rest.role = "assistant";
-                  if (rest.tool_calls.empty() &&
-                      (silent(rest.content) || unfinished(rest.content) ||
-                       onlyOffers(rest.content))) {
+                  if (silent(rest.content) || writesCommand(rest.content)) {
                     turn.unpointedRead = false; // nothing to point at
                     rest.content = !draft.empty() ? draft
                                    : turn.unanswered ? kNoAnswerReply
                                    : denied ? "Stopped."
                                    : acted ? kNothingToAdd
-                                   // Still only an offer: better than an error.
-                                   : offered ? (streaming ? string{}
-                                                          : got.content)
-                                           : "That didn't work. Try asking "
-                                             "again.";
+                                   : "That didn't work. Try asking again.";
                   }
-                  if (!rest.tool_calls.empty())
-                    rest.content.clear();
                   // Words already on screen stay, and the rest goes below.
                   spoke = spoke || streaming;
-                  checkOpen(rest);
                   chunk(rest.content);
                   if (streaming) {
-                    spoke = !rest.tool_calls.empty();
+                    spoke = false;
                     rest.content =
                         got.content +
                         (rest.content.empty() ? "" : "\n\n" + rest.content);
@@ -2297,12 +2132,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 // answer. Before any other tool it's a plan, or out of date.
                 if (got.tool_calls.front().name != "pages__webpane_point")
                   draft.clear();
-                else if (got.content.size() > kOpening) {
+                else if (got.content.size() > kOpening)
                   draft = got.content;
-                  if (endsOnPromise(draft))
-                    draft.erase(lastSentence(
-                        draft, draft.find_last_not_of(" \t\r\n.!:*")));
-                }
                 got.content.clear();
               }
               return got;
@@ -2334,7 +2165,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 said.silence = silent(text) && !called && !said.cut;
                 dropNotes(text);
                 // Forbidden, but called anyway, so its words are a plan.
-                if (called || (said.cut && startsOnPromise(text)))
+                if (called)
                   return said;
                 const auto end = wordsEnd(text, tools);
                 (end == string::npos ? said.words : said.found) =
@@ -2455,15 +2286,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   }
                 }
                 if (!reply.tool_calls.empty()) {
-                  // An answer may span several highlights. Before a lookup,
-                  // or when promising more, the words are only a plan.
+                  // An answer may span several highlights.
                   const auto alongside = [&](const auto &call) {
                     return (call.name == "pages__webpane_point" ||
                             call.name == "pages__webpane_act") &&
                            offers(call.name);
                   };
                   if (!all_of(reply.tool_calls.begin(), reply.tool_calls.end(),
-                              alongside) || endsOnPromise(reply.content, true))
+                              alongside))
                     turn.answerAt.reset();
                   else if (!turn.answerAt && !silent(reply.content))
                     turn.answerAt = next.size();

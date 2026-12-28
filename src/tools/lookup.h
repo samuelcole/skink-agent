@@ -64,14 +64,6 @@ inline std::string withRootPath(std::string url) {
   return url;
 }
 
-// A message that begins by asking to open an address, such as "open
-// example.org" or "go to https://example.org/a and tell me what it says".
-struct OpenRequest {
-  std::string url; // empty when the message isn't one
-  bool whole = false; // nothing else was asked
-};
-OpenRequest openRequest(const std::string &message);
-
 // Every web address in a message, in order, each once and as it was written,
 // with https:// in front of one that has no scheme. Not email addresses.
 std::vector<std::string> addressesIn(const std::string &message);

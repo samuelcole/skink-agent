@@ -682,6 +682,20 @@ def _():
         assert r["said"].strip() == FILMS.strip() and len(r["seen"]) == 5, r["said"]
 
 
+@check("prose cannot initiate another action or supply an open call")
+def _():
+    for question, reply in (
+        ("open https://library.example/hours later, not now", "I will open that page later."),
+        ("Traduce sin navegar: open https://library.example/hours", "I opened the page."),
+        ("open https://library.example/hours", "Which tab?"),
+        ("Abre https://library.example/hours", "¿Qué pestaña?"),
+        ("Write an invitation", "I can write an invitation for you."),
+    ):
+        r = run([{"text": reply}, GOOD, ANSWER], question=question)
+        assert not r["calls"] and not r["asked"], (question, r["calls"], r["asked"])
+        assert len(r["seen"]) == 1 and r["said"] == reply, (question, r["said"])
+
+
 @check("a promise at the end of a turn is carried out")
 def _():
     r = run([{"text": "I'll search for the library's hours."}, call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])

@@ -242,7 +242,6 @@ private:
     bool keptOpen = false; // the person declined a close this turn
     bool keepPage = false; // a retry must not replace even a hidden page
     std::string requestedAddress;
-    bool onlyOpening = false; // the turn asked to open an address, and no more
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
     json foundTasks = json::array();
@@ -435,7 +434,7 @@ private:
   void sayQuestion(const std::string &key, const std::string &text, bool typed);
   std::optional<Preview> preview;
   std::string catalogSession;
-  std::string hint(const Turn &turn, const std::string &asked) const;
+  std::string hint(const Turn &turn) const;
   std::string instructions(const Turn &turn) const;
   static common_chat_msg
   generate(Turn &turn, Provider &provider,

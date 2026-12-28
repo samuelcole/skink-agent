@@ -1776,8 +1776,6 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // The reply is already set, or the model may look at the page again.
   } else if (left) {
     // Nothing failed, so there's nothing to try another way.
-    turn.leftOnly = turn.leftOnly || turn.onlyOpening;
-    turn.onlyOpening = false;
   } else if (browserApprovals && failed && siteTool(name)) {
     // A browser refusal must end the turn before another tool can retry it.
     turn.chat->denied = true;
@@ -1933,34 +1931,6 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       text == "Completed " + turn.quickControl) {
     replace(turn.quickControl.begin(), turn.quickControl.end(), '_', ' ');
     turn.terminalReply = "Completed " + turn.quickControl + ".";
-  }
-  // Said by the agent, from what the browser reported: a model asked to open a
-  // page has claimed it did when nothing opened.
-  if (turn.onlyOpening && name == "pages__webpane_open" &&
-      turn.terminalReply != botCheckReply) {
-    turn.onlyOpening = false;
-    common_chat_msg result;
-    result.tool_name = name;
-    result.content = text;
-    const auto body = json::parse(text, nullptr, false);
-    const auto opened = noToolSummaryReply(result);
-    if (turn.chat->denied)
-      turn.terminalReply = turn.unanswered
-                               ? "There was no answer, so Skink didn't open it."
-                               : "Skink didn't open it.";
-    else if (failed)
-      turn.terminalReply = "That page didn't open.";
-    else if (opened != kNothingToAdd)
-      turn.terminalReply = opened;
-    else if (!body.is_object() || !body.contains("title"))
-      turn.terminalReply = "That page didn't open.";
-    else if (const auto status = body.find("status");
-             status != body.end() && status->is_number() &&
-             status->get<double>() >= 400)
-      turn.terminalReply =
-          "That page opened, but the site answered with an error.";
-    else // its host isn't plain enough to repeat
-      turn.terminalReply = "Opened that page.";
   }
   const bool looked =
       name == "pages__webpane_read" || name == "pages__webpane_snapshot";

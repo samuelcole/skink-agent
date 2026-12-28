@@ -31,22 +31,18 @@ int main() {
   require(!writesCommand("Thoreau says time is a stream."));
   require(!writesCommand("pages__ is a namespace prefix, not a tool name."));
   require(!writesCommand("pages__"));
-  // A model may call itself Skink, as the agent's own replies do. A promise, an offer or
-  // a claim is still caught, and an answer about skinks is still an answer.
-  for (const char *who : {"I", "Skink"}) {
-    const string self = who;
-    require(endsOnPromise(self + " will search for the opening hours."));
-    require(endsOnPromise(self + "'ll look that up."));
-    require(!endsOnPromise(self + " will look again if you like."));
-    require(onlyOffers(self + " can write a toast for you."));
-    require(claimsOpened("open example.org", self + " opened example.org."));
+  // Prose isn't a protocol marker. Even a quoted commitment must survive.
+  for (const string who : {"I", "Skink"}) {
+    for (const string ending : {" will search for the opening hours.", "'ll look that up.",
+                                " will look again if you like.", " can write a toast for you.",
+                                " opened example.org."})
+      require(lastWords(who + ending) == who + ending);
   }
-  require(endsOnPromise("Skink is going to read the page."));
-  require(endsOnPromise("Skink's going to read the page."));
-  require(claimsOpened("open example.org", "Skink has opened the page."));
-  require(!endsOnPromise("A skink will find shade when it's hot."));
-  require(!onlyOffers("A skink can drop its tail."));
-  require(!claimsOpened("when does the library close?", "Skink opened the page."));
+  for (const string text : {"Skink is going to read the page.", "Skink's going to read the page.",
+                            "Skink has opened the page.", "A skink will find shade when it's hot.",
+                            "A skink can drop its tail.", "Skink opened the page.",
+                            "Voy a abrir la página.", "J'ai ouvert la page."})
+    require(lastWords(text) == text);
   // What isn't words for a person is found by its marks, or a tool's name.
   common_chat_tool search;
   search.name = "pages__web_search";
@@ -130,7 +126,8 @@ int main() {
         "I can access my memories but could not save changes.",
         "I couldn't open the page. Your memory of it is right."})
     require(!saysMemoryClosed(other));
-  require(startsOnPromise(" Let me try a few more. It closes at 8."));
-  require(!startsOnPromise("It closes at 8. Let me try a few more."));
-  require(!endsOnPromise("Let me know if you'd like more."));
+  for (const string text : {"Let me try a few more. It closes at 8.",
+                            "It closes at 8. Let me try a few more.",
+                            "Let me know if you'd like more."})
+    require(lastWords(text) == text);
 }
