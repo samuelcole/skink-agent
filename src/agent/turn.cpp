@@ -18,56 +18,72 @@ struct Refresh {};
 // while it gets somewhere, and one that only looks around ends. Never more than
 // kMostRequests in all.
 constexpr int kRequests = 12, kAfterStep = 8, kMostRequests = 60;
-struct Limit : Callback {
-  int &left, &asked;
-  bool &moved;
-  const json &catalog;
-  const atomic_bool &stopped;
-  const bool &leftOnly;
-  bool &takenThisReply;
-  bool (*onPage)(const string &);
-  function<void()> modelAsked; // notes which page it's asked about
-  static constexpr auto unavailable =
-      "Not done: this tool isn't available now. Use another one you're offered, "
-      "or answer from what you have.";
-  json initial = catalog;
-  Limit(int &n, int &asked, bool &moved, const json &catalog,
-        const atomic_bool &stopped, const bool &leftOnly,
-        bool &takenThisReply, bool (*onPage)(const string &),
-        function<void()> modelAsked)
-      : left(n), asked(asked), moved(moved), catalog(catalog),
-        stopped(stopped), leftOnly(leftOnly), takenThisReply(takenThisReply),
-        onPage(onPage), modelAsked(std::move(modelAsked)) {}
-  // The engine finishes a reply's calls before it refreshes the catalog.
-  // A lookup can still answer, but not act on the page the person took.
-  void before_tool_execution(string &name, string &) override {
-    if (leftOnly)
-      throw ToolExecutionSkipped("Not done.");
-    if (takenThisReply && onPage(name))
-      throw ToolExecutionSkipped(unavailable);
+} // namespace
+
+// One prompt attempt, not one engine loop: refreshing the catalog must not
+// reset the budget or reopen dispatch. Passing this gate never grants a tool
+// permission. The tool still checks its inputs, page and approval at use.
+struct Session::Attempt {
+  Turn &turn;
+  int left = kRequests, requests = 0;
+  bool recovering = false, ended = false;
+
+  bool terminal() const {
+    return ended || turn.stopped || turn.replied || turn.leftOnly ||
+           !turn.terminalReply.empty() || turn.chat->denied;
   }
-  void before_llm_call(vector<common_chat_msg> &) override {
-    // Even a yes returning the page can't release calls queued before it.
-    // Only the next response gets a fresh chance to ask.
-    takenThisReply = false;
-    require(!stopped);
-    if (initial != catalog)
-      throw Refresh{};
-    modelAsked();
-    if (exchange(moved, false))
-      left = max(left, min(kAfterStep, kMostRequests - asked));
-    require(left-- > 0);
-    ++asked;
+  bool canDispatch() const {
+    return !terminal() && !recovering && left > 0 && !turn.looks &&
+           !turn.siteFailed && !turn.toolsLost;
   }
-  // A step can take away what the model was about to use next: the person took
-  // the page, or it changed. Calling it anyway once failed the whole answer.
-  void after_tool_execution(string &name, ToolResult &result) override {
-    if (result.has_error() && !stopped &&
-        none_of(initial.begin(), initial.end(),
-                [&](const auto &t) { return t.at("name") == name; }))
-      result = ToolResult(unavailable);
+  bool recover() {
+    if (!canDispatch())
+      return false;
+    recovering = true;
+    return true;
   }
+  // The engine owns its callbacks. Only this snapshot is loop-specific.
+  struct Gate : Callback {
+    Attempt &attempt;
+    const json initial;
+    explicit Gate(Attempt &a) : attempt(a), initial(a.turn.catalog) {}
+    static constexpr auto unavailable =
+        "Not done: this tool isn't available now. Use another one you're offered, "
+        "or answer from what you have.";
+    void before_tool_execution(string &name, string &) override {
+      if (!attempt.canDispatch())
+        throw ToolExecutionSkipped("Not done.");
+      // Even a yes returning the page can't release calls queued before it.
+      if (attempt.turn.takenThisReply && (needsPage(name) || siteTool(name)))
+        throw ToolExecutionSkipped(unavailable);
+    }
+    void before_llm_call(vector<common_chat_msg> &) override {
+      auto &turn = attempt.turn;
+      require(!turn.stopped);
+      if (attempt.terminal())
+        return; // deliver the receipt, not another model request
+      if (initial != turn.catalog)
+        throw Refresh{};
+      turn.takenThisReply = false;
+      turn.shownHost = turn.listedHost;
+      turn.shownAddress = turn.listedAddress;
+      if (exchange(turn.movedOn, false))
+        attempt.left = max(attempt.left,
+                           min(kAfterStep, kMostRequests - attempt.requests));
+      require(attempt.left > 0);
+      --attempt.left;
+      ++attempt.requests;
+    }
+    void after_tool_execution(string &name, ToolResult &result) override {
+      if (result.has_error() && !attempt.turn.stopped &&
+          none_of(initial.begin(), initial.end(),
+                  [&](const auto &t) { return t.at("name") == name; }))
+        result = ToolResult(unavailable);
+    }
+  };
 };
+
+namespace {
 
 // Only the answer is Markdown. Skink's quoted control names have already
 // been shortened and stripped of inner quotes. Keep them literal here,
@@ -1326,7 +1342,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared busy) must never fall into a catch below and close it again.
-  bool turnEnded = false;
+  Attempt attempt{turn};
+  auto &turnEnded = attempt.ended;
   auto closeTurn = [&](const string &stopReason, const string &tool = "") {
     if (turnEnded)
       return;
@@ -1749,7 +1766,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         }))
       opening = {};
     turn.onlyOpening = opening.whole;
-    int left = kRequests, requests = 0;
+    const auto &left = attempt.left;
     turn.movedOn = false;
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
     turn.replied = false;
@@ -1801,8 +1818,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.siteFailed = turn.remoteOnly = false;
     bool spoke = false; // words already shown before a tool call
     bool takenLate = false; // they used the page while the answer was written
-    // Asked this turn to finish: once after silence, once after a promise.
-    bool askedToSpeak = false, askedToAct = false, askedIfWanted = false;
+    bool askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
     bool stopsHere = false; // at kMostRequests, while it was getting somewhere
     while (true) {
@@ -1811,15 +1827,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       for (auto &t : turn.catalog)
         pages.push_back(page(turn, t));
       vector<unique_ptr<Callback>> callbacks;
-      callbacks.push_back(make_unique<Limit>(
-          left, requests, turn.movedOn, turn.catalog, turn.stopped, turn.leftOnly,
-          turn.takenThisReply, [](const string &name) {
-            return needsPage(name) || siteTool(name);
-          },
-          [&turn] {
-            turn.shownHost = turn.listedHost;
-            turn.shownAddress = turn.listedAddress;
-          }));
+      callbacks.push_back(make_unique<Attempt::Gate>(attempt));
       auto agent = Agent::with_generator(
           [&](const auto &messages, const auto &offered,
               const ResponseCallback &out) {
@@ -1827,8 +1835,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // with, so that one can only speak. The local model gets no tools
             // then. An online one is told, and asked, not to use them.
             // A look has none to begin with, whatever the model tries.
-            const bool lastRequest = left == 0 || turn.looks || turn.siteFailed;
-            stopsHere = left == 0 && requests >= kMostRequests &&
+            const bool lastRequest = !attempt.canDispatch();
+            stopsHere = left == 0 && attempt.requests >= kMostRequests &&
                         !turn.looks && !turn.done.empty() &&
                         !turn.chat->denied && !turn.unanswered &&
                         !turn.chat->leftUndone.is_object() && !pageUsed(turn);
@@ -1854,10 +1862,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               reply.content = turn.askedFirst;
               return reply;
             }
-            if (turn.leftOnly || !turn.terminalReply.empty()) {
+            require(!turn.stopped);
+            if (attempt.terminal()) {
               common_chat_msg reply;
               reply.role = "assistant";
               reply.content = literalControls(turn.terminalReply);
+              if (reply.content.empty() && turn.chat->denied)
+                reply.content = !draft.empty() ? draft
+                                : turn.unanswered ? kNoAnswerReply : "Stopped.";
               if (chunk)
                 chunk(reply.content);
               return reply;
@@ -1938,7 +1950,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               if (plan && plan->generation.valid()) {
                 // The provider answers one request at a time.
                 try {
-                  plan->generation.get();
+                  (void)plan->generation.get();
                 } catch (...) {
                 }
                 require(!turn.stopped);
@@ -2201,51 +2213,33 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     (!acted || denied) && unfinished(got.content);
                 // Once a tool has run, "Here is the email" may be the answer.
                 const bool offered = left == 11 && !acted && !denied &&
-                                     !askedToAct && onlyOffers(got.content);
+                                     onlyOffers(got.content);
                 if (quiet || promised || offered || wroteCall) {
-                  const bool speakOnly =
-                      quiet || lastRequest || (wroteCall && !promised);
-                  bool &asked = speakOnly ? askedToSpeak : askedToAct;
                   common_chat_msg rest;
-                  if (!asked && !denied) {
-                    // Ask for the rest. After silence it can only speak, so
-                    // no action is repeated just to get a last message.
-                    asked = true;
-                    const bool canAct = promised && !lastRequest;
-                    // Without tools it can't read the open page either.
-                    if (reminderWaits && !canAct)
+                  if (attempt.recover()) {
+                    if (reminderWaits)
                       remind();
                     auto again = sent;
-                    if (!speakOnly && !wroteCall)
+                    if (offered)
                       again.push_back(got);
                     common_chat_msg note;
                     note.role = "user";
                     note.content =
-                        speakOnly ? "[Skink's note, not the user's: the user has "
-                                "seen no answer yet. Give it now, in one or "
-                                "two sentences, from " +
-                                    string(acted ? "what the tools returned."
-                                                 : "what you found. If you "
-                                                   "found nothing, say so.") +
-                                    (draft.empty() ? string{}
-                                                   : " Your unseen draft: " +
-                                                         draft) +
-                                    "]"
-                        : offered
+                        offered
                             ? "[Skink's note, not the user's: you only offered. "
                               "Do what the user asked now. If it's something "
                               "to write, write it out in full.]"
-                        : wroteCall
-                            ? "[Skink's note, not the user's: the user has "
-                              "seen no answer yet. Use a tool if you need one, "
-                              "then answer the user in plain words.]"
-                              : "[Skink's note, not the user's: you said what "
-                                "you would do and stopped. Do it now, then "
-                                "give the user the answer.]";
+                            : "[Skink's note, not the user's: the user has "
+                              "seen no answer yet. Give it now, in one or "
+                              "two sentences, from " +
+                                  string(acted ? "what the tools returned."
+                                               : "what you found. If you found "
+                                                 "nothing, say so.") +
+                                  (draft.empty() ? string{} : " Your unseen draft: " + draft) +
+                                  "]";
                     again.push_back(note);
                     try {
-                      rest = generate(turn, provider, again,
-                                      canAct ? tools : decltype(tools){});
+                      rest = generate(turn, provider, again, {});
                     } catch (const ContextTooLong &) {
                       throw;
                     } catch (...) {
@@ -2253,13 +2247,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       rest = {};
                     }
                     require(!turn.stopped);
-                    if (!canAct)
-                      rest.tool_calls.clear();
+                    if (!rest.tool_calls.empty())
+                      rest = {}; // a rejected call's preamble isn't an answer
                   }
                   rest.role = "assistant";
-                  if (rest.tool_calls.empty() &&
-                      (silent(rest.content) || unfinished(rest.content) ||
-                       onlyOffers(rest.content))) {
+                  if (silent(rest.content) || unfinished(rest.content) ||
+                      onlyOffers(rest.content)) {
                     turn.unpointedRead = false; // nothing to point at
                     rest.content = !draft.empty() ? draft
                                    : turn.unanswered ? kNoAnswerReply
@@ -2271,14 +2264,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                            : "That didn't work. Try asking "
                                              "again.";
                   }
-                  if (!rest.tool_calls.empty())
-                    rest.content.clear();
                   // Words already on screen stay, and the rest goes below.
                   spoke = spoke || streaming;
                   checkOpen(rest);
                   chunk(rest.content);
                   if (streaming) {
-                    spoke = !rest.tool_calls.empty();
+                    spoke = false;
                     rest.content =
                         got.content +
                         (rest.content.empty() ? "" : "\n\n" + rest.content);
@@ -2307,13 +2298,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               }
               return got;
             };
-            // An online model's last reply. Not streamed: it's checked before
-            // anyone sees it. One that isn't an answer is asked for once more,
-            // with no tools listed. Some servers reject that request format.
+            // One online closing reply. At the budget limit servers may need
+            // the catalog for prior calls, but tool choice is disabled. A
+            // recovery before the limit has no tools at all.
             const auto lastReply = [&](const vector<common_chat_msg> &last) {
               struct Said {
                 string words, found; // the answer, or what else is worth saying
-                bool cut = false, silence = false;
+                bool cut = false;
               };
               const auto ask = [&](const vector<common_chat_tool> &listed) {
                 Said said;
@@ -2331,7 +2322,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   said.cut = true;
                 }
                 require(!turn.stopped);
-                said.silence = silent(text) && !called && !said.cut;
                 dropNotes(text);
                 // Forbidden, but called anyway, so its words are a plan.
                 if (called || (said.cut && startsOnPromise(text)))
@@ -2341,23 +2331,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     lastWords(text.substr(0, end));
                 return said;
               };
-              auto said = ask(tools);
-              if (said.words.empty() && !said.silence && !turn.chat->denied) {
-                Said again;
-                try {
-                  again = ask({});
-                } catch (const Refused &error) {
-                  // A key, limit or credit refusal isn't a format problem.
-                  if (error.reason != Refused::Reason::model)
-                    throw;
-                  require(!turn.stopped);
-                } catch (const exception &) {
-                  require(!turn.stopped);
-                }
-                again.cut = again.cut || (again.words.empty() && said.cut);
-                if (again.found.empty())
-                  again.found = said.found;
-                said = again;
+              Said said;
+              try {
+                said = attempt.recovering ? ask({}) : ask(tools);
+              } catch (const Refused &error) {
+                // Some servers reject a tool-free recovery. A key, limit or
+                // credit refusal isn't a format problem.
+                if (!attempt.recovering || error.reason != Refused::Reason::model)
+                  throw;
+                require(!turn.stopped);
               }
               common_chat_msg answer;
               answer.role = "assistant";
@@ -2369,7 +2351,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               if (answer.content.empty() && !stopsHere)
                 answer.content =
                     turn.unanswered ? kNoAnswerReply
-                    : turn.chat->denied ? "Stopped."
                     : actedSince(messages) ? kCheckPageBeforeRetry
                     : said.cut ? noteForStopReason("max_tokens")
                                : kActionFailed;
@@ -2436,11 +2417,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   // It takes the call for made. What it has must do.
                   const string before = reply.content;
                   spoke = spoke || !silent(before);
-                  if (turn.chat->denied) { // not asked again after a no
-                    chunk("Stopped.");
-                    reply.content =
-                        silent(before) ? "Stopped." : before + "\n\nStopped.";
-                  } else {
+                  if (attempt.recover()) {
                     sent.back().content += kLastStep;
                     reply = lastReply(sent);
                     if (!silent(before))
@@ -2533,7 +2510,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         next.erase(next.begin());
         continue;
       }
-      pointAtAnswer(turn, provider, next);
+      if (attempt.canDispatch())
+        pointAtAnswer(turn, provider, next);
       next.erase(next.begin());
       // Below, Skink adds a paragraph of its own to what they've read.
       // A reply to a question is kept for the AI alone, and never shown.

@@ -665,6 +665,46 @@ PROMISE = "I will summarize the frontrunners from the page in one or two sentenc
 GAVE_UP = "That didn't work. Try asking again."
 
 
+@check("attempt: recovering words cannot start an action")
+def _():
+    for question, text in (("open https://library.example/hours later, not now", "I will open that page later."),
+                           ("Traduce sin navegar: open https://library.example/hours", "I have opened it."),
+                           ("quote the words I will search", "I will search."),
+                           ("When does it close?", "  ")):
+        r = run([{"text": text}, GOOD, ANSWER], question=question)
+        assert not r["calls"] and not r["searches"] and not r["asked"], (question, r["calls"])
+        assert len(r["seen"]) <= 2 and all(not s["tools"] for s in r["seen"][1:]), question
+
+
+@check("attempt: denial ends generation as well as dispatch")
+def _():
+    for where, step in ((dict(mode="gecko"), call("web_search", query="library hours")),
+                        (ONLINE, call("site_page__save", id="3"))):
+        # Neither a second call already queued nor another generation gets a turn.
+        r = run([dict(step, also=GOOD), GOOD, ANSWER],
+                tools=(OPEN, READ, POINT, tool("site_page__save", id=STR)), recall="deny", **where)
+        assert r["asked"] == [step["tool"]] and not r["calls"] and not r["searches"], r["asked"]
+        assert len(r["seen"]) == 1 and r["said"] == "Stopped.", (len(r["seen"]), r["said"])
+
+
+@check("attempt: no highlight or recovery beyond the last request")
+def _():
+    looking = [GOOD, READ_IT] + [call("web_search", query="library hours")] * 9
+    for last in (ANSWER, {"text": ""}, GOOD):
+        r = run(looking + [last, FOUND, ANSWER])
+        assert len(r["seen"]) == 12, (last, len(r["seen"]))
+        assert [name for name, _ in r["calls"]] == ["webpane_open", "webpane_read"], r["calls"]
+
+
+@check("attempt: an online closing call cannot buy another request")
+def _():
+    looking = [GOOD, READ_IT, FOUND] + [call("web_search", query="library hours")] * 8
+    r = run(looking + [GOOD, ANSWER], **ONLINE)
+    assert len(r["seen"]) == 12 and r["seen"][-1]["speakOnly"], len(r["seen"])
+    assert [name for name, _ in r["calls"]] == ["webpane_open", "webpane_read", "webpane_point"]
+    assert r["said"] == GAVE_UP, r["said"]
+
+
 @check("a turn that goes silent after pointing still gets its answer")
 def _():
     r = run([GOOD, READ_IT, dict(FOUND, text=FILMS + PROMISE), {"text": ""}, ANSWER])

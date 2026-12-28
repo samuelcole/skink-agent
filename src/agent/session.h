@@ -92,6 +92,7 @@ private:
     std::future<common_chat_msg> generation;
   };
   struct LiveChat;
+  struct Attempt;
   // What one chat's turn knows and is waiting for. Each chat has its own, kept
   // after the turn ends, until the chat is closed or deleted: a preview of the
   // next one reads its tools. Whatever works on a turn is handed it, and never
