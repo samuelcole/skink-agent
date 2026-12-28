@@ -1,5 +1,11 @@
 # Agent instructions
 
+## Design check
+
+For a substantial change, trace a request before coding. In the plan, say who owns the state and policy, who calls whom and through which interface. Compare a simpler path, name code it could replace and choose a boundary test. For a new tool, for instance, test that a refusal stops dispatch. Skip extra ceremony for a local edit.
+
+Before readiness, an independent reviewer traces the actual path across callers, agent and services, including companion heads. Check the combination again when landing related changes together. Passing tests don't excuse a material regression: two dispatch paths interpreting the same permission differently warrant a hold. Hand off the reviewed heads, evidence of harm, a simpler fix and the test or inspection that clears it. Recheck only the affected paths; escalate unresolved tradeoffs to the maintainer. Don't block on taste or line counts, require a new abstraction or accept a file split as proof the paths now agree.
+
 ## Commit attribution
 
 Every commit an AI agent writes, or substantially helps write, ends with a `Co-Authored-By` trailer. It names the model that did the work, with its version, and the harness that ran it. Workers that commit under a coordinator's brief do this too.
