@@ -8,7 +8,9 @@ ACP v1 supports initialize, session/new, session/list, session/load, session/pro
 
 A failed turn replies with an error whose `data.reason` is `turn_failed`, or `memory` for a memory refusal; a cut-off or cancelled turn replies `max_tokens` or `cancelled`. A prompt part that is not well-formed text or a resource gets a short visible note and `end_turn`, without starting or saving a turn. Only the browser's per-chat loopback pages MCP is accepted.
 
-The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
+The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and the open page's own tools. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
+
+When choosing a page tool in Gecko, the model can propose one observation with `skinkExpectedEffect`: `mediaStart` or a target ref from the current snapshot, such as `e7`. This optional property isn't added if the page already declares that name. The agent removes its own property before permission and dispatch and sends only the proposal in `tools/call`'s `_meta.skink.expectedEffect`, outside `arguments`. It grants no permission or user gesture. The host can return `_meta.skink.observedEffect`: `mediaStarted`, the matching ref if it became visible, or `unknown`. A page's result cannot supply this metadata. An unmatched proposal ends the turn with uncertainty rather than another attempt. A transition doesn't prove its cause. Without a proposal, including an ordinary lookup, nothing is verified: the model still gets the result and can make unsupported claims.
 
 ## Background loading
 

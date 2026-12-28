@@ -209,6 +209,25 @@ json Session::mcp(Turn &turn, string method, json params) {
   }
 }
 bool Session::siteTool(const string &name) { return isSiteTool(name); }
+
+namespace {
+// Model-side only. Never shadow a declared argument, change the descriptor
+// used for permission, or pass an observation request to the site.
+constexpr auto effectKey = "skinkExpectedEffect";
+bool canPropose(const json &schema) {
+  return schema.is_object() && schema.value("type", json()) == "object" &&
+         (!schema.contains("properties") ||
+          (schema.at("properties").is_object() &&
+           !schema.at("properties").contains(effectKey)));
+}
+json withObservation(json schema) {
+  if (canPropose(schema))
+    schema["properties"][effectKey] = {
+        {"type", "string"},
+        {"description", "Optional browser observation: mediaStart for playback starting, or an existing snapshot ref such as e7 for a target becoming visible. Omit for lookups. Not permission or proof."}};
+  return schema;
+}
+} // namespace
 json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
@@ -278,7 +297,7 @@ json Session::tools(Turn &turn) {
       return false;
     const size_t bytes = name.size() + siteWords.size() +
                          t.value("description", "").size() +
-                         schema->dump().size();
+                         withObservation(*schema).dump().size();
     if (siteTools == kMostSiteTools ||
         bytes > kMostSiteToolBytes - siteToolBytes)
       return false;
@@ -557,7 +576,14 @@ struct Session::Page : Tool {
     const bool marked = session.searches(turn) && siteTool(get_name());
     return {get_name(),
             (marked ? siteWords : "") + def.value("description", ""),
-            def.at("inputSchema").dump()};
+            (observations() ? withObservation(def.at("inputSchema"))
+                            : def.at("inputSchema")).dump()};
+  }
+
+  bool observations() const {
+    return session.browserClient && siteTool(get_name()) &&
+           !get_name().starts_with("pages__linked__") &&
+           canPropose(def.at("inputSchema"));
   }
 
   string execute(const json &args) override {
@@ -571,6 +597,19 @@ struct Session::Page : Tool {
     } end{session, turn};
     if (archiveTool(get_name()))
       return session.readArchive(turn, get_name(), args);
+    if (observations() && args.contains(effectKey)) {
+      json site = args;
+      const auto proposal = site.at(effectKey);
+      site.erase(effectKey);
+      static const regex ref("e[0-9]{1,10}");
+      string expected = "unknown";
+      if (proposal.is_string()) {
+        const auto &value = proposal.get_ref<const string &>();
+        if (value == "mediaStart" || (value.size() <= 11 && regex_match(value, ref)))
+          expected = value;
+      }
+      return session.execute(turn, get_name(), site, expected);
+    }
     return session.execute(turn, get_name(), args);
   }
 };
@@ -1300,7 +1339,8 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   turn.guidedSite = site;
   return siteGuides.shown(site);
 }
-string Session::execute(Turn &turn, const string &name, const json &given) {
+string Session::execute(Turn &turn, const string &name, const json &given,
+                        const string &expectedEffect) {
   require(!turn.stopped && !turn.looks && given.is_object());
   constexpr auto keptMessage =
       "The person chose to keep the page open. Do not ask again this turn.";
@@ -1598,6 +1638,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                                       step->at("name") == "pages__webpane_act"))
               *step = unnamed(*step);
         json asked = {{"name", name.substr(7)}, {"arguments", args}};
+        if (!expectedEffect.empty())
+          asked["_meta"]["skink"]["expectedEffect"] = expectedEffect;
         // The window opens a local address only if the person typed it.
         if (name == "pages__webpane_open" && args.contains("url") &&
             args.at("url").is_string() &&
@@ -1620,6 +1662,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         }
       }
       failed = r.value("isError", false);
+      // A site's text or structuredContent cannot attest to a browser
+      // observation. Missing evidence (including an older host) is unknown.
+      if (!failed && !expectedEffect.empty()) {
+        const auto meta = r.find("_meta");
+        const json skink = meta != r.end() && meta->is_object()
+                               ? meta->value("skink", json()) : json();
+        const auto wanted = expectedEffect == "mediaStart" ? "mediaStarted" : expectedEffect;
+        if (wanted == "unknown" || !skink.is_object() ||
+            skink.value("observedEffect", json()) != wanted) {
+          turn.siteFailed = true;
+          turn.terminalReply = kUnconfirmed;
+        }
+      }
       if (does)
         turn.done.back() = "Used " + shown +
                            (failed ? ", which answered with an error" : "");
