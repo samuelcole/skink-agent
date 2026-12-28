@@ -206,7 +206,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
-        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn", visits=None):
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn", visits=None, began=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -224,7 +224,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     memories are what the memory service recalls, newest last. Without recalls it
     has them, but finds none like the question. source is where they're from.
     after_call is what the window offers once a tool has run.
-    visits are the sites the person visited today.
+    visits are the sites the person visited today. began is what an online model
+    said before the question, in the same chat.
     trusted is a site the person's saved permissions let Skink use.
     nudge is a message for the model alone, that the person never sees, sent
     before then. lists_fail says which of the window's lists of tools fail,
@@ -252,7 +253,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.late = iter((False, False, True) if late is True else (True,) if late else ())
     server.late_after = 59 if late is True else late
     server.lists, server.lists_fail, server.lists_bad = 0, lists_fail, lists_bad
-    server.online, server.online_seen = list(moved or []), []
+    server.online, server.online_seen = [*(began or []), *(moved or [])], []
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
     server.open_page, server.raw_meta = open_page, raw_meta
@@ -288,7 +289,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
         env.pop("SKINK_VISITS", None)
         if visits:
-            env["SKINK_VISITS"] = "1"
+            env["SKINK_VISITS"] = env["SKINK_ONLINE_MEMORY"] = "1"
             Path(root, "store/visits.json").write_text(json.dumps(dict(version=1, visits=[
                 dict(site=site, at=int(time.time() * 1000)) for site in visits])))
             meta = dict(_meta=dict(skinkTyped=True))
@@ -379,6 +380,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))),
                       file=proc.stdin, flush=True)
             threading.Thread(target=stop, daemon=True).start()
+        route = dict(api=base + "/v1", model="stand-in", key="test-only")
+        if began:
+            rpc("_skink/prompt", sessionId=sid, prompt=[part("Good morning.")], route=route)
         ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt, **meta)
         server.release.set()
         if other:
@@ -432,7 +436,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if moved:
             asked.clear()
             ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
-                             route=dict(api=base + "/v1", model="stand-in", key="test-only"))
+                             route=route, **(handed(question, True) if visits else {}))
             server.online_release.set()
         _, replay = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         proc.stdin.close()
@@ -3977,6 +3981,12 @@ def _():
     assert r["online"] and site not in json.dumps(r["online"]), r["online"]
     r = run([{"text": "Yes"}, {"text": said}], restart=[ANSWER], moved=[ANSWER], **ask)
     assert r["online"] and site not in json.dumps(r["online"]), r["online"]
+    # Back to an online AI that was here before, after an answer that was cut off.
+    r = run([{"text": "Yes"}, {"text": (said + " ") * 12, "cut": True, "pieces": True}], began=[ANSWER], moved=[ANSWER], **ask)
+    assert said in json.dumps(r["replay"]) and len(r["online"]) == 2 and site not in json.dumps(r["online"]), r["online"]
+    # One that may use memory isn't given the list, or asked if it needs it.
+    r = run([{"text": "No"}, {"text": "Hello."}], moved=[{"text": "Yes"}, ANSWER], **ask)
+    assert len(r["online"]) == 1 and site not in json.dumps(r["online"]), r["online"]
     # An answer that had nothing to do with it goes along, as ever.
     r = run([{"text": "No"}, {"text": "Seven is a prime."}], moved=[ANSWER], **ask)
     assert "Seven is a prime." in json.dumps(r["online"]), r["online"]

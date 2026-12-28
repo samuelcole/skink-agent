@@ -308,6 +308,8 @@ private:
   // or drop it, never during a call. Taken before memoryGuard, never the
   // reverse.
   std::shared_ptr<MemoryService> memory;
+  // When it last started, in milliseconds. No visit from before that is kept.
+  std::atomic_int64_t memorySince{0};
   std::mutex memoryAccess;
   // One thread of its own starts the service, which can take a minute, and
   // does what came meanwhile and what the client asks for. memoryGuard holds

@@ -78,6 +78,9 @@ with tempfile.TemporaryDirectory(prefix="skink 待 ") as tmp:
         assert not file.exists()
         assert "result" in rpc("_skink/memory", action="enable")[0]
         assert "result" in rpc("_skink/memory", action="connect")[0]
+        # From before memory worked: the window can miss that it failed for a while.
+        assert visits(rpc, "visit", site="https://before.example", at=NOW) == dict(kept=False)
+        NOW = int(time.time() * 1000) + 1
         assert visits(rpc, "visit", site=SHOP, at=NOW) == dict(kept=True)
         assert visits(rpc, "visit", site=SHOP, at=NOW + 1000) == dict(kept=False)  # one a day
         assert visits(rpc, "visit", site=NEWS, at=NOW) == dict(kept=True)

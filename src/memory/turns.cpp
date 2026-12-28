@@ -83,6 +83,8 @@ bool Session::startMemory() {
   {
     lock_guard access(memoryAccess);
     memory = std::move(started);
+    memorySince = chrono::duration_cast<chrono::milliseconds>(
+                      chrono::system_clock::now().time_since_epoch()).count();
     unique_lock guard(memoryGuard);
     again = !memory && memoryAgain && !memoryStopped;
     memoryFailed = failed;

@@ -189,6 +189,7 @@ void Session::visitRequest(const json &id, const json &p) {
   if (action == "visit") {
     require(p.size() == 3);
     result(id, {{"kept", visitsOn() && memoryEnabled && currentMemory() &&
+                             p.at("at").get<int64_t>() >= memorySince &&
                              visits.keep(p.at("site"), p.at("at"))}});
   } else if (action == "list") {
     require(p.size() == 1);

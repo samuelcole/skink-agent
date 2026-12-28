@@ -1260,6 +1260,10 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
   assistant.content = note;
   chat.history.push_back(std::move(user));
   chat.history.push_back(std::move(assistant));
+  // This can be an online AI's own history, which it would go on from. Then
+  // the next turn reads the saved one, without what stays here: answerFor().
+  if (turn.localTurn && chat.visited)
+    chat.lastProvider.clear();
 }
 
 // A message as the client shows it. `typed` lets a browser that has been
