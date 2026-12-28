@@ -808,11 +808,13 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     const bool had = currentMemory() != nullptr;
     unique_lock guard(memoryGuard);
     savesOlderFirst(turn, guard);
-    failed = !memoryFailed.empty();
     guard.unlock();
-    ended = had && !currentMemory();
     if (turn.place)
       joinLine(turn); // it can have given its place up for them
+    // Only now: they can go on while this waits there.
+    ended = had && !currentMemory();
+    guard.lock();
+    failed = !memoryFailed.empty();
   }
   require(!turn.stopped);
   if (failed) { // one of those saves found that out
@@ -1149,10 +1151,6 @@ chrono::steady_clock::time_point Session::aheadUntil() {
 bool Session::saveAhead(MemoryService &service, MemoryWork &older,
                         const atomic_bool &stop, bool inTurn,
                         chrono::steady_clock::time_point until, bool holdsUp) {
-  if (chrono::steady_clock::now() >= until) {
-    leaveUnjudged(std::move(older));
-    return false;
-  }
   atomic_bool enough = false;
   mutex guard;
   condition_variable ended;
@@ -1170,6 +1168,11 @@ bool Session::saveAhead(MemoryService &service, MemoryWork &older,
   };
   const auto start = chrono::steady_clock::now();
   const bool counts = older.ahead || holdsUp; // it can be put aside below
+  if (start >= until && !alone()) {
+    older.yields = older.yields || ordinary; // right after what's newer
+    leaveUnjudged(std::move(older));
+    return false;
+  }
   thread clock([&] {
     unique_lock lock(guard);
     while (!done && !stop &&
@@ -1444,7 +1447,9 @@ void Session::retain(MemoryService &service, MemoryWork &save,
   }
   const auto judge = save.judge;
   const auto order = save.order;
-  if (!store(save, false, chrono::steady_clock::now() + aheadTime))
+  // What's newer may wait for this one too, so it shares the time. It has as
+  // long as it needs while nothing does.
+  if (!store(save, false, until))
     return;
   lock_guard guard(memoryGuard);
   // What took too long before something newer has its turn now. That it had to

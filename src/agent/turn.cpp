@@ -2668,19 +2668,27 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     plan.reset();
     // An answer isn't given up because another process has the list for long.
     // Waited for here, because Stop needs the lock below.
-    if (auto &chats = storeFor(turn.sid); chats.mustWait()) {
-      leaveLine(turn);
-      chats.waitForList(turn.stopped);
-    }
-    unique_lock lock(approval);
-    require(!turn.stopped);
-    unlessDone.back = nullptr;
     const string said = !turn.looks        ? visible
                         : turn.onSelection ? kLookedAtSelection
                                            : kLooked;
-    if (!said.empty())
-      storeFor(turn.sid).commit(turn.sid, said, next.back().content,
-                                turn.chat->recalled);
+    unique_lock lock(approval, defer_lock);
+    for (bool saved = false; !saved;) {
+      if (auto &chats = storeFor(turn.sid); chats.mustWait()) {
+        leaveLine(turn);
+        chats.waitForList(turn.stopped);
+      }
+      lock.lock();
+      require(!turn.stopped);
+      try {
+        if (!said.empty())
+          storeFor(turn.sid).commit(turn.sid, said, next.back().content,
+                                    turn.chat->recalled);
+        saved = true;
+      } catch (const Items::Held &) { // a deletion failed only just now
+        lock.unlock();
+      }
+    }
+    unlessDone.back = nullptr;
     if (turn.localTurn) {
       auto receipt = next.back().content;
       next.resize(userIndex);

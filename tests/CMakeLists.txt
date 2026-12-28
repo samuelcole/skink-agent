@@ -71,7 +71,7 @@ endif()
 add_test(NAME together COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/together.py" "$<TARGET_FILE:skink-agent>"
   "$<TARGET_FILE:tasks-agent>")
-set_tests_properties(together PROPERTIES TIMEOUT 600)
+set_tests_properties(together PROPERTIES TIMEOUT 900)
 
 add_test(NAME items COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/items.py" "$<TARGET_FILE:tasks-agent>"
