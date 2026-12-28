@@ -3871,6 +3871,8 @@ def _():
         # They typed a page of their own, so that's opened as it is.
         r = run([call("webpane_open", url=site, search="Emma"), READ_IT, FOUND, ANSWER], online=online, question=f"does {site}/new list Emma?", **ask)
         assert opens(r)[0] == {"url": site + "/new"}, r["calls"]
+        r = run([call("webpane_open", url=site + "/new", search="Emma"), READ_IT, FOUND, ANSWER], online=online, question=f"does {site}/new list Emma?", **ask)
+        assert opens(r)[0] == {"url": site + "/new"}, r["calls"]
         # Nothing to look for is no search.
         for odd in ("", "  ", 4, None, ["Emma"]):
             r = run([call("webpane_open", url=site, search=odd), READ_IT, FOUND, ANSWER], online=online, question="does library.example have Emma?", **ask)
@@ -3929,6 +3931,9 @@ def _():
     # Nothing is sent before they say so.
     r = run(THINKS + reads, answers="deny", **MAKE)
     assert r["asked"] == ["pages__webpane_open"] and not opens(r), (r["asked"], r["calls"])
+    # Left to the person, who had taken the page, it's the same search once it's handed back.
+    r = run(THINKS + reads, answers="allow", taken=0, then_free=True, then=HANDED, **MAKE)
+    assert opens(r)[-1] == {"url": site, "search": "yellow birdhouse"}, (r["asked"], r["calls"], r["said"])
     # A whole memory is never the words, with its full stop or without. Nobody is even asked.
     for whole in ("Mina wants tickets to a concert.", "Petra likes newts"):
         r = run(THINKS[:4] + [{"text": whole}, ANSWER], **dict(MAKE, memories=[*MAKE["memories"][:3], whole.rstrip(".") + "."]))

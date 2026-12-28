@@ -1775,18 +1775,23 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     auto opening = corrected || asked == visible ? requested : openRequest(asked);
     if (goesOn && undone.at("name") != "pages__webpane_open")
       opening = {}; // opened before: again, it would undo what they did there
-    if (reopens)
+    string search; // for the site's own search, once its page is open
+    if (reopens) {
       opening.url = undone.at("arguments").at("url").get<string>();
+      if (const auto words = undone.at("arguments").find("search");
+          words != undone.at("arguments").end() && words->is_string())
+        search = *words;
+    }
     if (turn.openedRequest && withRootPath(opening.url) == turn.requestedAddress)
       opening = {};
     if (none_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
           return t.at("name") == "pages__webpane_open";
         }))
       opening = {};
-    if (opening.url.empty())
+    if (opening.url.empty()) {
       opening.url = favored.url;
-    else
-      favored.search.clear();
+      search = favored.search;
+    }
     turn.onlyOpening = opening.whole;
     int left = kRequests, requests = 0;
     turn.movedOn = false;
@@ -1987,8 +1992,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               call.id = "open-address";
               call.name = "pages__webpane_open";
               json arguments = {{"url", exchange(opening.url, "")}};
-              if (!favored.search.empty())
-                arguments["search"] = exchange(favored.search, "");
+              if (!search.empty())
+                arguments["search"] = exchange(search, "");
               call.arguments = arguments.dump();
               return reply;
             }

@@ -1344,10 +1344,15 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       return tool.at("name") == name &&
              tool.value("inputSchema", json::object()).value("properties", json::object()).contains("search");
     });
+    const auto same = [&](const string &typed) {
+      return withRootPath(fullAddress(typed)) == withRootPath(address);
+    };
+    const bool typedPage = any_of(turn.typedNow.begin(), turn.typedNow.end(), same) ||
+                           any_of(task.typedAddresses.begin(), task.typedAddresses.end(), same);
     if (args.contains("search") &&
         (!offered || !args.at("search").is_string() ||
          args.at("search").get<string>().find_first_not_of(" \t\r\n") == string::npos ||
-         (address != wanted &&
+         ((address != wanted || typedPage) &&
           address.find_first_of("/?#", address.find("://") + 3) < address.size() - 1)))
       args.erase("search");
     siteSearch = args.contains("search");
