@@ -230,6 +230,8 @@ curly = recalled("Julie\u2019s birthday is in May.", 3)
 # As text this looks newer than the claim, but it was said an hour before it.
 later = recalled("The user prefers another shop.", 12)
 later["provenance"]["at"] = "2026-01-12T14:00:00+02:00"
+overflow = recalled("This extra record must not enter the prompt.", 10)
+ineligible = dict(recalled("An irrelevant marked record.", 11), forgotten=True, score=0.1)
 cases = (
     ([party, forget], True, True), ([party, claim], False, False),
     ([forget, claim, party], False, False), ([forget], False, False),
@@ -240,9 +242,12 @@ cases = (
     # Marked hits must not spend the five-row or 4,000-character allowance.
     ([marked] * 5 + [cat], False, False),
     ([dict(marked, content="X" * 1000)] * 4 + [cat], False, False),
+    # Even after the prompt fills, an eligible marked hit belongs to the guard.
+    ([recalled(str(i) * 1000, i) for i in range(1, 5)] + [overflow, marked, ineligible], True, False),
+    ([recalled(f"Fact {i}.", i) for i in range(1, 6)] + [marked, overflow, ineligible], True, False),
 )
 for (memories, leads, reminded), provider in product(cases, ("local", "gateway-" + "1" * 64)):
-    visible = [m for m in memories if not m.get("forgotten")]
+    visible = [m for m in memories if not m.get("forgotten") and m != overflow]
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
@@ -275,8 +280,9 @@ for (memories, leads, reminded), provider in product(cases, ("local", "gateway-"
                     lookup = rpc(control, action="call", name="recall", arguments=dict(query="Julie"))
                     for m in hidden:
                         assert m["content"] not in sent, (provider, sent)
-                        assert m["content"] in guarded, guarded
+                        assert (m["content"] in guarded) == (m != ineligible), guarded
                         assert m in lookup["result"]["memories"], lookup
+                assert overflow["content"] not in sent and overflow["content"] not in guarded
                 if not visible:
                     assert not shown, shown
                     assert "Recalled memories" not in sent, sent

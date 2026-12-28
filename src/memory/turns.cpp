@@ -737,13 +737,14 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   static const set<string> sources{"user_turn", "observed", "inferred",
                                    "import", "conversation"};
   for (auto &item : result.at("memories")) {
-    if (records.size() == 5)
-      break;
+    // A full prompt doesn't end the guard's scan of the returned hits.
+    const bool forgotten = item.value("forgotten", false);
+    if (!forgotten && records.size() == 5)
+      continue;
     const auto &p = item.at("provenance");
     string source = p.at("source"), chat = p.at("chat_id"), at = p.at("at"),
            content = item.at("content");
     bool site = source == "observed" || source == "inferred";
-    const bool forgotten = item.value("forgotten", false);
     if (!sources.contains(source) || !regex_match(at, date) ||
         !p.at("fragment").is_null() ||
         (site ? !p.at("site").is_string() : !p.at("site").is_null()) ||
