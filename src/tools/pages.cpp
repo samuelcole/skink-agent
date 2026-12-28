@@ -805,8 +805,6 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
   }
-  for (auto &step : steps)
-    step.asksAlone = turn.asksEachPress && step.act != "type";
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
@@ -948,7 +946,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       step.effect = "none";
     if (!alwaysAsks(step) &&
         (step.act == "click" || step.key == "Enter" || step.key == "Space") &&
-        (steps.size() > 1 || levelNow() == ActingLevel::OnOwn) &&
+        (steps.size() > 1 || (levelNow() == ActingLevel::OnOwn && !turn.asksEachPress)) &&
         !surelyHarmless(turn, *page, step))
       step.effect = "unsure";
   };
@@ -1033,7 +1031,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           }
           shown = {step};
         } else {
-          listAsked = !level || *level < ActingLevel::OnOwn;
+          listAsked = !level || *level < ActingLevel::OnOwn ||
+                      (turn.asksEachPress &&
+                       any_of(steps.begin() + i, steps.end(),
+                              [](const auto &s) { return s.act != "type"; }));
           for (listEnd = i; listEnd < steps.size(); ++listEnd) {
             if (listAsked && listEnd > i)
               secondLook(steps[listEnd]);
