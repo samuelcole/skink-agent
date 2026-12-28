@@ -60,6 +60,7 @@ class Server(ThreadingHTTPServer):
         self.vague = {}  # task: how many times more it gives no answer to that
         self.told = []  # [task, the last thing it was told]
         self.keys = []  # [task, key] of each question whether to keep words
+        self.sent = []  # all the messages of each request
         self.models = []  # [task, model, whether it's that question], of everything asked
         self.base = f"http://127.0.0.1:{self.server_port}"
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -92,6 +93,7 @@ class Handler(BaseHTTPRequestHandler):
         with server.guard:
             server.asked.append(task)
             server.told.append([task, words])
+            server.sent.append(json.dumps(request["messages"]))
             server.models.append([task, request["model"], words.startswith("Keep this? ")])
             if words.startswith("Keep this? "):
                 server.keys.append([task, self.headers["Authorization"].removeprefix("Bearer ")])
@@ -139,7 +141,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         what = what.removeprefix("Forget it and ")
-        if what == "search" and last["role"] == "user":
+        what = "hold" if what.endswith(", hold") else what
+        if "Answer with one word" in str(last["content"]):
+            event({"content": "yes"}, "stop")
+        elif what.endswith("find what I did before") and last["role"] == "user":
+            call = {"name": "tasks__search", "arguments": json.dumps({"query": "watering"})}
+            event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
+                  "tool_calls")
+        elif what == "search" and last["role"] == "user":
             call = {"name": "pages__test_page__search", "arguments": json.dumps({"q": "for " + task})}
             event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
                   "tool_calls")
@@ -631,6 +640,38 @@ def a_fifth_waits():
         for task in ("ann", "cat", "dan", "fay"):
             client.ended(ids[task])
         assert server.most == 4, server.most
+
+
+def what_never_left_is_not_shared():
+    """Eve's task was stopped while it waited, so its AI never got her words.
+    Looking through completed tasks later doesn't hand them over unasked. Ann's
+    went to that AI, so hers are found."""
+    tasks = ["ann", "bob", "cat", "dan"]
+    with agent([]) as (client, server):
+        def complete(task):
+            item = client.ask("skink/items", action="add", text="a job")["item"]["identifier"]
+            client.ask("skink/items", action="update", id=item, sessionId=client.sessions[task])
+            client.ask("skink/items", action="update", id=item, state="archived")
+        ids = {task: client.prompt("watering roses, hold" if task == "ann" else "hold", task, skinkTyped=True) for task in tasks}
+        until(lambda: server.now == 4, "four at once")
+        e = client.prompt("watering the blue orchid, hold", "eve", skinkTyped=True)
+        client.reaches("eve", "queued")
+        client.stop("eve")
+        client.ended(e, "cancelled")
+        # Fay waits too, but is answered.
+        f = client.prompt("watering ferns, hold", "fay", skinkTyped=True)
+        client.reaches("fay", "queued")
+        for task in (*tasks, "fay"):
+            server.gate(task).set()
+        for id_ in (*ids.values(), f):
+            client.ended(id_)
+        for task in ("ann", "eve", "fay"):
+            complete(task)
+        before = len(server.sent)
+        client.ended(client.prompt("find what I did before", "gus", skinkTyped=True))
+        later = " ".join(server.sent[before:])
+        assert "roses" in later and "ferns" in later, "what went there isn't found: " + later[-500:]
+        assert "orchid" not in later, "what never left was shared"
 
 
 def the_list_meanwhile():
@@ -1693,6 +1734,7 @@ for name, check in [
     *([("deleting a task as it ends", deleting_a_task_as_it_ends)] if os.name == "posix" else []),
     ("answers find their task", answers_find_their_task),
     ("a fifth waits", a_fifth_waits),
+    ("what never left is not shared", what_never_left_is_not_shared),
     ("the list meanwhile", the_list_meanwhile),
     ("the Mac's own AI is missing", the_macs_own_ai_is_missing),
     ("questions hold no place", questions_hold_no_place),

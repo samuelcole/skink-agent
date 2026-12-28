@@ -299,6 +299,8 @@ string_view Session::replayTaskLocked(const string &key) {
       if (asked)
         sayQuestion(key, eventField<bool>(e, "handedBack", false) ? "" : *question,
                     eventField<bool>(e, "typed", false));
+    } else if (type == "sent") {
+      turnKind = providerKind(eventField<string>(e, "provider", ""));
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
       if (text && pointing) {

@@ -1005,6 +1005,14 @@ void Session::startSaying(Turn &turn, const shared_ptr<Provider> &judge,
 // Call just before anything with the turn's words goes to its AI.
 void Session::sendsWords(Turn &turn) {
   turn.askedAI = true;
+  if (const auto who = exchange(turn.unlogged, ""); !who.empty())
+    try {
+      lock_guard<mutex> stream(taskStream);
+      if (turn.chat->task.isOpen())
+        turn.chat->task.sentTo(who);
+    } catch (...) {
+      // Not known to have had it, so the person is asked before it's found.
+    }
   if (!turn.saying || exchange(turn.sent, true))
     return;
   lock_guard guard(memoryGuard);

@@ -1458,8 +1458,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // A button's words aren't the person's, and another program's aren't
       // known to be.
       const bool marked = userTyped && browserClient && !handedBack;
-      chat.task.turnStart(visible, handedBack, turn.looks, provider.who(),
-                          marked, priorTurns);
+      // One that waits can be stopped before its AI is told anything. Then no
+      // AI may count as knowing it: see saidTo().
+      turn.unlogged = turn.queued ? provider.who() : "";
+      chat.task.turnStart(visible, handedBack, turn.looks,
+                          turn.queued ? "" : provider.who(), marked, priorTurns);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
         sayQuestion(turn.sid, handedBack ? "" : visible, marked);

@@ -263,6 +263,7 @@ private:
     bool onlyOpening = false; // the turn asked to open an address, and no more
     bool addressOnly = false; // the same, and it stays so once it's opened
     bool askedAI = false;     // an AI was given something of this turn
+    std::string unlogged; // the AI it waits for: logged once it gets the words
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
     json foundTasks = json::array();
