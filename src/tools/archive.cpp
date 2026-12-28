@@ -211,9 +211,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   auto &chat = *turn.chat;
   // A declined suggestion is only feedback to the model. Don't start a step
   // in the window or the task log for work we won't attempt.
-  if (!turn.replied && !turn.toolsLost && !turn.siteFailed &&
-      turn.terminalReply.empty() && !chat.denied &&
-      !wantsArchive(turn, *turn.judge))
+  const auto queued = turn.queuedReceipt();
+  if (!queued && !chat.denied && !wantsArchive(turn, *turn.judge))
     return "Not done: the user's own words don't ask about an earlier task. "
            "Answer without it.";
   const bool reading = name == kTaskRead;
@@ -264,12 +263,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   vector<string> given; // what the model learns, which no page may be sent
   bool returned = false;
   try {
-    if (turn.replied) {
-      text = "Not done. The user wrote back instead.";
-    } else if (turn.toolsLost || turn.siteFailed) {
-      text = "Not done.";
-    } else if (!turn.terminalReply.empty()) {
-      text = turn.terminalReply;
+    if (queued) {
+      text = *queued;
     } else if (chat.denied) {
       text = "Denied. Do not retry.";
     } else if (!reading) {

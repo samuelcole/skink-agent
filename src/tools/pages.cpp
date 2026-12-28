@@ -1304,7 +1304,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
   constexpr auto keptMessage =
       "The person chose to keep the page open. Do not ask again this turn.";
-  if (turn.keptOpen && name == "pages__webpane_close")
+  const auto queued = turn.queuedReceipt();
+  if (!queued && turn.keptOpen && name == "pages__webpane_close")
     return keptMessage;
   {
     lock_guard<mutex> stream(taskStream);
@@ -1312,7 +1313,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   json args = given;
   bool guidedSearch = false; // opens a search the site's guide gave
-  if (name == "pages__webpane_open" && args.contains("url") &&
+  if (!queued && name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
     // the address that opens.
@@ -1464,17 +1465,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                    "the tools it has now."
                  : "";
     };
-    if (turn.replied) {
-      text = "Not done. The user wrote back instead.";
-    } else if (turn.siteFailed) {
-      sentBack = failed = true;
-      text = "Not done.";
-    } else if (!turn.terminalReply.empty()) {
-      text = turn.terminalReply;
-    } else if (turn.toolsLost) {
-      // Another call in the same reply, after a lost catalog or an uncertain action.
-      sentBack = failed = true;
-      text = "Not done.";
+    if (queued) {
+      sentBack = true;
+      text = *queued;
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
       // Nor is this one made, and no hint should suggest a way around it.
@@ -1766,9 +1759,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     update(turn.sid, "tool_call_update", done);
   }
-  // This was queued beside a failed call. Its own failure handling must
-  // not replace the site's error with a terminal reply about a skipped step.
-  if (turn.siteFailed && sentBack)
+  // A queued call cannot replace an earlier receipt or create a new one
+  // for a tool that never ran. The old window reports lost site tools below.
+  if (queued && !(turn.toolsLost && turn.terminalReply.empty() &&
+                  browserApprovals && siteTool(name)))
     return text;
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.

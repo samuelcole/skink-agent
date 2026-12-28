@@ -51,7 +51,10 @@ struct Session::Attempt {
         "Not done: this tool isn't available now. Use another one you're offered, "
         "or answer from what you have.";
     void before_tool_execution(string &name, string &) override {
-      if (!attempt.canDispatch())
+      require(!attempt.turn.stopped);
+      // Do not skip the adapter's receipt for a call already in the batch.
+      // Both adapters consume this result before permission or execution.
+      if (!attempt.canDispatch() && !attempt.turn.queuedReceipt())
         throw ToolExecutionSkipped("Not done.");
       // Even a yes returning the page can't release calls queued before it.
       if (attempt.turn.takenThisReply && (needsPage(name) || siteTool(name)))

@@ -232,6 +232,17 @@ private:
     // never shown to the model and never length-capped.
     std::string excerptQuestion;
     bool siteFailed = false, remoteOnly = false;
+    // Another call in the same reply can lose its chance to run. Its
+    // adapter still owes the window and the task log a failed step.
+    std::optional<std::string> queuedReceipt() const {
+      if (replied)
+        return "Not done. The user wrote back instead.";
+      if (siteFailed || toolsLost)
+        return "Not done.";
+      if (!terminalReply.empty())
+        return terminalReply;
+      return std::nullopt;
+    }
     std::string quickControl;
     // They pressed Skink's button on a page, with nothing typed. The message is
     // the page's text, and Skink says something about it: no tool is offered,
