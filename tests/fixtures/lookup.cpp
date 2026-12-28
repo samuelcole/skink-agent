@@ -33,6 +33,8 @@ public:
     seen["speakOnly"] = step.speakOnly;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
     const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};
+    if (turn.contains("full"))
+      throw ContextTooLong{};
     if (turn.contains("fails"))
       throw runtime_error("Invalid or interrupted response");
     // A busy machine: no answer until the step is ended, or half a minute.

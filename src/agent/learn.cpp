@@ -222,6 +222,7 @@ void Session::learnSites(Turn &turn, Provider &provider) {
       if (const auto index = siteToolIndex(siteGuides.tools(open), sites); !index.empty())
         note.content += "\n\n" + framedText(index);
     auto asked = onlyFrom(site->origin, chat.history);
+    turn.priorTurns = turn.omittedTurns = 0; // it holds no other turn to leave out
     asked.insert(asked.begin(), system);
     compactResults(asked);
     asked.push_back(note);

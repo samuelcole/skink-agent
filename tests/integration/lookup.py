@@ -4090,6 +4090,14 @@ def _():
         assert ("The Central Library closes at 8 p.m." in str(note["messages"])) == online, note["messages"][1:]
 
 
+@check("a chat too long to send whole can still teach")
+def _():
+    r = run([*ROUTE, {"full": True}, *ROUTE, TIP], page=HOURS_PAGE, mode="gecko", learning=True, online=True, then="When does it close tomorrow?")
+    note = str(r["seen"][-1]["messages"])
+    assert "second time these steps worked" in note and "The Central Library closes at 8 p.m." in note, note
+    assert SAVED in str(r["resumed"])
+
+
 SAVED_TOOL = "Skink saved a tool for this, so next time should be quicker."
 HOURS_TOOL = dict(name="branch_hours", description="Looks up the opening times of one branch.", code="return window.timetable[input.branch];",
                   inputSchema=dict(type="object", properties=dict(branch=dict(type="string")), required=["branch"]))
