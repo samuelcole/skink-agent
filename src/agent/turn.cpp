@@ -1607,6 +1607,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       try {
         recall += visited(turn, asked);
+      } catch (const ModelMissing &) {
+        throw;
+      } catch (const MemoryRefusal &) {
+        throw;
       } catch (...) {
         require(!turn.stopped);
       }
