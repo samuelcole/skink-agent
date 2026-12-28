@@ -251,8 +251,8 @@ def the_question_says_who_says_what():
                  agent=dict(why="It's free", effect="sends")))], c.asked
         # Each step is tied to the page and the element the person was shown.
         assert [meta for _, _, meta in c.window.calls] == [
-            dict(origin=ORIGIN, document="doc-1", approved=False, finishAfterSwitch=False, expect=c.window.targets["e2"]),
-            dict(origin=ORIGIN, document="doc-1", approved=True, finishAfterSwitch=False, expect=c.window.targets["form"])]
+            dict(origin=ORIGIN, document="doc-1", approved=False, expect=c.window.targets["e2"]),
+            dict(origin=ORIGIN, document="doc-1", approved=True, expect=c.window.targets["form"])]
 
 
 def an_unsure_step_carries_a_guess():

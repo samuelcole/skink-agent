@@ -525,7 +525,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   work.order = ++memoryOrder;
   // An edit is dated by the same clock as what's typed.
   if (const auto said = "/_meta/skink~1provenance"_json_pointer;
-      tool == "memory_edit" && work.call.contains(said) &&
+      severalTasks && tool == "memory_edit" && work.call.contains(said) &&
       work.call.at(said).is_object())
     work.call[said]["at"] = nextTime();
   memoryWork.insert(place, std::move(work));
@@ -606,6 +606,10 @@ void Session::takePlace(Turn &turn) {
 // same, and none is before an earlier one, also when the clock is set back:
 // several tasks save in another order than they were typed. With memoryGuard.
 string Session::nextTime() {
+  if (!severalTasks) { // one at a time: to the second is enough
+    const auto now = time(nullptr);
+    return timestamp(chrono::seconds(now)).substr(0, 19) + "Z";
+  }
   lastTime = max(lastTime + 1ms,
                  chrono::duration_cast<chrono::milliseconds>(
                      chrono::system_clock::now().time_since_epoch()));
