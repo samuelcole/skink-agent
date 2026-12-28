@@ -1,0 +1,2 @@
+# Count the agent and examples, not the test suite, in GitHub's language breakdown.
+tests/** -linguist-detectable
