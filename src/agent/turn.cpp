@@ -764,6 +764,7 @@ string Session::yesOrNo(Turn &turn, Provider &provider, const string &question,
   // Waiting for the AI doesn't use up the time it has to answer in.
   const auto asking = chrono::steady_clock::now();
   joinLine(turn);
+  askToSend(turn);
   if (turn.line)
     turn.judgeBy += chrono::steady_clock::now() - asking;
   if (chrono::steady_clock::now() >= turn.judgeBy)
@@ -1363,10 +1364,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
   turn.saying = turn.sent = turn.addressOnly = turn.askedAI = false;
+  turn.asksToSend = turn.unsent = false;
   turn.said.clear();
   turn.done.clear();
   turn.openedRequest = false;
   turn.requestedAddress.clear();
+  const auto stopReply = [&](const string &reason) {
+    json reply = {{"stopReason", reason}};
+    if (turn.unsent)
+      reply["_meta"]["skink"]["notSent"] = true;
+    return reply;
+  };
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
   // cleared active) must never fall into a catch below and close it again.
@@ -1461,6 +1469,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // One that waits can be stopped before its AI is told anything. Then no
       // AI may count as knowing it: see saidTo().
       turn.unlogged = turn.queued ? provider.who() : "";
+      turn.asksToSend = turn.queued && !turn.localTurn;
       chat.task.turnStart(visible, handedBack, turn.looks,
                           turn.queued ? "" : provider.who(), marked, priorTurns);
       if (!visible.empty() || turn.looks)
@@ -2763,8 +2772,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (...) {
     }
     closeTurn(reason);
+    const json reply = stopReply(reason); // the chat can go once it's inactive
     turn.active = false;
-    result(id, {{"stopReason", reason}});
+    result(id, reply);
   } catch (const MemoryRefusal &refusal) {
     // Excluded from the general rule in name only: the question still
     // vanished otherwise. Record it too, best-effort, before active clears;
@@ -2830,8 +2840,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         }
       }
       closeTurn("cancelled");
+      const json reply = stopReply("cancelled");
       turn.active = false;
-      result(id, {{"stopReason", "cancelled"}});
+      result(id, reply);
     } else {
       // lastToolName only ever names a tool that itself failed (set in
       // execute()'s own catch, never on a success), but it still comes

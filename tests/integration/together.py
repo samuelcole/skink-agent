@@ -197,6 +197,7 @@ class Agent:
         assert self.proc.stdout.readline() == "skink-agent 0.2.0\n"
         self.serial, self.writing, self.silent = 0, threading.Lock(), set()
         self.seen = []  # every message, in order
+        self.may = {}  # session: whether its words may go now, None to say nothing
         self.sessions = {}
         threading.Thread(target=self.read, daemon=True).start()
         self.ask("initialize", protocolVersion=1,
@@ -208,6 +209,8 @@ class Agent:
             # The window has set its guard, unless a test keeps it from that.
             if msg.get("method") == "_skink/recalled" and msg["params"]["sessionId"] not in self.silent:
                 self.answer(msg)
+            if msg.get("method") == "_skink/may_send" and self.may.get(msg["params"]["sessionId"], True) is not None:
+                self.answer(msg, "allow" if self.may.get(msg["params"]["sessionId"], True) else "deny")
             self.seen.append(msg)
 
     def write(self, msg):
@@ -607,6 +610,110 @@ def answers_find_their_task():
         client.answer(client.question("bob"))
         client.ended(a), client.ended(b)
         assert server.used[2:] == [("bob", {"q": "for bob"})], server.used
+
+
+@contextmanager
+def one_waits(may):
+    """Eve waits behind four others. Whether her words may go is asked as they would."""
+    tasks = ["ann", "bob", "cat", "dan"]
+    with agent(tasks + ["eve", "fay"]) as (client, server):
+        client.new("eve")
+        ids = {task: client.prompt("hold", task) for task in tasks}
+        until(lambda: server.now == 4, "four at once")
+        client.may[client.sessions["eve"]] = may
+        ids["eve"] = client.prompt("say", "eve")
+        client.reaches("eve", "queued")
+        assert not client.of("eve", "_skink/may_send"), "asked while it still waits"
+        yield client, server, ids
+        assert not server.problems, server.problems
+
+
+def not_sent(client, server, ids):
+    reply = client.reply(ids["eve"])
+    assert reply.get("result") == {"stopReason": "cancelled", "_meta": {"skink": {"notSent": True}}}, reply
+    assert "eve" not in server.asked, "her words went out"
+    assert len(client.of("eve", "_skink/may_send")) == 1, client.of("eve", "_skink/may_send")
+    assert client.listed()["eve"] == "cancelled", client.listed()
+    # Her place is free again, and the others go on.
+    more = client.prompt("say", "fay")
+    client.ended(more)
+    for task in ("bob", "cat", "dan"):
+        server.gate(task).set()
+        client.ended(ids[task])
+    # Sent again, it goes: nothing is left of the no.
+    client.may.clear()
+    client.ended(client.prompt("say", "eve"))
+    assert "eve" in server.asked
+
+
+def a_waiting_task_asks_before_it_goes():
+    with one_waits(True) as (client, server, ids):
+        server.gate("ann").set()
+        client.ended(ids["eve"])
+        assert len(client.of("eve", "_skink/may_send")) == 1, "not asked once"
+        # Those who never waited aren't asked about.
+        assert all(not client.of(task, "_skink/may_send") for task in ("ann", "bob", "cat", "dan"))
+        for task in ("bob", "cat", "dan"):
+            server.gate(task).set()
+            client.ended(ids[task])
+
+
+def a_no_keeps_a_waiting_task_unsent():
+    with one_waits(False) as (client, server, ids):
+        server.gate("ann").set()
+        not_sent(client, server, ids)
+
+
+def no_answer_keeps_a_waiting_task_unsent():
+    with one_waits(None) as (client, server, ids):
+        server.gate("ann").set()
+        until(lambda: client.of("eve", "_skink/may_send") or "eve" in server.asked, "Eve's turn")
+        time.sleep(1)
+        assert "eve" not in server.asked, "sent before an answer"
+        not_sent(client, server, ids)
+
+
+def a_lost_window_keeps_a_waiting_task_unsent():
+    with one_waits(None) as (client, server, ids):
+        server.gate("ann").set()
+        until(lambda: client.of("eve", "_skink/may_send") or "eve" in server.asked, "Eve's turn")
+        client.proc.stdin.close()
+        client.proc.wait(LIMIT)
+        assert "eve" not in server.asked, "her words went out"
+
+
+def a_place_comes_before_the_cancel():
+    """Her AI loses its mark as a place frees up: the window's cancel is read too late."""
+    with one_waits(None) as (client, server, ids):
+        server.gate("ann").set()
+        asks = until(lambda: next((m for m in list(client.seen) if m.get("method") == "_skink/may_send"), None)
+                     or "eve" in server.asked, "Eve's turn")
+        assert "eve" not in server.asked, "sent before the window's cancel was read"
+        client.answer(asks, "deny")
+        client.stop("eve")
+        not_sent(client, server, ids)
+
+
+def stopped_while_it_asks():
+    """Stop isn't a no: the turn ends as any stopped one."""
+    with one_waits(None) as (client, server, ids):
+        server.gate("ann").set()
+        until(lambda: client.of("eve", "_skink/may_send") or "eve" in server.asked, "Eve's turn")
+        client.stop("eve")
+        assert client.reply(ids["eve"]).get("result") == {"stopReason": "cancelled"}, client.reply(ids["eve"])
+        assert "eve" not in server.asked
+        for task in ("bob", "cat", "dan"):
+            server.gate(task).set()
+            client.ended(ids[task])
+
+
+def one_at_a_time_never_asks():
+    with agent(["ann"], together=False) as (client, server):
+        client.new("ann")
+        client.may[client.sessions["ann"]] = False
+        client.ended(client.prompt("say", "ann"))
+        client.ended(client.prompt("say", "ann"))
+        assert not any(m.get("method") == "_skink/may_send" for m in client.seen)
 
 
 def a_fifth_waits():
@@ -1772,6 +1879,13 @@ for name, check in [
     ("words put off are not lost", words_put_off_are_not_lost),
     ("words put off after their task ended", words_put_off_after_their_task_ended),
     ("a reply does not wait for a save behind it", a_reply_does_not_wait_for_a_save_behind_it),
+    ("a waiting task asks before it goes", a_waiting_task_asks_before_it_goes),
+    ("a no keeps a waiting task unsent", a_no_keeps_a_waiting_task_unsent),
+    ("no answer keeps a waiting task unsent", no_answer_keeps_a_waiting_task_unsent),
+    ("a lost window keeps a waiting task unsent", a_lost_window_keeps_a_waiting_task_unsent),
+    ("a place comes before the cancel", a_place_comes_before_the_cancel),
+    ("stopped while it asks", stopped_while_it_asks),
+    ("one at a time never asks", one_at_a_time_never_asks),
     ("a stopped task does not wait", a_stopped_task_does_not_wait),
     ("an online task waits for the Mac's save", an_online_task_waits_for_the_macs_save),
     ("the Mac's AI saves what was typed while memory started", the_macs_ai_saves_what_was_typed_while_memory_started),

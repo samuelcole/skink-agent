@@ -264,6 +264,9 @@ private:
     bool addressOnly = false; // the same, and it stays so once it's opened
     bool askedAI = false;     // an AI was given something of this turn
     std::string unlogged; // the AI it waits for: logged once it gets the words
+    // It had to wait for an online AI, so the window is asked again before the
+    // words go: see askToSend(). unsent: there was no yes, and they never went.
+    bool asksToSend = false, unsent = false;
     // The completed tasks this turn's last search found, as the model was given
     // them, and whether the person's own words ask for one: see archive.cpp.
     json foundTasks = json::array();
@@ -460,6 +463,7 @@ private:
   std::deque<Saying> saying;
   void startSaying(Turn &turn, const std::shared_ptr<Provider> &judge,
                    const std::string &text);
+  void askToSend(Turn &turn);
   void sendsWords(Turn &turn);
   void stopSaying(Turn &turn);
   std::optional<std::vector<MemoryWork>>
@@ -786,6 +790,8 @@ private:
            bool userTyped, bool handedBack);
   void stop(Turn &turn);
   void stop(); // everything
+  std::optional<bool> askWindow(Turn &turn, std::unique_lock<std::mutex> &lock,
+                                const std::string &method, json params);
   void registerRecall(Turn &turn, const std::vector<std::string> &contents,
                       const json &receipts = json::array());
   json mcp(Turn &turn, std::string method, json params);

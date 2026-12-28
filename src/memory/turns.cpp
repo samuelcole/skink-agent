@@ -959,24 +959,28 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
   return context + "\n";
 }
 
+// Asks the window itself, not the person. Nothing if it didn't answer in time or
+// the turn was stopped first. lock holds approval.
+optional<bool> Session::askWindow(Turn &turn, unique_lock<mutex> &lock,
+                                  const string &method, json params) {
+  turn.pending = "guard-" + to_string(++serial);
+  turn.decision.reset();
+  params["sessionId"] = turn.sid;
+  send({{"id", turn.pending}, {"method", method}, {"params", std::move(params)}});
+  changed.wait_for(lock, chrono::seconds(5),
+                   [&] { return turn.stopped || turn.decision.has_value(); });
+  turn.pending.clear();
+  return turn.decision;
+}
+
 // Page calls use a different channel. Wait until chrome has installed its
 // disclosure guard before exposing this context to inference.
 void Session::registerRecall(Turn &turn, const vector<string> &contents,
                              const json &receipts) {
   unique_lock lock(approval);
-  turn.pending = "guard-" + to_string(++serial);
-  turn.decision.reset();
-  send(
-      {{"id", turn.pending},
-       {"method", "_skink/recalled"},
-       {"params",
-        {{"sessionId", turn.sid},
-         {"contents", contents},
-         {"receipts", receipts}}}});
-  changed.wait_for(lock, chrono::seconds(5),
-                   [&] { return turn.stopped || turn.decision.has_value(); });
-  turn.pending.clear();
-  require(!turn.stopped && turn.decision.value_or(false));
+  const auto yes = askWindow(turn, lock, "_skink/recalled",
+                             {{"contents", contents}, {"receipts", receipts}});
+  require(!turn.stopped && yes.value_or(false));
 }
 
 Session::MemoryWork Session::saveFor(const Turn &turn, shared_ptr<Provider> judge,
@@ -1006,8 +1010,25 @@ void Session::startSaying(Turn &turn, const shared_ptr<Provider> &judge,
   turn.saying = true;
 }
 
+// While a turn waited, its AI may have lost the mark that it keeps nothing, or
+// the person's yes. Only the window knows, and its cancel can come too late. No
+// answer is a no.
+void Session::askToSend(Turn &turn) {
+  if (!exchange(turn.asksToSend, false))
+    return;
+  unique_lock lock(approval);
+  require(!turn.stopped);
+  const auto yes = askWindow(turn, lock, "_skink/may_send", json::object());
+  if (!yes.value_or(false) && (yes || !turn.stopped)) {
+    turn.unsent = true;
+    turn.stopped = true; // whoever catches this, nothing more is asked
+  }
+  require(!turn.stopped);
+}
+
 // Call just before anything with the turn's words goes to its AI.
 void Session::sendsWords(Turn &turn) {
+  askToSend(turn);
   turn.askedAI = true;
   if (const auto who = exchange(turn.unlogged, ""); !who.empty())
     try {
