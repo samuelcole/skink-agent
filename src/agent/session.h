@@ -199,8 +199,9 @@ private:
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
     // A small model was told it may press a button to find an answer. It can't
-    // tell a question from a request well enough, so each press then asks by
-    // itself, also on another site or at a higher level. Only in this turn:
+    // tell a question from a request well enough, so no press then goes unasked,
+    // also on another site or at a higher level. A list of them still shares
+    // one question, for they may have asked for all of it. Only in this turn:
     // from the next message the site's own setting decides.
     bool asksEachPress = false;
     // Something was done on the page and it hasn't been looked at since. And

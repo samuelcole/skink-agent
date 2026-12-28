@@ -955,7 +955,8 @@ def a_doubted_press_is_the_persons_to_decide():
 
 def pressing_to_find_an_answer_always_asks():
     """The local AI may press a button to find an answer, where a press asks
-    anyway. After that note, each press has a question of its own, whatever changes."""
+    anyway. After that note no press goes unasked, whatever changes. A list of
+    them shares one question, which names each: "press it eight times" is one yes."""
     other = "https://other.example"
     step = lambda ref: dict(ref=ref, do="click", **WHY)
     act = lambda *refs: ("webpane_act", dict(actions=[step(ref) for ref in refs]))
@@ -983,14 +984,18 @@ def pressing_to_find_an_answer_always_asks():
         own = page is not None
         with chat() as c:
             prepared(c, page)
-            # A yes to one is no yes to the next, which takes a fresh look first.
-            assert len(c.do(act("e1", "e3"))) == (1 if own else 2), c.said
-            assert names(c) == ([["Next"]] if own else [["Next", "More"]]), (page, names(c), c.said)
+            assert len(c.do(act("e1", "e3"))) == 2 and names(c) == [["Next", "More"]], (page, names(c), c.said)
+            assert len(c.do(act(*["e1"] * 8))) == 8 and names(c) == [["Next"] * 8], (page, names(c), c.said)
+            assert c.do(act("e1", "e3"), answer="deny") == [], c.said
         # The level goes up in the middle.
         with chat(can_rise) as c:
             prepared(c, page)
             assert len(c.do(("set_site_level", dict(level="act_on_own", reason="Quicker")), act("e1"), act("e3"))) == 2, c.said
             assert names(c) == ([["Next"], ["More"]] if own else []), (page, names(c), c.said)
+        with chat(can_rise) as c:
+            prepared(c, page)
+            assert len(c.do(("set_site_level", dict(level="act_on_own", reason="Quicker")), act("e1", "e3"))) == 2, c.said
+            assert names(c) == ([["Next", "More"]] if own else []), (page, names(c), c.said)
         # It moves to a site at Do it for me.
         with chat(moved_to) as c:
             prepared(c, page)
