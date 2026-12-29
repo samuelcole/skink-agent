@@ -591,6 +591,8 @@ void Session::noteBotCheck(const string &key, bool asks) {
     botChecks.erase(key);
 }
 void Session::noteRecalled(LiveChat &chat, const vector<string> &texts) {
+  // The browser may finish a hand run while the turn is still recalling.
+  lock_guard<mutex> guard(userWordsGuard);
   // Enough for a long chat: about a hundred recalls.
   constexpr size_t most = 2000;
   auto &kept = chat.recalledTexts;

@@ -26,6 +26,8 @@ If the person only named the site, a search or a page from its guide opens as it
 
 ## Learning how a site works
 
+With both `SKINK_SITE_LEARNING=1` and `SKINK_SITE_EPISODES=1`, the new browser window can also send `skink/site-episode` over its own connection. The window checks for an ordinary window and working memory before observing. `start` returns the generation to send back with `learn`, so forgetting a site invalidates unfinished runs. A run has one public HTTPS origin and up to 32 steps: a path without a query, then clicks and typing identified by role and name. A typed value is never accepted, even as an optional field. The same learner marks these steps as done by hand. They start no model turn and give no permission to act.
+
 `SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
 
 What's learned, in the same file for each site:

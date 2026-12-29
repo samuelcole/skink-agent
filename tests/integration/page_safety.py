@@ -150,8 +150,10 @@ class Agent:
 
 
 @contextmanager
-def agent(root, server, mode="gecko", memory=True, model="local", guides=False):
+def agent(root, server, mode="gecko", memory=True, model="local", guides=False,
+          episodes=False, learning=False):
     env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(root / "runtime"),
+               SKINK_SITE_EPISODES="1" if episodes else "0", SKINK_SITE_LEARNING="1" if learning else "0",
                SKINK_SITE_GUIDES="1" if guides else "0")
     binary = sys.argv[2] if model == "--setup" else sys.argv[1]
     with subprocess.Popen([binary, mode, model, str(root)], encoding="utf-8", env=env,
@@ -464,6 +466,39 @@ def closing_a_page():
                 assert label in a.steps, a.steps
 
 
+def learning_by_hand():
+    method = "skink/site-episode"
+    steps = [dict(do="open", path="/"), dict(do="type", role="searchbox", name="Search"),
+             dict(do="click", role="button", name="Search")]
+    with store() as (root, server):
+        for options in (dict(episodes=False), dict(learning=False), dict(memory=False), dict(mode="acp")):
+            with agent(root, server, **(dict(episodes=True, learning=True) | options)) as a:
+                # The enabled flag persists across agent restarts in this store.
+                if options.get("memory") is False:
+                    assert "result" in a.rpc("_skink/memory", action="disable")
+                assert "error" in a.rpc(method, action="start"), options
+        with agent(root, server, episodes=True, learning=True) as a:
+            response = a.rpc(method, action="start")
+            assert response.get("result") == {"generation": ""}, response
+            run = dict(action="learn", generation="", origin=ORIGIN, steps=steps)
+            for change in (dict(title="private"), dict(origin=ORIGIN + "/other"),
+                           dict(steps=[dict(do="open", path="/?q=private"), *steps[1:]]),
+                           dict(steps=[steps[0], dict(steps[1], text="private"), steps[2]]),
+                           dict(steps=steps[:1]), dict(steps=steps[:2]), dict(steps=steps * 12)):
+                assert "error" in a.rpc(method, **(run | change)), change
+            file = root / "site-guides/https-shop.example.json"
+            assert not file.exists()
+            assert "result" in a.rpc(method, **run)
+            workflow, = json.loads(file.read_text())["guide"]["workflows"]
+            assert workflow["x-skink"]["browsed"] and workflow["x-skink"]["runs"] == 1
+            assert "{text}" in json.dumps(workflow) and not server.calls
+            assert "result" in a.rpc("skink/site-guides", action="forget", site=ORIGIN)
+            a.rpc(method, **run)
+            assert not file.exists(), "an episode begun before Forget returned"
+            (file.parent / ".generation").write_text("damaged")
+            assert "error" in a.rpc(method, action="start")
+
+
 def settings_manage_site_searches():
     control = "_skink/memory"
     listing = dict(action="site_search_list")
@@ -523,7 +558,7 @@ def settings_manage_site_searches():
 
 
 failures = 0
-for check in (closing_a_page, settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
+for check in (learning_by_hand, closing_a_page, settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()

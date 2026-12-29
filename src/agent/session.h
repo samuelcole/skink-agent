@@ -613,6 +613,7 @@ private:
   // Strips what's about the user from a site's saved map or tool.
   // stored is the site's current map, or null.
   PersonalTerms personalTerms(const json &meta);
+  json siteEpisode(const json &params);
   json siteRecord(const std::string &tool, json arguments, json &meta,
                   const json &stored, PersonalTerms terms);
 

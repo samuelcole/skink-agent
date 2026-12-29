@@ -18,6 +18,54 @@ bool siteLearningOn() { return environmentVariable("SKINK_SITE_LEARNING") == "1"
 // without the setting above.
 bool siteAuthoringOn() { return siteLearningOn() && environmentVariable("SKINK_SITE_AUTHORING") == "1"; }
 
+// A hand run belongs to a document, not to a chat or a model turn. Pass
+// only its observed controls to the same learner; never request authoring.
+json Session::siteEpisode(const json &params) {
+  if (params.at("action") == "start") {
+    require(params.size() == 1);
+    return {{"generation", siteGuides.generation()}};
+  }
+  require(params.size() == 4 && params.at("action") == "learn");
+  const string origin = params.at("origin");
+  const auto &steps = params.at("steps");
+  require(publicSite(origin) && steps.is_array() && steps.size() >= 2 && steps.size() <= 32);
+  SiteTrace trace;
+  trace.browsed = true;
+  trace.generation = params.at("generation").get<string>();
+  const auto &first = steps.front();
+  require(first.size() == 2 && first.at("do") == "open");
+  const string path = first.at("path");
+  require(path.starts_with('/') && path.size() <= 128 && path.find("//") == string::npos &&
+          path.find_first_not_of("/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-") == string::npos);
+  trace.open(origin + path, "");
+  bool clicked = false;
+  for (size_t i = 1; i < steps.size(); ++i) {
+    const auto &step = steps.at(i);
+    require(step.size() == 3); // no text, even on a type step
+    const string what = step.at("do"), role = step.at("role"), name = step.at("name");
+    require((what == "click" && (role == "button" || role == "link")) ||
+            (what == "type" && (role == "searchbox" || role == "textbox")));
+    require(!name.empty() && name.size() <= 320 && name.find_first_of("0123456789@\r\n") == string::npos);
+    trace.act(origin, what, role, name);
+    clicked |= what == "click";
+  }
+  require(clicked);
+  // No chat id: exclude personal words and recalls from every open chat.
+  PersonalTerms terms;
+  vector<string> recalled;
+  {
+    lock_guard<mutex> guard(userWordsGuard);
+    for (const auto &[id, words] : userWords) {
+      terms.said.insert(words.terms.said.begin(), words.terms.said.end());
+      terms.typed.insert(terms.typed.end(), words.terms.typed.begin(), words.terms.typed.end());
+    }
+    for (const auto &[id, chat] : live)
+      recalled.insert(recalled.end(), chat.recalledTexts.begin(), chat.recalledTexts.end());
+  }
+  siteGuides.learn(trace, terms, [this](const string &) { return memoryEnabled && !memoryStopped; }, recalled);
+  return json::object();
+}
+
 json guideTool() {
   const json words = {{"type", "string"}};
   return {
