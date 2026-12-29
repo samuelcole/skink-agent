@@ -573,6 +573,11 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert facts() == before
         say(rpc, "I like walnut bowls.")
         assert facts().keys() - before.keys() == {"I like walnut bowls."}
+        server.requests.clear()
+        denied = rpc(CONTROL, action="call", name="memory_forget", route=route("first"),
+                     arguments=dict(id="m1", reason="No longer true"))[0]
+        assert denied["result"] == dict(forgotten=True, reason_kept=False)
+        assert not server.requests
     # Nor when it says no, nor for a client that isn't a window.
     for options in (dict(allowed=None), dict(allowed="0"), dict(mode="acp")):
         with start("first", **options) as rpc:
@@ -1036,17 +1041,20 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             assert "result" in rpc(CONTROL, action="connect")[0]
             server.requests.clear()
             (root / "memory/checked-only").unlink(missing_ok=True)
+            selected = route(online) if online else "local"
             for name, arguments in listing:
                 meta = {"skink/provenance": now} if name == "memory_edit" else {}
-                reply = rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
+                reply = rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta,
+                            **({"route": selected} if name == "memory_edit" else {}))[0]
                 looked = dict(checked=True) if name == "memory_edit" else {}
                 assert {k: v for k, v in reply.get("result", {}).items() if k not in ("memory", "forgotten")} == dict(did=name, given=arguments, meta=meta, **looked), (online, reply)
             asked = [r["messages"][-1]["content"] for r in received("first", judging=True)]
             assert len(server.requests) == len(asked) and asked == (["I like straw hats."] if online else []), asked
             assert ("memory_edit", bool(online)) in checked_only()
 
-            def forget(key="m1", **args):
-                return rpc(CONTROL, action="call", name="memory_forget", arguments=dict(id=key, **args), _meta={})[0]["result"]
+            def forget(key="m1", via=selected, **args):
+                return rpc(CONTROL, action="call", name="memory_forget", arguments=dict(id=key, **args),
+                           _meta={}, **({"route": via} if via else {}))[0]["result"]
 
             server.requests.clear()
             reason = "é" * 300
@@ -1062,10 +1070,23 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                 assert called()[-1] == ["memory_forget", {"id": "m1"}]
                 assert checked_only() == {("memory_forget", False)}
             assert not server.requests
+
+            # The window can change AI without restarting the agent. Neither
+            # a missing route nor a failed local load may use the startup AI.
+            edit = dict(action="call", name="memory_edit", arguments=listing[1][1], _meta={"skink/provenance": now})
+            for via in (None, {"model": "missing"}, "local", route("second")):
+                remote = via == route("second")
+                available = remote or (via == "local" and not online)
+                assert forget(via=via, reason="New check") == dict(forgotten=True, reason_kept=available)
+                assert rpc(CONTROL, **edit, **({"route": via} if via else {}))[0]["result"]["checked"] == available
+                assert [name for name, _ in server.requests] == (["second", "second"] if remote else [])
+                server.requests.clear()
+            assert forget("unchecked", via=route("second"), reason="Old entry") == dict(forgotten=True, reason_kept=False)
+            assert not server.requests
             if online:
                 # Without an answer it's saved all the same, and a slow one
                 # doesn't end the service.
-                edit = dict(action="call", name="memory_edit", arguments=listing[1][1], _meta={"skink/provenance": now})
+                edit["route"] = selected
                 server.judge_fails = True
                 assert rpc(CONTROL, **edit)[0]["result"]["checked"] is False
                 assert forget(reason="I lost them.") == dict(forgotten=True, reason_kept=False)

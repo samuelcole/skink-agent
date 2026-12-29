@@ -320,6 +320,8 @@ private:
   bool localTools = false;
   std::string storeRoot;
   std::unique_ptr<Provider> alternateLocal;
+  std::once_flag localStarted;
+  Provider &routedLocal();
   // Set once in start(), never mutated after, so it needs no lock to read.
   bool backgroundLoadActive = false;
   // Pairs with modelStatus: whichever of initialize or the startup load's

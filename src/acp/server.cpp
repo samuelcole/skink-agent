@@ -43,6 +43,18 @@ void Session::startWork(function<void()> work) {
     throw;
   }
 }
+// Either a prompt or a memory check can be first to use the local model.
+Provider &Session::routedLocal() {
+  call_once(localStarted, [this] {
+    const string model = storeRoot + "/../models/"
+        "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf";
+    auto candidate = localProvider(model, storeRoot, stopped);
+    candidate->start();
+    alternateLocal = std::move(candidate);
+  });
+  return *alternateLocal;
+}
+
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
   bool sampling = false;
@@ -439,31 +451,20 @@ void Session::serve(Provider *provider, const string &modelName) {
           const auto &route = p.at("route");
           if (route == "local") {
             require(!localTools);
-            if (!alternateLocal) {
-              const string model = storeRoot + "/../models/"
-                  "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf";
-              // Loading the local model happens here, before run() ever
-              // starts a turn. A failure here (no model file, or not enough
-              // memory) must still leave a trace and a tagged reply, exactly
-              // as a failure inside run() would, rather than escaping as a
-              // bare, unrecorded error from the top-level catch below.
-              try {
-                auto candidate = localProvider(model, storeRoot, stopped);
-                candidate->start();
-                alternateLocal = std::move(candidate);
-              } catch (const MemoryRefusal &refusal) {
-                lock_guard lock(approval);
-                recordUnstarted(turn, visible, "memory", userTyped && !handedBack);
-                errorReply(id, -32603, memoryErrorData(refusal));
-                continue;
-              } catch (...) {
-                lock_guard lock(approval);
-                recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
-                errorReply(id, -32603, {{"reason", "turn_failed"}});
-                continue;
-              }
+            // A load failure before run() still needs a trace and a tagged reply.
+            try {
+              target = {shared_ptr<void>(), &routedLocal()};
+            } catch (const MemoryRefusal &refusal) {
+              lock_guard lock(approval);
+              recordUnstarted(turn, visible, "memory", userTyped && !handedBack);
+              errorReply(id, -32603, memoryErrorData(refusal));
+              continue;
+            } catch (...) {
+              lock_guard lock(approval);
+              recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
+              errorReply(id, -32603, {{"reason", "turn_failed"}});
+              continue;
             }
-            target = {shared_ptr<void>(), alternateLocal.get()};
           } else {
             target = configuredGateway(storeRoot, stopped, route);
           }

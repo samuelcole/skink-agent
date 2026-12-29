@@ -230,7 +230,7 @@ json MemoryService::sample(Provider &judge, const json &params,
 
 json MemoryService::request(const string &method, json params,
                             chrono::milliseconds timeout,
-                            const atomic_bool &stop, Provider *judge,
+                            const atomic_bool &stop, const Judge *judge,
                             bool inTurn) {
   const string tool = params.value("name", "");
   const auto call = make_shared<Call>();
@@ -294,7 +294,7 @@ json MemoryService::request(const string &method, json params,
     const auto asked = Clock::now();
     json answer;
     try {
-      answer = sample(*judge, question.at("params"), stop, inTurn);
+      answer = sample(judge->get(), question.at("params"), stop, inTurn);
     } catch (...) {
     }
     lock.lock();
@@ -310,7 +310,7 @@ json MemoryService::request(const string &method, json params,
   }
 }
 
-json MemoryService::call(Provider &judge, const atomic_bool &stop,
+json MemoryService::call(const Judge &judge, const atomic_bool &stop,
                          const string &tool, json args, json meta,
                          bool inTurn) {
   // A plain forget needs neither a model nor the newer service arguments.
@@ -323,7 +323,7 @@ json MemoryService::call(Provider &judge, const atomic_bool &stop,
                     (tool == "memory_forget" && args.contains("reason"));
   // Memories from before passwords were looked for can hold one. The service
   // keeps those from an online model, to answer with or to judge with.
-  if (judge.id != "native" && (tool == "recall" || asks))
+  if (judge.online && (tool == "recall" || asks))
     args["checked_only"] = true;
   auto result =
       request("tools/call",

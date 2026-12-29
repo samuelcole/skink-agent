@@ -493,9 +493,26 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const bool changes = tool == "retain" || tool == "delete" ||
                        tool == "memory_edit" || tool == "memory_forget" ||
                        tool == "memory_restore";
+  MemoryService::Judge judge(provider);
+  unique_ptr<Provider> gateway;
+  if (tool == "memory_edit" || tool == "memory_forget") {
+    // The window can change AI without restarting this agent. Only its
+    // explicit choice may see these words. A missing or unusable route
+    // refuses sampling, not the change to the list. Never forward the
+    // route (which can contain credentials) to the memory service.
+    const bool local = p.contains("route") && p.at("route") == "local";
+    judge = {!local, [&, local]() -> Provider & {
+      if (local)
+        return localTools ? provider : routedLocal();
+      require(onlineMemory);
+      if (!gateway)
+        gateway = configuredGateway(storeRoot, memoryStopped, p.at("route"));
+      return *gateway;
+    }};
+  }
   try {
     const auto answer =
-        service.call(provider, memoryStopped, tool, arguments, meta);
+        service.call(judge, memoryStopped, tool, arguments, meta);
     if (changes && changedSomething(tool, answer))
       changedMemories(work.order);
     return answer;

@@ -36,6 +36,8 @@ The client's own calls wait in the same line, with map and site tool calls ahead
 
 `memory_list`, `memory_edit`, `memory_forget` and `memory_restore` (see `skink-memory`'s `CONTRACT.md`) are for the person's own list of what Skink remembers: they work without a loaded model, and no AI is ever offered them. `memory_edit` asks the AI in use whether the new words tell a password, so it can take as long as that AI does. Without an answer the words are saved unchecked, and an online AI isn't given them.
 
+For `memory_edit` and `memory_forget`, the window sends the current AI in `_skink/memory`'s top-level `params.route`, just like `_skink/prompt`: `"local"` or a gateway configuration. This applies even if the AI hasn't changed. The route stays with the agent. If it's missing, unavailable or not allowed to use memory, the agent refuses the check rather than asking the AI it started with. The service saves the edit unchecked or forgets without keeping the reason.
+
 `memory_forget` needs no AI for a blank reason. The window must omit `reason` or send a string of at most 300 characters. Older services reject a reason and forget nothing. A service that accepts a reason marks the memory forgotten before asking the AI in use to check it for passwords, codes and card numbers. With an online AI, `checked_only` keeps the service from asking about an unchecked memory.
 
 The reply waits for the check. If the check is skipped, fails or finds a secret, the service replies `forgotten: true, reason_kept: false`. If memory is turned off or the service ends before the reply arrives, the window gets an error even if the mark was already saved.
