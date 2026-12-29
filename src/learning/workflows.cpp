@@ -136,7 +136,10 @@ json *workflowIn(json &guide, const string &id) {
 }
 
 // Whether a step leaves out a name, of a control, a tool or a page. It could be any.
-bool leavesNameOut(const json &workflow) {
+bool leavesNameOut(const json &workflow, const json &sections) {
+  for (const auto &section : sections)
+    if (section.value("urlPattern", "").find("{name}") != string::npos)
+      return true;
   for (const auto &step : workflow.at("steps")) {
     const auto name = step.value("/x-skink/action/name"_json_pointer, "");
     if (step.value("tool", "") == "{tool}" || name == "{item}" ||
@@ -190,6 +193,10 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
   vector<string> typed(terms.typed.begin(), terms.typed.end());
   for (const auto &text : trace.typed)
     typed.push_back(text.text);
+  PersonalTerms blank;
+  for (const auto &text : typed)
+    blank.type(text);
+  blank.said.clear();
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
     for (const auto &entry : *list)
@@ -220,7 +227,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (disclosesMemory(addresses, recalled, trace.wrote))
         continue;
     }
-    const auto taught = induce(trace, origin, terms, own, read(origin));
+    const auto taught = induce(trace, origin, blank, own, read(origin));
     if (!publicSite(origin) || taught.is_null())
       continue;
     json who = {{"source", "learned"}, {"at", milliseconds()}};
@@ -259,10 +266,16 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (fits(one.at("title"), kLongestTitle))
         incoming["workflows"].push_back(one);
     }
-    // Numbers, ids and email addresses.
-    generalizeMap(incoming, {});
-    if (addsTyped(incoming, typed))
+    // Before anything is blanked, as in goose: a memory without its number is
+    // still the memory. Addresses were checked above, with what the person wrote.
+    json names = json::array();
+    for (const auto &workflow : incoming["workflows"])
+      for (const auto &step : workflow.at("steps"))
+        names.push_back({step.value("tool", ""), step.value("/x-skink/action/name"_json_pointer, "")});
+    if (disclosesMemory(names, recalled, {}))
       continue;
+    // Numbers, ids, email addresses and the whole of what was typed, as in goose.
+    generalizeMap(incoming, blank);
     // Screening can take seconds. Don't hold the file lock while waiting or
     // recreate notes another window removed in the meantime.
     // Compare the actual string values, before JSON escaping changes
@@ -303,7 +316,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
           for (const char *mark : {"distilled", "browsed"})
             if (old.value(mark, false))
               extra[mark] = true;
-          if (old.value("said", false) && !extra.value("said", false) && !leavesNameOut(workflow))
+          if (old.value("said", false) && !extra.value("said", false) && !leavesNameOut(workflow, incoming.at("sections")))
             for (const auto &step : workflow.at("steps"))
               shown.insert(step.value("section", ""));
         }

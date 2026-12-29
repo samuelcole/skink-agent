@@ -44,6 +44,17 @@ string lettersHash(const string &text) {
 // inherit each other's successful visits.
 string sectionId(const string &path) { return "page-" + lettersHash(path); }
 
+// The address as it will be saved, without what was typed. Ids are made from
+// this, or each new search would be a page and a task of its own.
+string addressToSave(const string &path, const PersonalTerms &typed) {
+  json map;
+  map["sections"] = json::array();
+  map["sections"].push_back({{"url", path}});
+  generalizeMap(map, typed);
+  const auto &section = map.at("sections")[0];
+  return section.value("url", section.value("urlPattern", path));
+}
+
 vector<string> partsOf(const string &path) {
   vector<string> parts{""};
   for (const char c : path.substr(0, path.find('?')))
@@ -264,8 +275,8 @@ bool hideOwn(PageKind &kind, const string &origin, const Own &own, bool &said) {
   return hidden;
 }
 
-json sectionFor(const PageKind &kind, bool said) {
-  json section = {{"id", sectionId(kind.path)},
+json sectionFor(const PageKind &kind, const string &id, bool said) {
+  json section = {{"id", id},
                   {"title", kind.title},
                   {kind.pattern ? "urlPattern" : "url", kind.path}};
   if (!kind.blank.empty())
@@ -445,70 +456,7 @@ bool holdsOwnWord(const string &text, const set<u32string> &own) {
   return theirs();
 }
 
-// Only its letters and digits, plainly spelled, with one space for each gap.
-static u32string spelled(const string &text) {
-  u32string out;
-  for (const char32_t c : foldText(text))
-    if (isWord(c))
-      out += c;
-    else if (!out.empty() && out.back() != U' ')
-      out += U' ';
-  if (!out.empty() && out.back() == U' ')
-    out.pop_back();
-  return out;
-}
-
-// Whether a text holds the whole of what was typed: as whole words, or from five
-// letters on inside a longer word or without its gaps, as in /anamarlowe.
-static bool holdsTyped(const string &text, const vector<string> &typed) {
-  const auto closed = [](u32string words) {
-    erase(words, U' ');
-    return words;
-  };
-  const string plain = percentDecoded(text);
-  for (const auto &one : {plain, apart(plain)}) {
-    const auto words = U' ' + spelled(one) + U' ', whole = closed(words);
-    for (const auto &value : typed) {
-      const auto sought = spelled(value), joined = closed(sought);
-      if (joined.size() < 3)
-        continue; // "11" would take the site's own words with it
-      const bool unspaced = any_of(joined.begin(), joined.end(), [](char32_t c) { return c >= 0x0E00; });
-      if (words.find(U' ' + sought + U' ') != u32string::npos ||
-          ((joined.size() >= 5 || unspaced) && whole.find(joined) != u32string::npos))
-        return true;
-    }
-  }
-  return false;
-}
-
-// Everything a page, a site or the AI wrote in what a task would add: addresses,
-// names, keys and tools. Titles and ids are made from those, and the rest is
-// written here. A field nobody thought of is looked at too.
-bool addsTyped(const json &added, const vector<string> &typed) {
-  static const set<string> made{"id", "section", "title", "blank", "hint", "do", "role", "source"};
-  if (added.is_string())
-    return !ourBlank(added) && holdsTyped(added, typed);
-  if (!added.is_structured())
-    return false;
-  for (const auto &[key, value] : added.items()) {
-    if (added.is_object() && made.contains(key))
-      continue;
-    if (key == "url" || key == "urlPattern") {
-      const string address = value;
-      string own;
-      for (const auto &part : partsOf(address))
-        own += "/" + (ourBlank(part) ? "" : part);
-      if (const auto query = address.find('?'); query != string::npos)
-        own += "/" + address.substr(query + 1, address.rfind("={words}") - query - 1);
-      if (holdsTyped(own, typed))
-        return true;
-    } else if (addsTyped(value, typed))
-      return true;
-  }
-  return false;
-}
-
-json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
+json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &typed,
             const set<u32string> &words, const json &guide) {
   using Entry = SiteTrace::Entry;
   const auto known = trace.published.find(origin);
@@ -533,7 +481,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
   json sections = json::array(), workflows = json::array();
   const auto addSection = [&](const PageKind &kind, bool theirs) {
     said = said || theirs;
-    const auto next = sectionFor(kind, theirs);
+    const auto next = sectionFor(kind, sectionId(addressToSave(kind.path, typed)), theirs);
     const auto same = find_if(sections.begin(), sections.end(), [&](const json &s) {
       return s.at("id") == next.at("id");
     });
@@ -544,6 +492,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
   json steps = json::array(), identity = json::array();
   for (const auto &entry : entries) {
     json action, section;
+    string saved;
     if (entry.what == "open") {
       auto kind = kindOf(trace, entry, own);
       if (!kind)
@@ -552,7 +501,8 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
       hideOwn(*kind, origin, own, theirs);
       addSection(*kind, theirs);
       lastTitle = kind->title;
-      section = sectionId(kind->path);
+      saved = addressToSave(kind->path, typed);
+      section = sectionId(saved);
       action = {{"do", "open"}, {"url", kind->path}};
     } else if (steps.empty()) {
       // A workflow starts where a page was opened, not with a click left over
@@ -580,6 +530,8 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
     // The heading above a step is a hint that may or may not be known, so it
     // isn't part of what makes two runs the same workflow.
     identity.push_back(step);
+    if (!saved.empty())
+      identity.back()["action"]["url"] = saved;
     if (!entry.under.empty())
       step["action"]["under"] = "{heading}";
     steps.push_back(step);
@@ -596,10 +548,11 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
     bool theirs = false;
     hideOwn(*kind, origin, own, theirs);
     addSection(*kind, theirs);
-    read = {{"id", "learned-read-" + lettersHash(kind->path)},
+    const auto saved = addressToSave(kind->path, typed);
+    read = {{"id", "learned-read-" + lettersHash(saved)},
             {"title", "Read " + kind->title},
             {"steps",
-             {{{"section", sectionId(kind->path)},
+             {{{"section", sectionId(saved)},
                {"action", {{"do", "open"}, {"url", kind->path}}}},
               {{"hint", kReadHint}}}}};
   }

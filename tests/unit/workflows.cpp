@@ -38,6 +38,16 @@ struct Store {
   }
 };
 
+// What's saved, without the time it was: any digits can turn up in that.
+static string savedText(const Store &store) {
+  auto guide = store.guides.read(shop);
+  if (guide.is_object())
+    for (const char *list : {"sections", "workflows"})
+      for (auto &one : guide.at(list))
+        one.at("x-skink").erase("at");
+  return guide.dump();
+}
+
 static vector<string> all(const json &guide, const char *list, const char *key) {
   vector<string> out;
   for (const auto &one : guide.at(list))
@@ -751,7 +761,8 @@ static void saidWords() {
     require(has(alone({.path = path, .said = "hello"}), "\"" + path + "\""));
   require(has(alone({.path = "/orders/88123", .said = "hello"}), "/orders/{n}"));
   // What stayed this way isn't proof that the word is the site's: a note can't
-  // have it, and what's typed later still goes.
+  // have it. Typing it later blanks it in that task, not in what was saved before,
+  // as in goose.
   Store store;
   learnt(store, {});
   learnt(store, {});
@@ -762,9 +773,9 @@ static void saidWords() {
     return in.guides.takeTopic(shop, id, "Topic: Messages\nMarlowe answers in the evening.", terms, anything, in.guides.generation());
   };
   require(note(store) == "not safe to keep");
-  const auto before = store.guides.read(shop);
   learnt(store, {.typed = "Marlowe"});
-  require(store.guides.read(shop) == before);
+  require(note(store) == "not safe to keep");
+  require(has(store.guides.read(shop).dump(), "Message {value}"));
   // Nor does opening the page again, for something else, make it so. The guide
   // itself can be what named it.
   Store plain;
@@ -779,9 +790,9 @@ static void saidWords() {
   require(note(plain).empty());
 }
 
-// Whatever a task would add, wherever it is and whatever the guide had before: if
-// it holds the whole of what was typed, or a long part of a memory, nothing of that
-// task is saved. An ordinary word they share stays, as in goose. Sam's choice.
+// Whatever a task would add, wherever it is and whatever the guide had before: the
+// whole of what was typed is blanked in it. If a name holds a memory, or a long part
+// of one, nothing of that task is saved. An ordinary word they share stays, as in goose.
 static void lastCheck() {
   const auto visit = [](const string &path, const string &button) {
     SiteTrace trace;
@@ -798,20 +809,25 @@ static void lastCheck() {
   const auto before = known.guides.read(shop);
   require(has(before.dump(), "/team/marlowe"));
   known.learn(visit("/team/marlowe/orders", "Marlowe"), "", "Marlowe");
-  require(known.guides.read(shop) == before);
+  const auto after = known.guides.read(shop);
+  size_t old = 0;
+  for (const auto &section : after.at("sections"))
+    old += has(section.dump(), "arlowe");
+  require(old == 1 && has(after.dump(), "/team/marlowe") && !has(after.dump(), "/marlowe/orders"));
   // In an address, in what looks like one of our own blanks, in a tool's name,
-  // and whatever its accents, capitals or the marks between its words.
+  // and whatever its capitals. An address can have dashes for its spaces. One that
+  // is spelled another way stays, as in goose: /AnaMarlowe after "Ana Marlowe".
   for (const auto &[typed, path, name] : vector<array<string, 3>>{
            {"Marlowe", "/marlowe", "Info"}, {"Marlowe", "/anamarlowe", "Info"}, {"Marlowe", "/people/{marlowe}", "Info"},
-           {"Ana Marlowe", "/people/ana-marlowe", "Info"}, {"Ana Marlowe", "/ana/marlowe", "Info"}, {"Ana Marlowe", "/AnaMarlowe", "Info"},
+           {"Ana Marlowe", "/people/ana-marlowe", "Info"}, {"Ana Marlowe", "/ana/marlowe", "Info"},
            {"Marlowe", "/people", "Select {Marlowe}"}, {"Marlowe", "/people", "{Marlowe}"}, {"Marlowe", "/people", "%7BMarlowe%7D"},
-           {"José", "/people", "Message JOSÉ"}, {"José", "/people", "MessageJose"}, {"José", "/people/jos%C3%A9", "Info"},
-           {"May", "/people/may", "Info"}, {"予約する", "/people", "今予約する"}}) {
+           {"José", "/people", "Message JOSÉ"}, {"José", "/people/jos%C3%A9", "Info"},
+           {"737", "/people", "Code737"}, {"R%41ven", "/people", "R%41ven"}, {"May", "/people/may", "Info"}, {"予約する", "/people", "今予約する"}}) {
     Store store;
     store.learn(visit(path, name), "", typed);
-    // Nothing is saved, or the name was already left out as a deeper part is.
-    const auto saved = lowered(store.guides.read(shop).dump());
-    for (const string part : {"marlowe", "jos", "/may", "予約する"})
+    const auto saved = lowered(savedText(store));
+    require(has(saved, "next")); // the rest of the task is kept
+    for (const string part : {"marlowe", "jos", "/may", "予約する", "737", "ven"})
       require(!has(saved, part));
   }
   Store tool;
@@ -854,7 +870,7 @@ static void lastCheck() {
     auto second = visit("/marlowe", "Info");
     second.act(shop, "click", role, "Cancel");
     require(store.learn(second).at(0).repeated.empty() || role == "link");
-    for (const auto &section : store.guides.read(shop).at("sections"))
+    for (const auto saved = store.guides.read(shop); const auto &section : saved.at("sections"))
       require(section.value("url", "") != "/marlowe" || section.value("/x-skink/said"_json_pointer, false));
   }
 }
@@ -877,24 +893,184 @@ static void namedAgain() {
   }
 }
 
-// A password, a card number or a code, if one ever was typed, isn't in what's
-// saved, wherever the site then shows it.
-static void secrets() {
-  for (const string secret : {"hunter2-Tulip", "4111 1111 1111 1111", "4111111111111111", "482913", "12/29", "737"})
-    for (const string place : {"address", "deeper", "query", "button", "link"}) {
+// Naming a memory's words in the chat makes the page they name theirs, not the
+// whole memory as a button's name. Nor is it saved without its number or email.
+static void memoryNamed() {
+  for (const string memory : {"Violet Orchard Lane", "Violet Orchard Lane 4829", "Ann Marlowe ann@marlowe.example oncology"})
+    for (const string wrote : {"Find " + memory, string("hello")}) {
+      Store store;
+      SiteTrace visit;
+      PersonalTerms terms;
+      visit.wrote = {wrote};
+      terms.hear(wrote);
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "click", "button", memory);
+      visit.act(shop, "click", "button", "Next");
+      store.guides.learn(visit, terms, anything, {memory});
+      require(store.guides.read(shop).is_null());
+    }
+  // Asking again for a page with a long address still teaches.
+  const string page = shop + "/current-and-upcoming-exhibitions-and-talks", asked = "When does " + page + " close?";
+  Store store;
+  SiteTrace visit;
+  PersonalTerms terms;
+  visit.wrote = {asked};
+  terms.hear(asked);
+  visit.open(page, "Shows");
+  visit.read(page, "Shows");
+  store.guides.learn(visit, terms, anything, {asked});
+  require(has(store.guides.read(shop).dump(), "/current-and-upcoming-exhibitions-and-talks"));
+}
+
+// Two results whose names were left out don't show that a word the person said
+// in both is the site's.
+static void otherResult() {
+  Store store;
+  for (const string person : {"violet", "amber"}) {
+    SiteTrace visit;
+    PersonalTerms terms;
+    terms.hear(person == "violet" ? "Marlowe and Violet" : "Amber");
+    visit.open(shop + "/marlowe", "Info");
+    visit.act(shop, "click", "button", "Show");
+    visit.act(shop, "click", "button", "Next");
+    visit.read(shop + "/team/" + person, "Profile");
+    store.guides.learn(visit, terms, anything);
+  }
+  bool marked = false;
+  for (const auto saved = store.guides.read(shop); const auto &section : saved.at("sections"))
+    marked = marked || (section.value("url", "") == "/marlowe" && section.value("/x-skink/said"_json_pointer, false));
+  require(marked);
+}
+
+// A code or a card number typed into an ordinary box is blanked where the site shows
+// it the way it was typed. One the site writes differently isn't: "482-913" after
+// 482913 stays, as in goose. Nothing is typed into a password box: see lookup.py.
+static void typedAsShown() {
+  for (const string secret : {"hunter2-Tulip", "C++", "#42", "4111 1111 1111 1111", "4111111111111111", "482913", "4829", "12/29", "737"})
+    for (const string place : {"address", "deeper", "query", "button", "inside", "link"}) {
       string joined = secret;
       erase(joined, ' ');
       Store store;
       SiteTrace visit;
       visit.open(shop + "/", "Home");
       visit.act(shop, "type", "textbox", "Code", "", "", secret);
-      visit.act(shop, "click", place == "link" ? "link" : "button", place == "button" || place == "link" ? "Use " + secret : "Next");
+      visit.act(shop, "click", place == "link" ? "link" : "button", place == "inside" ? "Code" + secret + "ok" : place == "button" || place == "link" ? "Use " + secret : "Next");
       visit.read(shop + (place == "address" ? "/" + joined : place == "deeper" ? "/pay/" + joined : place == "query" ? "/pay?code=" + joined : "/pay"), "Pay");
       store.learn(visit, "", secret);
-      const auto saved = store.guides.read(shop).dump() + store.guides.shown(shop, true);
+      const auto saved = savedText(store) + store.guides.shown(shop, true);
       for (const string &part : {secret, joined})
         require(!has(saved, part));
     }
+  // An address has a dash for a space.
+  for (const string place : {"/j-d", "/pay/j-d"}) {
+    Store store;
+    SiteTrace visit;
+    visit.open(shop + "/", "Home");
+    visit.act(shop, "type", "textbox", "Name", "", "", "J D");
+    visit.act(shop, "click", "button", "Next");
+    visit.read(shop + place, "Pay");
+    store.learn(visit, "", "J D");
+    require(!has(savedText(store), "j-d") && has(savedText(store), "{value}"));
+  }
+  // Nor in the name of a site's own tool.
+  for (const auto &[secret, name] : {pair<string, string>{"737", "code737"}, {"AB7", "openAB7x"}, {"li9", "sendLi9now"}}) {
+    Store store;
+    SiteTrace visit;
+    visit.open(shop + "/", "Home");
+    visit.act(shop, "type", "textbox", "Code", "", "", secret);
+    visit.tool("pages__shop_example_page__" + name);
+    visit.read(shop + "/pay", "Pay");
+    store.learn(visit, "", secret);
+    const auto saved = store.guides.read(shop);
+    require(has(saved.dump(), "{tool}") && !has(saved.dump(), name));
+  }
+}
+
+// Each new search that lands on an address of its own is the same page and the
+// same task. Taken as new ones, they'd push out everything else the site taught.
+static void typedAddresses() {
+  for (const string shape : {"/*", "/*/results", "/tag-*"}) {
+    Store store;
+    SiteTrace rooms;
+    rooms.open(shop + "/", "Home");
+    rooms.act(shop, "click", "button", "Rooms");
+    rooms.act(shop, "click", "button", "Prices");
+    rooms.read(shop + "/rooms", "Rooms");
+    store.learn(rooms, "", "");
+    bool repeated = false;
+    for (int i = 0; i < 45; ++i) {
+      const string word = string("word") + char('a' + i / 26) + char('a' + i % 26);
+      SiteTrace visit;
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "type", "textbox", "Search", "", "", word);
+      visit.act(shop, "click", "button", "Go");
+      auto path = shape;
+      path.replace(path.find('*'), 1, word);
+      visit.read(shop + path, "Page");
+      const auto learned = store.learn(visit, "", word);
+      repeated = !learned.empty() && !learned.front().repeated.empty();
+    }
+    const auto guide = store.guides.read(shop);
+    require(guide.at("workflows").size() == 2 && guide.at("sections").size() == 3);
+    require(has(guide.dump(), "Prices") && has(guide.dump(), "\"/rooms\""));
+    require(guide.at("/workflows/1/x-skink/runs"_json_pointer) == 45 && repeated);
+    // Every step still names a page that's there.
+    set<string> pages;
+    for (const auto &section : guide.at("sections"))
+      pages.insert(section.at("id").get<string>());
+    for (const auto &workflow : guide.at("workflows"))
+      for (const auto &step : workflow.at("steps"))
+        require(!step.contains("section") || pages.contains(step.at("section").get<string>()));
+  }
+  // What the site taught before stays, whatever is typed there later: "read" is
+  // in Skink's own words, and "events" in the address the person asked about.
+  for (const string word : {"read", "the", "ticket", "events"}) {
+    Store store;
+    const auto events = [&] {
+      SiteTrace visit;
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "click", "button", "Events");
+      visit.act(shop, "click", "button", "Tickets");
+      visit.read(shop + "/events", "Events");
+      return store.learn(visit, "show me the events");
+    };
+    events();
+    SiteTrace search;
+    search.open(shop + "/", "Home");
+    search.act(shop, "type", "textbox", "Search", "", "", word);
+    search.act(shop, "click", "button", "Go");
+    search.read(shop + "/find", "Results");
+    store.learn(search, "", word);
+    require(has(store.guides.read(shop).dump(), "Tickets") && has(store.guides.read(shop).dump(), "\"/events\""));
+    const auto again = events();
+    require(!again.empty() && !again.front().repeated.empty());
+  }
+  // Nor does another search start the count again.
+  Store cart;
+  for (const string word : {"lamp", "art", "lamp"}) {
+    SiteTrace visit;
+    visit.open(shop + "/", "Home");
+    visit.act(shop, "type", "textbox", "Search", "", "", word);
+    visit.act(shop, "click", "button", "Add to cart");
+    visit.read(shop + "/cart", "Cart");
+    cart.learn(visit, "add a " + word + " to my cart", word);
+  }
+  int most = 0;
+  const auto carts = cart.guides.read(shop);
+  for (const auto &workflow : carts.at("workflows"))
+    most = max(most, workflow.value("/x-skink/runs"_json_pointer, 0));
+  require(most >= 2);
+  // Two buttons named by what was typed can be two tasks.
+  Store store;
+  for (const string word : {"violet", "amber"}) {
+    SiteTrace visit;
+    visit.open(shop + "/", "Home");
+    visit.act(shop, "type", "textbox", "Colour", "", "", word);
+    visit.act(shop, "click", "button", "Use " + word);
+    visit.read(shop + "/", "Home");
+    const auto learned = store.learn(visit, "", word);
+    require(learned.empty() || learned.front().repeated.empty());
+  }
 }
 
 // Another process has the notes' lock. Learning gives up at once, since the next
@@ -906,19 +1082,22 @@ static void locked() {
   visit.open(shop + "/hours", "Hours");
   visit.read(shop + "/hours", "Hours");
   const auto folder = store.guides.file(shop).parent_path();
-  promise<void> held;
+  promise<void> held, learned;
+  bool gaveUp = false;
   thread other([&] {
     withFileLock(folder, [&] {
       held.set_value();
-      this_thread::sleep_for(chrono::seconds(2));
+      // Held until learning is over, however slow the computer is. If learning
+      // waited for the lock, only this limit would end it.
+      gaveUp = learned.get_future().wait_for(chrono::seconds(30)) == future_status::ready;
     });
   });
   held.get_future().wait();
-  const auto began = chrono::steady_clock::now();
   store.guides.learn(visit, {}, anything);
-  const auto took = chrono::steady_clock::now() - began;
+  learned.set_value();
   other.join();
-  require(took < chrono::seconds(1) && store.guides.read(shop).is_null());
+  require(gaveUp);
+  require(store.guides.read(shop).is_null());
   store.guides.learn(visit, {}, anything);
   require(!store.guides.read(shop).is_null());
 }
@@ -1079,7 +1258,10 @@ int main(int argc, char **argv) {
   if (on("said")) saidWords();
   if (on("last")) lastCheck();
   if (on("named")) namedAgain();
-  if (on("secrets")) secrets();
+  if (on("memory-named")) memoryNamed();
+  if (on("result")) otherResult();
+  if (on("typed-as-shown")) typedAsShown();
+  if (on("typed-addresses")) typedAddresses();
   if (on("locked")) locked();
   if (on("unchanged")) unchangedPage();
   if (on("reads")) readsRepeat();
