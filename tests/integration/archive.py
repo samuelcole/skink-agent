@@ -43,6 +43,7 @@ class Pages(BaseHTTPRequestHandler):
         if request["method"] == "tools/list":
             if getattr(self.server, "fail_lists", 0):
                 self.server.fail_lists -= 1
+                self.server.failed_lists += 1
                 self.send_error(500)
                 return
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in
@@ -88,7 +89,7 @@ class Agent:
     def rpc(self, method, **params):
         self.serial += 1
         self.answer, self.results, self.steps, self.asked = "", [], [], 0
-        self.calls = []
+        self.calls, self.statuses = [], []
         self.send(id=self.serial, method=method, params=params)
         for line in self.proc.stdout:
             msg = json.loads(line)
@@ -113,7 +114,9 @@ class Agent:
             if update.get("sessionUpdate") == "tool_call":
                 self.calls.append(update["title"])
             if update.get("sessionUpdate") == "tool_call_update":
-                self.steps.append(update.get("_meta", {}).get("skink", {}).get("step"))
+                details = update.get("_meta", {}).get("skink", {})
+                self.statuses.append((update["status"], details.get("permission")))
+                self.steps.append(details.get("step"))
                 if "content" in update:
                     self.results.append((update["status"], update["content"][0]["content"]["text"]))
         raise AssertionError("agent disconnected")
@@ -476,6 +479,10 @@ def an_online_ai_asks_about_anothers_tasks():
                 told = a.ask("Marrow FROM BEFORE?", others, search, ends=ends)
                 assert a.asked == 1 and a.answer == "", (share, a.asked, a.answer)
                 assert not any(r[0] == "completed" or any(word in r[1] for word in hidden) for r in told), (share, told)
+                if share == "stop":
+                    assert a.statuses == [("failed", "cancelled")], a.statuses
+                    a.open(a.sid)
+                    assert a.statuses == [("failed", "cancelled")], a.statuses
                 a.share = True
                 assert "stuffed" in a.ask("Marrow FROM BEFORE?", others)[0][1] and a.asked == 1, share
             # A yes is for what fits, not for the last ones when nothing does.
@@ -550,14 +557,24 @@ def losing_page_tools_does_not_lose_the_archive():
     with store() as (root, server):
         with agent(root, server) as a:
             fill(a)
-        with agent(root, server, ai="codex") as a:
+        trace = root / "last-tool.jsonl"
+        with agent(root, server, ai="codex", SKINK_TEST_LAST_TOOL=str(trace)) as a:
             for failures in (1, 2):
+                trace.write_text("")
+                server.failed_lists = 0
                 a.open()
                 server.still_used, server.after_yes = False, failures
                 results = a.ask("Marrow FROM BEFORE? TELL", ("pages__webpane_point", dict(text=PASSAGE)),
                                 (SEARCH, dict(query="marrow", others=True)))
                 assert a.asked == 1 and results[-1][0] == "completed" and "stuffed" in results[-1][1], results
-                assert not server.fail_lists and ("No more tools" in a.answer) == (failures == 2), a.answer
+                assert not server.fail_lists and server.failed_lists == failures, server.failed_lists
+                assert [name for name, _ in server.calls] == ["webpane_point"], server.calls
+                assert [status for status, _ in results] == ["failed", "completed"], results
+                (last,) = map(json.loads, trace.read_text(encoding="utf-8").splitlines())
+                assert last["name"] == SEARCH and "stuffed" in last["text"], last
+                assert ("No more tools" in last["text"]) == (failures == 2), last
+                assert (last["tools"] == 0) == (failures == 2), last
+                assert "stuffed" in a.answer and "No more tools" not in a.answer, a.answer
 
 
 def terminal_turn_retires_a_page_step_without_blocking_later_recall():

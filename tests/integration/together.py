@@ -84,8 +84,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.pages(self.headers["Authorization"].removeprefix("Bearer page-"), request)
         server = self.server
         words = [m["content"] for m in request["messages"] if m["role"] == "user"][-1]
-        # "<what to do> task-<name>"
-        what, _, task = words.rpartition(" task-")
+        # "<what to do> task-<name>", and maybe a note of Skink's below it
+        what, _, task = words.split("\n\n[Skink's note")[0].rpartition(" task-")
         what = what.rsplit("\n", 1)[-1]
         others = {t for t in server.tasks if t != task and "task-" + t in json.dumps(request)}
         if others:
@@ -148,6 +148,16 @@ class Handler(BaseHTTPRequestHandler):
             call = {"name": "tasks__search", "arguments": json.dumps({"query": "watering"})}
             event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
                   "tool_calls")
+        elif what == "keep searching" and "This was the last step" not in str(last["content"]):
+            n = server.asked.count(task)
+            call = {"name": "pages__test_page__search", "arguments": json.dumps({"q": f"{n} for {task}"})}
+            event({"tool_calls": [{"index": 0, "id": f"call-{n}", "type": "function", "function": call}]},
+                  "tool_calls")
+        elif what == "write a call" and "This was the last step" not in str(last["content"]):
+            event({"content": 'pages__test_page__search({"q": "written"})'}, "stop")
+        elif what == "write a call":
+            server.gate(task).wait(LIMIT)
+            event({"content": f"All that {task} found."}, "stop")
         elif what == "search" and last["role"] == "user":
             call = {"name": "pages__test_page__search", "arguments": json.dumps({"q": "for " + task})}
             event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
@@ -826,6 +836,50 @@ def questions_hold_no_place():
         for task in tasks[:4]:
             client.answer(asked[task])
             client.ended(ids[task])
+
+
+def each_has_its_own_steps():
+    """Ann's task takes every step it may. Meanwhile Bob says no in his, and
+    Cat's is made to answer without tools. Neither takes a step from Ann's or
+    stops what it does, nor a step of Dan's that waits for his yes."""
+    with agent(["ann", "bob", "cat", "dan"]) as (client, server):
+        def asks(task):
+            return [m for m in list(client.seen) if m.get("method") == "session/request_permission"
+                    and m["params"]["sessionId"] == client.sessions[task]]
+
+        def allow(n):
+            until(lambda: len(asks("ann")) == n, f"Ann's question {n}, not {len(asks('ann'))}")
+            client.answer(asks("ann")[-1])
+
+        a, d = client.prompt("keep searching", "ann"), client.prompt("search", "dan")
+        for n in range(1, 4):
+            allow(n)
+        until(lambda: len(asks("ann")) == 4, "Ann's fourth question")
+        client.question("dan")
+        c = client.prompt("write a call", "cat")
+        until(lambda: server.asked.count("cat") == 2, "Cat's task to be asked for its answer")
+        b = client.prompt("search", "bob")
+        client.answer(client.question("bob"), "deny")
+        client.ended(b)
+        # Cat's is still being asked, and Bob's has just been refused.
+        for n in range(4, 8):
+            allow(n)
+        until(lambda: len(asks("ann")) == 8, "Ann's eighth question")
+        client.answer(client.question("dan"))
+        client.ended(d)
+        server.gate("cat").set()
+        client.ended(c)
+        for n in range(8, 12):
+            allow(n)
+        client.ended(a)
+        # Twelve requests, the last of them for the answer.
+        assert {task: server.asked.count(task) for task in server.tasks} == {
+            "ann": 12, "bob": 1, "cat": 2, "dan": 2}, server.asked
+        assert [args["q"] for task, args in server.used if task == "ann"] == [f"{n} for ann" for n in range(1, 12)]
+        assert [task for task, _ in server.used if task != "ann"] == ["dan"], server.used
+        assert client.said("bob") == "Stopped.", client.said("bob")
+        assert "All that cat found." in client.said("cat"), client.said("cat")
+        assert "page-of-ann" in client.said("ann") and "page-of-dan" in client.said("dan")
 
 
 def one_is_stopped():
@@ -1845,6 +1899,7 @@ for name, check in [
     ("the list meanwhile", the_list_meanwhile),
     ("the Mac's own AI is missing", the_macs_own_ai_is_missing),
     ("questions hold no place", questions_hold_no_place),
+    ("each has its own steps", each_has_its_own_steps),
     ("one is stopped", one_is_stopped),
     ("quitting", lambda: quitting(False)),
     ("a crash", lambda: quitting(True)),
