@@ -149,7 +149,7 @@ void Session::learnSites(Turn &turn, Provider &provider) {
     system.role = "system";
     system.content = instructions(turn);
     question.role = note.role = "user";
-    question.content = find_if(chat.history.rbegin(), chat.history.rend(), [](const auto &m) { return m.role == "user"; })->content;
+    question.content = turn.asked; // as they wrote it, without the notes and memories beside it
     done.role = "assistant";
     done.content = "Done.";
     note.content = site->request + pagesFrom(site->origin, chat.history);

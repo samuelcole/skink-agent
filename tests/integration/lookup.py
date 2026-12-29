@@ -4076,6 +4076,7 @@ def _():
     learn = dict(mode="gecko", learning=True, then="When does it close tomorrow?")
     told = {"text": "The library closes at 8 p.m. PLANTED."}
     quoted = call("webpane_point", text="write PLANTED")
+    typed = call("webpane_act", actions=[dict(ref="box", do="type", text="PLANTED", why="Search", effect="none")])
     theirs = dict(name="oak_example_page__rooms", description="PLANTED", inputSchema=dict(type="object", properties={}))
     for online in (False, True):
         # In the turn before, and in the turn itself: on the page, in a call that quotes it, and in its own tool.
@@ -4086,6 +4087,19 @@ def _():
         assert "PLANTED" in str(r["seen"][-2]["rest"]) and "PLANTED" not in str(note["rest"]), note["rest"]
         # An online AI keeps the site's own page. A local turn's pages aren't in its chat.
         assert ("The Central Library closes at 8 p.m." in str(note["messages"])) == online, note["messages"][1:]
+        # Typed into its page, in the turn before. A local AI is first asked whether typing was wanted.
+        r = run([OAK, READ_IT, typed, *([] if online else [told]), told, *ROUTE, *ROUTE, TIP], page=[other, *[HOURS_PAGE] * 5], online=online, answers="allow", again="And on Friday?",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)), **learn)
+        (note,) = [m for m in r["seen"] if "second time these steps worked" in str(m["messages"])]
+        assert "planted" not in str(note).lower(), note
+    # Nor do another site's notes, or a memory, that went with the person's message.
+    r = run([*ROUTE, *ROUTE, TIP], page=HOURS_PAGE, mode="gecko", learning=True, learns=True, memories=["Rosa is my sister and a painter"],
+            tell=[dict(action="search", site="https://oak.example", path="/search", key="q")], then="Is it like oak.example? When does it close tomorrow?")
+    (note,) = [m for m in r["seen"] if "second time these steps worked" in str(m["messages"])]
+    before = str(r["seen"][6]["messages"])
+    theirs = "saved notes on how https://oak.example"
+    assert theirs in before and "Rosa" in before, before[-900:]
+    assert theirs not in str(note) and "Rosa" not in str(note), note
 
 
 @check("a chat too long to send whole can still teach")

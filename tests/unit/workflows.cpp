@@ -349,6 +349,24 @@ static void anyField() {
   }
 }
 
+// Words typed on another site, or after the page was opened, show nothing.
+static void typedElsewhere() {
+  Store elsewhere, later;
+  for (const string words : {"Violet", "Ferry"}) {
+    SiteTrace visit;
+    visit.open(wiki + "/", "Home");
+    visit.act(wiki, "type", "searchbox", "Search", "", "", words);
+    visit.read(shop + "/search?title=" + words);
+    elsewhere.learn(visit, words, words);
+    SiteTrace after;
+    after.open(shop + "/search?title=" + words, "Results");
+    after.act(shop, "type", "searchbox", "Search", "", "", words);
+    later.learn(after, words, words);
+  }
+  require(!elsewhere.guides.searching(shop + "/search?title=Emma", true));
+  require(!later.guides.searching(shop + "/search?title=Emma", true));
+}
+
 static void learnedSearch() {
   Store store;
   SiteTrace visit;
@@ -587,7 +605,7 @@ static void ownNote() {
   store.learn(visitTo(site), site.said);
   const auto learned = store.learn(visitTo(site), site.said).at(0);
   const auto id = learned.repeated;
-  require(learned.request.find("marlowe") != string::npos && learned.request.find("English") != string::npos);
+  require(learned.request.find("marlowe") == string::npos && learned.request.find("English") != string::npos);
   PersonalTerms terms;
   terms.hear(site.said);
   require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", terms, anything).empty());
@@ -687,6 +705,7 @@ int main(int argc, char **argv) {
   if (on("field")) require(learnsSearch("/search?q=books&title=Violet", "/search?q=books&title=Ferry", "books", {"Violet", "Ferry"}, "/search?title=Dune"));
   if (on("result")) resultTitle();
   if (on("fields")) anyField();
+  if (on("elsewhere")) typedElsewhere();
   if (on("own")) ownWords();
   if (on("alike")) learnsAlike();
   if (on("different")) differentSteps();

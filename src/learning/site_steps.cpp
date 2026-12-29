@@ -113,14 +113,17 @@ string trimmedLower(const string &text) {
 // The part of a query that held what the person was looking for. An address's
 // other parts are where account and session details live, so they never go in.
 //
-// It's the one field that holds exactly what was typed, whatever the site calls
-// it. A word the question shares with a category or a sort order is no evidence,
-// and neither are two fields that both match, or an address opened without typing.
-string searchKey(const string &query, const SiteTrace &trace) {
+// It's the one field that holds what was typed on this site before the page came,
+// but for capitals and spaces around it, whatever the site calls it. A word the
+// question shares with a category or a sort order is no evidence, and neither are
+// two fields that both match, or an address opened without typing.
+string searchKey(const SiteTrace::Entry &page, const SiteTrace &trace) {
+  const string &query = page.query;
   static const regex plain("[A-Za-z][A-Za-z0-9_.-]{0,29}");
   set<string> typed;
   for (const auto &text : trace.typed)
-    if (const auto value = trimmedLower(text); !value.empty())
+    if (const auto value = trimmedLower(text.text);
+        !value.empty() && text.origin == page.origin && text.after <= page.after)
       typed.insert(value);
   vector<string> found;
   for (size_t from = 0; from < query.size();) {
@@ -151,7 +154,7 @@ optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page,
     return pageKind(page.origin, page.path, title, true, [](const string &) { return false; });
   };
   // Only public words make a supported search path, so no title is needed.
-  if (const auto key = searchKey(page.query, trace); !key.empty()) {
+  if (const auto key = searchKey(page, trace); !key.empty()) {
     const auto pattern = page.path + "?" + key + "={words}";
     if (supportedSearch(pattern)) {
       PageKind kind;
@@ -282,7 +285,7 @@ void SiteTrace::open(const string &url, const string &title, int status) {
   if (status >= 400 || !publicSite(origin) || isBotCheck(url, title) ||
       steps.size() == kMostEntries)
     return;
-  steps.push_back({origin, "open", pathOf(url), queryOf(url), title, "", "", "", "", 0, url});
+  steps.push_back({origin, "open", pathOf(url), queryOf(url), title, "", "", "", "", steps.size(), url});
 }
 
 void SiteTrace::act(const string &origin, const string &what, const string &role,
@@ -292,7 +295,7 @@ void SiteTrace::act(const string &origin, const string &what, const string &role
     return;
   steps.push_back({origin, what, "", "", "", role, name, under, key});
   if (what == "type" && !text.empty())
-    typed.push_back(text);
+    typed.push_back({origin, text, steps.size()});
 }
 
 void SiteTrace::read(const string &url, const string &title) {
