@@ -232,6 +232,8 @@ static void worthSaying() {
   // an address goes in.
   SiteTrace trace;
   trace.open(shop + "/events/calendar?session=ab12", "Ana's events");
+  trace.act(shop, "type", "searchbox", "Search", "", "", "Piranesi Clarke");
+  trace.act(shop, "press", "searchbox", "Search", "", "Enter");
   trace.open(shop + "/search?session=ab12&q=Piranesi+Clarke&page=2", "Search: Piranesi");
   store.learn(trace, "Is Piranesi by Susanna Clarke in stock?");
   trace.act(shop, "click", "button", "Next");
@@ -327,12 +329,35 @@ static void distinctPaths() {
   require(store.guides.read(shop).at("sections").size() == 2);
 }
 
+// What was typed shows which field is the search, whatever the site calls it.
+static void anyField() {
+  for (const string field : {"q", "title", "zoekterm"}) {
+    Store typed, opened;
+    for (const string words : {"Violet", "Ferry"}) {
+      SiteTrace visit;
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "type", "searchbox", "Search", "", "", words);
+      visit.act(shop, "press", "searchbox", "Search", "", "Enter");
+      visit.read(shop + "/search?" + field + "=" + words);
+      typed.learn(visit, words, words);
+      SiteTrace direct;
+      direct.read(shop + "/search?" + field + "=" + words);
+      opened.learn(direct, words);
+    }
+    require(typed.guides.searching(shop + "/search?" + field + "=Emma", true));
+    require(!opened.guides.searching(shop + "/search?" + field + "=Emma", true));
+  }
+}
+
 static void learnedSearch() {
   Store store;
   SiteTrace visit;
+  visit.open(shop + "/", "Home");
+  visit.act(shop, "type", "searchbox", "Search", "", "", "violet");
+  visit.act(shop, "press", "searchbox", "Search", "", "Enter");
   visit.read(shop + "/search?q=violet");
-  store.learn(visit, "violet");
-  store.learn(visit, "violet");
+  store.learn(visit, "violet", "violet");
+  store.learn(visit, "violet", "violet");
   require(store.guides.shown(shop, true).find("/search?q={words}") != string::npos);
   require(!store.guides.searching(shop + "/search?q=Emma"));
   require(store.guides.searching(shop + "/search?q=Emma", true));
@@ -661,6 +686,7 @@ int main(int argc, char **argv) {
   if (on("sortdirect")) require(!learnsSearch("/search?q=Up&s=rating", "/search?q=It&s=rating", "rating", {"Up", "It"}, "/search?s=Dune", true));
   if (on("field")) require(learnsSearch("/search?q=books&title=Violet", "/search?q=books&title=Ferry", "books", {"Violet", "Ferry"}, "/search?title=Dune"));
   if (on("result")) resultTitle();
+  if (on("fields")) anyField();
   if (on("own")) ownWords();
   if (on("alike")) learnsAlike();
   if (on("different")) differentSteps();

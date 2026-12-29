@@ -6,7 +6,7 @@
 
 // Tools Skink writes for a site that offers none: a WebMCP tool definition and
 // the body of an async JavaScript function of `input`. From goose's
-// ui/desktop/src/acp/siteTools.ts (SKK-102, SKK-114).
+// ui/desktop/src/acp/siteTools.ts.
 //
 // Nothing here rests on anyone reading the code, or on what the AI says a tool
 // does. A tool is one the person is asked about on every run, unless the

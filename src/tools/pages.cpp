@@ -1412,7 +1412,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
-           (guidedSearch && !browserApprovals));
+           (guidedSearch && turn.useSteps));
       // Skink offered this address with a gap for words, so what fills it is
       // asked about like a web search.
       if (disclosure && browserClient && guidedSearch) {
@@ -1442,7 +1442,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // the site's setting allows without asking.
       if (const auto saved = savedTool(*it); !saved.is_null()) {
         call["_meta"]["skink"]["savedTool"] = saved;
-        return !ask() || acting(saved.at("origin")).limit < ActingLevel::WithOk;
+        return !ask();
       }
       const auto decision = permissions.decide(*it);
       if (decision == Permissions::Decision::Refuse)
@@ -1598,6 +1598,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       left = true;
       text = kLeftToThem;
       leavePage(turn, name, args, openSite(turn), name + " with " + args.dump());
+    } else if (const auto agreed = call.value("/_meta/skink/savedTool"_json_pointer, json());
+               !agreed.is_null() && !savedToolStands(turn, agreed)) {
+      text = "This tool was changed or forgotten, or Skink may no longer act here, so it "
+             "wasn't used.";
     } else {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);

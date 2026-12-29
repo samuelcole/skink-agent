@@ -96,6 +96,11 @@ static void forgotten() {
   ofstream(store.guides.file(shop).string() + ".tmp") << "shop.example";
   require(store.guides.forget(shop) && !store.guides.forget(shop));
   require(!store.guides.forget("../../x"));
+  // While Skink isn't learning, forgetting a site it never saw writes nothing.
+  Store unused;
+  filesystem::remove_all(unused.root);
+  unused.guides.open(unused.root.string(), {}, false);
+  require(!unused.guides.forget(shop) && !filesystem::exists(unused.root));
   int files = 0;
   for (const auto &entry : filesystem::recursive_directory_iterator(store.root))
     if (entry.is_regular_file()) {
