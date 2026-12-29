@@ -50,7 +50,7 @@ def ask(req, text):
         systemPrompt="Is this a memory?",
         messages=[dict(role="user", content=dict(type="text", text=text))]))
     return answers[asked].get()
-def call(req):
+def call(req, only):
     p = req["params"]
     if records.with_name("damaged").exists():
         wait_while_held('hold-read')
@@ -61,6 +61,11 @@ def call(req):
         did.update(memory={} if p["arguments"].get("id") == "m1" else None, forgotten=p["arguments"].get("id") == "m1")
         if p["name"] == "memory_edit":
             did["checked"] = "result" in ask(req, p["arguments"]["content"])
+        if p["name"] == "memory_forget":
+            args = p["arguments"]
+            did = dict(forgotten=args["id"] != "gone")
+            if did["forgotten"] and args.get("reason"):
+                did["reason_kept"] = not (only and args["id"] == "unchecked") and "result" in ask(req, args["reason"])
         send(id=req["id"], result={"structuredContent": did})
         return
     if p["name"] == "retain":
@@ -116,7 +121,7 @@ for line in sys.stdin:
                 turns.write(json.dumps([p["arguments"]["content"], p["_meta"].get("skink/turn_id")]) + "\\n")
         with open(records.with_name("calls"), "a") as calls:
             calls.write(json.dumps([req["params"]["name"], req["params"]["arguments"]]) + "\\n")
-        threading.Thread(target=call, args=(req,), daemon=True).start()
+        threading.Thread(target=call, args=(req, only), daemon=True).start()
     else:
         send(id=req["id"], result={"tools": [
             {"name": n, "inputSchema": {"properties": {"late": {}} if n == "retain" and not old.exists() else {}}}
@@ -1021,11 +1026,11 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
     # The person's own list of what Skink remembers. Only the window can see it
     # or change it: no AI is offered these or told of them. The AI in use is asked
-    # about the new words of an edit, and nothing else.
+    # about the new words of an edit and the reason for a forget, and nothing else.
     slow.unlink(missing_ok=True)
     now = dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)
     listing = [("memory_list", dict(query="hats", limit=2)), ("memory_edit", dict(id="m1", content="I like straw hats.")),
-               ("memory_forget", dict(id="m1")), ("memory_restore", dict(id="m1"))]
+               ("memory_restore", dict(id="m1"))]
     for online in ("first", None):
         with start(online) as rpc:
             assert "result" in rpc(CONTROL, action="connect")[0]
@@ -1039,15 +1044,35 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             asked = [r["messages"][-1]["content"] for r in received("first", judging=True)]
             assert len(server.requests) == len(asked) and asked == (["I like straw hats."] if online else []), asked
             assert ("memory_edit", bool(online)) in checked_only()
+
+            def forget(key="m1", **args):
+                return rpc(CONTROL, action="call", name="memory_forget", arguments=dict(id=key, **args), _meta={})[0]["result"]
+
+            server.requests.clear()
+            reason = "é" * 300
+            assert forget(reason=reason) == dict(forgotten=True, reason_kept=True)
+            assert checked_only() == {("memory_forget", bool(online))}
+            assert [r["messages"][-1]["content"] for r in received("first", judging=True)] == ([reason] if online else [])
+            server.requests.clear()
+            assert forget("unchecked", reason="Old entry") == dict(forgotten=True, reason_kept=not online)
+            assert forget("gone", reason="Already gone") == dict(forgotten=False)
+            checked_only()
+            for args in ({}, {"reason": ""}, {"reason": " \t\n\u3000"}):
+                assert forget(**args) == dict(forgotten=True)
+                assert called()[-1] == ["memory_forget", {"id": "m1"}]
+                assert checked_only() == {("memory_forget", False)}
+            assert not server.requests
             if online:
                 # Without an answer it's saved all the same, and a slow one
                 # doesn't end the service.
                 edit = dict(action="call", name="memory_edit", arguments=listing[1][1], _meta={"skink/provenance": now})
                 server.judge_fails = True
                 assert rpc(CONTROL, **edit)[0]["result"]["checked"] is False
+                assert forget(reason="I lost them.") == dict(forgotten=True, reason_kept=False)
                 server.judge_fails = False
                 server.judge_waits = 6
                 assert rpc(CONTROL, **edit)[0]["result"]["checked"] is True
+                assert forget(reason="I lost them.") == dict(forgotten=True, reason_kept=True)
                 server.judge_waits = 0
                 server.requests.clear()
             assert "error" in rpc(CONTROL, action="call", name="consolidate", arguments={})[0]
@@ -1058,6 +1083,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                 say(rpc, "What is on my list?", sid=sid)
                 sent, = received(online)
                 assert "pages__web_search" in json.dumps(sent["tools"]), sent
+                assert "memory_forget" not in json.dumps(sent)
                 assert not any(name in json.dumps(sent) for name, _ in listing), sent
     # In turn: forgetting something comes after a save asked for before it, so
     # that save can't bring it back.

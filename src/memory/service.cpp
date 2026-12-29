@@ -1,6 +1,8 @@
 #include "memory/service.h"
 #include "agent/check.h"
 #include "platform/platform.h"
+#include "platform/text.h"
+#include <algorithm>
 #include <chrono>
 #include <set>
 using namespace std;
@@ -226,18 +228,13 @@ json MemoryService::sample(Provider &judge, const json &params,
           {"content", {{"type", "text"}, {"text", reply.content}}}};
 }
 
-// During these the service may ask the AI in use to judge.
-static bool asksModel(const string &tool) {
-  return tool == "retain" || tool == "delete" || tool == "memory_edit";
-}
-
 json MemoryService::request(const string &method, json params,
                             chrono::milliseconds timeout,
                             const atomic_bool &stop, Provider *judge,
                             bool inTurn) {
   const string tool = params.value("name", "");
   const auto call = make_shared<Call>();
-  call->judges = judge && asksModel(tool);
+  call->judges = judge != nullptr;
   unique_lock lock(guard);
   // In short steps, because nothing announces that stop was set.
   while (call->judges && judging && !ended) {
@@ -316,20 +313,25 @@ json MemoryService::request(const string &method, json params,
 json MemoryService::call(Provider &judge, const atomic_bool &stop,
                          const string &tool, json args, json meta,
                          bool inTurn) {
+  // A plain forget needs neither a model nor the newer service arguments.
+  if (tool == "memory_forget" && args.contains("reason")) {
+    const auto reason = codePoints(args.at("reason").get_ref<const string &>());
+    if (ranges::all_of(reason, isSpace))
+      args.erase("reason");
+  }
+  const bool asks = tool == "retain" || tool == "delete" || tool == "memory_edit" ||
+                    (tool == "memory_forget" && args.contains("reason"));
   // Memories from before passwords were looked for can hold one. The service
   // keeps those from an online model, to answer with or to judge with.
-  if (judge.id != "native" &&
-      (tool == "recall" || asksModel(tool)))
+  if (judge.id != "native" && (tool == "recall" || asks))
     args["checked_only"] = true;
   auto result =
       request("tools/call",
               {{"name", tool},
                {"arguments", std::move(args)},
                {"_meta", std::move(meta)}},
-              tool == "recall"
-                  ? 2500ms
-                  : (asksModel(tool) ? 300000ms : 5000ms),
-              stop, &judge, inTurn);
+              tool == "recall" ? 2500ms : (asks ? 300000ms : 5000ms),
+              stop, asks ? &judge : nullptr, inTurn);
   require(!result.value("isError", false));
   return result.at("structuredContent");
 }
