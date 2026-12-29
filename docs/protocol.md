@@ -1,0 +1,81 @@
+# Transport
+
+One JSON-RPC message per line on stdio. The Gecko launcher uses `gecko` in place of `acp` for a single readiness line (`skink-agent 0.2.0`) when ready, or `skink-agent memory <required> <available>` (decimal bytes) in place of it, with exit code 3, when the local model's estimated footprint does not fit in free memory. Standalone `acp` reports the same refusal as a stderr sentence with the GB figures, also exit code 3.
+
+When another process has the store, the line is `skink-agent in use` and the exit code is 4; `acp` says so on stderr. On Windows that answer takes about two seconds, in case a virus scanner only has the lock file open for a moment. Other startup failures exit with code 1.
+
+ACP v1 supports initialize, session/new, session/list, session/load, session/prompt, session/cancel, session/delete and session/close. session/update carries replay, streamed text and tool progress.
+
+A failed turn replies with an error whose `data.reason` is `turn_failed`, or `memory` for a memory refusal; a cut-off or cancelled turn replies `max_tokens` or `cancelled`. A prompt part that is not well-formed text or a resource gets a short visible note and `end_turn`, without starting or saving a turn. Only the browser's per-chat loopback pages MCP is accepted.
+
+The browser can offer pane open, read, point and close, web search, saved site tools, linked server tools and Tale search. Gecko sets SKINK_BROWSER_APPROVALS=1 when its browser gate handles site tool approval. Standalone ACP asks for each call unless the client supplies a matching, document-bound grant. No general MCP client.
+
+## Background loading
+
+With `SKINK_BACKGROUND_LOAD=1`, in `gecko` mode with the local provider only, startup no longer waits for the model: the ready line comes at once, and the whole startup load (file check, memory estimate, load, probe) runs on its own thread, so neither a missing model file nor too little free memory stops the process from starting. Without the opt-in, the background loading rules in this section do not apply; startup and every reply are exactly as they were.
+
+`initialize`'s result gains `_meta: {skink: {model: M}}`, where `M` is `{state: "loading"|"ready"|"failed", reason?, required?, available?}`. `reason` is `"memory"` (with `required` and `available`, decimal bytes, the same figures the exit-3 refusal above carries), `"model_missing"`, or `"load_failed"` for anything else. Exactly one `_skink/model` notification, the same shape as `M`, goes out when that startup load ends; it and `initialize`'s own `_meta` are ordered on the wire so that applying both in arrival order always gives that load's true state. It describes the startup load only: a later retry (below) reports its outcome in its own reply and doesn't change `M`.
+
+`initialize`, `skink/items`, `session/new`, `session/load` and `session/list` never touch the model, so none of them wait on this load. The usual one-turn-at-a-time rule still applies to a client that hasn't asked for [several tasks at once](#several-tasks-at-once), and a prompt waiting on the load counts as a running turn: until it ends, `session/new`, a `session/load` of any other session, `session/delete`, `session/close` and removing an item are refused.
+
+A client that wants those to keep working holds the prompt itself until `M` is no longer `loading`. `session/prompt` and anything else that does need the model waits for a load in progress instead, polling the turn's own stop flag so a `session/cancel` (or stdin closing) still returns promptly. A wait that ends because that load failed reports the same failure in-band - `"memory"` as ever, or `"model_missing"` only with the opt-in on (off, a missing file still falls back to the ordinary `turn_failed`) - without starting a second load.
+
+A request that instead finds no load in flight, even right after one failed, retries on its own exactly as the idle-unload path already does, and sends no further `_skink/model` for that retry. `SKINK_TEST_LOAD_SECONDS` delays the startup load for a test, the same way `SKINK_TEST_IDLE_SECONDS` delays the [idle unload](local-model.md#local-memory-limits-and-backoff); test-only, and interruptible by the process shutting down.
+
+## Live sessions and replay
+
+A live `session/prompt` turn also streams its own question as a `user_message_chunk`, before any agent text, the same shape a replay sends it in: a client watching the same task that didn't send the prompt sees it too. session/load replays the [task log](task-records.md), not chats.json, as standard ACP session/updates. A session/load of the session whose turn is currently running *in this same process* is answered, not refused, with a read-only replay of the turn so far: it flushes any buffered streamed text first, and if a permission is pending and not yet resolved, re-sends the exact same `session/request_permission` (same id) afterward, so answering it resolves the one wait either client saw it from.
+
+A session/load that instead finds this same session only busy with the memory service's own background sampling (`providers/complete`; see [Local memory limits and backoff](local-model.md#local-memory-limits-and-backoff)) is not a read-only peek at all: it stops that sampling, joins the worker, and then proceeds through an ordinary, full load, the same as it would for a session nothing was doing.
+
+Otherwise the peek's own final `_skink/task` reports "running" only while a turn is actually in flight; once it's finished (even if the live notification saying so hasn't gone out quite yet) it reports the turn's real, already-decided outcome instead, the same one a fresh reload would read off disk - a peek never reports "running" for a turn that has already ended.
+
+Loading or creating any other session while busy is still refused. `_skink/task` notifies `{sessionId, task: {identifier, status: "idle"|"running"|"waiting"|"cancelled"|"failed", stopReason?, waiting?: {requestId, toolCallId, title}}}` after a replay, at the start of a turn, when a permission opens or closes, and when a turn ends; `session/list` entries' `_meta` carry the same `taskIdentifier` and `status`, reporting "waiting" only for a permission that's actually been sent and isn't resolved yet.
+
+A `session/load` that is not that same-process, currently-busy case can still find a task log whose last turn never closed: no process is running it (a crash, a kill, an update). Before replaying, the agent closes that turn truthfully, once: any permission still open gets `permission_close` with outcome `expired`; any tool call still pending gets `tool_status` `failed`; the turn itself gets `turn_end` with stopReason `failed`.
+
+`_skink/task` then reports `status: failed` for it, never `waiting` or `running`. A second load of the same session finds the turn already closed and writes nothing further. `session/list` reports that same `failed` status for an idle session whose log ends this way too, not only on an explicit load. A session whose own first turn has only just started - logged, but not yet committed to `chats.json` - already appears in `session/list` once its task log shows a `turn_start`; a session with no turn at all stays unlisted.
+
+An ordinary `session/load` reply can include `_meta.skinkLastAnswerProvider`: `local`, `codex` or `online` (a gateway). It describes the provider recorded with the last answer's replayed text, not the provider that started the task or the one that will answer next. It skips shortcut receipts and failure notes. It is absent when the latest answer lacks a known provider, matches a fixed Skink reply, or belongs to a turn with tool activity: the log doesn't always distinguish an AI's text from Skink's own reply. It exposes no provider address, account or model name and changes no routing or sharing rules.
+
+## Session history and compatibility methods
+
+Only the local provider accepts assistant-only text resources under `skink-memory://recall/` for the current turn. It also supports `_goose/unstable/providers/complete` for memory requests without chat history or tools.
+
+Closing a session releases the live binding and keeps its transcript. The browser asks for confirmation before session/delete removes a record. Use `_goose/unstable/session/rename` with `sessionId` and `title` to rename a chat. Both edits replace the provider’s history file before reporting success. Each store keeps its highest reserved ID in `chat-sequence`. Keep this file with `chats.json` when moving the store. Deleting a transcript leaves independent memory records alone.
+
+The pinned renderer also calls methods under `_goose/unstable/`. defaults/read and providers/list identify the active provider and model. config/read, config/read-all and config/upsert use process-local settings. session/info reads chat metadata and session/extensions/add binds pages. session/live-voice/availability reports unavailable. config/extensions/list and session/extensions/list return empty lists.
+
+In the browser, tools/list, tools/call and resources/read serve a linked site's MCP App: they list the site's linked tools under the extension name the browser gives it, call only those tools, and read only `ui://` resources, all through the chat's pages server, which checks them against the site the chat is linked to. Eight such calls can run at once, and stopping the agent cancels them.
+
+Elsewhere tools/list returns an empty list. A linked tool call opens the site's app only when the browser's tool list names a `ui://` resource for it; nothing in a tool's result can. The model reads only a result's text blocks. providers/canonical-model-info, session/system-prompt/set and config/extensions/add acknowledge compatibility requests without changing the agent.
+
+Other methods return a method error.
+
+## Several tasks at once
+
+A client that can show several tasks at work says so in `initialize`: `_meta: {skink: {severalTasks: true}}`, and the result's `_meta.skink.severalTasks` repeats it. Without that, one turn runs at a time, and every request that has to wait for it is refused, as before. With it:
+
+- A prompt is refused only while its own chat has a turn. `session/new`, and loading, closing, deleting or removing any other chat, work while tasks run. Turning memory off stops every task, and new prompts are refused until it's off, a moment later.
+- Up to four tasks use an online AI at a time. The AI on this computer, and Codex, take one at a time. The rest wait in line (`src/agent/line.h`). A task keeps its place until its turn ends or it asks the person something. Then the next one goes on. What the person allows is done at once, and only the next question to the AI waits for a place again, behind those already waiting.
+- A task that waits has the status `queued`, in `_skink/task`, `session/list` and the to-do list. What was asked is already in its task record, so after a crash it's still there, as `failed`.
+- A task that had to wait for an online AI sends the request `_skink/may_send` (`{sessionId}`) just before its first words go there, because the client may have learned meanwhile that they mustn't. Only an answer in the shape of a permission's `allow`, within five seconds, lets them go. After anything else no AI is given the words, they aren't remembered, and the turn ends as `cancelled` with `_meta: {skink: {notSent: true}}`. A task that got its place at once isn't asked about, nor is one that waits again later in its turn.
+- `_meta: {skinkReply: true}` on a prompt puts it ahead of everyone who waits, for a reply the person typed to a task's question. Several of them keep their order.
+- When a server answers 429 (too many requests), the step is asked again after the server's own `Retry-After`, or after 1, 2, 4 and 8 seconds if it gives none. The task is `queued` meanwhile and can be stopped. After five tries, or if the server wants more than a minute, the turn fails.
+- On the computer's own AI, a memory that has to be judged waits in the same line. Requests to memory that need no AI don't.
+
+One process does all of it, so a crash ends every running task. Each is still in the list, and says so.
+
+## Local browser controls and history
+
+The native provider also accepts browser_control and browser_choose from the chat's pages server. The browser checks the active document and acting settings. WebMCP uses [site permissions](permissions.md). Online providers never get these two controls. They get a page's own tools only in the new UI (see [Looking things up](lookup.md)).
+
+For a completed local shortcut, the browser sends the visible text with a session/prompt metadata field `_meta.skinkControl` containing a reversible action name and `_meta.skinkControlId` containing a UUID shared with any retry. The agent records a receipt without inference or tool execution, but never echoes the shortcut's own words as a live question.
+
+A session/load request can include up to 64 pending receipts in `_meta.skinkOffline` with id (UUID), words and action. Imports deduplicate by UUID in that chat; the task log's own receipt for a UUID (see [Task records](task-records.md)) is what actually decides whether to log one again, not `chats.json`'s separate import record, so a retry, a repeat within one array, or a crash after an import but before its own log line, can never duplicate it.
+
+A receipt's turn is always written as one atomic append of its three events (start, text, end), never as three separate writes a crash could split, and only counts as logged at all once that end event is in place - a receipt counts as already logged by its UUID alone after that, with no need to re-scan the log to check. A repeated shortcut whose receipt is already logged sends no live answer chunk the second time either, the same nothing a later replay of the single already-logged receipt would show: live stays equal to replay for a retry, not just for the first try.
+
+Run `python3 tests/integration/controls.py ./build/skink-agent "$MODEL"` to check restart and replay.
+
+[Back to the documentation index](../README.md#documentation)

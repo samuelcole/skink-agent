@@ -147,6 +147,7 @@ private:
     bool alternate = false; // its AI is alternateLocal
     unsigned long order = 0;  // its message's place in line: see newestMemory
     std::string typedAt;      // when it came
+    std::string messageId;    // its random ID for the memory service
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
@@ -384,6 +385,7 @@ private:
     // It has had its three tries, and its AI answered about another meanwhile.
     // The next answer about another decides: see retain().
     bool spent() const { return refused >= 3 && passed; }
+    std::string turn; // its random ID for the service, the same at every try
     bool early = false; // typed before the service had seen to all before it
     bool again = false; // left for later before: see newestJudges
   };
@@ -425,8 +427,8 @@ private:
   std::map<std::string, std::shared_ptr<Provider>> newestJudges;
   void leaveUnjudged(MemoryWork &&work);
   // A message won't be remembered: its AI gave no answer about it three times,
-  // or too many wait. Every such loss comes here, with memoryGuard held, so
-  // it's the place to tell the person from. Nothing does yet.
+  // or too many wait. Every such loss comes here, with memoryGuard held, and
+  // the client is told.
   void giveUp(const MemoryWork &work);
   // Turns that ended while a newer one may still have been saving their words.
   // If those are put off after all, they don't wait for the next message to

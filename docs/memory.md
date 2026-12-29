@@ -1,0 +1,59 @@
+# Memory
+
+The launcher selects a private store directory per Skink. Use the same directory for Gecko and subsequent local ACP sessions. Use another directory for a different Skink. Keep the runtime separate from the data. The launcher sets `SKINK_MEMORY_RUNTIME` to the absolute path of the verified runtime directory containing `python/bin/python3.12` (`python/python.exe` on Windows) and `hf-cache`.
+
+Only use a trusted installation. The agent launches the existing memory service over stdio with offline embeddings. There is one memory per store, in `STORE/memory`, whichever model answers: what the user tells one model, local or online, can be recalled for any other. The model that answers a message also judges what in it to keep, without chat history or tools, and an online one is sent that message again for it, with up to 20 similar memories to compare it with.
+
+When it gives no answer, or the person stops the turn first, nothing is saved, because the message could hold a password. The agent keeps the message in its own memory only, and asks the same model again, up to three times in all, once that model has judged a later message. Closing the agent loses it. The turn ends once that is done. An online model gets none of this unless the launcher sets `SKINK_ONLINE_MEMORY=1` in `gecko` mode: only a client that tells people their memories can go online may set it.
+
+Without it, memory is for the local model alone, also when one message in its agent is routed online. No service command is read from a transcript, the store or a prompt.
+
+## Enabling memory
+
+A fresh store starts off. Only the Gecko launcher accepts the private memory controls, with a local provider, or a gateway one when `SKINK_ONLINE_MEMORY=1`. Codex has no memory. The agent keeps the consent marker in `STORE/memory-enabled`. Turning memory off deletes it, or empties it if it can't be deleted; an empty one means off. If neither works, that's an error, and memory is off only until the next start.
+
+ACP clients can use already enabled memory by sending a normal user prompt. They cannot enable, disable, import or delete memory. The agent uses visible user text for recall and retains it once after a successful turn. Assistant-only context and shortcut receipts do not become user memories. Recalled memories are listed newest first. When there are several and the newest is something the user said, the model is told it's how things stand now and the older ones are background, so an answer takes in "Forget Julie" or "I'm over my cold".
+
+With the local model, if an older one shares a word with it, such as a name, the newest, up to 200 characters, is repeated right before the question, because a small model otherwise skips it. With a page open beside the chat, that reminder waits, because it also makes a small model answer from memory without reading the page. If the model then answers without using a tool and shares a word with the newest memory, such as a name, that answer isn't shown, and it's asked once more with the reminder. So while a reminder waits, a reply without a tool appears all at once, not word by word.
+
+If asking again fails before any of the second answer is on screen, the first one is shown. A page's newer claim doesn't get that weight. Missing memory service or a failed lookup leaves the chat usable.
+
+## Saving while the service starts
+
+The memory service can take a minute to start, so it does that behind the chat. A message waits two seconds at most for it, then goes ahead, and the model is told that memory is still starting. What was said meanwhile is saved in order once the service works, each message judged only by the provider it was sent to. Words typed only to open an address, which went to no AI, are neither judged nor saved. One that its AI gave no answer about, or that was stopped, is asked about again right before the next message to that AI.
+
+While that AI answers about nothing, everything waits, until Skink closes; one it doesn't answer about while it does about others is given up after the third try.
+
+In `gecko` mode, the client is told of each message that's lost while the agent runs, with the notification `_skink/memory` and `{"memorySaveFailed": true}`: one that was given up, that the service failed on twice or couldn't store, or that was the oldest of more than 100 waiting. It doesn't say which. One that was given up counts as lost even if the service did what it asked to forget: no AI has judged the rest of it. Nobody is told of a late fact that's lost, because the service gives the same answer when there was nothing to lose, nor of a message over 4,000 characters, which is never sent.
+
+Everything the person types, and every change they make to their list, has a place in line. The service takes a message that comes after something newer as the person saying it again, which would undo a later correction or "Forget …". So such a message is sent with `late: true`, and the service saves it as of when it was typed: it replaces only what's older, and anything newer wins over it. If the person has asked since to forget what it says, it stays hidden from the start: it never shows in their list, so it can't be restored there, only said again. A service from before that only does what a late message asks to forget, and loses a late fact or correction, so an app ships with a service that keeps them before it asks for several tasks.
+
+Every message and `memory_edit` carries the time it came, to the millisecond, and no two have the same. Late are a message that was still being answered when the list changed, one that waited while something said to another AI was saved, one whose AI took more than ten seconds to say what to keep while something newer waited, and one that may have been stored already, because it was stopped after its AI had answered or the service ended.
+
+## Settings requests
+
+The client's own calls wait in the same line, with map and site tool calls ahead of the rest.
+
+`memory_list`, `memory_edit`, `memory_forget` and `memory_restore` (see `skink-memory`'s `CONTRACT.md`) are for the person's own list of what Skink remembers: they work without a loaded model, and no AI is ever offered them. `memory_edit` asks the AI in use whether the new words tell a password, so it can take as long as that AI does. Without an answer the words are saved unchecked, and an online AI isn't given them.
+
+A runtime too old to have them doesn't name them in `connect`'s answer.
+
+## Connection failures
+
+`connect` is answered once the service works or can't start. Then its error's `data.reason` is `unreadable` if the person's memories are there and can't be read (the service exits with status 3 and changes nothing), or `start` for anything else.
+
+If a running service returns a tool error with `structuredContent.reason` set to `unreadable`, the agent drops that connection and checks again on the next start. Without a runtime, as during its download, there's no reason. After either, each message has the service tried again, but none waits for it.
+
+## What the person sees
+
+The model is asked to explain once per chat that it couldn't open its memories, and to say it can't save a change whenever asked to remember or forget something. This guides the model, not a check on its reply. It counts as explained only once the reply sent to the person says so in English.
+
+Until then, such as after a browser receipt, the model is asked again. A failure first detected during a save comes after the reply. A message that's stopped before its answer is finished doesn't count. None of this makes the agent busy, and with the local model a message goes first: a save that's being judged stops and starts over after it.
+
+If the service ends with work left, it's started again. Closing the agent or turning memory off ends a start or a save at once: what isn't saved by then is lost, and waiting calls get an error.
+
+## Disclosure and history
+
+Hidden context stays out of the transcript. The answer the user saw remains in history. A flag on the turn preserves the disclosure requirement when a chat is reloaded. After recall, an ACP client must answer a fresh `session/request_permission` for each outbound tool call. Only an explicit one-time allow dispatches it. Gecko must acknowledge registration of its disclosure guard before the agent uses recalled context.
+
+[Back to the documentation index](../README.md#documentation)
