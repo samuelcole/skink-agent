@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -20,6 +21,10 @@ static const string kLong(200, '.');
 // test to compare against whatever the browser echoes back.
 static const string kPointText = "The exact line that answers the question.";
 static const string kLongPointText(8001, 'A');
+static void waitFor(const string &file) {
+  for (int tries = 0; tries < 2000 && !filesystem::exists(file); ++tries)
+    this_thread::sleep_for(10ms);
+}
 class Scripted final : public Provider {
 public:
   Scripted(const string &root, const atomic_bool &stop)
@@ -60,6 +65,12 @@ public:
         thisTurn = it->content;
         break;
       }
+    // Answers once the test makes this file, whatever the agent is doing.
+    if (thisTurn.find("gate-please") != string::npos) {
+      const string gate = getenv("SKINK_TEST_GATE");
+      ofstream(gate + ".reached") << "began";
+      waitFor(gate);
+    }
     if (last.role == "tool") {
       if (thisTurn.find("point-chain-please") != string::npos &&
           last.tool_name == "pages__test_page__search") {
@@ -181,6 +192,18 @@ public:
 unique_ptr<Provider> selectProvider(const string &, const string &root,
                                     const atomic_bool &stop) {
   Removal::checkpoint = [](const char *point) {
+    // The first to find an unfinished removal.
+    static atomic_bool found = false;
+    if (const char *pause = getenv("SKINK_TEST_UNDO_PAUSE");
+        pause && string(point) == "unfinished" && !found.exchange(true)) {
+      ofstream(string(pause) + ".reached") << point;
+      waitFor(pause);
+    }
+    if (const char *pause = getenv("SKINK_TEST_REMOVAL_PAUSE");
+        pause && string(point) == "staged") {
+      ofstream(string(pause) + ".reached") << point;
+      waitFor(pause);
+    }
     const char *crash = getenv("SKINK_TEST_REMOVAL_CRASH");
     if (!crash)
       return;

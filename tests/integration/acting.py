@@ -164,7 +164,7 @@ class Chat:
 
 
 @contextmanager
-def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, unreadable=False, **more):
+def chat(acting=None, old_window=False, mode="gecko", offers=True, several=False, where=None, unreadable=False, **more):
     with nullcontext(where) if where else tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
@@ -195,7 +195,8 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, u
             try:
                 if mode == "gecko":
                     assert c.proc.stdout.readline().startswith("skink-agent ")
-                c.rpc("initialize", protocolVersion=1, **(OFFERS if offers else {}))
+                meta = dict(_meta=dict(skink=dict(severalTasks=True))) if several else {}
+                c.rpc("initialize", protocolVersion=1, **meta, **(OFFERS if offers else {}))
                 if acting is not None:
                     c.limit(acting)
                 c.open()
@@ -222,6 +223,17 @@ def asks_unless_the_person_said_otherwise():
     with chat() as c:
         assert c.act(NEXT, answer="deny") == [] and len(c.asked) == 1, c.said
         assert c.said == [("failed", "Denied. Do not retry.")], c.said
+
+
+def only_a_yes_can_follow_the_task_into_the_background():
+    for level, asked in [(None, True), (OWN, False)]:
+        with chat(level, several=True) as c:
+            assert c.act(NEXT) == [SENT_NEXT]
+            assert bool(c.asked) == asked
+            meta = c.window.calls[0][2]
+            assert meta.get("finishAfterSwitch", False) == asked, meta
+            # A yes to a list never substitutes for a separate high-risk question.
+            assert meta["approved"] is False
 
 
 def the_question_says_who_says_what():
@@ -1272,10 +1284,11 @@ def what_skink_knows_is_said_as_it_is():
     the AI to say that a password is the person's to type."""
     did = lambda reason: dict(isError=True, structuredContent=dict(ok=False, reason=reason))
     for reason, reply in (("changed", "The page changed, so Skink didn't press “Next”."), ("stale", "The page changed, so Skink didn't press “Next”."),
-                          ("covered", "Skink couldn't press “Next”. Nothing was done.")):
+                          ("covered", "Skink couldn't press “Next”. Nothing was done."), ("hidden", "Skink couldn't press “Next”. Nothing was done.")):
         with chat() as c:
             c.window.results = [did(reason)]
             assert c.act(NEXT) == [SENT_NEXT] and c.reply == reply, (reason, c.reply)
+            assert reason != "hidden" or "isn't looking at this task's page" in c.said[0][1], c.said
     with chat() as c:
         # Changed while the question was up: not even sent.
         c.window.during, c.window.looking = None, None
@@ -2091,6 +2104,37 @@ def a_close_that_cannot_be_saved_still_withdraws():
                 assert bool(c.offers) == (not closed and names != ["button"]), (closed, names, c.offers)
 
 
+def a_close_that_cannot_be_saved_spares_another_task():
+    """Three tasks have a step left on their pages. One is handed its page back,
+    and is at work there as another's close can't be saved. It goes on, and
+    only the closed one is withdrawn, also once the chats are opened again."""
+    if no_disk_trouble():
+        return
+    with chat(OWN, several=True) as c:
+        ann, item = c.sid, task_item(c)
+        leave_a_step(c)
+        c.open()
+        bob = c.sid
+        leave_a_step(c)
+        c.open()
+        cat = c.sid
+        leave_a_step(c)
+        def offered(sid):
+            c.sid = sid
+            watch_offers(c)
+            c.window.results = []
+            assert c.rpc("session/prompt", sessionId=sid, **LOOK)["result"]["stopReason"] == "end_turn"
+            return bool(c.offers)
+        assert offered(ann) and offered(cat) and offered(bob), "nothing was left to withdraw"
+        ask_and_hold(c, LOOKING, **HAND_BACK)
+        refuse_close(c, item, c.root / "tasks" / f"{ann}.jsonl")
+        assert (ended := let_go(c)) == "end_turn", ended
+        for again in (False, True):
+            if again:
+                c.open(ann), c.open(cat)
+            assert (offered(ann), offered(cat)) == (False, True), again
+
+
 def a_close_that_cannot_be_saved_stops_the_hand_back():
     if no_disk_trouble():
         return
@@ -2274,23 +2318,25 @@ def a_close_waits_its_turn_for_another_store():
             (c.root / "codex" / "chats.json").write_text(json.dumps({"codex-1": chats[c.sid]}), encoding="utf-8")
             (c.root / "tasks" / "codex-1.jsonl").write_bytes(task_log(c).read_bytes())
             item = task_item(c, "codex-1")
-            order = []
+            order, let_go = [], threading.Event()
             def see(msg):
                 if msg.get("method") == "session/request_permission":
                     c.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
                     c.send(id=998, method="skink/items", params=dict(item, closedPage=True))
                     def later():
                         time.sleep(0.7)
+                        let_go.set()
                         with open(gate, "w") as held:
                             held.write("go")
                     threading.Thread(target=later).start()
                 if msg.get("id") == 998:
-                    order.append("closed" if "result" in msg else str(msg))
+                    order.append(("closed" if let_go.is_set() else "closed too early") if "result" in msg else str(msg))
                 if msg.get("method") == "_skink/task" and msg["params"]["task"]["status"] == "running" and c.asked:
                     order.append("answered")
             c.see = see
             c.do(("webpane_act", dict(actions=[NEXT])), answer="nothing")
-            assert order[:2] == ["answered", "closed"], order
+            # Once the lock is free, either of the two can have it first.
+            assert sorted(order[:2]) == ["answered", "closed"], order
 
 
 def going_further_reads_in_plain_words():
@@ -2315,6 +2361,7 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_keeps_the_address_and_the_answer, a_close_that_cannot_be_saved_still_withdraws,
+           a_close_that_cannot_be_saved_spares_another_task,
            a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
            a_close_that_cannot_be_saved_shows_no_offer_while_busy,
            a_close_with_its_log_gone_makes_no_new_one, a_log_without_its_header_gets_no_item,
@@ -2322,9 +2369,9 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_close_that_cannot_be_saved_spares_what_is_left_later,
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
-for check in closing if "closing" in sys.argv[2:] else (
-              replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
-              going_further_reads_in_plain_words, asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+for check in closing if "closing" in sys.argv[2:] else (replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
+              going_further_reads_in_plain_words, only_a_yes_can_follow_the_task_into_the_background,
+              asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,

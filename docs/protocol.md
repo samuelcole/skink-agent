@@ -16,7 +16,7 @@ With `SKINK_BACKGROUND_LOAD=1`, in `gecko` mode with the local provider only, st
 
 `initialize`'s result gains `_meta: {skink: {model: M}}`, where `M` is `{state: "loading"|"ready"|"failed", reason?, required?, available?}`. `reason` is `"memory"` (with `required` and `available`, decimal bytes, the same figures the exit-3 refusal above carries), `"model_missing"`, or `"load_failed"` for anything else. Exactly one `_skink/model` notification, the same shape as `M`, goes out when that startup load ends; it and `initialize`'s own `_meta` are ordered on the wire so that applying both in arrival order always gives that load's true state. It describes the startup load only: a later retry (below) reports its outcome in its own reply and doesn't change `M`.
 
-`initialize`, `skink/items`, `session/new`, `session/load` and `session/list` never touch the model, so none of them wait on this load. The usual one-turn-at-a-time rule still applies, and a prompt waiting on the load counts as a running turn: until it ends, `session/new`, a `session/load` of any other session, `session/delete`, `session/close` and removing an item are refused.
+`initialize`, `skink/items`, `session/new`, `session/load` and `session/list` never touch the model, so none of them wait on this load. The usual one-turn-at-a-time rule still applies to a client that hasn't asked for [several tasks at once](#several-tasks-at-once), and a prompt waiting on the load counts as a running turn: until it ends, `session/new`, a `session/load` of any other session, `session/delete`, `session/close` and removing an item are refused.
 
 A client that wants those to keep working holds the prompt itself until `M` is no longer `loading`. `session/prompt` and anything else that does need the model waits for a load in progress instead, polling the turn's own stop flag so a `session/cancel` (or stdin closing) still returns promptly. A wait that ends because that load failed reports the same failure in-band - `"memory"` as ever, or `"model_missing"` only with the opt-in on (off, a missing file still falls back to the ordinary `turn_failed`) - without starting a second load.
 
@@ -51,6 +51,21 @@ In the browser, tools/list, tools/call and resources/read serve a linked site's 
 Elsewhere tools/list returns an empty list. A linked tool call opens the site's app only when the browser's tool list names a `ui://` resource for it; nothing in a tool's result can. The model reads only a result's text blocks. providers/canonical-model-info, session/system-prompt/set and config/extensions/add acknowledge compatibility requests without changing the agent.
 
 Other methods return a method error.
+
+## Several tasks at once
+
+A client that can show several tasks at work says so in `initialize`: `_meta: {skink: {severalTasks: true}}`, and the result's `_meta.skink.severalTasks` repeats it. Without that, one turn runs at a time, and every request that has to wait for it is refused, as before. With it:
+
+- A prompt is refused only while its own chat has a turn. `session/new`, and loading, closing, deleting or removing any other chat, work while tasks run. Turning memory off stops every task, and new prompts are refused until it's off, a moment later.
+- Up to four tasks use an online AI at a time. The AI on this computer, and Codex, take one at a time. The rest wait in line (`src/agent/line.h`). A task keeps its place until its turn ends or it asks the person something. Then the next one goes on. What the person allows is done at once, and only the next question to the AI waits for a place again, behind those already waiting.
+- A task that waits has the status `queued`, in `_skink/task`, `session/list` and the to-do list. What was asked is already in its task record, so after a crash it's still there, as `failed`.
+- A task that had to wait for an online AI sends the request `_skink/may_send` (`{sessionId}`) just before its first words go there, because the client may have learned meanwhile that they mustn't. Only an answer in the shape of a permission's `allow`, within five seconds, lets them go. After anything else no AI is given the words, they aren't remembered, and the turn ends as `cancelled` with `_meta: {skink: {notSent: true}}`. A task that got its place at once isn't asked about, nor is one that waits again later in its turn.
+- `_skink/leave` (`{api, account}`, `gecko` mode only) says that the person signed out of an online account, or that its sign-in was replaced or refused. Every task on it ends at once, with the error reason `signed_out`, and nothing more is sent to it: a request under way is cut off, and what it hadn't been asked to save yet is dropped, which the client is told of (see [Memory](memory.md)). Other tasks go on. It carries no key and grants nothing. An account nobody uses is no error. A later prompt with the same account makes a new connection.
+- `_meta: {skinkReply: true}` on a prompt puts it ahead of everyone who waits, for a reply the person typed to a task's question. Several of them keep their order.
+- When a server answers 429 (too many requests), the step is asked again after the server's own `Retry-After`, or after 1, 2, 4 and 8 seconds if it gives none. The task is `queued` meanwhile and can be stopped. After five tries, or if the server wants more than a minute, the turn fails.
+- On the computer's own AI, a memory that has to be judged waits in the same line. Requests to memory that need no AI don't.
+
+One process does all of it, so a crash ends every running task. Each is still in the list, and says so.
 
 ## Local browser controls and history
 

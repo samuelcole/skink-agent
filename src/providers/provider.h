@@ -21,6 +21,9 @@ struct Generation {
   const std::atomic_bool *stop = nullptr;
   // The longest reply asked of an online model, its thinking included.
   int maxTokens = 1024;
+  // Told true when the server has too much to do and the step waits to ask it
+  // again, and false when it does. Without this, such a step fails at once.
+  const std::function<void(bool)> *held = nullptr;
 };
 
 // The provider rejected the input before producing any output. Distinct
@@ -51,6 +54,13 @@ public:
   // share its id, but not what they were told.
   std::string account;
   std::string who() const { return account.empty() ? id : id + "/" + account; }
+  // Set once the person has left that account. Everything that was made for it
+  // shares this, and none of it asks anything again: see Session::leaveAccount().
+  std::shared_ptr<std::atomic_bool> left =
+      std::make_shared<std::atomic_bool>(false);
+  // Whether the other is reached with the very same key, so that only its model
+  // can differ. The window's service for ChatGPT has one for each message.
+  virtual bool sameKey(const Provider &) const { return false; }
   virtual ~Provider() = default;
   // Called once after locking the store. Returns the model ID for this
   // connection.
