@@ -1,6 +1,7 @@
 #include "agent/session.h"
 #include "agent/check.h"
 #include "providers/completion.h"
+#include "tools/disclosure.h"
 #include "tools/lookup.h"
 #include "tools/passage.h"
 #include <regex>
@@ -764,6 +765,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   vector<common_chat_msg> restored;
   bool recalled = false, visited = false;
   vector<string> guard, recalledTexts;
+  set<string> visitedSites;
   vector<vector<string>> typedBefore;
   set<string> placesBefore;
   PersonalTerms said;
@@ -780,6 +782,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
         continue;
       recalled |= turn.value("recalled", false);
       visited |= turn.value("visited", false);
+      if (visited)
+        visitedSites.merge(sitesIn(turn.at("assistant")));
       if (recalled) {
         recalledTexts.push_back(turn.at("assistant"));
         if (browserClient)
@@ -807,9 +811,11 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     bound.toldNoMemory = open->second.toldNoMemory;
     // Keep the stronger passage refusal alongside the live word exception.
     bound.recalledTexts = std::move(open->second.recalledTexts);
+    bound.visitedSites = std::move(open->second.visitedSites);
     bound.searchWords = std::move(open->second.searchWords);
     bound.lookedInCompletedTasks = open->second.lookedInCompletedTasks;
   }
+  bound.visitedSites.merge(visitedSites);
   live[key] = std::move(bound);
   sid = key;
   for (const auto &addresses : typedBefore)

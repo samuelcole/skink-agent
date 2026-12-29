@@ -1,4 +1,5 @@
 #include "disclosure.h"
+#include "learning/site_guides.h"
 #include "platform/text.h"
 #include <algorithm>
 #include <optional>
@@ -121,6 +122,21 @@ string openedAddress(const string &url, const vector<string> &recalled) {
   return url;
 }
 
+bool inName(char32_t c) {
+  return (c >= U'a' && c <= U'z') || (c >= U'0' && c <= U'9') || c == U'-';
+}
+
+// "bbc.com" is in "news.bbc.com" and "bbc.com.evil.example", not in "notbbc.com".
+bool names(const u32string &text, const u32string &site) {
+  for (size_t at = 0; (at = text.find(site, at)) != u32string::npos; ++at) {
+    const auto end = at + site.size();
+    if ((at == 0 || !inName(text[at - 1]) || site[0] == U'/') &&
+        (end == text.size() || !inName(text[end])))
+      return true;
+  }
+  return false;
+}
+
 json member(const json &object, const char *key) {
   return object.is_object() && object.contains(key) ? object.at(key) : json();
 }
@@ -204,4 +220,60 @@ bool disclosesMemory(const json &value, const vector<string> &recalled,
     }
   }
   return false;
+}
+
+set<string> sitesIn(const string &text) {
+  set<string> found;
+  const auto all = foldText(text);
+  for (size_t i = 0; i < all.size();) {
+    if (!inName(all[i])) {
+      ++i;
+      continue;
+    }
+    const auto start = i;
+    while (i < all.size() && (inName(all[i]) || (all[i] == U'.' && i + 1 < all.size() && inName(all[i + 1]))))
+      ++i;
+    string site = utf8(all.substr(start, i - start));
+    if (site.starts_with("www."))
+      site.erase(0, 4);
+    const auto dot = site.rfind('.');
+    const auto numbers = [](const string &part) {
+      return all_of(part.begin(), part.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; });
+    };
+    if (dot == string::npos) {
+      if (start >= 3 && all.compare(start - 3, 3, U"://") == 0)
+        found.insert("//" + site);
+    } else if (numbers(site) ? count(site.begin(), site.end(), '.') == 3
+                             : site.size() - dot > 2 && !numbers(site.substr(dot + 1))) {
+      found.insert(site);
+    }
+  }
+  return found;
+}
+
+bool namesVisited(const string &name, const json &args, const set<string> &visited,
+                  const vector<string> &typed) {
+  if (visited.empty())
+    return false;
+  // Unchanged: the exception for an address in a memory isn't this one.
+  const auto out = outboundArguments(name, args, {});
+  vector<u32string> sent, allowed;
+  collect(out, sent);
+  for (const auto &text : typed)
+    allowed.push_back(foldText(text));
+  string opened;
+  if (const auto url = member(args, "url"); name == "pages__webpane_open" && url.is_string()) {
+    opened = siteOrigin(url);
+    if (!opened.empty())
+      opened.erase(0, opened.find("://") + 3);
+    opened.erase(min(opened.find(':'), opened.size()));
+  }
+  return any_of(visited.begin(), visited.end(), [&](const string &site) {
+    // It learns nothing from its own name.
+    if (opened == site || "//" + opened == site || opened.ends_with("." + site))
+      return false;
+    const auto wanted = foldText(site);
+    const auto has = [&](const u32string &text) { return names(text, wanted); };
+    return any_of(sent.begin(), sent.end(), has) && none_of(allowed.begin(), allowed.end(), has);
+  });
 }

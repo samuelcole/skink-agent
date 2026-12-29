@@ -678,7 +678,9 @@ string Session::refusal(Turn &turn, const string &name, const json &args) {
     typed = userWords[turn.sid].messages;
   }
   return disclosesMemory(outboundArguments(name, args, chat.recalledTexts),
-                         chat.recalledTexts, typed)
+                         chat.recalledTexts, typed) ||
+                 // An online model was never told, and a refusal would tell it.
+                 (turn.localTurn && namesVisited(name, args, chat.visitedSites, typed))
              ? disclosureRefusal
              : "";
 }

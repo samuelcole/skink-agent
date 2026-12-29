@@ -59,6 +59,21 @@ static void disclosure() {
   // Any depth, and names as well as values.
   require(leaks("pages__linked__x", {{"a", json::array({1, memory})}}));
   require(leaks("pages__x_page__y", {{memory, true}}));
+  // A visited site's name alone gives it away.
+  require(sitesIn("{\"site\":\"https://www.Lantern-shop.example\"} bbc.com. e.g. 3.5, http://nas:8080, 10.0.0.7") ==
+          set<string>{"lantern-shop.example", "bbc.com", "//nas", "10.0.0.7"});
+  const auto tells = [&](const string &url, const vector<string> &typed = {}) {
+    return namesVisited(open, {{"url", url}}, {"bbc.com", "//nas", "10.0.0.7"}, typed);
+  };
+  for (auto url : {"https://x.example/?s=bbc.com", "https://x.example/?s=BBC%252Ecom", "https://bbc.com.x.example/",
+                   "https://bbc.com@x.example/", "https://x.example\\@bbc.com/", "https://x.example/news.bbc.com",
+                   "https://x.example/?s=http://nas/", "https://x.example/10.0.0.7", "https://bbc.com/?s=10.0.0.7"})
+    require(tells(url));
+  for (auto url : {"https://bbc.com/", "https://news.bbc.com/?at=bbc.com", "http://nas:8080/a", "http://10.0.0.7/",
+                   "https://x.example/?s=notbbc.com", "https://x.example/bbc.community", "https://x.example/nas"})
+    require(!tells(url));
+  require(!tells("https://x.example/?s=bbc.com", {"is bbc.com down?"}));
+  require(namesVisited("pages__web_search", {{"query", "hours bbc.com"}}, {"bbc.com"}, {}));
   // What stays in the app isn't a disclosure, whatever its shape.
   require(!leaks("pages__set_site_level", {{"reason", memory}}));
   require(!leaks("pages__webpane_act", {{"actions", memory}, {"reason", memory}}));

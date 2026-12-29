@@ -29,7 +29,6 @@
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
 bool siteGuidesOn();
-bool visitsOn();
 
 class Session {
   using json = nlohmann::json;
@@ -499,6 +498,8 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    // The visited sites it was told of, or that its answers since may repeat.
+    std::set<std::string> visitedSites; // as sitesIn() gives them
     // Only live, browser-confirmed messages. Never populated from history.
     std::set<std::u32string> searchWords;
     void noteSearchWords(const std::string &visible);

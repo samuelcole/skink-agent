@@ -1,5 +1,6 @@
 #include "search.h"
 #include "agent/check.h"
+#include "memory/visits.h"
 #include "platform/text.h"
 #include "tasks.h"
 #include "tools/passage.h"
@@ -291,7 +292,7 @@ bool tellsVisits(const string &root, const json &item) {
              eventField<bool>(event, "visited", false);
     });
   } catch (...) {
-    return true;
+    return visitsOn();
   }
 }
 

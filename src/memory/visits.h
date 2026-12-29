@@ -6,6 +6,9 @@
 #include <string>
 #include <vector>
 
+// Off unless the launcher sets SKINK_VISITS=1.
+bool visitsOn();
+
 // The sites the person visits, and when. The browser says so (skink/visits),
 // never a page. One visit a day for each site, for 90 days.
 //

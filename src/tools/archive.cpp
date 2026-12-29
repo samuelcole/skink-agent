@@ -2,6 +2,7 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "storage/search.h"
+#include "tools/disclosure.h"
 #include "tools/lookup.h"
 #include "tools/tool_context.h"
 #include <algorithm>
@@ -418,6 +419,9 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
       chat.visited |= tells;
       chat.recalled = true;
       noteRecalled(chat, given);
+      if (tells)
+        for (const auto &each : given)
+          chat.visitedSites.merge(sitesIn(each));
       registerRecall(turn, given);
       chat.lookedInCompletedTasks = true;
     }

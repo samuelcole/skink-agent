@@ -335,6 +335,77 @@ def what_used_the_visited_sites_stays_on_this_computer():
             assert site not in json.dumps(found) and not a.asked, (found, a.asked)
 
 
+def a_visited_site_is_sent_to_no_other():
+    shop, news = "lantern-shop.example", "bbc.com"
+    with store() as (root, server), tempfile.TemporaryDirectory() as tmp:
+        make_runtime(Path(tmp, "runtime"), MEMORY)
+        (root / "visits.json").write_text(json.dumps(dict(version=1, visits=[
+            dict(site=site, at=int(time.time() * 1000)) for site in ("https://" + shop, "https://www." + news)])))
+        opens = lambda url: ("pages__webpane_open", dict(url=url))
+        sent = [opens("https://other.example/?s=" + each) for each in (
+            "https://" + shop, shop, "www." + shop, shop + ",x", news, "BBC%2Ecom", "a+" + news)]
+        sent += [opens(f"https://{news}.other.example/"), opens(f"https://{news}@other.example/"),
+                 opens(f"https://{shop}/?from={news}"), ("pages__web_search", dict(query="hours " + news)),
+                 ("pages__" + SITE_TOOL, dict(text=news))]
+        fine = [opens(url) for url in (f"https://{shop}/", f"https://www.{shop}/sale?page=2", f"https://news.{news}/",
+                                       "https://other.example/?s=notbbc.com", "https://other.example/?s=bbc.community")]
+        env = dict(SKINK_VISITS="1", SKINK_MEMORY_RUNTIME=str(Path(tmp, "runtime")))
+        server.site_tools, wrong = [SITE_TOOL], []
+
+        def check(a, when, words, *first):
+            for calls, refused in ((sent, True), (fine, False)):
+                for call in calls:
+                    result = a.ask(words, *first, call)[-1]
+                    if ("from your memory" in result[1]) != refused or refused and server.calls:
+                        wrong.append((when, call, result, list(server.calls)))
+
+        with agent(root, server, **env) as a:
+            assert "result" in a.rpc("_skink/memory", action="enable")
+            assert "result" in a.rpc("_skink/memory", action="connect")
+            assert "result" in a.rpc("skink/visits", action="remove", visits=[])
+            a.complete("My sites", ("Which sites FROM BEFORE? SHOW",))
+            told = a.sid
+            a.open()
+            a.ask("Which sites FROM BEFORE?")
+            check(a, "told", "And?")
+            # What they typed themselves is theirs to send.
+            a.ask(f"Is {news} down?", sent[4])
+            if not server.calls:
+                wrong.append(("typed", a.results))
+            a.open()
+            look = (SEARCH, dict(query="sites")), (READ, dict(task=1))
+            assert shop in a.ask("What did I find FROM BEFORE?", *look)[1][1], a.results
+            check(a, "read in another task", "And?")
+        with agent(root, server, **env) as a:
+            a.open(told)
+            check(a, "reloaded", "And?")
+        # An online AI was never told, and a refusal would tell it.
+        assert not wrong, "\n".join(map(str, wrong))
+        with agent(root, server, ai="codex", **env) as a:
+            a.open(told)
+            for call in (sent[0], sent[4]):
+                result = a.ask("And?", call, skinkShare=True)
+                assert result and "from your memory" not in result[0][1], (call, result)
+
+
+def a_task_whose_log_cannot_be_read():
+    if os.name == "nt":  # links need a permission there
+        return
+    look = (SEARCH, dict(query="sites", others=True))
+    for on, asks in (("", 1), ("1", 0)):
+        with store() as (root, server):
+            with agent(root, server) as a:
+                a.complete("My sites", ("Hello",))
+                log = root / "tasks" / (a.sid + ".jsonl")
+            log.unlink()
+            log.symlink_to(log)
+            with agent(root, server, ai="codex", SKINK_VISITS=on) as a:
+                a.open()
+                a.ask("What did I do FROM BEFORE?", look)
+                # Where visits are on, it could be one that tells of them.
+                assert a.asked == asks, (on, a.asked, a.results)
+
+
 def a_crash_after_search_keeps_disclosure():
     with store() as (root, server):
         with agent(root, server) as a:
@@ -667,7 +738,7 @@ def a_prompt(a):
     return a.answer
 
 
-for check in (finds_and_reads_one, what_used_the_visited_sites_stays_on_this_computer, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
+for check in (finds_and_reads_one, what_used_the_visited_sites_stays_on_this_computer, a_visited_site_is_sent_to_no_other, a_task_whose_log_cannot_be_read, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
               losing_page_tools_does_not_lose_the_archive,

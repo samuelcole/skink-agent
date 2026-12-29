@@ -22,7 +22,8 @@ enum class SaidTo { Same, Another, Unknown };
 SaidTo saidTo(const std::string &provider, const std::string &root,
               const nlohmann::json &item);
 // Whether an item's chat can tell which sites the person visited. Only the
-// model on this computer may read it then. Also if its log can't be read.
+// model on this computer may read it then. Where visits are on,
+// also if its log can't be read.
 bool tellsVisits(const std::string &root, const nlohmann::json &item);
 // Everything said in an item's chat, a paragraph each, with the passages that
 // were pointed at. Empty if there's none, or its log can't be read.

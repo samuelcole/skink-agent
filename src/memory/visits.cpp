@@ -3,6 +3,7 @@
 #include "agent/session.h"
 #include "learning/site_guides.h"
 #include "platform/platform.h"
+#include "tools/disclosure.h"
 #include "tools/lookup.h"
 #include <algorithm>
 #include <chrono>
@@ -229,6 +230,7 @@ string Session::visited(Turn &turn, const string &text) {
   turn.chat->visited = true;
   // As with any memory, the window asks before a site is sent these.
   registerRecall(turn, sites, json::array());
-  noteRecalled(*turn.chat, sites);
+  for (const auto &site : sites)
+    turn.chat->visitedSites.merge(sitesIn(site));
   return known;
 }
