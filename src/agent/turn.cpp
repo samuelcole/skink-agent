@@ -791,8 +791,15 @@ std::string Session::instructions(const Turn &turn) const {
 }
 string Session::askAlone(Turn &turn, Provider &provider,
                          const string &question) {
+  // Waiting for the AI doesn't use up the time it has to answer in.
+  const auto asking = chrono::steady_clock::now();
+  joinLine(turn);
+  askToSend(turn);
+  if (turn.line)
+    turn.judgeBy += chrono::steady_clock::now() - asking;
   if (chrono::steady_clock::now() >= turn.judgeBy)
     return "";
+  sendsWords(turn);
   common_chat_msg asked;
   asked.role = "user";
   asked.content = question;
@@ -1197,6 +1204,9 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
+  joinLine(turn);
+  sendsWords(turn);
+  const function<void(bool)> held = [&](bool waits) { showQueued(turn, waits); };
   const auto allowed = withoutSavedTools(turn, given);
   const auto &messages = allowed ? *allowed : given;
   for (;;) {
@@ -1218,8 +1228,10 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       }
       if (!turn.localTurn)
         dropOldLooks(sent);
-      auto reply = provider.generate(
-          {turn.sid, sent, tools, chunk, speakOnly, &turn.stopped});
+      Generation step{turn.sid, sent, tools, chunk, speakOnly, &turn.stopped};
+      if (turn.line)
+        step.held = &held;
+      auto reply = provider.generate(step);
       // A shortened completion can echo a call that already ran. Reject
       // that response before any of its calls enter the action loop. IDs
       // can be reused in other turns, and a fresh ID can mean another step.
@@ -1239,6 +1251,38 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
     }
   }
 }
+bool Session::occupied() const {
+  return busy || any_of(turns.begin(), turns.end(), [](const auto &entry) {
+           return entry.second.active.load();
+         });
+}
+bool Session::occupied(const string &key) const {
+  if (!severalTasks)
+    return occupied();
+  const auto turn = turns.find(key);
+  return busy || (turn != turns.end() && turn->second.active);
+}
+void Session::joinLine(Turn &turn) {
+  if (!turn.line)
+    return;
+  if (!turn.place)
+    turn.place = turn.line->join(exchange(turn.first, false));
+  if (!turn.line->has(turn.place)) {
+    showQueued(turn, true);
+    turn.line->wait(turn.place, turn.stopped);
+  }
+  require(!turn.stopped);
+  showQueued(turn, false);
+}
+void Session::leaveLine(Turn &turn) {
+  if (turn.place)
+    turn.line->leave(exchange(turn.place, 0));
+}
+void Session::showQueued(Turn &turn, bool queued) {
+  lock_guard<mutex> stream(taskStream);
+  if (turn.queued.exchange(queued) != queued)
+    sendTask(turn.sid, turn.chat->task, queued ? "queued" : "running");
+}
 
 // Preview only the local provider. No transport, agent loop, callbacks or
 // executable tools are given to the speculative worker.
@@ -1249,8 +1293,8 @@ void Session::anticipate(Provider &provider, const json &p) {
     return;
   // A chat closed and opened again has no turn until its next message.
   const auto found = turns.find(key);
-  if (found == turns.end() || live.at(key).lastProvider != provider.id ||
-      !found->second.localTurn)
+  if (found == turns.end() || !found->second.offered ||
+      !found->second.localTurn || live.at(key).lastProvider != provider.id)
     return;
   Turn &turn = found->second;
   auto messages = live.at(key).history;
@@ -1368,20 +1412,32 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     noteRecalled(chat, {recall});
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
+  turn.saying = turn.sent = turn.addressOnly = turn.askedAI = false;
+  turn.asksToSend = turn.unsent = false;
   turn.said.clear();
   turn.done.clear();
   turn.hadTool = false;
   turn.openedRequest = false;
   turn.requestedAddress.clear();
+  const auto stopReply = [&](const string &reason) {
+    json reply = {{"stopReason", reason}};
+    if (turn.unsent)
+      reply["_meta"]["skink"]["notSent"] = true;
+    return reply;
+  };
   // Closes the task's own turn at most once, however it ends: result()
   // throwing after the success path already closed it (and so already
-  // cleared busy) must never fall into a catch below and close it again.
+  // cleared active) must never fall into a catch below and close it again.
   Attempt attempt{turn};
   auto &turnEnded = attempt.ended;
   auto closeTurn = [&](const string &stopReason, const string &tool = "") {
     if (turnEnded)
       return;
     turnEnded = true;
+    // Whoever waits needn't wait for the bookkeeping.
+    leaveLine(turn);
+    turn.queued = false;
+    stopSaying(turn); // stopped or failed: not remembered, if not saved yet
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
     turn.toolNotes.clear();
     turn.siteTrace.reset();
@@ -1463,8 +1519,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // A button's words aren't the person's, and another program's aren't
       // known to be.
       const bool marked = userTyped && browserClient && !handedBack;
-      chat.task.turnStart(visible, handedBack, turn.looks, provider.who(),
-                          marked, priorTurns);
+      // One that waits can be stopped before its AI is told anything. Then no
+      // AI may count as knowing it: see saidTo().
+      turn.unlogged = turn.queued ? provider.who() : "";
+      turn.asksToSend = turn.queued && !turn.localTurn;
+      chat.task.turnStart(visible, handedBack, turn.looks,
+                          turn.queued ? "" : provider.who(), marked, priorTurns);
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
         sayQuestion(turn.sid, handedBack ? "" : visible, marked);
@@ -1478,8 +1538,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     try {
       lock_guard<mutex> stream(taskStream);
-      sendTask(turn.sid, turn.chat->task, "running");
+      sendTask(turn.sid, turn.chat->task, turn.queued ? "queued" : "running");
     } catch (...) {
+    }
+    // The question is on record by now, so a task that never got its place is
+    // still there after a restart.
+    if (severalTasks && typed && memoryEnabled)
+      startSaying(turn, judge, visible);
+    joinLine(turn);
+    if (turn.alternate && !alternateLoaded) {
+      provider.start();
+      alternateLoaded = true;
     }
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
@@ -1607,6 +1676,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
+    if (goesOn && !more)
+      stopSaying(turn); // nothing worth remembering: see retainTurn below
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then
     // it's part of the question. Only in a note, a small model passed over it.
     const string asked =
@@ -1669,7 +1740,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     if (!recall.empty())
       chat.recalled = true; // a memory can quote a page
-    catalogSession = turn.sid;
+    turn.offered = true;
     // The other hints are for a small model. An online one has the rules once,
     // in its instructions.
     // Only for the AI that asked: another one never sees what the last one did
@@ -1829,7 +1900,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       opening.url = favored.url;
       search = favored.search;
     }
-    turn.onlyOpening = opening.whole;
+    turn.onlyOpening = turn.addressOnly = opening.whole;
     const auto &left = attempt.left;
     turn.movedOn = false;
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
@@ -1867,9 +1938,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             : "The user asked: \"" + asked + "\" ";
     // A short follow-up ("does he mean more things or fewer?") reads from
     // the turn before it too, so there's enough of the question's own words
-    // to pick which part of a long page answers it. Kept per task (live.at
-    // (turn.sid)), not on the Session itself: one Session serves many tasks, and
-    // one task's words must never pick another's excerpt.
+    // to pick which part of a long page answers it. Kept with its chat,
+    // not on the Session itself: one Session serves many tasks, and one task's words must never pick another's excerpt.
     auto &priorVisible = turn.chat->priorVisible;
     constexpr size_t kFewWords = 8;
     turn.excerptQuestion = priorVisible.empty() ||
@@ -2645,15 +2715,29 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Before the lock, as in the last catch below. The first pass above has
     // always used the preview up, so there's nothing to wait for today.
     plan.reset();
-    unique_lock lock(approval);
-    require(!turn.stopped);
-    unlessDone.back = nullptr;
+    // An answer isn't given up because another process has the list for long.
+    // Waited for here, because Stop needs the lock below.
     const string said = !turn.looks        ? visible
                         : turn.onSelection ? kLookedAtSelection
                                            : kLooked;
-    if (!said.empty())
-      storeFor(turn.sid).commit(turn.sid, said, next.back().content,
-                                turn.chat->recalled);
+    unique_lock lock(approval, defer_lock);
+    for (bool saved = false; !saved;) {
+      if (auto &chats = storeFor(turn.sid); chats.mustWait()) {
+        leaveLine(turn);
+        chats.waitForList(turn.stopped);
+      }
+      lock.lock();
+      require(!turn.stopped);
+      try {
+        if (!said.empty())
+          storeFor(turn.sid).commit(turn.sid, said, next.back().content,
+                                    turn.chat->recalled);
+        saved = true;
+      } catch (const Items::Held &) { // a deletion failed only just now
+        lock.unlock();
+      }
+    }
+    unlessDone.back = nullptr;
     if (turn.localTurn) {
       auto receipt = next.back().content;
       next.resize(userIndex);
@@ -2687,8 +2771,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Asked to say it isn't enough: Skink's own words may have ended the turn.
     if (turn.saysNoMemory && saysMemoryClosed(turn.said))
       chat.toldNoMemory = true;
-    // Words that only mean "go on" say nothing worth remembering.
-    if (typed && memoryEnabled && (!goesOn || more)) {
+    // Words that only mean "go on" say nothing worth remembering. Those that
+    // only opened an address went to no AI, and don't go to one for this.
+    if (typed && memoryEnabled && (!goesOn || more) &&
+        !(turn.addressOnly && !turn.askedAI)) {
       lock.unlock();
       try {
         retainTurn(turn, judge, visible);
@@ -2705,7 +2791,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     const string ending = stopsHere ? "max_turn_requests" : "end_turn";
     closeTurn(ending);
-    busy = false;
+    turn.active = false;
     json response = {{"stopReason", ending}};
     if (usedPreview)
       response["_meta"] = {{"skinkPreviewUsed", true}};
@@ -2721,12 +2807,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   } catch (Truncated &) {
     plan.reset();
     lock_guard lock(approval);
-    bool cancelled = turn.stopped;
+    bool cancelled = turn.stopped && !turn.left;
     // The client has its own handling for "cancelled". For "max_tokens",
     // closeTurn() says so in the chat. What was said is kept here, or there'd
     // be nothing to go on from.
-    // Best-effort: record() touches live[turn.sid] and the store, so it must run
-    // (and finish) before busy clears and a later message can delete or
+    // Best-effort: record() touches the chat and the store, so it must run
+    // (and finish) before active clears and a later message can delete or
     // otherwise disturb that same chat; and a failure to save the note
     // (e.g. a disk error) must not escape and take the reply with it.
     string reason = cancelled ? "cancelled" : "max_tokens";
@@ -2738,11 +2824,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (...) {
     }
     closeTurn(reason);
-    busy = false;
-    result(id, {{"stopReason", reason}});
+    const json reply = stopReply(reason); // the chat can go once it's inactive
+    turn.active = false;
+    result(id, reply);
   } catch (const MemoryRefusal &refusal) {
     // Excluded from the general rule in name only: the question still
-    // vanished otherwise. Record it too, best-effort, before busy clears;
+    // vanished otherwise. Record it too, best-effort, before active clears;
     // the reply itself (a specific, structured, actionable error) is
     // unchanged.
     plan.reset();
@@ -2752,7 +2839,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (...) {
     }
     closeTurn("memory");
-    busy = false;
+    turn.active = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (const ModelMissing &) {
     // Same shape as the memory refusal just above.
@@ -2763,7 +2850,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (...) {
     }
     closeTurn("model_missing");
-    busy = false;
+    turn.active = false;
     errorReply(id, -32603, {{"reason", "model_missing"}});
   } catch (...) {
     // Reset the plan before taking the lock: destroying an unconsumed
@@ -2771,7 +2858,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // does, stop() (which also takes this lock) could never set stopped,
     // deadlocking a cancel against this very turn.
     string failure = "failed";
-    bool credit = false;
+    bool credit = false, left = false;
     try {
       throw;
     } catch (const ContextTooLong &) {
@@ -2781,12 +2868,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       failure = error.reason == Refused::Reason::key    ? "key_refused"
                 : error.reason == Refused::Reason::limit ? "limit_reached"
                                                           : "model_refused";
+    } catch (const SignedOut &) {
+      left = true;
     } catch (...) {
     }
-    const bool refused = failure != "failed";
     plan.reset();
     lock_guard lock(approval);
-    bool cancelled = turn.stopped;
+    // Leaving its account stops a turn, but that isn't the person's Stop.
+    if (turn.left || (left && !turn.stopped))
+      failure = "signed_out";
+    const bool refused = failure != "failed";
+    bool cancelled = turn.stopped && failure != "signed_out";
     // turnEnded already true here means the turn actually succeeded
     // (closeTurn("end_turn") already ran) and it was only the reply after
     // it - result() itself - that threw, landing here. The real,
@@ -2796,7 +2888,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (cancelled) {
       // A deliberate cancel can also surface here (e.g. a transport abort
       // from the stopped flag) rather than through Truncated. Record before
-      // clearing busy, and never let a save failure escape; see above.
+      // clearing active, and never let a save failure escape; see above.
       if (!turnEnded) {
         try {
           record(turn, visible,
@@ -2805,8 +2897,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         }
       }
       closeTurn("cancelled");
-      busy = false;
-      result(id, {{"stopReason", "cancelled"}});
+      const json reply = stopReply("cancelled");
+      turn.active = false;
+      result(id, reply);
     } else {
       // lastToolName only ever names a tool that itself failed (set in
       // execute()'s own catch, never on a success), but it still comes
@@ -2826,7 +2919,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         }
       }
       closeTurn(failure, tool);
-      busy = false;
+      turn.active = false;
       // Still a protocol error (the client's chat UI finishes it as a
       // failed turn via data.reason == "turn_failed"), but now tagged and
       // recorded rather than a bare, untagged -32603. If the turn had
@@ -2854,6 +2947,36 @@ void Session::stop(Turn &turn) {
   }
   changed.notify_all();
 }
+// Each connection to an account is made with this, so that all of them end when
+// it's left. One made after that starts afresh.
+void Session::joinAccount(Provider &provider) {
+  if (provider.account.empty())
+    return;
+  auto &left = accounts[provider.who()];
+  if (!left)
+    left = provider.left;
+  provider.left = left;
+}
+// The person signed out of an account, or its sign-in was replaced or refused.
+// Only what uses it ends: its tasks, and what it hadn't been asked about yet.
+void Session::leaveAccount(const string &who) {
+  const auto known = accounts.find(who);
+  if (known == accounts.end())
+    return;
+  for (auto &[key, turn] : turns)
+    if (turn.who == who && turn.running) {
+      {
+        lock_guard lock(approval);
+        if (turn.stopped)
+          continue; // the person's own Stop came first
+        turn.left = true;
+      }
+      stop(turn);
+    }
+  *known->second = true; // after its tasks know why
+  accounts.erase(known);
+  forgetJudge(who);
+}
 void Session::stop() {
   stopped = true;
   for (auto &[key, turn] : turns)
@@ -2862,6 +2985,14 @@ void Session::stop() {
 }
 void Session::settle() {
   learnStopped = true; // whatever comes next goes first
+  if (!busy && worker.joinable())
+    worker.join();
+  for (auto &[key, turn] : turns)
+    if (!turn.active && turn.worker.joinable())
+      turn.worker.join();
+}
+void Session::settleAll() {
+  learnStopped = true;
   if (worker.joinable())
     worker.join();
   for (auto &[key, turn] : turns)

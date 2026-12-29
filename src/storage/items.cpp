@@ -5,12 +5,14 @@
 #include "store.h"
 #include "tasks.h"
 #include <algorithm>
+#include <chrono>
 #include <ctime>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <regex>
 #include <set>
+#include <thread>
 using namespace std;
 using json = nlohmann::json;
 
@@ -154,10 +156,22 @@ void Items::open(const string &root) {
   recoverPending();
 }
 
-void Items::recoverPending() const {
+bool Items::removalPending() const {
+  return filesystem::exists(file.parent_path() / "removing");
+}
+
+void Items::recoverPending(chrono::steady_clock::duration longest) const {
   const auto directory = file.parent_path();
-  if (filesystem::exists(directory / "removing"))
-    locked([] {});
+  const auto start = chrono::steady_clock::now();
+  while (removalPending()) {
+    if (Removal::checkpoint)
+      Removal::checkpoint("unfinished");
+    if (!withFileLock(directory, [&] { recover(directory / "removing"); }, false)) {
+      if (chrono::steady_clock::now() - start >= longest)
+        throw Held();
+      this_thread::sleep_for(chrono::milliseconds(5));
+    }
+  }
 }
 
 void Items::locked(const function<void()> &operation) const {
@@ -373,6 +387,25 @@ struct Changes {
 } // namespace
 
 void Removal::commit(const filesystem::path &list, const string &data) const {
+  // Other tasks can be saving to the same stores. What they save between the
+  // copy made here and its publication would be lost with the old file.
+  set<ChatStore *> homes;
+  for (const auto &[key, home] : chats)
+    homes.insert(home);
+  vector<unique_lock<recursive_mutex>> held;
+  for (auto *home : homes)
+    held.emplace_back(home->guard);
+  try {
+    publish(list, data);
+  } catch (...) {
+    if (filesystem::exists(list.parent_path() / "removing"))
+      for (auto *home : homes)
+        home->interrupted = true;
+    throw;
+  }
+}
+
+void Removal::publish(const filesystem::path &list, const string &data) const {
   Changes changes(list);
   auto words = drafts.load();
   size_t gone = 0;
