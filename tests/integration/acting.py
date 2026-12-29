@@ -2104,6 +2104,37 @@ def a_close_that_cannot_be_saved_still_withdraws():
                 assert bool(c.offers) == (not closed and names != ["button"]), (closed, names, c.offers)
 
 
+def a_close_that_cannot_be_saved_spares_another_task():
+    """Three tasks have a step left on their pages. One is handed its page back,
+    and is at work there as another's close can't be saved. It goes on, and
+    only the closed one is withdrawn, also once the chats are opened again."""
+    if no_disk_trouble():
+        return
+    with chat(OWN, several=True) as c:
+        ann, item = c.sid, task_item(c)
+        leave_a_step(c)
+        c.open()
+        bob = c.sid
+        leave_a_step(c)
+        c.open()
+        cat = c.sid
+        leave_a_step(c)
+        def offered(sid):
+            c.sid = sid
+            watch_offers(c)
+            c.window.results = []
+            assert c.rpc("session/prompt", sessionId=sid, **LOOK)["result"]["stopReason"] == "end_turn"
+            return bool(c.offers)
+        assert offered(ann) and offered(cat) and offered(bob), "nothing was left to withdraw"
+        ask_and_hold(c, LOOKING, **HAND_BACK)
+        refuse_close(c, item, c.root / "tasks" / f"{ann}.jsonl")
+        assert (ended := let_go(c)) == "end_turn", ended
+        for again in (False, True):
+            if again:
+                c.open(ann), c.open(cat)
+            assert (offered(ann), offered(cat)) == (False, True), again
+
+
 def a_close_that_cannot_be_saved_stops_the_hand_back():
     if no_disk_trouble():
         return
@@ -2330,6 +2361,7 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_keeps_the_address_and_the_answer, a_close_that_cannot_be_saved_still_withdraws,
+           a_close_that_cannot_be_saved_spares_another_task,
            a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
            a_close_that_cannot_be_saved_shows_no_offer_while_busy,
            a_close_with_its_log_gone_makes_no_new_one, a_log_without_its_header_gets_no_item,
