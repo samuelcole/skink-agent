@@ -1549,6 +1549,10 @@ def expect_terminal(r, answer, requests=1):
     assert len(r["seen"]) == requests and r["stop"] == "end_turn", (len(r["seen"]), r["stop"])
 
 
+def told_last(r):
+    return [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+
+
 @check("playback facts reach local and online models even without a proposal")
 def _():
     for case, fact in (("started", "Skink observed audio or video playback starting."),
