@@ -113,6 +113,8 @@ public:
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
                  bool typed = false, std::optional<size_t> priorTurns = {});
+  // For a turn that had to wait, and so started without saying its provider.
+  void sentTo(const std::string &provider);
   void disclosure(bool recalled);
   void text(const std::string &chunk);
   void flushText();

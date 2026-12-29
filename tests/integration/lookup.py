@@ -221,7 +221,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn",
-        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, suggests=False):
+        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -395,6 +395,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             raise AssertionError("agent disconnected")
 
         caps = dict(clientCapabilities=dict(_meta=dict(skink=dict(onItsOwn=True)))) if on_own else {}
+        if several:
+            caps = dict(_meta=dict(skink=dict(severalTasks=True)))
         rpc("initialize", protocolVersion=1, **caps)
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
@@ -464,7 +466,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("initialize", protocolVersion=1, **caps)
             _, reopened = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         if memory_off:
+            began = time.monotonic()
             rpc("_skink/memory", action="disable")
+            took.append(time.monotonic() - began)
         if again:
             if taken_again is not None:
                 server.taken = None
@@ -4474,6 +4478,25 @@ def _():
     # And it does nothing alone.
     r = run([*ROUTE, *ROUTE, TIP], then="When does it close tomorrow?", **{**learn, "learning": False})
     assert len(r["seen"]) == 12 and not r["guides"], r["guides"]
+
+
+@check("nothing is learned from a site, or used, while several tasks can be at work")
+def _():
+    planted = dict(version=1, site="https://library.example", tools=[dict(HOURS_TOOL, readsOnly=True, destructive=False, revision="r1")])
+    for several in (False, True):
+        for online in (False, True):
+            r = run([*ROUTE, *ROUTE, TIP], then="When does it close tomorrow?", mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                    files={"/llms.txt": "# Library\n> Every branch."}, runs_tools=True, open_page={"host": "library.example"}, plant=planted,
+                    online=online, several=several)
+            used = (len(r["seen"]) > 12, bool(r["guides"]), bool(r["files"]), "branch_hours" in str(r["seen"]))
+            assert used == (not several,) * 4, (several, online, used)
+
+
+@check("turning memory off doesn't wait for what is being learned")
+def _():
+    r = run([*ROUTE, *ROUTE, dict(TIP, slow=True)], then="When does it close tomorrow?", mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+            memory_off=True)
+    assert len(r["seen"]) == 13 and r["took"][-1] < 3 and "topics" not in str(r["guides"]), (len(r["seen"]), r["took"])
 
 
 @check("a task ends before anything is learned from it, however slow the AI is")

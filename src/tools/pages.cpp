@@ -420,6 +420,9 @@ string Session::approve(Turn &turn, json tool) {
       }
     }
   }
+  // Another task can use the AI meanwhile. What's allowed is done at once, and
+  // only the next question to the AI waits for a place again.
+  leaveLine(turn);
   changed.wait_for(lock, permissionTimeout(),
                    [&] { return turn.stopped || turn.decision.has_value(); });
   // Test-only: widens the real gap between wait_for giving up just above
@@ -1102,19 +1105,21 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     logPageAction(turn, key, stepLine(step, StepEnd::Unknown), true);
     json r;
     bool sent = true;
+    json about = {{"origin", page->origin},
+                  {"document", page->document},
+                  // Only for a step that had a question of its own. A yes to a
+                  // list never covers one that turns out to need that.
+                  {"approved", alone},
+                  {"expect", step.target}};
+    // The window can finish a step the person agreed to even if they switch
+    // tasks. This never upgrades a list's approval.
+    if (severalTasks)
+      about["finishAfterSwitch"] = alone || listAsked;
     try {
-      r = mcp(
-        turn, "tools/call",
-        {{"name", "webpane_act"},
-         {"arguments", {{"actions", json::array({step.request()})}}},
-         {"_meta",
-          {{"skink",
-            {{"origin", page->origin},
-             {"document", page->document},
-             // Only for a step that had a question of its own. A yes to a
-             // list never covers one that turns out to need that.
-             {"approved", alone},
-             {"expect", step.target}}}}}});
+      r = mcp(turn, "tools/call",
+              {{"name", "webpane_act"},
+               {"arguments", {{"actions", json::array({step.request()})}}},
+               {"_meta", {{"skink", about}}}});
       require(r.is_object());
     } catch (const NotSent &) {
       sent = false;
@@ -2140,12 +2145,23 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       snapshot && (says("The outline is too long to show at once") ||
                    says("of your last outline. The page may have changed") ||
                    says("[This outline is incomplete: "));
-  if (!failed && turn.wantsDone && !turn.didStep && snapshot && !partial)
+  if (!failed && turn.wantsDone && !turn.didStep && !turn.siteSearched &&
+      snapshot && !partial)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "
              "it, use it now with webpane_act and its ref. If nothing does, "
              "tell them it isn't on this page.]";
   if (!failed && name == "pages__webpane_open") {
+    // The window's own words, in a field no page can write. It says something
+    // else there when the page had no search it could use.
+    if (siteSearch && called && !left) {
+      const json opened = json::parse(text, nullptr, false);
+      if (opened.is_object() && opened.contains("note") &&
+          opened.at("note").is_string() &&
+          opened.at("note").get<string>().starts_with(
+              "This is where the site's own search led."))
+        turn.siteSearched = true;
+    }
     turn.chat->look = {}; // another page now
     turn.chat->inParts = false;
     turn.chat->pressedSince.clear();
