@@ -8,7 +8,7 @@
 // A long one is split, never cut: the model sees an index of its parts and
 // loads the one it needs.
 //
-// From goose's ui/desktop/src/acp/agentMaps.ts (SKK-98, SKK-100).
+// From goose's ui/desktop/src/acp/agentMaps.ts.
 
 struct TextPart {
   std::string text, description;

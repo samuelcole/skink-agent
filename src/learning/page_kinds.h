@@ -15,7 +15,7 @@
 // {name} on any site. What it can't catch: a user's own name in an address,
 // written as a plain lowercase word with nothing beside it in the title.
 //
-// From goose's ui/desktop/src/acp/pageKinds.ts (SKK-109), but for two things:
+// From goose's ui/desktop/src/acp/pageKinds.ts, but for two things:
 // the title is asked before the digits, so that "Tacoma_Narrows_Bridge_(1940)"
 // is a name; and `blank`.
 struct PageKind {

@@ -30,6 +30,13 @@ public:
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
     for (const auto &t : step.tools)
       seen["tools"].push_back(t.name), seen["about"][t.name] = t.description;
+    // All that goes with them: the calls so far, and every tool as it's described.
+    seen["rest"] = json::array();
+    for (const auto &m : step.messages)
+      for (const auto &t : m.tool_calls)
+        seen["rest"].push_back({t.name, t.arguments});
+    for (const auto &t : step.tools)
+      seen["rest"].push_back({t.name, t.description, t.parameters});
     seen["speakOnly"] = step.speakOnly;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";
     const json turn = next < script.size() ? script.at(next++) : json{{"text", "Out of script."}};

@@ -42,7 +42,7 @@ static void pageKinds() {
   require(kind(wiki, "/wiki/Berners-Lee", "Berners-Lee - Wikipedia").blank == "the page's title");
   require(kind(shop, "/books/the-sea-wolf", "The Sea Wolf | The Shop").blank == "the page's title in lowercase, with dashes for spaces");
   require(kind(shop, "/books/88123", "Emma | The Shop").blank.empty());
-  // Signed in, none of the site's own names or titles (SKK-109).
+  // Signed in, none of the site's own names or titles.
   const auto issue = kind(github, "/acme/widgets/issues/123",
                           "[BUG] Sprocket: each turn gets a new id · Issue #123 · acme/widgets", true);
   require(issue.path == "/{name}/{name}/issues/{n}" && issue.title == "Issues › {n}");

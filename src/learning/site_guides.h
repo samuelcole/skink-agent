@@ -42,6 +42,7 @@ class SiteGuides {
   // by side.
   mutable std::mutex changing;
   std::function<bool()> mayWriteSteps;
+  bool learns = true;
   json record(const std::string &origin) const;
   void save(const std::string &origin, const json &searches, const json &guide) const;
   void changeGuide(const std::string &origin, const std::function<void(json &)> &change,
@@ -49,7 +50,7 @@ class SiteGuides {
   std::string stepHints(const std::string &origin) const;
 
 public:
-  void open(const std::string &root, std::function<bool()> mayWrite = {});
+  void open(const std::string &root, std::function<bool()> mayWrite = {}, bool learning = true);
   std::filesystem::path file(const std::string &origin) const;
   // [{path, key, misses, checkedForOthers}], the newest last. Empty if there
   // are none, or the file is damaged.

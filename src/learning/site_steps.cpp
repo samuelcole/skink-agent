@@ -113,19 +113,15 @@ string trimmedLower(const string &text) {
 // The part of a query that held what the person was looking for. An address's
 // other parts are where account and session details live, so they never go in.
 //
-// After typing, it's the one field that holds exactly what was typed. A word
-// the question shares with a category or a sort order is no evidence, and
-// neither are two fields that both match. An address opened without typing
-// needs a field whose name can only mean a search.
-string searchKey(const string &query, const SiteTrace &trace, const PersonalTerms &terms) {
+// It's the one field that holds exactly what was typed, whatever the site calls
+// it. A word the question shares with a category or a sort order is no evidence,
+// and neither are two fields that both match, or an address opened without typing.
+string searchKey(const string &query, const SiteTrace &trace) {
   static const regex plain("[A-Za-z][A-Za-z0-9_.-]{0,29}");
-  static const set<string> searches{"q", "query", "search", "keywords"};
   set<string> typed;
   for (const auto &text : trace.typed)
     if (const auto value = trimmedLower(text); !value.empty())
       typed.insert(value);
-  const bool filled = any_of(trace.steps.begin(), trace.steps.end(),
-                             [](const auto &step) { return step.what == "type"; });
   vector<string> found;
   for (size_t from = 0; from < query.size();) {
     const size_t end = min(query.find('&', from), query.size());
@@ -137,12 +133,7 @@ string searchKey(const string &query, const SiteTrace &trace, const PersonalTerm
     const string key = pair.substr(0, is);
     string value = pair.substr(is + 1);
     replace(value.begin(), value.end(), '+', ' ');
-    const auto decoded = percentDecoded(value);
-    const auto words = wordsOf(decoded);
-    if (filled ? typed.contains(trimmedLower(decoded))
-               : searches.contains(key) && !words.empty() &&
-                     all_of(words.begin(), words.end(),
-                            [&](const auto &word) { return terms.said.contains(word); }))
+    if (typed.contains(trimmedLower(percentDecoded(value))))
       found.push_back(key);
   }
   return found.size() == 1 ? found.front() : "";
@@ -160,7 +151,7 @@ optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page,
     return pageKind(page.origin, page.path, title, true, [](const string &) { return false; });
   };
   // Only public words make a supported search path, so no title is needed.
-  if (const auto key = searchKey(page.query, trace, terms); !key.empty()) {
+  if (const auto key = searchKey(page.query, trace); !key.empty()) {
     const auto pattern = page.path + "?" + key + "={words}";
     if (supportedSearch(pattern)) {
       PageKind kind;

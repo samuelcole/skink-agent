@@ -631,7 +631,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   storeRoot = root;
   permissions.open(root);
   preferences.open(root);
-  siteGuides.open(root, [this] { return memoryEnabled && !memoryStopped; });
+  siteGuides.open(root, [this] { return memoryEnabled && !memoryStopped; }, siteLearningOn());
   items.open(root);
   drafts.open(root);
   suggestions.open(root);

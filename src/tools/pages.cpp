@@ -1407,7 +1407,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
-           (guidedSearch && !browserApprovals));
+           (guidedSearch && turn.useSteps));
       // Skink offered this address with a gap for words, so what fills it is
       // asked about like a web search.
       if (disclosure && browserClient && guidedSearch) {

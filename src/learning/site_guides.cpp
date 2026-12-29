@@ -137,9 +137,10 @@ bool noSuchPage(const string &result) {
   return status.is_number_integer() && (status == 404 || status == 410);
 }
 
-void SiteGuides::open(const string &root, function<bool()> mayWrite) {
+void SiteGuides::open(const string &root, function<bool()> mayWrite, bool learning) {
   folder = nativePath(root) / "site-guides";
   mayWriteSteps = std::move(mayWrite);
+  learns = learning;
 }
 
 filesystem::path SiteGuides::file(const string &origin) const {
@@ -197,7 +198,7 @@ void SiteGuides::save(const string &origin, const json &searches, const json &gu
   json current = {{"version", 1}, {"site", origin}, {"searches", searches}};
   if (!guide.is_null())
     current["guide"] = guide;
-  const auto data = current.dump();
+  const auto data = current.dump(guide.is_null() ? 1 : -1);
   if (data.size() > kMostFile)
     throw length_error("Site notes too large");
   saveStore(file(origin), data);
@@ -358,14 +359,17 @@ bool SiteGuides::forget(const string &origin) const {
   if (folder.empty() || !publicSite(origin))
     return false;
   lock_guard<mutex> guard(changing);
-  // Even the very first visit can be awaiting a verdict before any
-  // notes exist. withFileLock creates the folder for the marker.
+  // While Skink learns, even the very first visit can be awaiting a verdict
+  // before any notes exist. withFileLock creates the folder for the marker.
+  if (!learns && !filesystem::exists(folder))
+    return false;
   bool removed = false;
   withFileLock(folder, [&] {
     auto path = file(origin);
     // One opaque marker, not a tombstone for each site. A concurrent
     // review for another site can be dropped too, but no saved notes are.
-    saveStore(folder / ".generation", TaskLog::mintIdentifier());
+    if (learns || filesystem::exists(folder / ".generation"))
+      saveStore(folder / ".generation", TaskLog::mintIdentifier());
     removed = filesystem::remove(path);
     filesystem::remove(path += ".tmp");
   });
