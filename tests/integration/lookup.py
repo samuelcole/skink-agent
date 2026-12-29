@@ -221,7 +221,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn",
-        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None):
+        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -243,6 +243,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     nudge is a message for the model alone, that the person never sees, sent
     before then. lists_fail says which of the window's lists of tools fail,
     counted from 1, and lists_bad that they come back without a list.
+    suggests lets it think of a remembered site when a question names none.
     learns has it keep and use site guides. tell is what the window tells it about
     sites before the first question.
     taken is how many tool calls ran before the person used the page. It's
@@ -295,7 +296,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             env["SKINK_TEST_PERMISSION_SECONDS"] = "1"
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
                          ("SKINK_SITE_GUIDES", learns), ("SKINK_SITE_LEARNING", learning),
-                         ("SKINK_ONLINE_MEMORY", learning), ("SKINK_SITE_AUTHORING", authoring)):
+                         ("SKINK_ONLINE_MEMORY", learning), ("SKINK_SITE_AUTHORING", authoring),
+                         ("SKINK_SITE_SUGGESTIONS", suggests)):
             env.pop(name, None)
             if on:
                 env[name] = "1"
@@ -393,6 +395,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             raise AssertionError("agent disconnected")
 
         caps = dict(clientCapabilities=dict(_meta=dict(skink=dict(onItsOwn=True)))) if on_own else {}
+        if several:
+            caps = dict(_meta=dict(skink=dict(severalTasks=True)))
         rpc("initialize", protocolVersion=1, **caps)
         pages = [dict(name="pages", type="http", url=base + "/mcp",
                       headers=[dict(name="Authorization", value="Bearer x")])]
@@ -462,7 +466,9 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             rpc("initialize", protocolVersion=1, **caps)
             _, reopened = rpc("session/load", sessionId=sid, cwd=root, mcpServers=pages)
         if memory_off:
+            began = time.monotonic()
             rpc("_skink/memory", action="disable")
+            took.append(time.monotonic() - began)
         if again:
             if taken_again is not None:
                 server.taken = None
@@ -4202,7 +4208,7 @@ def _():
     assert not opens(r) and not r["asked"], (r["asked"], r["calls"])
 
 
-MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
+MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, suggests=True, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
             memories=["The user takes the 8:10 train.", "The user's favorite woodworking plan site is planbarn.example.",
                       "Petra wants a yellow birdhouse with two doors.", "Mina wants tickets to a concert."])
 # Depends on them, the first site, it could help, the first two facts below, and the words.
@@ -4249,10 +4255,20 @@ def _():
             ([ANSWER], dict(MAKE, source="import")),
             ([ANSWER], dict(MAKE, tools=(OPEN, READ, POINT))),                  # the window doesn't offer it
             ([ANSWER], dict(MAKE, online=True)),
+            ([ANSWER], dict(MAKE, suggests=False)),                             # not switched on
             ([ANSWER], dict(MAKE, open_page={"host": "shop.example"}))):
         r = run(script, **ask)
         assert r["said"] == ANSWER["text"] and not r["asked"] and not r["calls"], (script, r["said"], r["asked"], r["calls"])
         assert len(r["seen"]) == len(script), (script, len(r["seen"]))
+
+
+@check("with suggestions off, a site they name is still searched when they ask")
+def _():
+    words = {"url": "https://planbarn.example", "search": "yellow birdhouse"}
+    for on in (False, True):
+        r = run([call("webpane_open", **words), READ_IT, FOUND, {"text": "Yes, it has one."}],
+                **dict(MAKE, suggests=on, question="Search planbarn.example for a yellow birdhouse."))
+        assert [args for name, args in r["calls"] if name == "webpane_open"] == [words] and not r["asked"], (on, r["asked"], r["calls"])
 
 
 @check("the window is told which addresses the person typed, in this task only")
@@ -4462,6 +4478,25 @@ def _():
     # And it does nothing alone.
     r = run([*ROUTE, *ROUTE, TIP], then="When does it close tomorrow?", **{**learn, "learning": False})
     assert len(r["seen"]) == 12 and not r["guides"], r["guides"]
+
+
+@check("nothing is learned from a site, or used, while several tasks can be at work")
+def _():
+    planted = dict(version=1, site="https://library.example", tools=[dict(HOURS_TOOL, readsOnly=True, destructive=False, revision="r1")])
+    for several in (False, True):
+        for online in (False, True):
+            r = run([*ROUTE, *ROUTE, TIP], then="When does it close tomorrow?", mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                    files={"/llms.txt": "# Library\n> Every branch."}, runs_tools=True, open_page={"host": "library.example"}, plant=planted,
+                    online=online, several=several)
+            used = (len(r["seen"]) > 12, bool(r["guides"]), bool(r["files"]), "branch_hours" in str(r["seen"]))
+            assert used == (not several,) * 4, (several, online, used)
+
+
+@check("turning memory off doesn't wait for what is being learned")
+def _():
+    r = run([*ROUTE, *ROUTE, dict(TIP, slow=True)], then="When does it close tomorrow?", mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+            memory_off=True)
+    assert len(r["seen"]) == 13 and r["took"][-1] < 3 and "topics" not in str(r["guides"]), (len(r["seen"]), r["took"])
 
 
 @check("a task ends before anything is learned from it, however slow the AI is")

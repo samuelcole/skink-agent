@@ -311,6 +311,11 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
   append(std::move(event));
 }
 
+void TaskLog::sentTo(const string &provider) {
+  flushText();
+  append({{"type", "sent"}, {"provider", provider}});
+}
+
 void TaskLog::disclosure(bool recalled) {
   flushText();
   append({{"type", "disclosure"}, {"recalled", recalled}});

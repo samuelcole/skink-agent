@@ -1,6 +1,8 @@
 # Site guides (on trial)
 
-When the window's `webpane_open` takes `search`, a question that names no site can lead to one the user told Skink about: "What should I make next?" can search their favorite woodworking plan site for something a friend wants. The local model decides in a few short questions (`src/memory/favorites.cpp`). Only memories of what the user typed count, the words are never a whole memory, and the user is asked before anything is opened. Online models never do this.
+When the window's `webpane_open` takes `search`, a site the user names can be searched with the site's own search.
+
+With `SKINK_SITE_SUGGESTIONS=1` too, a question that names no site can lead to one the user told Skink about: "What should I make next?" can search their favorite woodworking plan site for something a friend wants. The local model decides in a few short questions (`src/memory/favorites.cpp`). Only memories of what the user typed count, the words are never a whole memory, and the user is asked before anything is opened. Online models never do this.
 
 Skink can remember where a site's own search is, so it can open the results directly. This is off unless the launcher sets `SKINK_SITE_GUIDES=1`. Off, nothing is learned, shown or changed, but a site can still be forgotten.
 
@@ -11,10 +13,13 @@ Only an ACP client can call `skink/site-guides`, never a page or a model:
 
 ## Settings
 
-In `gecko` mode, Settings has two `_skink/memory` actions for these files. They work during a turn and with learning off, without a provider or memory service. Neither is a page or model tool.
+In `gecko` mode, Settings has three `_skink/memory` actions for these files. They work during a turn and with learning off, without a provider or memory service. None is a page or model tool.
 
-- `{"action":"site_search_list"}` returns `sites` (up to 50 objects with just `origin`, sorted by origin), `total` (all sites with valid notes) and `more`. Pass the last origin as `after` for the next page.
+- `{"action":"site_search_list"}` returns `sites` (up to 50, sorted by origin), `total` (all sites with valid notes) and `more`. Each site has `origin`, `search` (whether a search address is saved) and, if the AI wrote notes, `title` (the first note's). Pass the last origin as `after` for the next page.
 - `{"action":"site_search_remove","origin":"https://shop.example"}` deletes that site's file and returns `removed` (false if already absent). This does not rewrite earlier chats.
+- `{"action":"site_search_clear"}` deletes every site's file, damaged ones too, and returns `{}`. What a task under way would have learned is dropped as well. The window sends it when the person clears their browsing data.
+
+Forgetting a memory does not change these files. A memory's words that Skink used in a task are kept out of what that task teaches, but a name saved earlier, because the person said it, stays until the site's file is removed.
 
 A site's name, search path or box name can itself contain a word the person typed.
 
@@ -26,7 +31,7 @@ If the person only named the site, a search or a page from its guide opens as it
 
 ## Learning how a site works
 
-`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It does nothing for a client that can show several tasks at work (`severalTasks` in [the protocol](protocol.md)), and nor does `SKINK_SITE_AUTHORING=1`. `SKINK_SITE_GUIDES=1` still works there. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
 
 What's learned, in the same file for each site:
 

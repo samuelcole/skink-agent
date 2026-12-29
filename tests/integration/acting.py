@@ -35,6 +35,8 @@ class Window(BaseHTTPRequestHandler):
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
                 "webpane_targets", "webpane_tool_run", "webpane_close", "library_example_page__save", "library_example_page__lookup", *s.more_tools)]))
+            if s.searches:  # the window finds the site's own search
+                reply["result"]["tools"][0]["inputSchema"] = dict(type="object", properties=dict(url=dict(type="string"), search=dict(type="string")))
             if s.shows:
                 reply["result"]["_meta"] = dict(skink=dict(openPage=s.shows))
         elif request["method"] == "tools/call":
@@ -164,12 +166,12 @@ class Chat:
 
 
 @contextmanager
-def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, unreadable=False, **more):
+def chat(acting=None, old_window=False, mode="gecko", offers=True, several=False, where=None, unreadable=False, **more):
     with nullcontext(where) if where else tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Window) as window:
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
         window.page = dict(origin=ORIGIN, document="doc-1")
-        window.empty, window.shows, window.more_tools = {}, None, ()
+        window.empty, window.shows, window.more_tools, window.searches = {}, None, (), False
         window.around, window.holds = "Your list. Blue tent Remove", ""
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
@@ -195,7 +197,8 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, u
             try:
                 if mode == "gecko":
                     assert c.proc.stdout.readline().startswith("skink-agent ")
-                c.rpc("initialize", protocolVersion=1, **(OFFERS if offers else {}))
+                meta = dict(_meta=dict(skink=dict(severalTasks=True))) if several else {}
+                c.rpc("initialize", protocolVersion=1, **meta, **(OFFERS if offers else {}))
                 if acting is not None:
                     c.limit(acting)
                 c.open()
@@ -222,6 +225,17 @@ def asks_unless_the_person_said_otherwise():
     with chat() as c:
         assert c.act(NEXT, answer="deny") == [] and len(c.asked) == 1, c.said
         assert c.said == [("failed", "Denied. Do not retry.")], c.said
+
+
+def only_a_yes_can_follow_the_task_into_the_background():
+    for level, asked in [(None, True), (OWN, False)]:
+        with chat(level, several=True) as c:
+            assert c.act(NEXT) == [SENT_NEXT]
+            assert bool(c.asked) == asked
+            meta = c.window.calls[0][2]
+            assert meta.get("finishAfterSwitch", False) == asked, meta
+            # A yes to a list never substitutes for a separate high-risk question.
+            assert meta["approved"] is False
 
 
 def the_question_says_who_says_what():
@@ -1047,6 +1061,49 @@ def asked_to_do_something_it_looks_at_the_buttons_first():
         assert say(c, "PLEASE DO the next one. CALL " + calls) == ["webpane_snapshot", "webpane_act", "webpane_snapshot"] and c.reply == "OK", c.reply
 
 
+def a_site_search_is_something_done():
+    """It found the tablecloth and its price with the site's own search, and then
+    said "That isn't done", for it had pressed and typed nothing."""
+    not_done = "That isn't done. Skink didn't press or type anything on this page."
+    led = "This is where the site's own search led. Check that it shows results."
+    none = "Not searched: this page has no search that can be used this way."
+    look = dict(name="pages__webpane_snapshot", arguments={})
+    with chat() as c:
+        c.window.searches = True
+        c.window.shows = dict(host="library.example", path="/", title="Library")
+        def say(text, note, failed=False, title="Library", first=(), answer="OK"):
+            c.window.calls.clear()
+            c.window.results = [dict(content=[dict(type="text", text="Page 1")])] * len(first) + [
+                dict(isError=failed, content=[dict(type="text", text=json.dumps(dict(url=ORIGIN, title=title, note=note)))])]
+            c.reply = ""
+            calls = [*first, dict(name="pages__webpane_open", arguments=dict(url=ORIGIN, search="ferns")), dict(look, answer=answer)]
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text + " CALL " + json.dumps(calls))])
+            assert ("webpane_open", dict(url=ORIGIN, search="ferns")) in [call[:2] for call in c.window.calls], c.window.calls
+            return c.reply
+        assert say("PLEASE DO look for ferns.", led) == "OK", c.reply
+        # Also when it had pointed at something on the page before.
+        point = dict(name="pages__webpane_point", arguments=dict(text="Page 1"))
+        assert say("PLEASE DO look for ferns.", led, first=[point]) == "OK", c.reply
+        # They asked for more than the search, and that wasn't done.
+        assert say("PLEASE DO look for ferns AND RESERVE them.", led) == not_done, c.reply
+        # Nor may its answer claim more than the search, though they didn't ask
+        # for more. The same if that can't be told.
+        for claim in ("I found ferns and RESERVED them for you.", "RESERVED, NOT SURE."):
+            assert say("PLEASE DO look for ferns.", led, answer=claim) == not_done, c.reply
+        # A request too long to read to its end may ask for more there.
+        assert say("PLEASE DO look for ferns. " + "They grow in shade. " * 40 + "AND RESERVE them.", led) == not_done, c.reply
+        # Nothing was searched, whatever the page calls itself.
+        assert say("PLEASE DO look for ferns.", none, title=led) == not_done, c.reply
+        # One that failed has an answer of its own.
+        assert say("PLEASE DO look for ferns.", led, failed=True) == "That page didn't open.", c.reply
+        # The next message starts again.
+        say("PLEASE DO look for ferns.", led)
+        c.reply = ""
+        c.window.results = []
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="PLEASE DO the next one. CALL []")])
+        assert c.reply == not_done, c.reply
+
+
 def a_press_that_changed_nothing_is_told():
     page = lambda text: dict(content=[dict(type="text", text=text)])
     look, act = ("webpane_snapshot", {}), ("webpane_act", dict(actions=[NEXT]))
@@ -1272,10 +1329,11 @@ def what_skink_knows_is_said_as_it_is():
     the AI to say that a password is the person's to type."""
     did = lambda reason: dict(isError=True, structuredContent=dict(ok=False, reason=reason))
     for reason, reply in (("changed", "The page changed, so Skink didn't press “Next”."), ("stale", "The page changed, so Skink didn't press “Next”."),
-                          ("covered", "Skink couldn't press “Next”. Nothing was done.")):
+                          ("covered", "Skink couldn't press “Next”. Nothing was done."), ("hidden", "Skink couldn't press “Next”. Nothing was done.")):
         with chat() as c:
             c.window.results = [did(reason)]
             assert c.act(NEXT) == [SENT_NEXT] and c.reply == reply, (reason, c.reply)
+            assert reason != "hidden" or "isn't looking at this task's page" in c.said[0][1], c.said
     with chat() as c:
         # Changed while the question was up: not even sent.
         c.window.during, c.window.looking = None, None
@@ -2091,6 +2149,37 @@ def a_close_that_cannot_be_saved_still_withdraws():
                 assert bool(c.offers) == (not closed and names != ["button"]), (closed, names, c.offers)
 
 
+def a_close_that_cannot_be_saved_spares_another_task():
+    """Three tasks have a step left on their pages. One is handed its page back,
+    and is at work there as another's close can't be saved. It goes on, and
+    only the closed one is withdrawn, also once the chats are opened again."""
+    if no_disk_trouble():
+        return
+    with chat(OWN, several=True) as c:
+        ann, item = c.sid, task_item(c)
+        leave_a_step(c)
+        c.open()
+        bob = c.sid
+        leave_a_step(c)
+        c.open()
+        cat = c.sid
+        leave_a_step(c)
+        def offered(sid):
+            c.sid = sid
+            watch_offers(c)
+            c.window.results = []
+            assert c.rpc("session/prompt", sessionId=sid, **LOOK)["result"]["stopReason"] == "end_turn"
+            return bool(c.offers)
+        assert offered(ann) and offered(cat) and offered(bob), "nothing was left to withdraw"
+        ask_and_hold(c, LOOKING, **HAND_BACK)
+        refuse_close(c, item, c.root / "tasks" / f"{ann}.jsonl")
+        assert (ended := let_go(c)) == "end_turn", ended
+        for again in (False, True):
+            if again:
+                c.open(ann), c.open(cat)
+            assert (offered(ann), offered(cat)) == (False, True), again
+
+
 def a_close_that_cannot_be_saved_stops_the_hand_back():
     if no_disk_trouble():
         return
@@ -2274,23 +2363,25 @@ def a_close_waits_its_turn_for_another_store():
             (c.root / "codex" / "chats.json").write_text(json.dumps({"codex-1": chats[c.sid]}), encoding="utf-8")
             (c.root / "tasks" / "codex-1.jsonl").write_bytes(task_log(c).read_bytes())
             item = task_item(c, "codex-1")
-            order = []
+            order, let_go = [], threading.Event()
             def see(msg):
                 if msg.get("method") == "session/request_permission":
                     c.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
                     c.send(id=998, method="skink/items", params=dict(item, closedPage=True))
                     def later():
                         time.sleep(0.7)
+                        let_go.set()
                         with open(gate, "w") as held:
                             held.write("go")
                     threading.Thread(target=later).start()
                 if msg.get("id") == 998:
-                    order.append("closed" if "result" in msg else str(msg))
+                    order.append(("closed" if let_go.is_set() else "closed too early") if "result" in msg else str(msg))
                 if msg.get("method") == "_skink/task" and msg["params"]["task"]["status"] == "running" and c.asked:
                     order.append("answered")
             c.see = see
             c.do(("webpane_act", dict(actions=[NEXT])), answer="nothing")
-            assert order[:2] == ["answered", "closed"], order
+            # Once the lock is free, either of the two can have it first.
+            assert sorted(order[:2]) == ["answered", "closed"], order
 
 
 def going_further_reads_in_plain_words():
@@ -2315,6 +2406,7 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_keeps_the_address_and_the_answer, a_close_that_cannot_be_saved_still_withdraws,
+           a_close_that_cannot_be_saved_spares_another_task,
            a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
            a_close_that_cannot_be_saved_shows_no_offer_while_busy,
            a_close_with_its_log_gone_makes_no_new_one, a_log_without_its_header_gets_no_item,
@@ -2322,16 +2414,16 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_close_that_cannot_be_saved_spares_what_is_left_later,
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
-for check in closing if "closing" in sys.argv[2:] else (
-              replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
-              going_further_reads_in_plain_words, asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
+for check in closing if "closing" in sys.argv[2:] else (replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
+              going_further_reads_in_plain_words, only_a_yes_can_follow_the_task_into_the_background,
+              asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
               on_its_own_it_stops_for_what_matters, what_matters_never_shares_a_yes,
               never_types_a_password_or_a_card, only_the_person_can_allow_more,
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     # A hang ends the run without flushing, so the name goes out first.
     print("running", check.__name__, flush=True)
     faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)

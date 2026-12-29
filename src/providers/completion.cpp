@@ -89,7 +89,7 @@ struct Stream {
   string pending;
   string reason;
   bool done = false;
-  long refusal = 0;
+  long refusal = 0, retryAfter = 0;
   bool tooLong = false;
   common_chat_msg msg;
   void line(string s) {
@@ -125,6 +125,9 @@ struct Stream {
               frame["status"].is_number_integer() && frame["status"] >= 400 &&
               frame["status"] < 500);
       refusal = frame["status"].get<long>();
+      if (const auto wait = frame.value("retryAfter", json());
+          wait.is_number_unsigned())
+        retryAfter = static_cast<long>(min<uint64_t>(wait.get<uint64_t>(), 86400));
       return;
     }
     if (!frame.contains("choices") && frame.contains("usage"))
@@ -228,7 +231,8 @@ common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
                                Inference *local, bool background,
-                               atomic_bool *omitTemperature) {
+                               atomic_bool *omitTemperature,
+                               const atomic_bool *left) {
   ChatPayload payload(step);
   Stream stream;
   stream.on_chunk = step.chunk;
@@ -255,6 +259,7 @@ common_chat_msg chatCompletion(const Generation &step,
       try {
         HttpOptions options;
         options.refusal = &refusal;
+        options.left = left;
         // A slow memory judgement must not keep a task waiting indefinitely.
         if (step.session == "memory" || step.session == "memory-turn" ||
             step.session == "memory-behind")
@@ -263,7 +268,7 @@ common_chat_msg chatCompletion(const Generation &step,
         if (stream.tooLong)
           throw ContextTooLong{};
         if (stream.refusal)
-          throw HttpStatus(stream.refusal);
+          throw HttpStatus(stream.refusal, false, stream.retryAfter);
         break;
       } catch (const HttpStatus &error) {
         if (error.status == 400 && !stopped) {
@@ -278,7 +283,8 @@ common_chat_msg chatCompletion(const Generation &step,
         if (refuses(error.status))
           throw Refused(error.status == 401   ? Refused::Reason::key
                         : error.status == 429 ? Refused::Reason::limit
-                                               : Refused::Reason::model);
+                                               : Refused::Reason::model,
+                        error.retryAfter);
         throw;
       }
     }
