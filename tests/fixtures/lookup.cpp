@@ -48,8 +48,10 @@ public:
     if (turn.contains("slow"))
       for (int n = 0; n < 1500 && !(step.stop && *step.stop); ++n)
         this_thread::sleep_for(chrono::milliseconds(20));
-    if (turn.contains("slow") && step.stop && *step.stop)
+    if (turn.contains("slow") && step.stop && *step.stop) {
+      ofstream(string(getenv("SKINK_TEST_REQUESTS")) + ".stopped", ios::app) << seen["messages"].back()["content"].dump() << "\n";
       throw runtime_error("Stopped");
+    }
     common_chat_msg reply;
     reply.role = "assistant";
     if (turn.contains("tool")) {
