@@ -320,6 +320,7 @@ private:
     unsigned long order = 0; // its place in line: see newestMemory
     bool late = false;       // late whatever its place
     int failed = 0;          // how often it came to nothing by itself
+    std::string turn; // its random ID for the service, the same at every try
     bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;
@@ -353,6 +354,8 @@ private:
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   void leaveUnjudged(MemoryWork &&work);
+  // For a message that's lost to memory. Call with memoryGuard.
+  void giveUp(const MemoryWork &work);
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
