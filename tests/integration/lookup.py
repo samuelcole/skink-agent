@@ -682,14 +682,25 @@ def _():
         assert len(r["seen"]) <= 2 and all(not s["tools"] for s in r["seen"][1:]), question
 
 
+@check("gate: a closing promise does not suppress a memory correction")
+def _():
+    mixed = {"text": "Julie is going to Tom's party. I'll check the time."}
+    r = run([mixed, REMINDED, GOOD], mode="gecko", memories=FORGET, open_page=PARTY,
+            question="When do doors open for Tom's party?")
+    expect_terminal(r, REMINDED["text"], 2)
+    assert REMINDER in r["seen"][1]["messages"][-1]["content"]
+    assert not r["seen"][1]["tools"] and not r["calls"] and not r["searches"] and not r["asked"]
+
+
 @check("gate: a reminder cannot restore tools or buy a third generation")
 def _():
-    for first, requests in ((FROM_MEMORY, 2), ({"text": "I will search for Julie."}, 1)):
+    for first in (FROM_MEMORY, {"text": "I will search for Julie."}):
         r = run([first, GOOD, ANSWER], mode="gecko", memories=FORGET, open_page=PARTY,
                 question="When do doors open for Tom's party?")
         assert not r["calls"] and not r["asked"] and not r["searches"], r["calls"]
-        expect_terminal(r, first["text"] if requests == 1 else GAVE_UP, requests)
-        assert all(not request["tools"] for request in r["seen"][1:])
+        expect_terminal(r, GAVE_UP, 2)
+        assert REMINDER in r["seen"][1]["messages"][-1]["content"]
+        assert not r["seen"][1]["tools"]
 
 
 @check("gate: a quick control needs a real first proposal")

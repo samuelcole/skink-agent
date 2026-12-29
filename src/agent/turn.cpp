@@ -2107,7 +2107,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
               // Answered without a tool, so not from the open page, and it
               // shares a word with the newest memory. Ask again, reminded.
               if (reminderWaits && !mustLook && got.tool_calls.empty() &&
-                  !endsOnPromise(got.content) &&
                   shareSubject(got.content, turn.newestMemory) && remind() &&
                   attempt.recover()) {
                 try {
