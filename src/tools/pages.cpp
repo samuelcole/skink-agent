@@ -2045,12 +2045,23 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       snapshot && (says("The outline is too long to show at once") ||
                    says("of your last outline. The page may have changed") ||
                    says("[This outline is incomplete: "));
-  if (!failed && turn.wantsDone && !turn.didStep && snapshot && !partial)
+  if (!failed && turn.wantsDone && !turn.didStep && !turn.siteSearched &&
+      snapshot && !partial)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "
              "it, use it now with webpane_act and its ref. If nothing does, "
              "tell them it isn't on this page.]";
   if (!failed && name == "pages__webpane_open") {
+    // The window's own words, in a field no page can write. It says something
+    // else there when the page had no search it could use.
+    if (siteSearch && called && !left) {
+      const json opened = json::parse(text, nullptr, false);
+      if (opened.is_object() && opened.contains("note") &&
+          opened.at("note").is_string() &&
+          opened.at("note").get<string>().starts_with(
+              "This is where the site's own search led."))
+        turn.siteSearched = true;
+    }
     turn.chat->look = {}; // another page now
     turn.chat->inParts = false;
     turn.chat->pressedSince.clear();

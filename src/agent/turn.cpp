@@ -903,6 +903,18 @@ bool Session::saysItIsDone(Turn &turn, const string &answer) {
                      "\nDoes the answer say that this was done?",
                  true) == "yes";
 }
+// Whether a search on a site was all they wanted done. When it can't tell, no:
+// then the answer is still corrected.
+bool Session::onlyTheSearch(Turn &turn) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "The user said: " + json(siteText(turn.asked, 600)).dump() +
+                     "\nThe assistant has searched the site for them and can "
+                     "tell them what it found. Did they also ask it to do "
+                     "something on the site, like ordering, saving or sending, "
+                     "anything besides that search?",
+                 true) == "no";
+}
 // A press can leave the page unchanged and still leave a question to answer.
 // Keep only sentences the local model can separate from the press, on one
 // deadline for the whole answer. Never show an unjudged suffix.
@@ -1822,6 +1834,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.misfitTold.clear();
     turn.onlyAsking.reset();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
+    turn.siteSearched = false;
     // Pressed for an earlier message and never looked at: this answer isn't
     // about that.
     if (!chat.pressedSince.empty()) {
@@ -2212,7 +2225,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.wantsDone && !looked && canPress && !streaming) {
                   lookFirst("look-first");
                 } else if (turn.wantsDone && says &&
-                           saysItIsDone(turn, got.content)) {
+                           saysItIsDone(turn, got.content) &&
+                           !(turn.siteSearched && onlyTheSearch(turn))) {
                   const string truth = kActionNotDone;
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen

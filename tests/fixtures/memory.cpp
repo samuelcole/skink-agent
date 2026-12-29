@@ -80,6 +80,10 @@ public:
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;
       }
+      if (words.find("anything besides that search?") != string::npos) {
+        reply.content = words.find("AND RESERVE") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
       if (words.find("rather than only an answer in words?") != string::npos) {
         reply.content = words.find("JUST ASKING") != string::npos ? "No."
                         : words.find("NOT CLEAR") != string::npos ? "Perhaps."

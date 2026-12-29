@@ -35,6 +35,8 @@ class Window(BaseHTTPRequestHandler):
             reply = dict(result=dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_snapshot", "webpane_act", "webpane_point", "set_site_level",
                 "webpane_targets", "webpane_tool_run", "webpane_close", "library_example_page__save", "library_example_page__lookup", *s.more_tools)]))
+            if s.searches:  # the window finds the site's own search
+                reply["result"]["tools"][0]["inputSchema"] = dict(type="object", properties=dict(url=dict(type="string"), search=dict(type="string")))
             if s.shows:
                 reply["result"]["_meta"] = dict(skink=dict(openPage=s.shows))
         elif request["method"] == "tools/call":
@@ -169,7 +171,7 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, where=None, u
         window.calls, window.described, window.results, window.during, window.looking = [], [], [], None, None
         window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
         window.page = dict(origin=ORIGIN, document="doc-1")
-        window.empty, window.shows, window.more_tools = {}, None, ()
+        window.empty, window.shows, window.more_tools, window.searches = {}, None, (), False
         window.around, window.holds = "Your list. Blue tent Remove", ""
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
@@ -1045,6 +1047,43 @@ def asked_to_do_something_it_looks_at_the_buttons_first():
         shown = lambda text: dict(content=[dict(type="text", text=text)])
         c.window.results = [shown("Page 1"), dict(structuredContent=dict(ok=True)), shown("Page 2")]
         assert say(c, "PLEASE DO the next one. CALL " + calls) == ["webpane_snapshot", "webpane_act", "webpane_snapshot"] and c.reply == "OK", c.reply
+
+
+def a_site_search_is_something_done():
+    """It found the tablecloth and its price with the site's own search, and then
+    said "That isn't done", for it had pressed and typed nothing."""
+    not_done = "That isn't done. Skink didn't press or type anything on this page."
+    led = "This is where the site's own search led. Check that it shows results."
+    none = "Not searched: this page has no search that can be used this way."
+    look = dict(name="pages__webpane_snapshot", arguments={})
+    with chat() as c:
+        c.window.searches = True
+        c.window.shows = dict(host="library.example", path="/", title="Library")
+        def say(text, note, failed=False, title="Library", first=()):
+            c.window.calls.clear()
+            c.window.results = [dict(content=[dict(type="text", text="Page 1")])] * len(first) + [
+                dict(isError=failed, content=[dict(type="text", text=json.dumps(dict(url=ORIGIN, title=title, note=note)))])]
+            c.reply = ""
+            calls = [*first, dict(name="pages__webpane_open", arguments=dict(url=ORIGIN, search="ferns")), look]
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text + " CALL " + json.dumps(calls))])
+            assert ("webpane_open", dict(url=ORIGIN, search="ferns")) in [call[:2] for call in c.window.calls], c.window.calls
+            return c.reply
+        assert say("PLEASE DO look for ferns.", led) == "OK", c.reply
+        # Also when it had pointed at something on the page before.
+        point = dict(name="pages__webpane_point", arguments=dict(text="Page 1"))
+        assert say("PLEASE DO look for ferns.", led, first=[point]) == "OK", c.reply
+        # They asked for more than the search, and that wasn't done.
+        assert say("PLEASE DO look for ferns AND RESERVE them.", led) == not_done, c.reply
+        # Nothing was searched, whatever the page calls itself.
+        assert say("PLEASE DO look for ferns.", none, title=led) == not_done, c.reply
+        # One that failed has an answer of its own.
+        assert say("PLEASE DO look for ferns.", led, failed=True) == "That page didn't open.", c.reply
+        # The next message starts again.
+        say("PLEASE DO look for ferns.", led)
+        c.reply = ""
+        c.window.results = []
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="PLEASE DO the next one. CALL []")])
+        assert c.reply == not_done, c.reply
 
 
 def a_press_that_changed_nothing_is_told():
@@ -2111,7 +2150,7 @@ for check in closing if "closing" in sys.argv[2:] else (
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     # A hang ends the run without flushing, so the name goes out first.
     print("running", check.__name__, flush=True)
     faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)
