@@ -1889,7 +1889,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   if (failed || left || sentBack)
     turn.answerAt.reset();
-  done["status"] = failed ? "failed" : "completed";
+  const char *outcome = failed ? "failed" : "completed";
+  done["status"] = outcome;
   done["content"] = json::array(
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
   if (!permissionOutcome.empty())
@@ -1898,15 +1899,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     done["_meta"]["skink"]["steps"] = turn.stepLines;
   if (!capturedPassage.is_null())
     done["_meta"]["skink"]["passage"] = capturedPassage;
-  describe(done, kept ? "kept" : left ? "left" : failed ? "failed" : "completed");
+  // Keep the HTTP failure on record without saying the page never opened.
+  const bool pageChanged = readAfterCheck && failed && name == "pages__webpane_open";
+  describe(done, kept ? "kept" : left ? "left" : pageChanged ? "changed" : outcome);
   if (left) // not a failure, though its status says so: the window shows it
     done["_meta"]["skink"]["left"] = true;
   {
     lock_guard<mutex> stream(taskStream);
     try {
       if (chat.task.isOpen())
-        chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage,
-                             left, kept);
+        chat.task.toolStatus(key, outcome, capturedPassage, left, kept, pageChanged);
     } catch (...) {
       // It's done, whether or not that could be saved.
     }

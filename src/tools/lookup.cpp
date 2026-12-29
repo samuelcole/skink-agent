@@ -779,6 +779,8 @@ string stepText(const string &tool, const string &site, const string &status) {
     return pick("Reading ", "Read ", "Couldn't read ") +
            (site.empty() ? "a completed task" : "your task \"" + site + "\"");
   if (tool == "pages__webpane_open") {
+    if (status == "changed")
+      return "The page changed";
     if (failed)
       return "Couldn't open that page";
     return (done ? "Opened " : "Opening ") + (site.empty() ? "a page" : site);

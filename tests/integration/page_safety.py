@@ -370,6 +370,17 @@ def check_wait(case):
             else:
                 assert "person" in a.answer, a.answer
                 assert elapsed < 2 if case == "query" else 9 <= elapsed < 13, elapsed
+        if case in ("passes", "error", "query"):
+            # The 403 is still a failed open. Only its description changes.
+            assert a.tools[0][0] == "failed", a.tools
+            live = a.steps
+            assert "result" in a.rpc("session/close", sessionId=a.sid)
+            a.open(a.sid)
+            for steps in (live, a.steps):
+                # A plain failed open has no added field, as in older logs.
+                changed = case != "query"
+                assert ("The page changed" in steps) == changed, steps
+                assert ("Couldn't open that page" in steps) != changed, steps
 
 
 def a_bot_check_goes_to_the_person():
