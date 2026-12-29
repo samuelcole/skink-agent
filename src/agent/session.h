@@ -542,11 +542,11 @@ private:
   // session/load. One prompt runs at a time. Only a successful load or new can
   // bind a chat.
   std::map<std::string, LiveChat> live;
-  // Closes that couldn't be written down, by chat: the last event before each.
-  // What was left until then stays withdrawn, also when the chat is opened
-  // again, for as long as this process runs. Under taskStream.
-  std::map<std::string, int> unsavedCloses;
-  bool closedSince(const std::string &key, const json &event) const;
+  // Closes that couldn't be written down, by chat: how many events its log held
+  // then, or 0 if that couldn't be read. What was left until then stays
+  // withdrawn, also when the chat is opened again, for as long as this process
+  // runs. Under taskStream.
+  std::map<std::string, size_t> unsavedCloses;
   // Chats whose page was last seen asking for proof of a person. A chat can be
   // closed and opened again with the page still there. Used like live.
   // userWordsGuard guards it.

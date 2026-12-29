@@ -80,43 +80,44 @@ void Session::itemRequest(const json &id, const json &p) {
 // before the address goes. If it can't be, the address stays and the client
 // can try again, but what was left is withdrawn all the same: they closed it.
 void Session::pageClosed(const string &key) {
-  if (key.empty() || !filesystem::exists(TaskLog::logPath(storeRoot, key)))
+  if (key.empty())
     return;
-  const auto save = [&](TaskLog &log) { // under taskStream
-    const int before = log.last();
-    try {
-      log.pageClosed();
-    } catch (...) {
-      unsavedCloses[key] = before;
-      throw;
-    }
-    unsavedCloses.erase(key);
-  };
   const auto open = live.find(key);
-  if (open == live.end()) {
-    {
-      // As in openChat: another process may have this chat.
-      lock_guard lock(approval);
-      storeFor(key);
-    }
-    TaskLog log;
-    log.open(storeRoot, key);
-    lock_guard<mutex> stream(taskStream);
-    save(log);
-    return;
-  }
-  const auto turn = turns.find(key);
   exception_ptr failed;
-  bool resuming;
+  try {
+    if (!filesystem::exists(TaskLog::logPath(storeRoot, key)))
+      return;
+    TaskLog log;
+    if (open == live.end()) {
+      {
+        // As in openChat: another process may have this chat.
+        lock_guard lock(approval);
+        storeFor(key);
+      }
+      log.open(storeRoot, key);
+    }
+    lock_guard<mutex> stream(taskStream);
+    (open == live.end() ? log : open->second.task).pageClosed();
+    unsavedCloses.erase(key);
+  } catch (...) {
+    failed = current_exception();
+  }
+  bool resuming = false;
+  const auto turn = turns.find(key);
   {
     lock_guard<mutex> stream(taskStream);
-    try {
-      save(open->second.task);
-    } catch (...) {
-      failed = current_exception();
+    if (failed) {
+      auto &before = unsavedCloses[key] = 0;
+      try {
+        before = TaskLog::readEventsFor(storeRoot, key).size();
+      } catch (...) {
+        // Not known: see unsavedCloses.
+      }
     }
-    ++open->second.closes;
-    resuming = turn != turns.end() && turn->second.running && turn->second.resuming;
+    if (open != live.end()) {
+      ++open->second.closes;
+      resuming = turn != turns.end() && turn->second.running && turn->second.resuming;
+    }
   }
   if (resuming)
     endResumed(turn->second);

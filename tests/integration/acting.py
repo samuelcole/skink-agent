@@ -2019,8 +2019,8 @@ def a_late_hand_back_changes_nothing():
             assert log.read_bytes() == before, "another client took it up"
 
 
-def refuse_close(c, item, log):
-    log.chmod(0o400)
+def refuse_close(c, item, log, mode=0o400):
+    log.chmod(mode)
     refused = c.rpc("skink/items", closedPage=True, **item)
     log.chmod(0o600)
     assert "error" in refused, refused
@@ -2103,9 +2103,50 @@ def a_close_that_cannot_be_saved_stops_the_hand_back():
         assert (ended := let_go(c)) == "cancelled" and not c.offers, (ended, c.offers)
 
 
+def a_close_that_cannot_be_saved_covers_all_that_was_there():
+    """Also an offer that did reach the disk though its write failed, one after
+    a line with an odd number, and one in a log that couldn't even be read."""
+    if no_disk_trouble():
+        return
+    def torn(log):
+        lines = log.read_text(encoding="utf-8").splitlines()
+        [*_, offer] = [json.loads(line) for line in lines if '"hand_back"' in line]
+        offer["seq"] = json.loads(lines[-1])["seq"] + 1
+        log.write_text("\n".join([*lines, json.dumps(offer)]), encoding="utf-8")
+    def odd(log):
+        header, *lines = log.read_text(encoding="utf-8").splitlines()
+        log.write_text("\n".join([header, json.dumps(dict(type="odd", seq=1000.5)), *lines, ""]), encoding="utf-8")
+    for change, opened, mode in ((torn, True, 0o400), (odd, True, 0o400), (None, False, 0), (None, True, 0)):
+        with tempfile.TemporaryDirectory() as where:
+            with chat(OWN, where=where) as c:
+                item, sid = task_item(c), c.sid
+                leave_a_step(c)
+            log = Path(where) / "tasks" / f"{sid}.jsonl"
+            if change:
+                change(log)
+            with chat(OWN, where=where) as c:
+                if opened:
+                    c.open(sid)
+                refuse_close(c, item, log, mode)
+                watch_offers(c)
+                c.open(sid)
+                assert not c.offers, (change, opened, c.offers)
+                before = log.read_bytes()
+                assert c.rpc("session/prompt", sessionId=sid, **HAND_BACK)["result"]["stopReason"] == "end_turn"
+                assert log.read_bytes() == before, (change, opened, "it was taken up")
+
+
 def a_close_that_cannot_be_saved_spares_what_is_left_later():
     if no_disk_trouble():
         return
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        refuse_close(c, item, task_log(c), 0)  # it can't be read either
+        leave_a_step(c)
+        watch_offers(c)
+        c.open(c.sid)
+        assert len(c.offers) == 1, c.offers
     with tempfile.TemporaryDirectory() as where:
         with chat(OWN, where=where) as c:
             item = task_item(c)
@@ -2191,7 +2232,8 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_keeps_the_address_and_the_answer, a_close_that_cannot_be_saved_still_withdraws,
-           a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_spares_what_is_left_later,
+           a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
+           a_close_that_cannot_be_saved_spares_what_is_left_later,
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
 for check in closing if "closing" in sys.argv[2:] else (
