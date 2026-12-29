@@ -148,6 +148,14 @@ class Handler(BaseHTTPRequestHandler):
         if "Answer with one word" in str(last["content"]):
             event({"content": "yes"}, "stop")
         elif what == "note":
+            if server.gate("wait for disconnect").is_set():
+                self.connection.settimeout(LIMIT)
+                try:
+                    assert not self.connection.recv(1)
+                except ConnectionError:
+                    pass
+                server.gate("disconnected").set()
+                return
             server.gate("answer note").wait(LIMIT)
             event({"content": "Topic: Branches\nThe timetable lists every branch."}, "stop")
         elif what == "visit":
@@ -1197,6 +1205,22 @@ def notes_only_when_idle():
         new = client.prompt("say", "bob")
         assert client.reply(new, seconds=4)["result"]["stopReason"] == "end_turn"
         assert "Branches" not in guide.read_text()
+        # Stop in another chat and the ten-second limit each end the
+        # optional request itself, without a new message to help them.
+        server.gate("wait for disconnect").set()
+        disconnected = server.gate("disconnected")
+        for cancel in (True, False):
+            asked.clear()
+            disconnected.clear()
+            visit()
+            assert asked.wait(5), "interrupted question never retried"
+            if cancel:
+                client.stop("bob")
+                assert disconnected.wait(4), "Stop did not end the idle question"
+            else:
+                assert not disconnected.wait(8), "question stopped early"
+                assert disconnected.wait(6), "question outlived its limit"
+        server.gate("wait for disconnect").clear()
         asked.clear()
         server.gate("answer note").set()
         visit()

@@ -552,6 +552,7 @@ private:
   };
   std::optional<Lesson> lesson(Turn &turn);
   void learnSites(Turn &turn, const Lesson &lesson, Provider &provider);
+  void stopLearning();
   // A site they told Skink of, and what to look for there: memory/favorites.cpp.
   struct Favorite {
     std::string url, search, context;

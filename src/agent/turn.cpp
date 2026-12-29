@@ -2948,9 +2948,12 @@ void Session::stop() {
     if (turn.running)
       stop(turn);
 }
-void Session::settle() {
+void Session::stopLearning() {
   for (auto &[key, turn] : turns)
-    turn.learnStopped = true; // whatever comes next goes first
+    turn.learnStopped = true;
+}
+void Session::settle() {
+  stopLearning(); // whatever comes next goes first
   if (!busy && worker.joinable())
     worker.join();
   for (auto &[key, turn] : turns)
@@ -2958,8 +2961,7 @@ void Session::settle() {
       turn.worker.join();
 }
 void Session::settleAll() {
-  for (auto &[key, turn] : turns)
-    turn.learnStopped = true;
+  stopLearning();
   if (worker.joinable())
     worker.join();
   for (auto &[key, turn] : turns)

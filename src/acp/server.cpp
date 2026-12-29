@@ -134,8 +134,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           stop(turn->second);
         else if (busy && named == sid)
           stopped = true; // work that belongs to no turn
-        if (turn != turns.end())
-          turn->second.learnStopped = true; // or its task has just ended
+        stopLearning(); // any Stop ends optional work, not other people's turns
         if (!id.is_null())
           result(id);
         continue;
