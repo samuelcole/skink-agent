@@ -4468,7 +4468,7 @@ def _():
     assert len(r["seen"]) == 12 and not r["guides"], r["guides"]
 
 
-@check("several tasks can remember steps and read the site's guide without asking for notes or using saved tools")
+@check("several tasks can remember steps, read the site's guide and ask for notes without using saved tools")
 def _():
     planted = dict(version=1, site="https://library.example", tools=[dict(HOURS_TOOL, readsOnly=True, destructive=False, revision="r1")])
     for several in (False, True):
@@ -4477,7 +4477,7 @@ def _():
                     files={"/llms.txt": "# Library\n> Every branch."}, runs_tools=True, open_page={"host": "library.example"}, plant=planted,
                     online=online, several=several)
             used = (len(r["seen"]) > 12, bool(r["guides"]), bool(r["files"]), "branch_hours" in str(r["seen"]))
-            assert used == (not several, True, True, not several), (several, online, used)
+            assert used == (True, True, True, not several), (several, online, used)
 
 
 @check("turning memory off doesn't wait for what is being learned")

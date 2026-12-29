@@ -272,12 +272,13 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
 // Stop or quitting ends it. It's that turn's own provider, so the account is the
 // chat's too. Nothing it says is run or shown: it can only become a topic or a
 // tool.
-void Session::learnSites(const Lesson &lesson, Provider &provider) {
+void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
+  auto &learnStopped = turn.learnStopped;
   const auto mayKeep = [&](const string &) { return memoryEnabled.load(); };
   const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
   // At most one question after a turn.
   const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
-  if (site == learned.end() || severalTasks || !siteAuthoringOn() || learnStopped || !memoryEnabled)
+  if (site == learned.end() || !siteAuthoringOn() || learnStopped || !memoryEnabled)
     return;
   const bool offers = !lesson.open.empty() && site->origin == lesson.open;
   common_chat_msg system, question, done, note;
@@ -298,6 +299,16 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   vector<common_chat_tool> tools;
   if (offers)
     tools.push_back(lesson.save);
+  struct Place {
+    Line *line;
+    uint64_t ticket;
+    ~Place() {
+      if (ticket)
+        line->leave(ticket);
+    }
+  } place{turn.line, turn.line ? turn.line->joinIfIdle(learnStopped) : 0};
+  if (place.line && !place.ticket)
+    return;
   const auto safe = [&](const string &words) {
     return !learnStopped && memoryEnabled && !disclosesMemory(json::parse(words), lesson.recalled, {});
   };

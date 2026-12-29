@@ -26,7 +26,7 @@ If the person only named the site, a search or a page from its guide opens as it
 
 ## Learning how a site works
 
-`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. This works with one task or several (`severalTasks` in [the protocol](protocol.md)). With several tasks, `SKINK_SITE_AUTHORING=1` still has no effect: Skink neither asks for notes nor uses saved tools. Learning works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. This works with one task or several (`severalTasks` in [the protocol](protocol.md)). With several tasks, `SKINK_SITE_AUTHORING=1` allows notes only when idle, not saved tools. Learning works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
 
 What's learned, in the same file for each site:
 
@@ -36,6 +36,10 @@ What's learned, in the same file for each site:
 - A word they said also stays in a later part of an address if the site itself publishes it, in its `/llms.txt` or in the page's own menus. That holds only for a word already in the address. The window sends the menus' text as `_meta.skink.navigation` beside the result of opening or reading a page. It's compared in memory during that turn, and never saved, logged, shown to the AI or sent on. The window must leave out menus in the page's header, where a site can greet the person by name, and send none from a private window.
 - A site's own tool that ran is one of the steps, by name only. Tools alone teach nothing, since they aren't steps that another task can repeat.
 - A turn that failed, was stopped or refused, ended on a page step that didn't work, used a linked service, met a bot check, was taken over, or opened an address that only a memory named teaches nothing. One the person also wrote in this chat is theirs. Nor does a site that only a memory named.
+
+With several tasks, Skink skips the question if another task was running when this one started, another message arrived, or the AI is busy. It gives up if anyone needs the AI during the question. The steps are already saved, and a later visit can try again.
+
+The question uses the same AI and account as the answer. The window no longer tracks the finished turn, so it doesn't recheck permission for the question. For example, signing out of a chat's own Otari account just after the answer may not stop the question if the server hasn't revoked the key.
 
 With `SKINK_SITE_AUTHORING=1` as well, the AI may also write a note. It does nothing alone. The second time the same steps work, the same AI is asked once, after the task has ended, for what the steps don't show. Nothing is added to the finished task. It has 10 seconds, and a new message, Stop or quitting ends it, with nothing saved but the steps. It sees the person's message, the steps that worked and what that site's own pages returned in that turn, taken before Skink adds anything to a result. It doesn't see its other calls, its answer, any page's tools, Skink's notes or the site's `/llms.txt`. The note is written in English, and is refused if it holds a word the person said, unless the site's steps showed it in a task where nobody did. It can't call a tool then. Its words can only become a topic of the guide, after the same checks.
 

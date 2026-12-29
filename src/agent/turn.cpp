@@ -2801,7 +2801,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     lock.unlock();
     if (taught)
       try {
-        learnSites(*taught, provider);
+        learnSites(turn, *taught, provider);
       } catch (...) {
       }
   } catch (Truncated &) {
@@ -2949,7 +2949,8 @@ void Session::stop() {
       stop(turn);
 }
 void Session::settle() {
-  learnStopped = true; // whatever comes next goes first
+  for (auto &[key, turn] : turns)
+    turn.learnStopped = true; // whatever comes next goes first
   if (!busy && worker.joinable())
     worker.join();
   for (auto &[key, turn] : turns)
@@ -2957,7 +2958,8 @@ void Session::settle() {
       turn.worker.join();
 }
 void Session::settleAll() {
-  learnStopped = true;
+  for (auto &[key, turn] : turns)
+    turn.learnStopped = true;
   if (worker.joinable())
     worker.join();
   for (auto &[key, turn] : turns)

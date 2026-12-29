@@ -134,7 +134,8 @@ void Session::serve(Provider *provider, const string &modelName) {
           stop(turn->second);
         else if (busy && named == sid)
           stopped = true; // work that belongs to no turn
-        learnStopped = true; // or its task has just ended
+        if (turn != turns.end())
+          turn->second.learnStopped = true; // or its task has just ended
         if (!id.is_null())
           result(id);
         continue;
@@ -496,9 +497,10 @@ void Session::serve(Provider *provider, const string &modelName) {
         // A peek can precede the worker's first update. Don't announce a
         // waiting prompt as running: the window may need to withdraw it.
         turn.queued = turn.line && !turn.line->has(turn.place);
+        // Only a turn that starts alone and isn't interrupted can ask for a note.
+        turn.learnStopped = occupied();
         turn.active = true;
         takePlace(turn);
-        learnStopped = false;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where the turn

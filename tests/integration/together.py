@@ -84,6 +84,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.pages(self.headers["Authorization"].removeprefix("Bearer page-"), request)
         server = self.server
         words = [m["content"] for m in request["messages"] if m["role"] == "user"][-1]
+        if "second time these steps worked" in words:
+            server.gate("asked for note").set()
+            return self.answer("note", "", request["messages"][-1])
         # "<what to do> task-<name>", and maybe a note of Skink's below it
         what, _, task = words.split("\n\n[Skink's note")[0].rpartition(" task-")
         what = what.rsplit("\n", 1)[-1]
@@ -144,6 +147,9 @@ class Handler(BaseHTTPRequestHandler):
         what = "hold" if what.endswith(", hold") else what
         if "Answer with one word" in str(last["content"]):
             event({"content": "yes"}, "stop")
+        elif what == "note":
+            server.gate("answer note").wait(LIMIT)
+            event({"content": "Topic: Branches\nThe timetable lists every branch."}, "stop")
         elif what == "visit":
             route = ["home", "catalogue", "hours" if task == "ann" else "events"]
             n = sum(t == task for t, _ in server.used) % 3
@@ -1165,6 +1171,39 @@ def learning_together():
             s["url"] for s in json.loads(guide.read_text())["guide"]["sections"]}, "both routes saved")
 
 
+def notes_only_when_idle():
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.opens = True
+        server.gate("ann").set()
+        client.new("bob")
+        guide = Path(client.store, "site-guides/https-library.example.json")
+
+        def visit():
+            client.ended(client.prompt("visit", "ann", skinkTyped=True, privateBrowsing=False))
+
+        visit()
+        busy = client.prompt("hold", "bob")
+        until(lambda: "bob" in server.asked, "other task running")
+        visit()
+        until(lambda: guide.exists() and any(w["x-skink"]["runs"] == 2 for w in
+              json.loads(guide.read_text())["guide"]["workflows"]), "steps learned twice")
+        asked = server.gate("asked for note")
+        assert not asked.is_set()
+        server.gate("bob").set()
+        client.ended(busy)
+        visit()
+        assert asked.wait(5), "idle visit never asked"
+        # The answer is held, but the next message must not have to wait for it.
+        new = client.prompt("say", "bob")
+        assert client.reply(new, seconds=4)["result"]["stopReason"] == "end_turn"
+        assert "Branches" not in guide.read_text()
+        asked.clear()
+        server.gate("answer note").set()
+        visit()
+        assert asked.wait(5), "interrupted question never retried"
+        until(lambda: "Branches" in guide.read_text(), "note saved")
+
+
 def looking_things_up():
     """One task is stopped while the window hasn't answered for its memories.
     Another looks something up meanwhile, and the memory service stays."""
@@ -1960,6 +1999,7 @@ for name, check in [
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
     ("learning together", learning_together),
+    ("notes only when idle", notes_only_when_idle),
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
