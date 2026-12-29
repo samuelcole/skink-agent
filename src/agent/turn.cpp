@@ -1070,8 +1070,11 @@ void Session::offerHandBack(Turn &turn, const string &note) {
            {{"content", {{"type", "text"}, {"text", note}}}});
     return;
   }
-  // This one is newer than a close that couldn't be saved or placed in the log.
-  unsavedClose(turn.sid);
+  // This one is newer than a close that couldn't be saved, so that goes first.
+  if (unsavedCloses.count(turn.sid)) {
+    chat.task.pageClosed();
+    unsavedCloses.erase(turn.sid);
+  }
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
                      left.at("site"), left.value("page", ""));
   update(turn.sid, "agent_message_chunk",

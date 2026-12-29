@@ -41,10 +41,16 @@ void Session::itemRequest(const json &id, const json &p) {
     // Only the browser can say that the person typed the words.
     require(browserClient || !p.contains("typed"));
     json item;
+    // Until the chat is known, an error says that the list can't be read: the
+    // browser then knows that nothing was withdrawn yet.
+    bool closing = p.contains("closedPage");
+    if (closing)
+      require(browserClient && action == "update" && p.size() == 4 &&
+              p.at("closedPage") == true && p.at("page").is_null());
     if (action == "add") {
       item = items.add(p);
     } else {
-      items.locked([&] {
+      const auto update = [&] {
         // Validate and describe the link under the same lock as the edit.
         if (p.contains("sessionId")) {
           auto session = p.at("sessionId").get<string>();
@@ -57,13 +63,20 @@ void Session::itemRequest(const json &id, const json &p) {
         // address alone can also mean a popup closed itself. Never store the
         // signal in the item or pass it on to a provider.
         if (fields.erase("closedPage")) {
-          require(browserClient && fields.size() == 3 &&
-                  p.at("closedPage") == true && p.at("page").is_null());
-          pageClosed(items.branch(p.at("id")).front().value("sessionId", ""));
+          const auto session = items.branch(p.at("id")).front().value("sessionId", "");
+          closing = false;
+          pageClosed(session);
         }
         item = items.updateLocked(fields, browserClient);
         describeItem(item);
-      });
+      };
+      try {
+        items.locked(update);
+      } catch (const exception &e) {
+        if (closing)
+          throw ItemsUnreadable(e.what());
+        throw;
+      }
     }
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
@@ -110,10 +123,8 @@ void Session::pageClosed(const string &key) {
       } catch (...) {
         failed = current_exception();
       }
-    if (failed) {
-      unsavedCloses[key] = 0;
-      unsavedClose(key);
-    }
+    if (failed)
+      unsavedCloses.insert(key);
     if (open != live.end()) {
       ++open->second.closes;
       resuming = turn != turns.end() && turn->second.running && turn->second.resuming;

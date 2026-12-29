@@ -60,17 +60,15 @@ bool parseLine(const string &line, const string &path, json &out,
   return false;
 }
 
-// Goes over a log's events, the same way for everyone who reads or counts
-// them: in binary, or Windows would end some lines, or the file, elsewhere.
-// header gets the first line. Returns how many bytes were read.
-uintmax_t scan(const filesystem::path &path, const function<void(json &)> &each,
-               string *header = nullptr) {
+// Goes over a log's events, the same way for everyone who reads them: in
+// binary, or Windows would end some lines, or the file, elsewhere. header gets
+// the first line.
+void scan(const filesystem::path &path, const function<void(json &)> &each,
+          string *header = nullptr) {
   ifstream in(path, ios::binary);
   const auto name = utf8Path(path);
-  uintmax_t seen = 0;
   bool first = true;
   for (string line; getline(in, line);) {
-    seen += line.size() + !in.eof();
     if (line.empty() || line == "\r")
       continue;
     if (exchange(first, false)) {
@@ -82,7 +80,6 @@ uintmax_t scan(const filesystem::path &path, const function<void(json &)> &each,
     if (parseLine(line, name, event, in.eof()))
       each(event);
   }
-  return seen;
 }
 } // namespace
 
@@ -173,14 +170,6 @@ vector<json> TaskLog::readEventsFor(const string &root,
   if (filesystem::exists(p))
     scan(p, [&](json &event) { events.push_back(std::move(event)); });
   return events;
-}
-
-size_t TaskLog::countEvents(const string &root, const string &session) {
-  const auto p = logPath(root, session);
-  size_t count = 0;
-  const auto seen = scan(p, [&](json &) { ++count; });
-  // A read that fails halfway ends like the file does.
-  return seen == filesystem::file_size(p) ? count : 0;
 }
 
 string TaskLog::lastAnswer(const string &root, const string &session) {

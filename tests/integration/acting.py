@@ -2152,6 +2152,45 @@ def a_close_with_its_log_gone_makes_no_new_one():
         assert not c.offers, c.offers
 
 
+def a_close_not_saved_is_written_before_a_newer_offer():
+    """Then the log alone says which offer is newer, however it was read before."""
+    if no_disk_trouble():
+        return
+    for mode in (0o400, 0):
+        with tempfile.TemporaryDirectory() as where:
+            with chat(OWN, where=where) as c:
+                item, sid = task_item(c), c.sid
+                leave_a_step(c)
+                refuse_close(c, item, task_log(c), mode)
+                leave_a_step(c)
+                kinds = [json.loads(line).get("type") for line in task_log(c).read_text(encoding="utf-8").splitlines()]
+                assert [k for k in kinds if k in ("hand_back", "page_closed")] == ["hand_back", "page_closed", "hand_back"], (mode, kinds)
+            with chat(OWN, where=where) as c:
+                watch_offers(c)
+                c.open(sid)
+                assert len(c.offers) == 1, (mode, c.offers)
+
+
+def a_close_with_the_list_unreadable_says_so():
+    """The browser goes by the reason: nothing was withdrawn yet."""
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        items = c.root / "items" / "items.json"
+        kept = items.read_bytes()
+        items.write_text("{", encoding="utf-8")
+        reply = c.rpc("skink/items", closedPage=True, **item)
+        assert reply["error"]["data"]["reason"] == "items_unreadable", reply
+        items.write_bytes(kept)
+        watch_offers(c)
+        c.open(c.sid)
+        assert c.offers
+        close_page(c, item)
+        watch_offers(c)
+        c.open(c.sid)
+        assert not c.offers, c.offers
+
+
 def a_log_without_its_header_gets_no_item():
     """A blank line first is no matter, but an event isn't a header."""
     with chat(OWN) as c:
@@ -2279,6 +2318,7 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
            a_close_that_cannot_be_saved_shows_no_offer_while_busy,
            a_close_with_its_log_gone_makes_no_new_one, a_log_without_its_header_gets_no_item,
+           a_close_not_saved_is_written_before_a_newer_offer, a_close_with_the_list_unreadable_says_so,
            a_close_that_cannot_be_saved_spares_what_is_left_later,
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
