@@ -4447,10 +4447,11 @@ def _():
 @check("a word in the site's own menus stays in an address, and the menus go nowhere")
 def _():
     learn = dict(mode="gecko", learning=True, page=HOURS_PAGE, question="show me the timetable of the library")
+    route = [GOOD, call("webpane_open", url="https://library.example/list/timetable"), READ_IT, FOUND, ANSWER]
     for online in (False, True):
         for menus, kept in ((None, False), ("Home Catalogue Timetable Marigold", True), (7, False), (["Timetable"], False), ("Timetable " + "x" * 40000, False)):
-            r = run([*ROUTE, ANSWER], menus=menus, online=online, then="Does library.example open on Sunday?", **learn)
-            assert ("/timetable" in str(r["guides"])) == kept, (menus if menus is None else str(menus)[:40], r["guides"])
+            r = run([*route, ANSWER], menus=menus, online=online, then="Does library.example open on Sunday?", **learn)
+            assert ("/list/timetable" in str(r["guides"])) == kept, (menus if menus is None else str(menus)[:40], r["guides"])
             assert "Marigold" not in str([r["seen"], r["guides"], r["log"], r["updates"], r["replay"]]), "the menus were kept or shown"
 
 @check("what another site's page says doesn't reach the request for a note")

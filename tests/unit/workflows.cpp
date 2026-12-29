@@ -505,25 +505,27 @@ static void rememberedVisit(const string &asked, const string &shown, const stri
   require(store.guides.learn(visit, {}, anything, {memory}).empty() != learns);
 }
 
-// Words the person said, or a memory holds, aren't saved. The step they were in
-// still is, without them.
+// Words a memory holds aren't saved, nor are ones the person said in a deeper
+// part of an address or a tab's name. The step they were in still is, without them.
 static void ownWords() {
   const auto holds = [](const Store &store, const char *text) {
     return store.guides.read(shop).dump().find(text) != string::npos;
   };
   for (const bool remembered : {false, true})
     for (const string path : {"/marlowe", "/anamarlowe", "/team/marlowe"}) {
+      if (!remembered && path != "/team/marlowe")
+        continue;
       Store store;
       SiteTrace profile;
       profile.open(shop + path, "Profile");
-      profile.act(shop, "click", "button", "Message Marlowe");
+      profile.act(shop, "click", "tab", "Message Marlowe");
       profile.act(shop, "click", "button", "Next");
       PersonalTerms terms;
       if (!remembered)
         terms.hear("Write to Marlowe");
       const vector<string> recalled{remembered ? "Marlowe is my sister" : "Tea is at four"};
       require(store.guides.learn(profile, terms, anything, recalled).size() == 1);
-      require(!holds(store, "arlowe") && holds(store, "{button}") && holds(store, "Next"));
+      require(!holds(store, "arlowe") && holds(store, "{tab}") && holds(store, "Next"));
       require(store.guides.learn(profile, terms, anything, recalled).size() == 1);
       require(!holds(store, "arlowe"));
     }
@@ -536,9 +538,9 @@ struct Site {
 static SiteTrace visitTo(const Site &site) {
   SiteTrace visit;
   visit.open(shop + "/", "");
-  visit.act(shop, "click", "button", site.button);
-  visit.act(shop, "click", "tab", "Info");
-  visit.read(shop + site.path);
+  visit.act(shop, "click", "tab", site.button);
+  visit.act(shop, "click", "button", "Info");
+  visit.read(shop + site.path, "Page");
   return visit;
 }
 
@@ -554,7 +556,7 @@ static void learnsAlike() {
     Store store;
     require(store.learn(visit, site.said).at(0).repeated.empty());
     auto saved = store.guides.read(shop).dump();
-    require(saved.find(site.button) == string::npos && saved.find("{button}") != string::npos && saved.find("Info") != string::npos);
+    require(saved.find(site.button) == string::npos && saved.find("{tab}") != string::npos && saved.find("Info") != string::npos);
     // Said again, it's the same steps, and the AI may add a note.
     const auto id = store.learn(visit, site.said).at(0).repeated;
     require(!id.empty());
@@ -579,12 +581,12 @@ static void learnsAlike() {
 // Different steps never stand in for each other.
 static void differentSteps() {
   Store store;
-  store.learn(visitTo({"", "", "/hours", "Search", ""}), "Search the hours");
-  store.learn(visitTo({"", "", "/prices", "Search", ""}), "What does it cost?");
-  auto other = visitTo({"", "", "/hours", "Search", ""});
+  store.learn(visitTo({"", "", "/info/hours", "Search", ""}), "Search the hours");
+  store.learn(visitTo({"", "", "/info/prices", "Search", ""}), "What does it cost?");
+  auto other = visitTo({"", "", "/info/hours", "Search", ""});
   other.act(shop, "click", "button", "More");
   store.learn(other, "What does it cost?");
-  // /hours was hidden, so /prices could be it. A longer way can't be.
+  // /info/hours was hidden, so /info/prices could be it. A longer way can't be.
   const auto guide = store.guides.read(shop);
   require(guide.at("workflows").size() == 2);
 }
@@ -701,8 +703,73 @@ static void showsStored() {
   SiteTrace name;
   name.open(shop + "/marlowe", "Profile");
   name.read(shop + "/marlowe", "Profile");
-  blank.learn(name, "Write to Marlowe");
+  blank.learn(name, "", "Marlowe");
   require(!blank.guides.read(shop).is_null() && blank.guides.shown(shop, true).empty());
+}
+
+// A word the person only said can stay in the first part of an address and in
+// the name of a button or a box, on any site. Sam's choice. What they typed, or
+// a memory says, never stays.
+static void saidWords() {
+  struct Case {
+    string path = "/marlowe", said = "Write to Marlowe", typed = {}, memory = {}, role = "button";
+  };
+  const auto learnt = [](Store &store, const Case &one) {
+    SiteTrace visit;
+    visit.open(shop + "/", "Home");
+    visit.open(shop + one.path, "Page");
+    visit.act(shop, "click", one.role, "Message Marlowe");
+    visit.act(shop, "click", "button", "Next");
+    visit.read(shop + one.path, "Page");
+    PersonalTerms terms;
+    terms.hear(one.said);
+    if (!one.typed.empty())
+      terms.type(one.typed);
+    store.guides.learn(visit, terms, anything, one.memory.empty() ? vector<string>{} : vector<string>{one.memory});
+    return store.guides.read(shop).dump();
+  };
+  const auto alone = [&](const Case &one) {
+    Store store;
+    return learnt(store, one);
+  };
+  const auto kept = alone({});
+  require(has(kept, "\"/marlowe\"") && has(kept, "Message Marlowe"));
+  for (const string role : {"textbox", "searchbox", "combobox"})
+    require(has(alone({.role = role}), "Message Marlowe"));
+  // Typed, or in a memory.
+  require(!has(alone({.typed = "Marlowe"}), "arlowe"));
+  require(!has(alone({.typed = "marlowe smith"}), "arlowe"));
+  require(!has(alone({.memory = "Marlowe is my sister"}), "arlowe"));
+  // Only the first part of an address, and only a button or a box.
+  const auto deeper = alone({.path = "/team/marlowe"});
+  require(!has(deeper, "/marlowe") && has(deeper, "/team/{name}"));
+  for (const string role : {"link", "tab", "menuitem", "listitem"})
+    require(!has(alone({.path = "/team", .role = role}), "arlowe"));
+  // An address nobody mentioned keeps its parts, but for numbers, ids and what
+  // the title says the page is about, whatever the site.
+  for (const string path : {"/upcoming-events", "/AboutUs", "/help/opening-hours"})
+    require(has(alone({.path = path, .said = "hello"}), "\"" + path + "\""));
+  require(has(alone({.path = "/orders/88123", .said = "hello"}), "/orders/{n}"));
+  // What stayed this way isn't proof that the word is the site's: a note can't
+  // have it, and what's typed later still goes.
+  Store store;
+  learnt(store, {});
+  learnt(store, {});
+  const string id = store.guides.read(shop).at("/workflows/0/id"_json_pointer);
+  PersonalTerms terms;
+  terms.hear("Write to Marlowe");
+  const auto note = [&](Store &in) {
+    return in.guides.takeTopic(shop, id, "Topic: Messages\nMarlowe answers in the evening.", terms, anything, in.guides.generation());
+  };
+  require(note(store) == "not safe to keep");
+  learnt(store, {.typed = "Marlowe"});
+  const auto after = store.guides.read(shop).at("workflows");
+  require(after.size() == 2 && !has(after.back().dump(), "arlowe"));
+  // Once the same steps work where nobody said it, it is.
+  Store plain;
+  learnt(plain, {});
+  learnt(plain, {.said = "hello"});
+  require(note(plain).empty());
 }
 
 // A word the site publishes in its menu is the site's, though the person said it.
@@ -713,7 +780,7 @@ static void publishedWords() {
     visit.publish(shop, menu);
     visit.open(shop + "/", "Home");
     visit.open(shop + path, "Page");
-    visit.act(shop, "click", "button", "Events");
+    visit.act(shop, "click", "tab", "Events");
     visit.read(shop + path, "Page");
     PersonalTerms terms;
     terms.hear(said);
@@ -723,24 +790,24 @@ static void publishedWords() {
     return store.guides.read(shop).dump();
   };
   const string menu = "Home Events This week";
-  auto saved = learnt(menu, "/events", "Is there an event? Which events?");
-  require(has(saved, "\"/events\""));
-  // It only keeps what's in an address: a button's name still goes.
-  require(has(saved, "{button}") && !has(saved, "\"Events\",\"role\""));
-  require(!has(learnt("", "/events", "Which events?"), "/events"));
-  require(!has(learnt(menu, "/marlowe", "Write to Marlowe"), "marlowe"));
-  require(!has(learnt(menu, "/events-marlowe", "Write to Marlowe"), "marlowe"));
-  require(!has(learnt(menu, "/events-jo", "Jo wants events"), "events-jo"));
+  auto saved = learnt(menu, "/list/events", "Is there an event? Which events?");
+  require(has(saved, "\"/list/events\""));
+  // It only keeps what's in an address: a tab's name still goes.
+  require(has(saved, "{tab}") && !has(saved, "\"Events\",\"role\""));
+  require(!has(learnt("", "/list/events", "Which events?"), "/events"));
+  require(!has(learnt(menu, "/list/marlowe", "Write to Marlowe"), "marlowe"));
+  require(!has(learnt(menu, "/list/events-marlowe", "Write to Marlowe"), "marlowe"));
+  require(!has(learnt(menu, "/list/events-jo", "Jo wants events"), "events-jo"));
   // Never a word that's only in the menu.
-  require(!has(learnt("Events Marlowe", "/events", "Which events?"), "arlowe"));
+  require(!has(learnt("Events Marlowe", "/list/events", "Which events?"), "arlowe"));
   // Never what was typed, or what a memory says.
-  require(!has(learnt(menu, "/events", "hello", "events"), "/events"));
-  require(!has(learnt(menu, "/events", "hello", "", {"Two events in May"}), "/events"));
+  require(!has(learnt(menu, "/list/events", "hello", "events"), "/events"));
+  require(!has(learnt(menu, "/list/events", "hello", "", {"Two events in May"}), "/events"));
   // Nor another site's menu.
   Store store;
   SiteTrace visit;
   visit.publish(wiki, menu);
-  visit.open(shop + "/events", "Page");
+  visit.open(shop + "/list/events", "Page");
   store.learn(visit, "Which events?");
   require(!has(store.guides.read(shop).dump(), "/events"));
 }
@@ -858,6 +925,7 @@ int main(int argc, char **argv) {
   if (on("site")) recalledSite();
   if (on("stored")) showsStored();
   if (on("published")) publishedWords();
+  if (on("said")) saidWords();
   if (on("unchanged")) unchangedPage();
   if (on("reads")) readsRepeat();
   if (on("tool")) namesTool();
