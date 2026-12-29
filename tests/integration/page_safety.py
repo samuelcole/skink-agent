@@ -345,6 +345,14 @@ def check_wait(case):
         first = dict(CHECK, url=ORIGIN + "/?__cf_chl_rt_tk=x", title=title) if case == "query" else CHECK
         server.replies = {"webpane_open": (json.dumps(first), True),
                           "webpane_read": (f"URL: {ORIGIN}/next\nTitle: {title}\n\n{title}", False)}
+        if case == "action":
+            # The first press may have worked. Even if the check clears, don't
+            # continue to a read and a possible second press in the same turn.
+            click = ("webpane_act", dict(actions=[dict(do="click", ref="e1")]))
+            server.replies["webpane_act"] = (json.dumps(CHECK), True)
+            calls = a.ask("Choose shoes.", click, read, click)
+            assert calls == [click] and "person" in a.answer, (calls, a.answer)
+            return
         start = time.monotonic()
         calls = a.ask("Find shoes. TELL", opening, read, ended="cancelled" if case == "stop" else "end_turn")
         elapsed = time.monotonic() - start
@@ -576,7 +584,7 @@ def settings_manage_site_searches():
 
 
 failures = 0
-for case in ("passes", "persistent", "stop", "error", "second", "query"):
+for case in ("passes", "persistent", "stop", "error", "second", "query", "action"):
     try:
         check_wait(case)
         print("ok check_wait", case)

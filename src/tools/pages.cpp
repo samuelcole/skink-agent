@@ -1456,7 +1456,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   string text;
   bool kept = false;
-  bool movedOn = false;
+  bool readAfterCheck = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1528,9 +1528,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           noteBotCheck(turn.sid, true);
           // Keep acting tools refused until a normal tool result confirms
           // the new page. A second check on that read goes to the person.
-          if (!alreadyWaiting && !chat.denied && !turn.pageTaken &&
-              turn.terminalReply.empty() && checkMovedOn(turn)) {
-            movedOn = true;
+          // A press may already have worked. Don't let the model retry it
+          // on the strength of a changed title, even after a fresh read.
+          if (name != "pages__webpane_act" && !alreadyWaiting && !chat.denied &&
+              !turn.pageTaken && turn.terminalReply.empty() && checkMovedOn(turn)) {
+            readAfterCheck = true;
             return;
           }
           // Only the person may pass it.
@@ -1915,7 +1917,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (queued && !(turn.toolsLost && turn.terminalReply.empty() &&
                   browserApprovals && siteTool(name)))
     return text;
-  if (movedOn) {
+  if (readAfterCheck) {
     // The original open (often a 403) no longer describes what's shown.
     // A different title doesn't tell us whether the new page loaded well.
     return "The page changed. Read it with pages__webpane_read to see "
