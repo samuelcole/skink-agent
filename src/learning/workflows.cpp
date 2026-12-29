@@ -135,7 +135,10 @@ json *workflowIn(json &guide, const string &id) {
 }
 
 // Whether a step leaves out a name, of a control, a tool or a page. It could be any.
-bool leavesNameOut(const json &workflow) {
+bool leavesNameOut(const json &workflow, const json &sections) {
+  for (const auto &section : sections)
+    if (section.value("urlPattern", "").find("{name}") != string::npos)
+      return true;
   for (const auto &step : workflow.at("steps")) {
     const auto name = step.value("/x-skink/action/name"_json_pointer, "");
     if (step.value("tool", "") == "{tool}" || name == "{item}" ||
@@ -284,7 +287,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
     // recreate notes another window removed in the meantime.
     // Compare the actual string values, before JSON escaping changes
     // quotes, newlines and backslashes in remembered words.
-    if (trace.generation != generation() || disclosesMemory(incoming, recalled, trace.wrote) ||
+    if (trace.generation != generation() || disclosesMemory(incoming, recalled, {}) ||
         !mayKeep || !mayKeep(origin + "\n" + incoming.dump()))
       continue;
     changeGuide(origin, [&](json &guide) {
@@ -320,7 +323,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
           for (const char *mark : {"distilled", "browsed"})
             if (old.value(mark, false))
               extra[mark] = true;
-          if (old.value("said", false) && !extra.value("said", false) && !leavesNameOut(workflow))
+          if (old.value("said", false) && !extra.value("said", false) && !leavesNameOut(workflow, incoming.at("sections")))
             for (const auto &step : workflow.at("steps"))
               shown.insert(step.value("section", ""));
         }

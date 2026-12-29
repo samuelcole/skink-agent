@@ -806,12 +806,12 @@ static void lastCheck() {
            {"Ana Marlowe", "/people/ana-marlowe", "Info"}, {"Ana Marlowe", "/ana/marlowe", "Info"}, {"Ana Marlowe", "/AnaMarlowe", "Info"},
            {"Marlowe", "/people", "Select {Marlowe}"}, {"Marlowe", "/people", "{Marlowe}"}, {"Marlowe", "/people", "%7BMarlowe%7D"},
            {"José", "/people", "Message JOSÉ"}, {"José", "/people", "MessageJose"}, {"José", "/people/jos%C3%A9", "Info"},
-           {"May", "/people/may", "Info"}, {"予約する", "/people", "今予約する"}}) {
+           {"737", "/people", "Code737"}, {"R%41ven", "/people", "R%41ven"}, {"May", "/people/may", "Info"}, {"予約する", "/people", "今予約する"}}) {
     Store store;
     store.learn(visit(path, name), "", typed);
     // Nothing is saved, or the name was already left out as a deeper part is.
     const auto saved = lowered(store.guides.read(shop).dump());
-    for (const string part : {"marlowe", "jos", "/may", "予約する"})
+    for (const string part : {"marlowe", "jos", "/may", "予約する", "737", "ven"})
       require(!has(saved, part));
   }
   Store tool;
@@ -854,7 +854,7 @@ static void lastCheck() {
     auto second = visit("/marlowe", "Info");
     second.act(shop, "click", role, "Cancel");
     require(store.learn(second).at(0).repeated.empty() || role == "link");
-    for (const auto &section : store.guides.read(shop).at("sections"))
+    for (const auto saved = store.guides.read(shop); const auto &section : saved.at("sections"))
       require(section.value("url", "") != "/marlowe" || section.value("/x-skink/said"_json_pointer, false));
   }
 }
@@ -877,18 +877,53 @@ static void namedAgain() {
   }
 }
 
+// Naming a memory's words in the chat makes the page they name theirs, not the
+// whole memory as a button's name.
+static void memoryNamed() {
+  Store store;
+  SiteTrace visit;
+  PersonalTerms terms;
+  visit.wrote = {"Find Violet Orchard Lane"};
+  terms.hear(visit.wrote.front());
+  visit.open(shop + "/", "Home");
+  visit.act(shop, "click", "button", "Violet Orchard Lane");
+  visit.act(shop, "click", "button", "Next");
+  store.guides.learn(visit, terms, anything, {"Violet Orchard Lane"});
+  require(store.guides.read(shop).is_null());
+}
+
+// Two results whose names were left out don't show that a word the person said
+// in both is the site's.
+static void otherResult() {
+  Store store;
+  for (const string person : {"violet", "amber"}) {
+    SiteTrace visit;
+    PersonalTerms terms;
+    terms.hear(person == "violet" ? "Marlowe and Violet" : "Amber");
+    visit.open(shop + "/marlowe", "Info");
+    visit.act(shop, "click", "button", "Show");
+    visit.act(shop, "click", "button", "Next");
+    visit.read(shop + "/team/" + person, "Profile");
+    store.guides.learn(visit, terms, anything);
+  }
+  bool marked = false;
+  for (const auto saved = store.guides.read(shop); const auto &section : saved.at("sections"))
+    marked = marked || (section.value("url", "") == "/marlowe" && section.value("/x-skink/said"_json_pointer, false));
+  require(marked);
+}
+
 // A password, a card number or a code, if one ever was typed, isn't in what's
 // saved, wherever the site then shows it.
 static void secrets() {
-  for (const string secret : {"hunter2-Tulip", "4111 1111 1111 1111", "4111111111111111", "482913", "12/29", "737"})
-    for (const string place : {"address", "deeper", "query", "button", "link"}) {
+  for (const string secret : {"hunter2-Tulip", "4111 1111 1111 1111", "4111111111111111", "482913", "4829", "12/29", "737"})
+    for (const string place : {"address", "deeper", "query", "button", "inside", "link"}) {
       string joined = secret;
       erase(joined, ' ');
       Store store;
       SiteTrace visit;
       visit.open(shop + "/", "Home");
       visit.act(shop, "type", "textbox", "Code", "", "", secret);
-      visit.act(shop, "click", place == "link" ? "link" : "button", place == "button" || place == "link" ? "Use " + secret : "Next");
+      visit.act(shop, "click", place == "link" ? "link" : "button", place == "inside" ? "Code" + secret + "ok" : place == "button" || place == "link" ? "Use " + secret : "Next");
       visit.read(shop + (place == "address" ? "/" + joined : place == "deeper" ? "/pay/" + joined : place == "query" ? "/pay?code=" + joined : "/pay"), "Pay");
       store.learn(visit, "", secret);
       const auto saved = store.guides.read(shop).dump() + store.guides.shown(shop, true);
@@ -1079,6 +1114,8 @@ int main(int argc, char **argv) {
   if (on("said")) saidWords();
   if (on("last")) lastCheck();
   if (on("named")) namedAgain();
+  if (on("memory-named")) memoryNamed();
+  if (on("result")) otherResult();
   if (on("secrets")) secrets();
   if (on("locked")) locked();
   if (on("unchanged")) unchangedPage();

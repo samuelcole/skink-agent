@@ -458,23 +458,22 @@ static u32string spelled(const string &text) {
   return out;
 }
 
-// Whether a text holds the whole of what was typed: as whole words, or from five
-// letters on inside a longer word or without its gaps, as in /anamarlowe.
+// Whether a text holds the whole of what was typed, anywhere in it, as in goose:
+// "737" is in "Code737". From five letters on also without its gaps, as in
+// /anamarlowe.
 static bool holdsTyped(const string &text, const vector<string> &typed) {
   const auto closed = [](u32string words) {
     erase(words, U' ');
     return words;
   };
   const string plain = percentDecoded(text);
-  for (const auto &one : {plain, apart(plain)}) {
-    const auto words = U' ' + spelled(one) + U' ', whole = closed(words);
+  for (const auto &one : {text, plain, apart(plain)}) {
+    const auto words = spelled(one), whole = closed(words);
     for (const auto &value : typed) {
       const auto sought = spelled(value), joined = closed(sought);
       if (joined.size() < 3)
         continue; // "11" would take the site's own words with it
-      const bool unspaced = any_of(joined.begin(), joined.end(), [](char32_t c) { return c >= 0x0E00; });
-      if (words.find(U' ' + sought + U' ') != u32string::npos ||
-          ((joined.size() >= 5 || unspaced) && whole.find(joined) != u32string::npos))
+      if (words.find(sought) != u32string::npos || (joined.size() >= 5 && whole.find(joined) != u32string::npos))
         return true;
     }
   }
