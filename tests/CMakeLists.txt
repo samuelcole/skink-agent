@@ -17,8 +17,10 @@ add_executable(lookup-agent ../src/main.cpp fixtures/lookup.cpp)
 target_link_libraries(lookup-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests lookup-agent)
 add_test(NAME lookup COMMAND Python3::Interpreter
-  "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>")
-set_tests_properties(lookup PROPERTIES TIMEOUT 300)
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>" 1/2)
+add_test(NAME lookup-more COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>" 2/2)
+set_tests_properties(lookup lookup-more PROPERTIES TIMEOUT 300)
 
 add_executable(core-test unit/core.cpp)
 target_link_libraries(core-test PRIVATE skink-core)
@@ -150,6 +152,26 @@ add_executable(site-guides-test unit/site_guides.cpp)
 target_link_libraries(site-guides-test PRIVATE skink-core)
 add_dependencies(agent-tests site-guides-test)
 add_test(NAME site-guides COMMAND site-guides-test)
+
+add_executable(site-steps-test unit/site_steps.cpp)
+target_link_libraries(site-steps-test PRIVATE skink-core)
+add_dependencies(agent-tests site-steps-test)
+add_test(NAME site-steps COMMAND site-steps-test)
+
+add_executable(site-text-test unit/site_text.cpp)
+target_link_libraries(site-text-test PRIVATE skink-core)
+add_dependencies(agent-tests site-text-test)
+add_test(NAME site-text COMMAND site-text-test)
+
+add_executable(site-tools-test unit/site_tools.cpp)
+target_link_libraries(site-tools-test PRIVATE skink-core)
+add_dependencies(agent-tests site-tools-test)
+add_test(NAME site-tools COMMAND site-tools-test)
+
+add_executable(workflows-test unit/workflows.cpp)
+target_link_libraries(workflows-test PRIVATE skink-core)
+add_dependencies(agent-tests workflows-test)
+add_test(NAME workflows COMMAND workflows-test)
 
 add_test(NAME archive COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/archive.py" "$<TARGET_FILE:memory-agent>")

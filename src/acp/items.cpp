@@ -41,10 +41,16 @@ void Session::itemRequest(const json &id, const json &p) {
     // Only the browser can say that the person typed the words.
     require(browserClient || !p.contains("typed"));
     json item;
+    // Until the chat is known, an error says that the list can't be read: the
+    // browser then knows that nothing was withdrawn yet.
+    bool closing = p.contains("closedPage");
+    if (closing)
+      require(browserClient && action == "update" && p.size() == 4 &&
+              p.at("closedPage") == true && p.at("page").is_null());
     if (action == "add") {
       item = items.add(p);
     } else {
-      items.locked([&] {
+      const auto update = [&] {
         // Validate and describe the link under the same lock as the edit.
         if (p.contains("sessionId")) {
           auto session = p.at("sessionId").get<string>();
@@ -57,13 +63,20 @@ void Session::itemRequest(const json &id, const json &p) {
         // address alone can also mean a popup closed itself. Never store the
         // signal in the item or pass it on to a provider.
         if (fields.erase("closedPage")) {
-          require(browserClient && fields.size() == 3 &&
-                  p.at("closedPage") == true && p.at("page").is_null());
-          pageClosed(items.branch(p.at("id")).front().value("sessionId", ""));
+          const auto session = items.branch(p.at("id")).front().value("sessionId", "");
+          closing = false;
+          pageClosed(session);
         }
         item = items.updateLocked(fields, browserClient);
         describeItem(item);
-      });
+      };
+      try {
+        items.locked(update);
+      } catch (const exception &e) {
+        if (closing)
+          throw ItemsUnreadable(e.what());
+        throw;
+      }
     }
     result(id, {{"item", std::move(item)}});
   } catch (const ItemsUnreadable &) {
@@ -76,43 +89,67 @@ void Session::itemRequest(const json &id, const json &p) {
 }
 
 // With the list locked, so the item can't get another chat meanwhile. What was
-// left on the page is withdrawn, now and after a restart. It's written
-// down before the address goes: if it can't be, both stay as they were.
+// left on the page is withdrawn, now and after a restart. It's written down
+// before the address goes. If it can't be, the address stays and the client
+// can try again, but what was left is withdrawn all the same: they closed it.
 void Session::pageClosed(const string &key) {
-  if (key.empty() || !filesystem::exists(TaskLog::logPath(storeRoot, key)))
+  if (key.empty())
     return;
   const auto open = live.find(key);
-  if (open == live.end()) {
-    {
-      // As in openChat: another process may have this chat.
-      lock_guard lock(approval);
-      storeFor(key);
-    }
-    TaskLog log;
-    log.open(storeRoot, key);
-    log.pageClosed();
-    return;
-  }
   const auto turn = turns.find(key);
+  exception_ptr failed;
+  bool resuming = false;
+  TaskLog log;
+  if (open == live.end())
+    try {
+      if (!filesystem::exists(TaskLog::logPath(storeRoot, key)))
+        return;
+      {
+        // As in openChat: another process may have this chat.
+        lock_guard lock(approval);
+        storeFor(key);
+      }
+      log.open(storeRoot, key);
+    } catch (...) {
+      failed = current_exception();
+    }
   {
+    // All at once, so that no offer from before it is written after it.
     lock_guard<mutex> stream(taskStream);
-    open->second.task.pageClosed();
-    ++open->second.closes;
-    if (turn == turns.end() || !turn->second.running || !turn->second.resuming)
-      return;
+    if (!failed)
+      try {
+        (open == live.end() ? log : open->second.task).pageClosed();
+        unsavedCloses.erase(key);
+      } catch (...) {
+        failed = current_exception();
+      }
+    if (failed)
+      unsavedCloses.insert(key);
+    if (open != live.end()) {
+      ++open->second.closes;
+      resuming = turn != turns.end() && turn->second.running && turn->second.resuming;
+    }
   }
+  if (resuming)
+    endResumed(turn->second);
+  if (failed)
+    rethrow_exception(failed);
+}
+
+// Ends work taken up from a page that's closed now.
+void Session::endResumed(Turn &turn) {
   {
     // A question about something else isn't withdrawn with the page. One that
     // was never sent is nobody's to answer.
     lock_guard<mutex> guard(pendingPermissionGuard);
-    const auto &asked = turn->second.pendingPermission;
+    const auto &asked = turn.pendingPermission;
     if (asked && asked->sent && !asked->resolved &&
         (asked->title == kSearchTool || archiveTool(asked->title))) {
-      turn->second.endsWithCall = true;
+      turn.endsWithCall = true;
       return;
     }
   }
-  stop(turn->second); // takes approval, which comes before taskStream
+  stop(turn); // takes approval, which comes before taskStream
 }
 
 // The words the person hasn't sent. Only an ACP client reaches these too, and

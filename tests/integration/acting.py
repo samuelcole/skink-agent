@@ -2019,31 +2019,245 @@ def a_late_hand_back_changes_nothing():
             assert log.read_bytes() == before, "another client took it up"
 
 
-def a_close_that_cannot_be_saved_changes_nothing():
+def refuse_close(c, item, log, mode=0o400):
+    log.chmod(mode)
+    refused = c.rpc("skink/items", closedPage=True, **item)
+    log.chmod(0o600)
+    assert "error" in refused, refused
+
+
+def no_disk_trouble():
+    """Whether a file can't be made unwritable here."""
     if os.name != "posix" or os.geteuid() == 0:
-        return print("skipped here: ", end="")
+        return not print("skipped here: ", end="")
+
+
+def a_close_that_cannot_be_saved_keeps_the_address_and_the_answer():
+    if no_disk_trouble():
+        return
     with chat(OWN) as c:
         item = task_item(c)
         leave_a_step(c)
-        page = lambda: c.rpc("skink/items")["result"]["items"][0].get("page")
-        task_log(c).chmod(0o400)
-        assert "error" in c.rpc("skink/items", closedPage=True, **item)
-        assert page() == "https://library.example/", page()
-        task_log(c).chmod(0o600)
-        watch_offers(c)
-        c.open(c.sid)
-        assert c.offers, "withdrawn, though the close was refused"
+        refuse_close(c, item, task_log(c))
+        page = c.rpc("skink/items")["result"]["items"][0].get("page")
+        assert page == "https://library.example/", page
         # The answer so far isn't written down yet. It must not go with it.
         ask_and_hold(c, USED, prompt=[dict(type="text", text="Something else. " + "words " * 120)])
-        task_log(c).chmod(0o400)
-        refused = c.rpc("skink/items", closedPage=True, **item)
-        task_log(c).chmod(0o600)
-        assert "error" in refused, refused
+        refuse_close(c, item, task_log(c))
         assert let_go(c) == "end_turn"
         [*_, turn] = json.loads((c.root / "chats.json").read_text(encoding="utf-8"))[c.sid]["turns"]
         c.reply = ""
         c.open(c.sid)
         assert turn["assistant"] and turn["assistant"] in c.reply, (turn, c.reply)
+
+
+LOOK = dict(prompt=[dict(type="text", text="A page", annotations=dict(audience=["assistant"]))], _meta=dict(skinkLook=True))
+
+
+def a_close_that_cannot_be_saved_still_withdraws():
+    """Nothing repeats what was left: a look, a message that's stopped before
+    it's known what it means, the button, or opening the chat again."""
+    if no_disk_trouble():
+        return
+    def look(c):
+        assert c.rpc("session/prompt", sessionId=c.sid, **LOOK)["result"]["stopReason"] == "end_turn"
+    def stopped(c):
+        c.send(id=999, method="session/prompt",
+               params=dict(sessionId=c.sid, prompt=[dict(type="text", text="Go on. WAIT FOR STOP")]))
+        time.sleep(1)  # the question what it means waits for the stop
+        c.send(method="session/cancel", params=dict(sessionId=c.sid))
+        assert let_go(c) == "cancelled"
+    def button(c):
+        before = task_log(c).read_bytes()
+        assert c.rpc("session/prompt", sessionId=c.sid, **HAND_BACK)["result"]["stopReason"] == "end_turn"
+        assert task_log(c).read_bytes() == before, "it was taken up"
+    def again(c):
+        c.open(c.sid)
+    for closed in (False, True):
+        for ways in ((look,), (stopped,), (button,), (again, look), (again, stopped), (again, button)):
+            with chat(OWN) as c:
+                item = task_item(c)
+                leave_a_step(c)
+                if closed:
+                    refuse_close(c, item, task_log(c))
+                watch_offers(c)
+                c.window.results = []
+                for way in ways:
+                    if not closed and way is button:
+                        continue
+                    way(c)
+                names = [way.__name__ for way in ways]
+                # Without a close each of them does offer it again.
+                assert bool(c.offers) == (not closed and names != ["button"]), (closed, names, c.offers)
+
+
+def a_close_that_cannot_be_saved_stops_the_hand_back():
+    if no_disk_trouble():
+        return
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        watch_offers(c)
+        ask_and_hold(c, LOOKING, **HAND_BACK)
+        refuse_close(c, item, task_log(c))
+        assert (ended := let_go(c)) == "cancelled" and not c.offers, (ended, c.offers)
+
+
+def a_close_that_cannot_be_saved_covers_all_that_was_there():
+    """Also an offer that did reach the disk though its write failed, one after
+    a line with an odd number, and one in a log that couldn't even be read."""
+    if no_disk_trouble():
+        return
+    def torn(log):
+        lines = log.read_text(encoding="utf-8").splitlines()
+        [*_, offer] = [json.loads(line) for line in lines if '"hand_back"' in line]
+        offer["seq"] = json.loads(lines[-1])["seq"] + 1
+        log.write_text("\n".join([*lines, json.dumps(offer)]), encoding="utf-8")
+    def odd(log):
+        header, *lines = log.read_text(encoding="utf-8").splitlines()
+        log.write_text("\n".join([header, json.dumps(dict(type="odd", seq=1000.5)), *lines, ""]), encoding="utf-8")
+    for change, opened, mode in ((torn, True, 0o400), (odd, True, 0o400), (None, False, 0), (None, True, 0)):
+        with tempfile.TemporaryDirectory() as where:
+            with chat(OWN, where=where) as c:
+                item, sid = task_item(c), c.sid
+                leave_a_step(c)
+            log = Path(where) / "tasks" / f"{sid}.jsonl"
+            if change:
+                change(log)
+            with chat(OWN, where=where) as c:
+                if opened:
+                    c.open(sid)
+                refuse_close(c, item, log, mode)
+                watch_offers(c)
+                c.open(sid)
+                assert not c.offers, (change, opened, c.offers)
+                before = log.read_bytes()
+                assert c.rpc("session/prompt", sessionId=sid, **HAND_BACK)["result"]["stopReason"] == "end_turn"
+                assert log.read_bytes() == before, (change, opened, "it was taken up")
+
+
+def a_close_with_its_log_gone_makes_no_new_one():
+    if os.name != "posix":  # there it can't go while it's open
+        return print("skipped here: ", end="")
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        log = task_log(c)
+        away = log.rename(log.with_suffix(".away"))
+        assert "error" in c.rpc("skink/items", closedPage=True, **item)
+        assert not log.exists(), log.read_text(encoding="utf-8")
+        away.rename(log)
+        watch_offers(c)
+        assert c.rpc("session/prompt", sessionId=c.sid, **LOOK)["result"]["stopReason"] == "end_turn"
+        assert not c.offers, c.offers
+
+
+def a_close_not_saved_is_written_before_a_newer_offer():
+    """Then the log alone says which offer is newer, however it was read before."""
+    if no_disk_trouble():
+        return
+    for mode in (0o400, 0):
+        with tempfile.TemporaryDirectory() as where:
+            with chat(OWN, where=where) as c:
+                item, sid = task_item(c), c.sid
+                leave_a_step(c)
+                refuse_close(c, item, task_log(c), mode)
+                leave_a_step(c)
+                kinds = [json.loads(line).get("type") for line in task_log(c).read_text(encoding="utf-8").splitlines()]
+                assert [k for k in kinds if k in ("hand_back", "page_closed")] == ["hand_back", "page_closed", "hand_back"], (mode, kinds)
+            with chat(OWN, where=where) as c:
+                watch_offers(c)
+                c.open(sid)
+                assert len(c.offers) == 1, (mode, c.offers)
+
+
+def a_close_with_the_list_unreadable_says_so():
+    """The browser goes by the reason: nothing was withdrawn yet."""
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        items = c.root / "items" / "items.json"
+        kept = items.read_bytes()
+        items.write_text("{", encoding="utf-8")
+        reply = c.rpc("skink/items", closedPage=True, **item)
+        assert reply["error"]["data"]["reason"] == "items_unreadable", reply
+        items.write_bytes(kept)
+        watch_offers(c)
+        c.open(c.sid)
+        assert c.offers
+        close_page(c, item)
+        watch_offers(c)
+        c.open(c.sid)
+        assert not c.offers, c.offers
+
+
+def a_log_without_its_header_gets_no_item():
+    """A blank line first is no matter, but an event isn't a header."""
+    with chat(OWN) as c:
+        c.do(dict(name="pages__webpane_snapshot", arguments={}))
+        log = task_log(c)
+        header, rest = log.read_text(encoding="utf-8").split("\n", 1)
+        item = c.rpc("skink/items", action="add", text="Book")["result"]["item"]["identifier"]
+        for start, works in (("\n", False), ("\n" + header + "\n", True)):
+            log.write_text(start + rest, encoding="utf-8")
+            reply = c.rpc("skink/items", action="update", id=item, sessionId=c.sid)
+            assert ("result" in reply) == works, (start, reply)
+
+
+def a_close_that_cannot_be_saved_shows_no_offer_while_busy():
+    if no_disk_trouble():
+        return
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        ask_and_hold(c, LOOKING, prompt=[dict(type="text", text="Something else. CALL " + json.dumps(
+            [dict(name="pages__webpane_snapshot", arguments={})]))])
+        refuse_close(c, item, task_log(c), 0)
+        watch_offers(c)
+        c.open(c.sid)
+        assert not c.offers, c.offers
+        let_go(c)
+
+
+def a_close_that_cannot_be_saved_spares_what_is_left_later():
+    if no_disk_trouble():
+        return
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        refuse_close(c, item, task_log(c), 0)  # it can't be read either
+        leave_a_step(c)
+        watch_offers(c)
+        c.open(c.sid)
+        assert len(c.offers) == 1, c.offers
+    with tempfile.TemporaryDirectory() as where:
+        with chat(OWN, where=where) as c:
+            item = task_item(c)
+            leave_a_step(c)
+            for _ in range(40):  # each try counts for nothing
+                refuse_close(c, item, task_log(c))
+            c.open(c.sid)
+            leave_a_step(c)
+            watch_offers(c)
+            c.open(c.sid)
+            assert c.offers, "a newer offer went with the old close"
+            sid = c.sid
+        with chat(OWN, where=where) as c:
+            watch_offers(c)
+            c.open(sid)
+            assert c.offers, "a newer offer was gone after a restart"
+            # Refused before the chat is opened, it's withdrawn all the same.
+        with chat(OWN, where=where) as c:
+            refuse_close(c, item, Path(where) / "tasks" / f"{sid}.jsonl")
+            watch_offers(c)
+            c.open(sid)
+            assert not c.offers, c.offers
+            # The next try saves it.
+            close_page(c, item)
+        with chat(OWN, where=where) as c:
+            watch_offers(c)
+            c.open(sid)
+            assert not c.offers, c.offers
 
 
 def a_close_waits_its_turn_for_another_store():
@@ -2100,7 +2314,13 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_hand_back_goes_on_when_the_page_goes_otherwise,
            a_new_question_goes_on_when_the_page_closes,
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
-           a_close_that_cannot_be_saved_changes_nothing, a_close_waits_its_turn_for_another_store)
+           a_close_that_cannot_be_saved_keeps_the_address_and_the_answer, a_close_that_cannot_be_saved_still_withdraws,
+           a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
+           a_close_that_cannot_be_saved_shows_no_offer_while_busy,
+           a_close_with_its_log_gone_makes_no_new_one, a_log_without_its_header_gets_no_item,
+           a_close_not_saved_is_written_before_a_newer_offer, a_close_with_the_list_unreadable_says_so,
+           a_close_that_cannot_be_saved_spares_what_is_left_later,
+           a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
 for check in closing if "closing" in sys.argv[2:] else (
               replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
