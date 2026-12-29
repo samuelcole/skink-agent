@@ -1,0 +1,40 @@
+# Site guides (on trial)
+
+Skink can remember where a site's own search is, so it can open the results directly. This is off unless the launcher sets `SKINK_SITE_GUIDES=1`. Off, nothing is learned, shown or changed, but a site can still be forgotten.
+
+Only an ACP client can call `skink/site-guides`, never a page or a model:
+
+- `{"action": "search", "site": "https://shop.example", "path": "/search", "key": "q"}` says that a search on that site worked. The reply is `{"kept": true}` or `{"kept": false}`. The client must send no words the person typed. The agent keeps only a public `https` site with a plain path and a plain key, and never says why it refused.
+- `{"action": "forget", "site": "https://shop.example"}` removes what's known about the site.
+
+## Settings
+
+In `gecko` mode, Settings has two `_skink/memory` actions for these files. They work during a turn and with learning off, without a provider or memory service. Neither is a page or model tool.
+
+- `{"action":"site_search_list"}` returns `sites` (up to 50 objects with just `origin`, sorted by origin), `total` (all sites with valid notes) and `more`. Pass the last origin as `after` for the next page.
+- `{"action":"site_search_remove","origin":"https://shop.example"}` deletes that site's file and returns `removed` (false if already absent). This does not rewrite earlier chats.
+
+A site's name, search path or box name can itself contain a word the person typed.
+
+## Storage and use
+
+Guides are in `STORE/site-guides`, one file for each site, shared by every task. A model sees a site's guide when the person's message names the site by its address, or when the site opens. That includes online models. The guide is marked as untrusted hints, and it approves nothing.
+
+If the person only named the site, a search or a page from its guide opens as it is. A page they typed on that site still comes first (see `asTyped`). If the site has no such page (404 or 410), the model is told to open the typed address. If the search fails in any other way and that's the only site they named, the turn ends, so nothing opens another site instead. A search that fails three times in a row is dropped. In a chat that used a memory, opening one asks first, unless every word in it was typed by the person there.
+
+## Learning how a site works
+
+`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+
+What's learned, in the same file for each site:
+
+- A turn that finished saves the pages it opened and the buttons it used, by name. Nothing is asked of the AI. What was typed is never saved, numbers and names in addresses become `{n}` and `{name}`, and the person's own words are taken out. A word they said, or one from a memory, is left out of a page's address (`{name}`) or a button's name (`{button}`), whatever the word is: there's no list of harmless ones. Once the same steps work in a task where nobody said it, the word is kept from then on. The site's own address is kept. A turn that failed, was stopped or refused, ended on a page step that didn't work, used the site's own tools, met a bot check, was taken over, or opened an address from a memory teaches nothing. Nor does a site that only a memory named.
+- The second time the same steps work, the same AI is asked once, before the turn ends, for what the steps don't show. Stop before it answers saves nothing of that turn. It isn't asked in a chat where a site's own guide was shown, or in one reopened after a restart, since that guide's words could end up in the note. The note is written in English, and is refused if it holds a word the person said that the site's steps don't already show. It can't call a tool then. Its words can only become a topic of the guide, after the same checks. If one is saved, the chat says "Skink saved notes about this site for next time."
+
+The shape follows WebMCP's proposed site guides (webmcp#340), with Skink's own fields under `x-skink`.
+
+When a page opens, the agent asks the window's pages server for the site's `/llms.txt` with the method `skink/site_file` and `{"origin": "https://example.org", "path": "/llms.txt"}`. It isn't a tool, so no model is offered it. The window answers `{"origin", "text"}`, or `{}` if there's none. It must fetch only while that site is the open page's, without cookies, without following a redirect, and never from a private address. The agent ignores an answer for another origin or over 1 MB. The text is shown as the site's own, inside a frame it can't close, and stays in memory for that chat only. A long one is split into parts and listed, never cut.
+
+With a guide to load, the model gets `webpane_guide_read`: a saved `topic` or `workflow` by name, or a `link`. Only `/llms.txt` and links written in it, on the same site, can be loaded, so a model can't send words of its own in an address.
+
+[Back to the documentation index](../README.md#documentation)
