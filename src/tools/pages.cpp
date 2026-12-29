@@ -1685,6 +1685,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      // Kept for learning now, before anything of Skink's is added to it.
+      if (turn.siteTrace && !failed) {
+        const auto site = resultSite(name, text);
+        turn.siteTrace->keepPage(site, text);
+        // The words in the page's own menus. Compared in memory only: never
+        // shown to the AI, logged or saved.
+        const json menus = r.value("/_meta/skink/navigation"_json_pointer, json());
+        if (menus.is_string() && menus.get_ref<const string &>().size() <= 32000)
+          turn.siteTrace->publish(site, menus);
+      }
       // Said by the browser beside the text, where a page can't put it.
       kept = !failed && name == "pages__webpane_close" &&
              r.contains("structuredContent") &&
@@ -2060,10 +2070,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.siteTrace->failed.erase(name);
   }
   if (turn.siteTrace && !failed && !turn.stopped) {
-    // A site's own tool, or a linked service, can supply the answer. What's
-    // left isn't a set of steps that another task can repeat.
-    if (siteTool(name) || name.starts_with("pages__linked__") || asksForPerson(turn.sid))
+    // A linked service can supply the answer. What's left isn't a set of steps
+    // that another task can repeat. A site's own tool is there for that task too.
+    if (name.starts_with("pages__linked__") || asksForPerson(turn.sid))
       turn.siteTrace.reset();
+    else if (siteTool(name))
+      turn.siteTrace->tool(name);
     else {
       if (name == "pages__webpane_open" && args.contains("url") && args.at("url").is_string())
         turn.siteTrace->asked.push_back(args.at("url"));

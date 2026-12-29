@@ -208,16 +208,8 @@ static void topics() {
   require(store.guides.read(shop).at("x-skink") == before);
 }
 
-// A guide has to tell a stranger something.
 static void worthSaying() {
   Store store;
-  readBook(store, 1342);
-  readBook(store, 84);
-  SiteTrace home;
-  home.open(shop + "/", "The Shop");
-  home.read(shop + "/");
-  store.learn(home);
-  require(!store.guides.read(shop).is_null() && store.guides.shown(shop, true).empty());
   // What goes in the blank, from the page that shows it best.
   for (const string name : {"Tacoma_Narrows_Bridge_(1940)", "Quebec_Bridge", "Firefox"}) {
     SiteTrace trace;
@@ -227,7 +219,7 @@ static void worthSaying() {
     trace.read(wiki + "/wiki/" + name, title + " - Wikipedia");
     const auto learned = store.learn(trace);
   }
-  require(store.guides.shown(wiki, true).find("- Pages can be opened at /wiki/{name}, where {name} is the page's title, with underscores for spaces]") != string::npos);
+  require(store.guides.shown(wiki, true).find("- Pages can be opened at /wiki/{name}, where {name} is the page's title, with underscores for spaces") != string::npos);
   // A plain page, and a search for the person's own words. Nothing else of
   // an address goes in.
   SiteTrace trace;
@@ -690,6 +682,159 @@ static void resultTitle() {
   require(guide.find("/catalog/search?q={words}") != string::npos);
 }
 
+static bool has(const string &text, const string &part) { return text.find(part) != string::npos; }
+
+// Goose showed all it stored: the first page, what was read, and kinds of page.
+static void showsStored() {
+  Store store;
+  SiteTrace home;
+  home.open(shop + "/", "The Shop");
+  home.read(shop + "/", "The Shop");
+  store.learn(home);
+  auto shown = store.guides.shown(shop, true);
+  require(has(shown, "- Home is at /\n") && has(shown, "Workflow \"Read Home\"") && has(shown, "1. open /") && has(shown, "Read what the page shows"));
+  readBook(store, 1342);
+  shown = store.guides.shown(shop, true);
+  require(has(shown, "/ebooks/{n}") && has(shown, "Workflow \"Read Ebooks"));
+  // An address with nothing of the site's in it tells nobody anything.
+  Store blank;
+  SiteTrace name;
+  name.open(shop + "/marlowe", "Profile");
+  name.read(shop + "/marlowe", "Profile");
+  blank.learn(name, "Write to Marlowe");
+  require(!blank.guides.read(shop).is_null() && blank.guides.shown(shop, true).empty());
+}
+
+// A word the site publishes in its menu is the site's, though the person said it.
+static void publishedWords() {
+  const auto learnt = [&](const string &menu, const string &path, const string &said, const string &typed = "", const vector<string> &recalled = {}) {
+    Store store;
+    SiteTrace visit;
+    visit.publish(shop, menu);
+    visit.open(shop + "/", "Home");
+    visit.open(shop + path, "Page");
+    visit.act(shop, "click", "button", "Events");
+    visit.read(shop + path, "Page");
+    PersonalTerms terms;
+    terms.hear(said);
+    if (!typed.empty())
+      terms.type(typed);
+    store.guides.learn(visit, terms, anything, recalled);
+    return store.guides.read(shop).dump();
+  };
+  const string menu = "Home Events This week";
+  auto saved = learnt(menu, "/events", "Is there an event? Which events?");
+  require(has(saved, "\"/events\""));
+  // It only keeps what's in an address: a button's name still goes.
+  require(has(saved, "{button}") && !has(saved, "\"Events\",\"role\""));
+  require(!has(learnt("", "/events", "Which events?"), "/events"));
+  require(!has(learnt(menu, "/marlowe", "Write to Marlowe"), "marlowe"));
+  require(!has(learnt(menu, "/events-marlowe", "Write to Marlowe"), "marlowe"));
+  require(!has(learnt(menu, "/events-jo", "Jo wants events"), "events-jo"));
+  // Never a word that's only in the menu.
+  require(!has(learnt("Events Marlowe", "/events", "Which events?"), "arlowe"));
+  // Never what was typed, or what a memory says.
+  require(!has(learnt(menu, "/events", "hello", "events"), "/events"));
+  require(!has(learnt(menu, "/events", "hello", "", {"Two events in May"}), "/events"));
+  // Nor another site's menu.
+  Store store;
+  SiteTrace visit;
+  visit.publish(wiki, menu);
+  visit.open(shop + "/events", "Page");
+  store.learn(visit, "Which events?");
+  require(!has(store.guides.read(shop).dump(), "/events"));
+}
+
+// A page already open, with the word in its address, isn't what typing led to.
+static void unchangedPage() {
+  for (const bool pressed : {false, true})
+    for (const bool seen : {false, true}) {
+      Store store;
+      for (const string words : {"Violet", "Ferry"}) {
+        SiteTrace visit;
+        visit.open(shop + (seen ? "/search?title=" + words : "/"), "Results");
+        visit.act(shop, "type", "searchbox", "Search", "", "", words);
+        if (pressed)
+          visit.act(shop, "click", "button", "More");
+        visit.observe("pages__webpane_snapshot", snapshot("/search?title=" + words, "Results"));
+        store.learn(visit, words, words);
+      }
+      require(store.guides.searching(shop + "/search?title=Emma", true) == (pressed && !seen));
+    }
+}
+
+static void readsRepeat() {
+  Store store;
+  require(readBook(store, 1342)[0].request.empty());
+  const auto again = readBook(store, 84)[0];
+  require(has(again.request, "second time") && has(again.request, "open /ebooks/{n}"));
+}
+
+// The site's own tool is named among the steps, never what it was given.
+static void namesTool() {
+  Store store;
+  SiteTrace visit;
+  visit.open(shop + "/", "Home");
+  visit.act(shop, "click", "button", "Browse");
+  visit.tool("pages__shop_example_page__search_catalog");
+  store.learn(visit);
+  const auto guide = store.guides.read(shop);
+  require(guide.at("/workflows/0/steps/2/tool"_json_pointer) == "search_catalog");
+  require(has(store.guides.shown(shop, true), "3. use the site's search_catalog tool"));
+  require(!store.learn(visit)[0].repeated.empty());
+  // One with the person's word in its name isn't.
+  Store other;
+  SiteTrace own;
+  own.open(shop + "/", "Home");
+  own.act(shop, "click", "button", "Browse");
+  own.tool("pages__shop_example_page__message_marlowe");
+  other.learn(own, "Write to Marlowe");
+  require(!has(other.guides.read(shop).dump(), "marlowe") && other.guides.read(shop).at("workflows").size() == 1);
+  // An answer from tools alone teaches no steps, and another site's tool none here.
+  for (const string name : {"pages__shop_example_page__find", "pages__other_example_page__find"}) {
+    Store alone;
+    SiteTrace only;
+    only.open(shop + "/", "Home");
+    only.tool(name);
+    only.tool(name + "_more");
+    alone.learn(only);
+    require(alone.guides.read(shop).at("workflows").empty());
+  }
+  SiteTrace nowhere;
+  nowhere.tool("pages__shop_example_page__find");
+  require(store.learn(nowhere).empty());
+}
+
+// The same steps count together, whether a person or the AI did them.
+static void byHand() {
+  for (const bool handFirst : {false, true}) {
+    Store store;
+    const auto go = [&](bool hand, const string &result = "/search") {
+      SiteTrace visit;
+      visit.browsed = hand;
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "type", "searchbox", "Search");
+      visit.act(shop, "click", "button", "Go");
+      if (!hand)
+        visit.read(shop + result, "Results");
+      return store.learn(visit).at(0).repeated;
+    };
+    require(go(handFirst).empty());
+    require(!go(!handFirst).empty());
+    auto guide = store.guides.read(shop);
+    require(guide.at("workflows").size() == 1);
+    const auto &one = guide.at("workflows")[0];
+    require(one.at("/x-skink/runs"_json_pointer) == 2 && one.at("/x-skink/browsed"_json_pointer) == true);
+    require(one.at("steps").size() == 4); // with the page it ended on
+    require(has(store.guides.shown(shop, true), "by hand"));
+    go(false);
+    require(store.guides.read(shop).at("/workflows/0/x-skink/runs"_json_pointer) == 3);
+    // Another result is another task.
+    go(false, "/rooms");
+    require(store.guides.read(shop).at("workflows").size() == 2);
+  }
+}
+
 int main(int argc, char **argv) {
   const string which = argc > 1 ? argv[1] : "";
   const auto on = [&](const char *name) { return which.empty() || which == name; };
@@ -711,6 +856,12 @@ int main(int argc, char **argv) {
   if (on("different")) differentSteps();
   if (on("note")) ownNote();
   if (on("site")) recalledSite();
+  if (on("stored")) showsStored();
+  if (on("published")) publishedWords();
+  if (on("unchanged")) unchangedPage();
+  if (on("reads")) readsRepeat();
+  if (on("tool")) namesTool();
+  if (on("hand")) byHand();
   if (!which.empty()) return 0;
   recalledAddress("/violet#am");
   snapshotResult("/catalog");

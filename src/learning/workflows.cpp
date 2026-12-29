@@ -59,6 +59,17 @@ bool isSearch(const json &section) {
   return section.value("urlPattern", "").ends_with("={words}");
 }
 
+// "/{name}" fits any page, so it tells nobody where to go.
+bool saysSomething(const string &path) {
+  if (path == "/")
+    return true;
+  stringstream parts(path);
+  for (string part; getline(parts, part, '/');)
+    if (!part.empty() && part.front() != '{')
+      return true;
+  return false;
+}
+
 string described(const json &action) {
   const string what = action.value("do", ""), url = action.value("url", "");
   if (what == "open")
@@ -85,6 +96,8 @@ string workflowLines(const json &workflow) {
   int n = 0;
   for (const auto &step : workflow.at("steps")) {
     string line;
+    if (step.contains("tool"))
+      line = "use the site's " + step.value("tool", "") + " tool";
     if (const auto at = step.value("x-skink", json::object()); at.contains("action"))
       line = described(at.at("action"));
     if (step.contains("hint"))
@@ -144,6 +157,8 @@ bool uncovers(const json &guide, const json &old, const json &incoming, const js
   if (!old.value("/x-skink/hidden"_json_pointer, false) || was.size() != is.size())
     return false;
   for (size_t i = 0; i < was.size(); ++i) {
+    if (was[i].value("tool", "") != is[i].value("tool", "") && was[i].value("tool", "") != "{tool}")
+      return false;
     if (was[i].contains("section") != is[i].contains("section") || was[i].value("hint", "") != is[i].value("hint", ""))
       return false;
     if (was[i].contains("section") &&
@@ -161,6 +176,28 @@ bool uncovers(const json &guide, const json &old, const json &incoming, const js
       return false;
   }
   return true;
+}
+
+// Steps a person did by hand don't say what they read at the end, as an AI's do.
+// So one of each is the same task when that's all that differs.
+bool sameButForReading(const json &guide, json old, const json &incoming, json now) {
+  if (!old.value("/x-skink/browsed"_json_pointer, false) && !now.value("/x-skink/browsed"_json_pointer, false))
+    return false;
+  const auto plain = [](json &steps) {
+    for (auto &step : steps)
+      if (step.contains("/x-skink/action"_json_pointer))
+        step["x-skink"]["action"].erase("under");
+  };
+  auto &was = old["steps"], &is = now["steps"];
+  if (was.size() != is.size() + 1 && is.size() != was.size() + 1)
+    return false;
+  auto &longer = was.size() > is.size() ? was : is;
+  if (longer.back().contains("x-skink") || longer.back().contains("tool"))
+    return false;
+  longer.erase(longer.size() - 1);
+  plain(was);
+  plain(is);
+  return was == is || uncovers(guide, old, incoming, now);
 }
 
 // The person's words that a site's notes don't have already. What's in the
@@ -197,8 +234,15 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       return learned;
   // Nor are the person's own words saved, or a memory's.
   auto own = terms.said;
+  // What they typed, or a memory says, isn't the site's even if it says so too.
+  set<u32string> never;
   for (const auto &text : recalled)
-    own.merge(wordsOf(text));
+    never.merge(wordsOf(text));
+  for (const auto &text : terms.typed)
+    never.merge(wordsOf(text));
+  for (const auto &text : trace.typed)
+    never.merge(wordsOf(text.text));
+  own.insert(never.begin(), never.end());
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
     for (const auto &entry : *list)
@@ -229,10 +273,12 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (disclosesMemory(addresses, recalled, {}))
         continue;
     }
-    const auto taught = induce(trace, origin, terms, own, read(origin));
+    const auto taught = induce(trace, origin, terms, own, read(origin), never);
     if (!publicSite(origin) || taught.is_null())
       continue;
-    const json who = {{"source", "learned"}, {"at", milliseconds()}};
+    json who = {{"source", "learned"}, {"at", milliseconds()}};
+    if (trace.browsed)
+      who["browsed"] = true;
     json incoming = {{"version", 1}, {"sections", json::array()}, {"workflows", json::array()}};
     for (const auto &section : taught.at("sections")) {
       json one = section;
@@ -253,8 +299,9 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         if (step.contains("section"))
           if (const auto id = slug(step.at("section")); !id.empty())
             kept["section"] = id;
-        if (step.contains("hint"))
-          kept["hint"] = step.at("hint");
+        for (const char *key : {"hint", "tool"})
+          if (step.contains(key))
+            kept[key] = step.at(key);
         if (step.contains("action"))
           kept["x-skink"] = {{"action", step.at("action")}, {"seen", true}};
         one["steps"].push_back(kept);
@@ -289,8 +336,18 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         if (before == known.end())
           before = find_if(known.begin(), known.end(),
                            [&](const json &one) { return uncovers(guide, one, incoming, workflow); });
+        if (before == known.end())
+          before = find_if(known.begin(), known.end(),
+                           [&](const json &one) { return sameButForReading(guide, one, incoming, workflow); });
         if (before != known.end()) {
           const auto old = before->value("x-skink", json::object());
+          // Keep the page it ended on, if only the earlier run says.
+          if (before->at("steps").size() > workflow.at("steps").size()) {
+            for (const char *key : {"id", "title", "steps"})
+              workflow[key] = before->at(key);
+            if (old.value("hidden", false))
+              extra["hidden"] = true;
+          }
           known.erase(before);
           extra["runs"] = old.value("runs", 1) + 1;
           for (const char *mark : {"distilled", "browsed"})
@@ -340,8 +397,8 @@ string SiteGuides::topicRequest(const string &origin, const string &workflow) co
 namespace {
 string requestFor(json guide, const string &origin, const string &workflow) {
   const auto *found = workflowIn(guide, workflow);
-  // The second success, and not before. A read alone has nothing to explain.
-  if (!found || workflow.starts_with("learned-read-") ||
+  // The second success, and not before.
+  if (!found ||
       found->value("/x-skink/runs"_json_pointer, 0) < 2 ||
       found->value("/x-skink/distilled"_json_pointer, false))
     return {};
@@ -460,18 +517,22 @@ string SiteGuides::stepHints(const string &origin) const try {
   for (const auto &section : guide.at("sections")) {
     const string at = section.value("url", ""), kind = section.value("urlPattern", ""),
                  blank = section.value("blank", "");
-    if (!at.empty() && at != "/")
+    // Everything is shown but an address with no word of the site's in it.
+    if (!at.empty())
       said += "\n- " + section.value("title", "") + " is at " + at;
     else if (!kind.empty() && !blank.empty() && (!isSearch(section) || supportedSearch(kind)))
       said += "\n- " + string(kind.find("={words}") == string::npos ? "Pages" : "A search") +
               " can be opened at " + kind + ", where " + kind.substr(kind.find('{'), kind.find('}') - kind.find('{') + 1) +
               " is " + blank +
               (isSearch(section) && !section.value("/x-skink/checkedForOthers"_json_pointer, false) ? " (not checked for others)" : "");
+    else if (!isSearch(section) && saysSomething(kind))
+      said += "\n- " + section.value("title", "") + " is at " + kind;
   }
   size_t room = kMostShown;
   for (const auto &workflow : guide.at("workflows")) {
     const auto id = workflow.value("id", "");
-    if (id.starts_with("learned-read-"))
+    if (id.starts_with("learned-read-") &&
+        !saysSomething(workflow.value("/steps/0/x-skink/action/url"_json_pointer, "")))
       continue;
     const auto lines = workflowLines(workflow);
     if (lines.size() <= room) {

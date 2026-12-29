@@ -1,5 +1,6 @@
 #pragma once
 #include "memory/site_privacy.h"
+#include <map>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <string>
@@ -9,12 +10,15 @@
 // checks before anything is saved. What was typed is never part of a step.
 struct SiteTrace {
   struct Entry {
-    std::string origin, what; // "open", "click", "type" or "press"
+    std::string origin, what; // "open", "click", "type", "press" or "tool"
     std::string path, query, title; // of a page that was opened
     std::string role, name, under, key;
     size_t after = 0; // number of completed steps when the page opened or was read
     std::string observed; // unmodified address for the in-memory disclosure check only
   };
+  // What each page itself returned, before Skink adds a word. The newest go last.
+  std::vector<std::pair<std::string, std::string>> pages; // origin and text
+  void keepPage(const std::string &origin, const std::string &text);
   std::string generation; // captured before the first page action
   std::vector<Entry> steps;
   std::vector<Entry> reads; // origin, path and title
@@ -26,6 +30,13 @@ struct SiteTrace {
     size_t after = 0;
   };
   std::vector<Typed> typed;
+  // A person did these steps by hand.
+  bool browsed = false;
+  // The words each site publishes itself, in its menus and its own guide. They
+  // can only keep a word that's in an address already, never add one. Compared
+  // in memory, never saved.
+  std::map<std::string, std::set<std::u32string>> published;
+  void publish(const std::string &origin, const std::string &text);
   // The kinds of page step whose last try didn't work. While there are any, the
   // task didn't end well, whatever the answer says.
   std::set<std::string> failed;
@@ -38,6 +49,8 @@ struct SiteTrace {
            const std::string &under = "", const std::string &key = "",
            const std::string &text = "");
   void read(const std::string &url, const std::string &title = "");
+  // One of the site's own tools ran. Its name only, never what it was given.
+  void tool(const std::string &name);
 };
 
 // The site whose page a tool's result shows, by the browser's own word. Empty
@@ -47,11 +60,14 @@ std::string resultSite(const std::string &tool, const std::string &result);
 // What a trace teaches about one site, before anything personal is taken out:
 // {sections, workflows}. Null if it teaches nothing.
 // `own` is the words that belong to the person. They're left out, unless
-// `guide`, what's saved for the site, already has them in the same place.
+// `guide`, what's saved for the site, already has them in the same place, or
+// the site publishes them. `never` is what they typed or a memory says, which
+// stays out even then.
 nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
                       const PersonalTerms &terms,
                       const std::set<std::u32string> &own = {},
-                      const nlohmann::json &guide = nullptr);
+                      const nlohmann::json &guide = nullptr,
+                      const std::set<std::u32string> &never = {});
 
 // Whether a text holds one of these words. A longer one counts inside another
 // word too, as in /anamarlowe. Placeholders don't count.

@@ -129,6 +129,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           stop(turn->second);
         else if (busy && named == sid)
           stopped = true; // work that belongs to no turn
+        learnStopped = true; // or its task has just ended
         if (!id.is_null())
           result(id);
         continue;
@@ -482,6 +483,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           turn.quickControl = p.at("_meta").value("skinkQuick", "");
         takePlace(turn);
         busy = true;
+        learnStopped = false;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where busy

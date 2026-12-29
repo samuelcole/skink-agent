@@ -2699,15 +2699,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       lock.lock();
     }
-    if (turn.siteTrace && !stopsHere) {
-      lock.unlock();
+    optional<Lesson> taught;
+    if (!stopsHere)
       try {
-        learnSites(turn, provider);
+        taught = lesson(turn);
       } catch (...) {
         // The answer stands, and a later turn can still teach this.
       }
-      lock.lock();
-    }
     const string ending = stopsHere ? "max_turn_requests" : "end_turn";
     closeTurn(ending);
     busy = false;
@@ -2715,6 +2713,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (usedPreview)
       response["_meta"] = {{"skinkPreviewUsed", true}};
     result(id, response);
+    // The task is over. From here on the turn and its chat can be used again as
+    // soon as settle() has joined this thread.
+    lock.unlock();
+    if (taught)
+      try {
+        learnSites(*taught, provider);
+      } catch (...) {
+      }
   } catch (Truncated &) {
     plan.reset();
     lock_guard lock(approval);
@@ -2858,6 +2864,7 @@ void Session::stop() {
       stop(turn);
 }
 void Session::settle() {
+  learnStopped = true; // whatever comes next goes first
   if (worker.joinable())
     worker.join();
   for (auto &[key, turn] : turns)
