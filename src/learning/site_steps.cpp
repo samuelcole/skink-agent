@@ -419,7 +419,7 @@ bool holdsOwnWord(const string &text, const set<u32string> &own) {
   plain = lower(plain);
   u32string word;
   const auto theirs = [&] {
-    if (word.size() < 2)
+    if (word.empty())
       return false;
     // Some languages write no space between words, so one can sit inside what
     // looks like a longer one, on either side.

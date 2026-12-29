@@ -221,13 +221,11 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
   // Nor are the person's own words saved, or a memory's.
   auto own = terms.said;
   // What they typed, or a memory says, isn't the site's even if it says so too.
-  set<u32string> never;
+  auto never = terms.typedWords;
   for (const auto &text : recalled)
-    never.merge(wordsOf(text));
-  for (const auto &text : terms.typed)
-    never.merge(wordsOf(text));
+    never.merge(everyWordOf(text));
   for (const auto &text : trace.typed)
-    never.merge(wordsOf(text.text));
+    never.merge(everyWordOf(text.text));
   own.insert(never.begin(), never.end());
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
@@ -315,6 +313,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (guide.is_null())
         guide = {{"version", 1}, {"sections", json::array()}, {"workflows", json::array()}};
       LearnedSite site{origin, ""};
+      set<string> shown; // pages whose words the same steps now had without anybody saying them
       for (auto &workflow : incoming["workflows"]) {
         auto &extra = workflow["x-skink"];
         extra["runs"] = 1;
@@ -343,6 +342,9 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
           for (const char *mark : {"distilled", "browsed"})
             if (old.value(mark, false))
               extra[mark] = true;
+          if (old.value("said", false) && !extra.value("said", false))
+            for (const auto &step : workflow.at("steps"))
+              shown.insert(step.value("section", ""));
         }
         // Offered again on each later run until the model has answered, so one
         // that was missed isn't lost.
@@ -361,6 +363,8 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
           for (const char *mark : {"browsed", "checkedForOthers", "elsewhere"})
             if (before.contains(mark))
               extra[mark] = before.at(mark);
+          if (before.value("said", false) && !shown.contains(section.at("id")))
+            extra["said"] = true;
         }
       }
       // One word in a title doesn't show what stands for a space, so a later page
@@ -481,6 +485,7 @@ string SiteGuides::takeTopic(const string &origin, const string &workflow, const
   for (const auto &memory : recalled)
     own.merge(wordsOf(memory));
   own = notInNotes(own, read(origin));
+  own.insert(terms.typedWords.begin(), terms.typedWords.end());
   if (holdsOwnWord(safe.at("title").get<string>() + "\n" + safe.at("text").get<string>(), own))
     return "not safe to keep";
   safe["name"] = slug(safe.at("title").get<string>().substr(0, 40));

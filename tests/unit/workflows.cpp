@@ -1,12 +1,14 @@
 // The cases of goose's mapInduction, mapPageKinds and distill tests, on the
 // ported code (ui/desktop/src/acp/__tests__).
 #include "learning/site_guides.h"
+#include "platform/platform.h"
 #include <algorithm>
 #include <random>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <thread>
 #include <set>
 using namespace std;
@@ -740,6 +742,13 @@ static void saidWords() {
   require(!has(alone({.typed = "Marlowe"}), "arlowe"));
   require(!has(alone({.typed = "marlowe smith"}), "arlowe"));
   require(!has(alone({.memory = "Marlowe is my sister"}), "arlowe"));
+  // However short or common the word is.
+  for (const auto &one : {Case{.path = "/team/li", .said = "hello", .typed = "Li"}, Case{.path = "/team/j", .said = "hello", .typed = "J"},
+                          Case{.path = "/team/may", .said = "hello", .typed = "May Turner"}, Case{.path = "/may", .said = "May", .typed = "May"},
+                          Case{.path = "/team/may", .said = "hello", .memory = "May is my sister"}}) {
+    const auto saved = alone(one);
+    require(!has(saved, one.path + "\"") && has(saved, "{name}"));
+  }
   // Only the first part of an address, and only a button or a box.
   const auto deeper = alone({.path = "/team/marlowe"});
   require(!has(deeper, "/marlowe") && has(deeper, "/team/{name}"));
@@ -765,11 +774,44 @@ static void saidWords() {
   learnt(store, {.typed = "Marlowe"});
   const auto after = store.guides.read(shop).at("workflows");
   require(after.size() == 2 && !has(after.back().dump(), "arlowe"));
-  // Once the same steps work where nobody said it, it is.
+  // Nor does opening the page again, for something else, make it so. The guide
+  // itself can be what named it.
   Store plain;
   learnt(plain, {});
+  SiteTrace look;
+  look.open(shop + "/marlowe", "Page");
+  look.read(shop + "/marlowe", "Page");
+  plain.guides.learn(look, {}, anything);
+  require(note(plain) != "");
+  // Once the same steps work where nobody said it, it is.
   learnt(plain, {.said = "hello"});
   require(note(plain).empty());
+}
+
+// Another process has the notes' lock. Learning gives up at once, since the next
+// message and quitting wait for it. A later task can teach the same.
+static void locked() {
+  Store store;
+  SiteTrace visit;
+  visit.open(shop + "/", "Home");
+  visit.open(shop + "/hours", "Hours");
+  visit.read(shop + "/hours", "Hours");
+  const auto folder = store.guides.file(shop).parent_path();
+  promise<void> held;
+  thread other([&] {
+    withFileLock(folder, [&] {
+      held.set_value();
+      this_thread::sleep_for(chrono::seconds(2));
+    });
+  });
+  held.get_future().wait();
+  const auto began = chrono::steady_clock::now();
+  store.guides.learn(visit, {}, anything);
+  const auto took = chrono::steady_clock::now() - began;
+  other.join();
+  require(took < chrono::seconds(1) && store.guides.read(shop).is_null());
+  store.guides.learn(visit, {}, anything);
+  require(!store.guides.read(shop).is_null());
 }
 
 // A word the site publishes in its menu is the site's, though the person said it.
@@ -926,6 +968,7 @@ int main(int argc, char **argv) {
   if (on("stored")) showsStored();
   if (on("published")) publishedWords();
   if (on("said")) saidWords();
+  if (on("locked")) locked();
   if (on("unchanged")) unchangedPage();
   if (on("reads")) readsRepeat();
   if (on("tool")) namesTool();
