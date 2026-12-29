@@ -6,7 +6,9 @@ The executable starts one session backed by the internal `skink-core` library. U
 
 ## Verification
 
-CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Without `SKINK_TEST_MODEL` the local, lifecycle, memory-fit and tasks suites are omitted. Use `ctest --preset cpu -R gateway` to exercise one adapter.
+CTest runs core unit checks, simulated Codex and gateway tests, and a staged startup check with an empty PATH. The native Codex fixture stays in the build tree. Keep it off your regular PATH. Use `ctest --preset cpu -R gateway` to exercise one adapter.
+
+For the full suite, set `MODEL` to the absolute path of a tool-capable GGUF and run `cmake --preset cpu -DSKINK_TEST_MODEL="$MODEL"`, `cmake --build --preset cpu` and `ctest --preset cpu`. Without a model, CTest lists the tests it couldn't run under “The following tests did not run”. A partial run can still report “100% tests passed” and exit successfully.
 
 `tests/integration/archive.py` checks that the agent finds and reads a completed task, that a page can't make it, that nothing it read reaches a page, and that an online AI asks before it sees tasks done with another.
 
