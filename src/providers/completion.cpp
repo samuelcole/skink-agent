@@ -231,7 +231,8 @@ common_chat_msg chatCompletion(const Generation &step,
                                const atomic_bool &stopped, const string &url,
                                const string &model, const string &key,
                                Inference *local, bool background,
-                               atomic_bool *omitTemperature) {
+                               atomic_bool *omitTemperature,
+                               const atomic_bool *left) {
   ChatPayload payload(step);
   Stream stream;
   stream.on_chunk = step.chunk;
@@ -258,6 +259,7 @@ common_chat_msg chatCompletion(const Generation &step,
       try {
         HttpOptions options;
         options.refusal = &refusal;
+        options.left = left;
         // A slow memory judgement must not keep a task waiting indefinitely.
         if (step.session == "memory" || step.session == "memory-turn" ||
             step.session == "memory-behind")

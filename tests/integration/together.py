@@ -203,7 +203,7 @@ class Agent:
         self.proc = subprocess.Popen(command, stdin=-1, stdout=-1, text=True, encoding="utf-8",
                                      env={**os.environ, **(env or {})})
         if not native:
-            print(json.dumps({"api": server.base + "/v1", "model": "stand-in", "key": KEY}), file=self.proc.stdin, flush=True)
+            print(json.dumps({"api": server.base + "/v1", "model": "stand-in", "key": KEY, "account": "first"}), file=self.proc.stdin, flush=True)
         assert self.proc.stdout.readline() == "skink-agent 0.2.0\n"
         self.serial, self.writing, self.silent = 0, threading.Lock(), set()
         self.seen = []  # every message, in order
@@ -1492,6 +1492,116 @@ def a_replaced_model_is_asked_nothing_more():
             assert {"ann", "bob"} <= {task for task, _, keeps in after if keeps}, (together, after)
 
 
+def on(client, server, task, account, what="say", typed=False):
+    if task not in client.sessions:
+        client.new(task)
+    return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=typed),
+                        prompt=[dict(type="text", text=f"{what} task-{task}")],
+                        route=dict(api=server.base + "/other/v1", model="stand-in", key="key-" + account, account=account))
+
+
+def leave(client, server, account):
+    client.ask("_skink/leave", api=server.base + "/other/v1", account=account)
+
+
+def signed_out(client, id_):
+    error = client.reply(id_).get("error", {})
+    assert error.get("data", {}).get("reason") == "signed_out", client.reply(id_)
+
+
+def leaving_ends_only_that_accounts_tasks():
+    """One task waits for its AI's first word, one for the person and one for a
+    place in line. All three end at once, and say why. Another account's go on."""
+    with agent(["ann", "bob", "cat", "dan", "eve", "fay"]) as (client, server):
+        a = on(client, server, "ann", "one", "hold")
+        b = on(client, server, "bob", "one", "search")
+        question = client.question("bob")
+        others = [on(client, server, task, "two", "hold") for task in ("cat", "dan", "eve")]
+        until(lambda: {"ann", "cat", "dan", "eve"} <= set(server.asked), "four at work")
+        f = on(client, server, "fay", "one")
+        client.reaches("fay", "queued")
+        before = len(server.asked)
+        leave(client, server, "one")
+        for task, id_ in (("ann", a), ("bob", b), ("fay", f)):
+            signed_out(client, id_)
+            client.reaches(task, "failed")
+        client.answer(question)  # too late
+        for task, id_ in zip(("cat", "dan", "eve"), others):
+            server.gate(task).set()
+            client.ended(id_)
+            assert client.said(task).endswith(piece(task, 2)), client.said(task)
+        assert len(server.asked) == before and not server.used, (server.asked, server.used)
+        assert client.proc.poll() is None
+        # Signed in again: a new connection isn't the one that was left.
+        client.ended(on(client, server, "ann", "one"))
+
+
+def leaving_an_unused_account_does_nothing():
+    with agent(["ann", "bob"]) as (client, server):
+        a = on(client, server, "ann", "one", "hold")
+        until(lambda: "ann" in server.asked, "ann's turn")
+        leave(client, server, "two")
+        assert "error" in client.reply(client.begin("_skink/leave", account="one"))
+        client.ask("_skink/leave", api=server.base + "/another/v1", account="one")
+        server.gate("ann").set()
+        client.ended(a)
+        client.ended(on(client, server, "bob", "one"))
+
+
+def a_stop_before_leaving_stays_a_stop():
+    with agent(["ann"]) as (client, server):
+        a = on(client, server, "ann", "one", "hold")
+        until(lambda: "ann" in server.asked, "ann's turn")
+        client.stop("ann")
+        leave(client, server, "one")
+        client.ended(a, "cancelled")
+
+
+def told_of_a_loss(client):
+    return [m for m in list(client.seen) if m.get("method") == "_skink/memory" and m["params"].get("memorySaveFailed")]
+
+
+def leaving_drops_what_wasnt_saved():
+    """Its AI is being asked whether to keep one task's words, and gave no
+    answer about another's. Neither is asked again, there or anywhere else."""
+    with remembering() as (client, server):
+        server.vague["ann"] = 1
+        client.ended(on(client, server, "ann", "one", typed=True))
+        until(lambda: "unjudged" in [entry[1] for entry in client.log()], "ann's words to stay unjudged")
+        server.mute["bob"] = threading.Event()
+        b = on(client, server, "bob", "two", typed=True)
+        keeping = lambda task: [one for one in server.models if one[0] == task and one[2]]
+        until(lambda: keeping("bob"), "bob's words to be judged")
+        leave(client, server, "one")
+        until(lambda: told_of_a_loss(client), "the window to hear of ann's")
+        told = len(told_of_a_loss(client))
+        leave(client, server, "two")
+        until(lambda: len(told_of_a_loss(client)) > told, "the window to hear of bob's")
+        client.reply(b)
+        before = [len(keeping("ann")), len(keeping("bob"))]
+        server.mute.pop("bob").set()
+        for account in ("one", "two", "three"):
+            client.ended(on(client, server, "cat-" + account, account, typed=True))
+        until(lambda: len(client.saved()) == 3, "the new ones")
+        time.sleep(0.5)
+        assert [len(keeping("ann")), len(keeping("bob"))] == before, server.models
+        assert client.saved() == ["say task-cat-one", "say task-cat-two", "say task-cat-three"], client.log()
+
+
+def leaving_the_first_ai():
+    """The AI the agent was started with is an account too. What the person
+    changes in their list is never judged by it afterwards."""
+    with remembering() as (client, server):
+        client.ended(on(client, server, "ann", "one"))
+        before = len(server.asked)
+        client.ask("_skink/leave", api=server.base + "/v1", account="first")
+        error = client.reply(client.prompt("say", "bob"))["error"]
+        assert error["data"]["reason"] == "signed_out", error
+        assert "error" in client.reply(client.begin("_skink/memory", action="call", name="retain", arguments={"content": "say task-dan"}))
+        assert len(server.asked) == before, server.told
+        client.ended(on(client, server, "cat", "one"))
+
+
 def memory_found_damaged_while_older_words_are_saved():
     """Bob asks to forget something, and ann's words go first. That's when the
     memories turn out to be damaged, and bob's AI has to know."""
@@ -1946,6 +2056,11 @@ for name, check in [
     ("what the time ran out for is not lost", what_the_time_ran_out_for_is_not_lost),
     ("each is asked about with its own key", each_is_asked_about_with_its_own_key),
     ("a replaced model is asked nothing more", a_replaced_model_is_asked_nothing_more),
+    ("leaving ends only that account's tasks", leaving_ends_only_that_accounts_tasks),
+    ("leaving an unused account does nothing", leaving_an_unused_account_does_nothing),
+    ("a stop before leaving stays a stop", a_stop_before_leaving_stays_a_stop),
+    ("leaving drops what wasn't saved", leaving_drops_what_wasnt_saved),
+    ("leaving the first AI", leaving_the_first_ai),
     ("memory found damaged while older words are saved", memory_found_damaged_while_older_words_are_saved),
     ("an answer waits for the list", an_answer_waits_for_the_list),
     ("an answer waits though the delete fails beside it", an_answer_waits_though_the_delete_fails_beside_it),

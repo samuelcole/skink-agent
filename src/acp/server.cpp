@@ -2,6 +2,8 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "platform/platform.h"
+#include "providers/provider.h"
+#include <hash/hash.h>
 #include <system_error>
 #include <algorithm>
 #include <cstdlib>
@@ -45,6 +47,8 @@ void Session::startWork(function<void()> work) {
 }
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
+  if (provider)
+    joinAccount(*provider);
   bool sampling = false;
 
   json config = json::object();
@@ -192,6 +196,14 @@ void Session::serve(Provider *provider, const string &modelName) {
           busy = true;
           startWork(std::move(rest));
         }
+      } else if (m == "_skink/leave") {
+        // From the window, never a page. It carries no key and grants nothing.
+        require(browserClient && p.size() == 2);
+        const string api = p.at("api"), account = p.at("account");
+        require(!account.empty());
+        leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
+                     "/" + account);
+        result(id);
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
         // nor a page tool can submit a grant.
@@ -461,8 +473,11 @@ void Session::serve(Provider *provider, const string &modelName) {
             target = {shared_ptr<void>(), alternateLocal.get()};
           } else {
             target = configuredGateway(storeRoot, stopped, route);
+            joinAccount(*target);
           }
         }
+        turn.who = target->who();
+        turn.left = false;
         turn.localTurn = target->id == "native";
         if (!turn.localTurn) {
           lock_guard guard(memoryGuard);

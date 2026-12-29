@@ -54,6 +54,10 @@ public:
   // share its id, but not what they were told.
   std::string account;
   std::string who() const { return account.empty() ? id : id + "/" + account; }
+  // Set once the person has left that account. Everything that was made for it
+  // shares this, and none of it asks anything again: see Session::leaveAccount().
+  std::shared_ptr<std::atomic_bool> left =
+      std::make_shared<std::atomic_bool>(false);
   // Whether the other is reached with the very same key, so that only its model
   // can differ. The window's service for ChatGPT has one for each message.
   virtual bool sameKey(const Provider &) const { return false; }
