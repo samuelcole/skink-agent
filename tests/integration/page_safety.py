@@ -468,7 +468,7 @@ def settings_manage_site_searches():
     control = "_skink/memory"
     listing = dict(action="site_search_list")
     removal = dict(action="site_search_remove", origin=ORIGIN)
-    one = dict(sites=[dict(origin=ORIGIN)], total=1, more=False)
+    one = dict(sites=[dict(origin=ORIGIN, search=True)], total=1, more=False)
     empty = dict(sites=[], total=0, more=False)
     with store() as (folder, server):
         root = folder / "without-runtime"

@@ -13,7 +13,7 @@ Only an ACP client can call `skink/site-guides`, never a page or a model:
 
 In `gecko` mode, Settings has three `_skink/memory` actions for these files. They work during a turn and with learning off, without a provider or memory service. None is a page or model tool.
 
-- `{"action":"site_search_list"}` returns `sites` (up to 50 objects with just `origin`, sorted by origin), `total` (all sites with valid notes) and `more`. Pass the last origin as `after` for the next page.
+- `{"action":"site_search_list"}` returns `sites` (up to 50, sorted by origin), `total` (all sites with valid notes) and `more`. Each site has `origin`, `search` (whether a search address is saved) and, if the AI wrote notes, `title` (the first note's). Pass the last origin as `after` for the next page.
 - `{"action":"site_search_remove","origin":"https://shop.example"}` deletes that site's file and returns `removed` (false if already absent). This does not rewrite earlier chats.
 - `{"action":"site_search_clear"}` deletes every site's file, damaged ones too, and returns `{}`. What a task under way would have learned is dropped as well. The window sends it when the person clears their browsing data.
 
