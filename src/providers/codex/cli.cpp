@@ -6,6 +6,9 @@
 #include <thread>
 #include <uv.h>
 #ifndef _WIN32
+#include <cerrno>
+#include <csignal>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -55,6 +58,13 @@ struct Cli::State {
   uv_pipe_t input{}, output{};
   uv_write_t write{};
   bool running = false, eof = false;
+  // For hasExited(), and never changed once it has started: libuv's own are its
+  // loop's alone.
+#ifdef _WIN32
+  HANDLE own = nullptr;
+#else
+  pid_t pid = 0;
+#endif
   int status = 0, exited = -1;
   string pending, received;
   char bytes[16384];
@@ -73,6 +83,10 @@ struct Cli::State {
         nullptr);
     uv_run(&loop, UV_RUN_DEFAULT);
     uv_loop_close(&loop);
+#ifdef _WIN32
+    if (own)
+      CloseHandle(own);
+#endif
   }
 
   void pump() {
@@ -124,6 +138,12 @@ Cli::Cli(vector<string> args, const string &cwd, vector<string> environment)
   s.process.data = &s;
   check(uv_spawn(&s.loop, &s.process, &options) == 0);
   s.running = true;
+#ifdef _WIN32
+  check(DuplicateHandle(GetCurrentProcess(), s.process.process_handle,
+                        GetCurrentProcess(), &s.own, SYNCHRONIZE, FALSE, 0));
+#else
+  s.pid = s.process.pid;
+#endif
   s.output.data = &s;
   check(uv_read_start(
             io[1].data.stream,
@@ -181,4 +201,19 @@ int Cli::exitCode() {
     this_thread::sleep_for(5ms);
   }
   return state->exited;
+}
+
+bool Cli::hasExited() const {
+#ifdef _WIN32
+  return WaitForSingleObject(state->own, 0) == WAIT_OBJECT_0;
+#else
+  // Only looks: the loop still collects it, and then there's no such child.
+  siginfo_t info{};
+  if (waitid(P_PID, state->pid, &info, WEXITED | WNOHANG | WNOWAIT) == 0)
+    // macOS also tells of one that's only stopped.
+    return info.si_pid != 0 &&
+           (info.si_code == CLD_EXITED || info.si_code == CLD_KILLED ||
+            info.si_code == CLD_DUMPED);
+  return errno == ECHILD;
+#endif
 }

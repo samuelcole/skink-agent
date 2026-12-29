@@ -48,6 +48,7 @@ def start(root, runtime, model="native", on=True, mode="gecko"):
             if mode == "gecko":
                 assert proc.stdout.readline().startswith("skink-agent ")
             assert "result" in rpc("initialize", protocolVersion=1)[0]
+            rpc.send = send
             yield rpc
         finally:
             proc.stdin.close()
@@ -130,7 +131,10 @@ with tempfile.TemporaryDirectory(prefix="skink 待 ") as tmp:
     # The service dies while nothing is asked of it. Nobody has noticed yet, and
     # the window still thinks that memory works.
     dies, frail = base / "dies", base / "frail"
-    make_runtime(frail, "import os, sys\nfrom pathlib import Path\n"
+    # Its last words are still in the pipe, where the system has signals.
+    make_runtime(frail, "import os, signal, sys\nfrom pathlib import Path\n"
+                 "def die(*_):\n    os.write(1, b'{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\\n')\n    os._exit(0)\n"
+                 "signal.signal(signal.SIGTERM, die)\n"
                  "Path(sys.argv[sys.argv.index('--storage') + 1], 'pid').write_text(str(os.getpid()))\n"
                  + Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
     with start(dies, frail) as rpc:
@@ -146,6 +150,22 @@ with tempfile.TemporaryDirectory(prefix="skink 待 ") as tmp:
         assert visits(rpc, "visit", site=NEWS, at=missed) == dict(kept=False)
         assert visits(rpc, "visit", site=NEWS, at=int(time.time() * 1000) + 1) == dict(kept=True)
         assert [each["site"] for each in visits(rpc, "list")["visits"]] == [SHOP, NEWS]
+        # One that's only slow to read what it's sent holds nothing up, and
+        # loses no visit.
+        if hasattr(signal, "SIGSTOP"):
+            pid = int((dies / "memory/pid").read_text())
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                # More than fits in the pipe.
+                rpc.send(id=2, method="_skink/memory", params=dict(
+                    action="call", name="recall", arguments=dict(query="long " * 60000)))
+                time.sleep(0.5)
+                began = time.monotonic()
+                slow = visits(rpc, "visit", site="https://slow.example", at=int(time.time() * 1000))
+                took = time.monotonic() - began
+            finally:
+                os.kill(pid, signal.SIGCONT)
+            assert slow == dict(kept=True) and took < 0.5, (slow, took)
 
     # An online model is told nothing, whatever the message. lookup.py has one
     # that may use memory, and a chat that goes from the local model to it.

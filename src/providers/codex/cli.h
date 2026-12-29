@@ -17,4 +17,7 @@ public:
   void poll(std::string &buffer);
   // Once poll() has failed: how the program ended, or -1 if it hasn't.
   int exitCode();
+  // Asks the system, whatever is left to read. It doesn't wait, and any thread
+  // can call it.
+  bool hasExited() const;
 };

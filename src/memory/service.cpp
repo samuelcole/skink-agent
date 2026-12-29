@@ -108,11 +108,19 @@ bool MemoryService::hasEnded() {
 }
 
 bool MemoryService::isThere() {
-  unique_lock lock(guard);
-  const int look = ++asked;
-  changed.notify_all();
-  return changed.wait_for(lock, 1s, [&] { return ended || looked >= look; }) &&
-         !ended;
+  const unique_lock lock(joining, try_to_lock); // taken: it's being ended
+  if (!lock || !child || hasEnded())
+    return false;
+  if (!child->hasExited())
+    return true;
+  lock_guard state(guard);
+  // So that the next one can start. During a call, the pipe's thread notices,
+  // and reads what's left first.
+  if (calls.empty() && outbox.empty()) {
+    ended = true;
+    changed.notify_all();
+  }
+  return false;
 }
 
 bool MemoryService::isUnreadable() {
@@ -144,16 +152,14 @@ void MemoryService::run() {
     string buffer;
     for (;;) {
       deque<string> out;
-      int look;
       {
         unique_lock lock(guard);
         changed.wait(lock, [this] {
-          return ended || !outbox.empty() || !calls.empty() || looked != asked;
+          return ended || !outbox.empty() || !calls.empty();
         });
         if (ended)
           return;
         out.swap(outbox);
-        look = asked;
         // Without this, a service that hangs would only make lookups late.
         const auto now = Clock::now();
         for (const auto &[id, call] : calls)
@@ -168,11 +174,6 @@ void MemoryService::run() {
         require(message.at("jsonrpc") == "2.0");
         if (message.contains("id"))
           route(std::move(message));
-      }
-      lock_guard lock(guard);
-      if (looked != look) {
-        looked = look;
-        changed.notify_all();
       }
     }
   } catch (...) {

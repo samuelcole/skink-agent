@@ -56,12 +56,12 @@ class MemoryService {
   // the AI of the next.
   std::shared_ptr<Call> judging;
   int serial = 0;
-  int asked = 0, looked = 0; // for isThere()
   bool ended = false;
   bool unreadable = false; // that's why it ended
 
   std::atomic_bool closing{false};
-  std::unique_ptr<Cli> child; // used by the pipe's thread alone
+  // Used by the pipe's thread alone, but for isThere(). joining is held to end it.
+  std::unique_ptr<Cli> child;
   std::mutex joining;
   std::thread pipe;
 
@@ -94,8 +94,8 @@ public:
   bool isJudging();
   // What's known: the pipe isn't read while nothing is asked.
   bool hasEnded();
-  // Reads the pipe first, for whether the process is still there. Says no if
-  // that takes over a second.
+  // Whether the process is there too, and if not, it has ended. Doesn't wait,
+  // however busy it is.
   bool isThere();
   // Only meaningful once hasEnded(): whether it ended because the store
   // couldn't be read, as opposed to any other failure.
