@@ -22,6 +22,6 @@ The opt-in background startup load (see [Transport](protocol.md)) is this same l
 
 ## Experimental local voice planning
 
-The local provider accepts a `skink/preview` notification with `sessionId`, `words` and a one-use `token`. It can generate a draft from the last catalog, without running tools, sending output or saving a turn. Send `skink/discard` with that token on cancellation. A confirmed `session/prompt` carrying `_meta.skinkPreview` can reuse the draft only for matching messages and tools. The result then includes `_meta.skinkPreviewUsed`. The optional `_meta.skinkQuick` action can shorten the response after a matching successful browser control. It cannot execute a control by itself.
+The local provider accepts a `skink/preview` notification with `sessionId`, `words` and a one-use `token`. It can generate a draft from the last catalog, without running tools, sending output or saving a turn. Send `skink/discard` with that token on cancellation. A confirmed `session/prompt` carrying `_meta.skinkPreview` can reuse the draft only for matching messages and tools. The result then includes `_meta.skinkPreviewUsed`. The optional `_meta.skinkQuick` action can shorten the response after a matching successful browser control. It cannot execute a control by itself. If the model proposes no call, the agent reports that the control didn't work instead of asking again with tools.
 
 [Back to the documentation index](../README.md#documentation)
