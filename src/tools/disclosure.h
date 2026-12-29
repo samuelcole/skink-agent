@@ -33,6 +33,16 @@ bool namesVisited(const std::string &name, const nlohmann::json &args,
                   const std::set<std::string> &visited,
                   const std::vector<std::string> &typed);
 
+// Whether a recalled text names this page or one above it, whatever query or
+// fragment either has. A site's home page says nothing, so it never counts. Nor
+// does an address the person typed in this chat as well.
+bool namesRecalledPage(const std::string &url, const std::vector<std::string> &recalled,
+                       const std::vector<std::string> &typed);
+
+// Whether a recalled text names any page of this site, or of the site this one
+// is part of.
+bool namesRecalledSite(const std::string &url, const std::vector<std::string> &recalled);
+
 inline constexpr const char *disclosureRefusal =
     "Refused: this call would send something from your memory to a page or a "
     "search service.";

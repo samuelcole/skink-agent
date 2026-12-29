@@ -627,17 +627,23 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
   else if (turn.localTurn && canLookUp(turn)) {
     // Said before the general lookup note, so that still covers anything the
     // open page isn't about.
-    if (!turn.openPageHost.empty())
-      prefix =
-          openPageNote(turn) +
-          "If this question is "
-          "about that page, don't search: read it with pages__webpane_read, "
-          "then use pages__webpane_point to copy the shortest exact words "
+    if (!turn.openPageHost.empty()) {
+      // Keep the old guidance if the person specified which page to use.
+      const bool specific = !addressesIn(asked).empty();
+      prefix = openPageNote(turn) + "If this question is about that page, ";
+      prefix += specific ? "don't search: read it with pages__webpane_read, then "
+                         : "read it with pages__webpane_read before you search. "
+                           "If it answers, ";
+      prefix +=
+          "use pages__webpane_point to copy the shortest exact words "
           "that give the answer. Pick a passage that supports the answer, "
           "not one that just repeats the question. For a "
           "why question, quote the reason, not the event. Then answer in one "
-          "or two sentences from the page without describing your steps. If "
-          "it doesn't say, tell them so, or look it up as below.]\n";
+          "or two sentences from the page without describing your steps. ";
+      prefix += specific
+                    ? "If it doesn't say, tell them so, or look it up as below.]\n"
+                    : "If it doesn't, search as below.]\n";
+    }
     prefix +=
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
@@ -1104,6 +1110,11 @@ void Session::offerHandBack(Turn &turn, const string &note) {
            {{"content", {{"type", "text"}, {"text", note}}}});
     return;
   }
+  // This one is newer than a close that couldn't be saved, so that goes first.
+  if (unsavedCloses.count(turn.sid)) {
+    chat.task.pageClosed();
+    unsavedCloses.erase(turn.sid);
+  }
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
                      left.at("site"), left.value("page", ""));
   update(turn.sid, "agent_message_chunk",
@@ -1182,10 +1193,12 @@ static auto afterTurns(const vector<common_chat_msg> &messages, size_t count) {
 
 // Retry just the rejected generation, never the loop that executes actions.
 common_chat_msg Session::generate(Turn &turn, Provider &provider,
-                                  const vector<common_chat_msg> &messages,
+                                  const vector<common_chat_msg> &given,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
+  const auto allowed = withoutSavedTools(turn, given);
+  const auto &messages = allowed ? *allowed : given;
   for (;;) {
     require(!turn.stopped);
     try {
@@ -1375,6 +1388,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       return;
     turnEnded = true;
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
+    turn.toolNotes.clear();
+    turn.siteTrace.reset();
     bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);
@@ -1769,13 +1784,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Known before the first step, a guide can save the way there. Here only
     // for a site the person names. Any other is told of once it's open.
     turn.guidedSite.clear();
-    string named = siteGuidesOn() && corrected ? siteGuides.named(visible) : "";
-    if (named.empty() && siteGuidesOn())
-      named = siteGuides.named(asked);
+    turn.textSite.clear();
+    turn.guideReadable = false;
+    const bool useGuides = siteGuidesOn() || turn.useSteps;
+    string named = useGuides && corrected ? siteGuides.named(visible, turn.useSteps) : "";
+    if (named.empty() && useGuides)
+      named = siteGuides.named(asked, turn.useSteps);
     if (const string site = named;
         !site.empty())
-      if (const string known = siteGuides.shown(site); !known.empty()) {
+      if (const string known = siteGuides.shown(site, turn.useSteps) + savedToolNotes(turn, site); !known.empty()) {
         user.content += known;
+        offerGuide(turn, known);
         turn.guidedSite = site;
       }
     next.push_back(user);
@@ -2589,6 +2608,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                            {"shown", ""},
                            // Not known when, so a close since may be later.
                            {"closes", closesBefore}};
+        turn.siteTrace.reset(); // part of it may be theirs
         takenLate = true;
       }
       // The AI may say it's all done. After a no, or left to the person, that's
@@ -2694,6 +2714,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       lock.lock();
     }
+    optional<Lesson> taught;
+    if (!stopsHere)
+      try {
+        taught = lesson(turn);
+      } catch (...) {
+        // The answer stands, and a later turn can still teach this.
+      }
     const string ending = stopsHere ? "max_turn_requests" : "end_turn";
     closeTurn(ending);
     busy = false;
@@ -2701,6 +2728,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (usedPreview)
       response["_meta"] = {{"skinkPreviewUsed", true}};
     result(id, response);
+    // The task is over. From here on the turn and its chat can be used again as
+    // soon as settle() has joined this thread.
+    lock.unlock();
+    if (taught)
+      try {
+        learnSites(*taught, provider);
+      } catch (...) {
+      }
   } catch (Truncated &) {
     plan.reset();
     lock_guard lock(approval);
@@ -2844,6 +2879,7 @@ void Session::stop() {
       stop(turn);
 }
 void Session::settle() {
+  learnStopped = true; // whatever comes next goes first
   if (worker.joinable())
     worker.join();
   for (auto &[key, turn] : turns)
