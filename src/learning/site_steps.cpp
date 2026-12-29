@@ -62,6 +62,8 @@ struct Own {
   set<pair<string, string>> controls; // role and name
   vector<vector<string>> paths;
   const set<u32string> *published = nullptr, &never;
+  // Whether the person's words may stay in this, though nothing shows they're the site's.
+  bool maySay(const string &text) const { return !holdsOwnWord(text, never); }
   // Whether the site itself publishes every word of this part of an address.
   bool sites(const string &part) const {
     if (!published || holdsOwnWord(part, never))
@@ -81,14 +83,15 @@ struct Own {
       : words(words), published(published), never(never) {
     if (!guide.is_object())
       return;
+    const auto said = [](const json &one) { return one.value("/x-skink/said"_json_pointer, false); };
     for (const auto &section : guide.at("sections"))
       for (const char *key : {"url", "urlPattern"})
-        if (section.contains(key))
+        if (section.contains(key) && !said(section))
           paths.push_back(partsOf(section.at(key)));
     for (const auto &workflow : guide.at("workflows"))
       for (const auto &step : workflow.at("steps")) {
         const auto action = step.value("/x-skink/action"_json_pointer, json::object());
-        if (action.contains("role"))
+        if (action.contains("role") && !said(workflow))
           controls.insert({action.value("role", ""), action.value("name", "")});
       }
   }
@@ -108,13 +111,18 @@ struct Own {
 // Controls are named by the site's interface. Anything else (a link, a list
 // item, a cell) is named by the page's content, which on a signed-in page is
 // the user's own: their events, files and orders.
-string stepName(const SiteTrace::Entry &step, const Own &own) {
+string stepName(const SiteTrace::Entry &step, const Own &own, bool &said) {
   static const set<string> controls{
       "button", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
       "searchbox", "textbox", "combobox", "checkbox", "radio", "switch",
       "slider", "spinbutton"};
   if (controls.contains(step.role) && (!holdsOwnWord(step.name, own.words) || own.controls.contains({step.role, step.name})))
     return step.name;
+  static const set<string> buttonOrBox{"button", "textbox", "searchbox", "combobox"};
+  if (buttonOrBox.contains(step.role) && own.maySay(step.name)) {
+    said = true;
+    return step.name;
+  }
   const bool word = !step.role.empty() &&
                     all_of(step.role.begin(), step.role.end(),
                            [](char c) { return c >= 'a' && c <= 'z'; });
@@ -175,13 +183,13 @@ string searchKey(const SiteTrace::Entry &page, const SiteTrace &trace) {
   return found.size() == 1 ? found.front() : "";
 }
 
-// Every site counts as signed in. That only makes a guide vaguer.
+// One rule, whether or not the person is signed in: Sam's choice.
 //
 // Nothing if the page can't be described safely: a title is what shows that a
 // nested part, as in /projects/violet, names one page of a kind.
 optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page, const Own &own) {
   const auto kindWith = [&](const string &title) {
-    return pageKind(page.origin, page.path, title, true, [&](const string &part) { return own.sites(part); });
+    return pageKind(page.origin, page.path, title, false, [&](const string &part) { return own.sites(part); });
   };
   // Only public words make a supported search path, so no title is needed.
   if (const auto key = searchKey(page, trace); !key.empty()) {
@@ -217,7 +225,7 @@ optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page, 
 
 // The same page, with {name} for each part that holds the person's words.
 // A search keeps its path, which has only words from plainSearchPath().
-bool hideOwn(PageKind &kind, const string &origin, const Own &own) {
+bool hideOwn(PageKind &kind, const string &origin, const Own &own, bool &said) {
   if (const auto query = kind.path.find('?'); query != string::npos) {
     if (!holdsOwnWord(kind.path.substr(query + 1), own.words))
       return false;
@@ -229,22 +237,29 @@ bool hideOwn(PageKind &kind, const string &origin, const Own &own) {
   bool hidden = false;
   for (size_t i = 0; i < parts.size(); ++i) {
     if (holdsOwnWord(parts[i], own.words) && !own.named(parts, i) && !own.sites(parts[i])) {
+      if (i == 1 && own.maySay(parts[i])) {
+        said = true;
+        path += "/" + parts[i];
+        continue;
+      }
       parts[i] = "{name}";
       hidden = true;
     }
     path += (i ? "/" : "") + parts[i];
   }
   if (hidden)
-    kind = pageKind(origin, path, "", true, [&](const string &part) { return own.sites(part); });
+    kind = pageKind(origin, path, "", false, [&](const string &part) { return own.sites(part); });
   return hidden;
 }
 
-json sectionFor(const PageKind &kind) {
+json sectionFor(const PageKind &kind, bool said) {
   json section = {{"id", sectionId(kind.path)},
                   {"title", kind.title},
                   {kind.pattern ? "urlPattern" : "url", kind.path}};
   if (!kind.blank.empty())
     section["blank"] = kind.blank;
+  if (said)
+    section["said"] = true;
   return section;
 }
 
@@ -432,6 +447,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
   const auto known = trace.published.find(origin);
   const Own own(words, guide, known == trace.published.end() ? nullptr : &known->second, never);
   size_t ordinary = 0;
+  bool said = false; // whether a word of theirs stayed only because they said it
   bool hidden = false; // whether the person's words were left out of the steps
   vector<Entry> entries;
   for (const auto &entry : trace.steps) {
@@ -448,8 +464,9 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
     entries.push_back(entry);
   }
   json sections = json::array(), workflows = json::array();
-  const auto addSection = [&](const PageKind &kind) {
-    const auto next = sectionFor(kind);
+  const auto addSection = [&](const PageKind &kind, bool theirs) {
+    said = said || theirs;
+    const auto next = sectionFor(kind, theirs);
     const auto same = find_if(sections.begin(), sections.end(), [&](const json &s) {
       return s.at("id") == next.at("id");
     });
@@ -464,8 +481,9 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
       auto kind = kindOf(trace, entry, own);
       if (!kind)
         return nullptr;
-      hidden = hideOwn(*kind, origin, own) || hidden;
-      addSection(*kind);
+      bool theirs = false;
+      hidden = hideOwn(*kind, origin, own, theirs) || hidden;
+      addSection(*kind, theirs);
       lastTitle = kind->title;
       section = sectionId(kind->path);
       action = {{"do", "open"}, {"url", kind->path}};
@@ -481,7 +499,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
       steps.push_back(step);
       continue;
     } else {
-      action = {{"do", entry.what}, {"role", entry.role}, {"name", stepName(entry, own)}};
+      action = {{"do", entry.what}, {"role", entry.role}, {"name", stepName(entry, own, said)}};
       hidden = hidden || (action.at("name") != entry.name && holdsOwnWord(entry.name, words));
       if (entry.what == "type")
         action["text"] = "{text}";
@@ -508,8 +526,9 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
     auto kind = kindOf(trace, *lastRead, own);
     if (!kind)
       return nullptr;
-    hidden = hideOwn(*kind, origin, own) || hidden;
-    addSection(*kind);
+    bool theirs = false;
+    hidden = hideOwn(*kind, origin, own, theirs) || hidden;
+    addSection(*kind, theirs);
     read = {{"id", "learned-read-" + lettersHash(kind->path)},
             {"title", "Read " + kind->title},
             {"steps",
@@ -533,7 +552,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
   } else if (!read.is_null())
     workflows.push_back(read);
   for (auto &workflow : workflows)
-    workflow["hidden"] = hidden;
+    workflow.update({{"hidden", hidden}, {"said", said}});
   if (sections.empty() && workflows.empty())
     return nullptr;
   return {{"sections", sections}, {"workflows", workflows}};

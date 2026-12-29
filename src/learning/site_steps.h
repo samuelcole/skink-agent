@@ -62,7 +62,9 @@ std::string resultSite(const std::string &tool, const std::string &result);
 // `own` is the words that belong to the person. They're left out, unless
 // `guide`, what's saved for the site, already has them in the same place, or
 // the site publishes them. `never` is what they typed or a memory says, which
-// stays out even then.
+// stays out even then. One they only said also
+// stays in an address's first part and in the name of a button or a box. What
+// stays only for that is marked "said": it isn't proof that it's the site's.
 nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
                       const PersonalTerms &terms,
                       const std::set<std::u32string> &own = {},

@@ -270,14 +270,17 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       json one = section;
       one["id"] = slug(section.at("id"));
       one["x-skink"] = who;
+      if (one.erase("said"))
+        one["x-skink"]["said"] = true;
       if (!one.at("id").get<string>().empty() && fits(one.at("title"), kLongestTitle))
         incoming["sections"].push_back(one);
     }
     for (const auto &workflow : taught.at("workflows")) {
       json one = {{"id", workflow.at("id")}, {"title", workflow.at("title")},
                   {"steps", json::array()}, {"x-skink", who}};
-      if (workflow.value("hidden", false))
-        one["x-skink"]["hidden"] = true;
+      for (const char *mark : {"hidden", "said"})
+        if (workflow.value(mark, false))
+          one["x-skink"][mark] = true;
       for (const auto &step : workflow.at("steps")) {
         // Keep the final result too. The trace and the screened candidate
         // are bounded already; never store a prefix as a successful route.
@@ -331,8 +334,9 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
           if (before->at("steps").size() > workflow.at("steps").size()) {
             for (const char *key : {"id", "title", "steps"})
               workflow[key] = before->at(key);
-            if (old.value("hidden", false))
-              extra["hidden"] = true;
+            for (const char *mark : {"hidden", "said"})
+              if (old.value(mark, false))
+                extra[mark] = true;
           }
           known.erase(before);
           extra["runs"] = old.value("runs", 1) + 1;
@@ -420,14 +424,19 @@ string requestFor(json guide, const string &origin, const string &workflow, bool
 
 } // namespace
 
+// The person's words that a site's notes don't have already. What's in the
+// notes came from a task where nobody said it, so it's the site's. What's
+// marked "said" didn't.
 set<u32string> notInNotes(set<u32string> own, const json &guide) {
   if (guide.is_null())
     return own;
   string known;
+  const auto said = [](const json &one) { return one.value("/x-skink/said"_json_pointer, false); };
   for (const auto &section : guide.at("sections"))
-    known += section.value("url", "") + "\n" + section.value("urlPattern", "") + "\n";
+    if (!said(section))
+      known += section.value("url", "") + "\n" + section.value("urlPattern", "") + "\n";
   for (const auto &workflow : guide.at("workflows"))
-    for (const auto &step : workflow.at("steps"))
+    for (const auto &step : said(workflow) ? json::array() : workflow.at("steps"))
       known += step.value("/x-skink/action/name"_json_pointer, "") + "\n";
   erase_if(own, [&](const u32string &word) { return holdsOwnWord(known, {word}); });
   return own;
