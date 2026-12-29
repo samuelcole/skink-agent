@@ -31,6 +31,9 @@ struct SiteTrace {
     size_t after = 0;
   };
   std::vector<Typed> typed;
+  // Learn only sites the person named: the chat used the list of sites they
+  // visited, and any other may be one of those, or where one of them led.
+  bool namedOnly = false;
   // A person did these steps by hand.
   bool browsed = false;
   // The words each site publishes itself, in its menus and its own guide. They

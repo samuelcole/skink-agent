@@ -251,6 +251,7 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
   }
   out.recalled = chat.recalledTexts;
   // Nor may notes outlast the history that a visited site came from.
+  out.trace.namedOnly = chat.visited;
   out.recalled.insert(out.recalled.end(), chat.visitedSites.begin(), chat.visitedSites.end());
   // A tool is only for the site that's open: that's whose tools are known.
   const string open = turn.listedAddress.empty() ? "" : "https://" + turn.listedAddress;

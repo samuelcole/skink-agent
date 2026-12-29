@@ -205,7 +205,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
   for (const auto &origin : origins) {
     // A site that only a memory named says what the memory does. One the person
     // named as well is theirs to have notes about.
-    if (namesRecalledSite(origin, recalled)) {
+    if (trace.namedOnly || namesRecalledSite(origin, recalled)) {
       const auto host = wordsOf(origin.substr(origin.starts_with("https://www.") ? 12 : 8));
       if (host.empty() || !all_of(host.begin(), host.end(),
                                   [&](const auto &word) { return terms.said.contains(word); }))

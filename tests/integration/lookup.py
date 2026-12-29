@@ -4786,6 +4786,14 @@ def _():
     r = run(script, question="Open the site I was on this morning. When does it close?", visits=["https://library.example"], **ask)
     assert [name for name, _ in r["calls"]][:1] == ["webpane_open"], r["calls"]
     assert not r["guides"], r["guides"]
+    # Nor is one it led to: the site it's part of, where it sent them, or a link from it.
+    saved = []
+    for visited, url in (("https://m.library.example", "https://library.example/hours"), ("https://jump.example", "https://jump.example"),
+                         ("https://shop.example", "https://library.example/hours")):
+        r = run([script[0], call("webpane_open", url=url), *script[2:]], question="Open the site I was on this morning. When does it close?", visits=[visited], **ask)
+        assert [name for name, _ in r["calls"]][:1] == ["webpane_open"], r["calls"]
+        saved += [(visited, *r["guides"])] if r["guides"] else []
+    assert not saved, saved
     # One the person named as well is theirs to have notes about.
     r = run(script, question="I was on library.example this morning. When does it close?", visits=["https://library.example"], **ask)
     assert "/hours" in str(r["guides"]), r["guides"]
