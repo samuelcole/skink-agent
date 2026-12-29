@@ -1482,8 +1482,9 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
 }
 
 // Saves a message, and first what its AI hasn't judged yet, in order. One that
-// this AI three times gave no answer about, though it did about others since,
-// is given up. While it answers about nothing, everything waits.
+// this AI three times gave no answer about is given up once it has answered
+// about others after two of those. While it answers about nothing, everything
+// waits.
 void Session::retain(MemoryService &service, MemoryWork &save,
                      const atomic_bool &stop, bool inTurn) {
   const auto store = [&](MemoryWork &work, bool holdsUp,

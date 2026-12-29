@@ -1425,6 +1425,28 @@ def nor_a_fourth_once_its_task_ends():
         assert [task for task, _ in server.keys].count("ann") == 3 and "search task-ann" not in client.saved(), client.log()
 
 
+def none_is_left_without_a_word(together):
+    """The AI gives no answer about ann's words or bob's, then answers about
+    cat's. Ann's have had three tries by then, but it has answered about
+    another only once. They're asked about again, and saved or given up."""
+    tasks = ["ann", "bob", "cat", "dan", "eve", "fay"]
+    for tries in (3, 99):
+        with remembering(together=together) as (client, server):
+            server.vague.update(ann=tries, bob=1)
+            told = lambda: sum(bool(m["params"].get("memorySaveFailed")) for m in list(client.seen)
+                               if m.get("method") == "_skink/memory")
+            for task in tasks:
+                client.ended(client.prompt("say", task, skinkTyped=True))
+                if task not in ("ann", "bob"):
+                    until(lambda: "say task-" + task in client.saved(), task + "'s words")
+            time.sleep(1)
+            kept = [task for task in tasks if "say task-" + task in client.saved()]
+            asked = [task for task, _ in server.keys].count("ann")
+            expected = (tasks, 0) if tries == 3 else (tasks[1:], 1)
+            assert (kept, told()) == expected, (tries, kept, told(), asked)
+            assert asked == 4, (tries, asked)
+
+
 def each_is_asked_about_with_its_own_key():
     """ChatGPT's key says which message a question is for, so that the window
     can refuse one. A later message to the same account doesn't lend its own."""
@@ -1918,6 +1940,8 @@ for name, check in [
     ("forget passes a save that was put off before", forget_passes_a_save_that_was_put_off_before),
     ("a third no answer is the last", a_third_no_answer_is_the_last),
     ("nor a fourth once its task ends", nor_a_fourth_once_its_task_ends),
+    ("none is left without a word", lambda: none_is_left_without_a_word(True)),
+    ("none is left without a word, one at a time", lambda: none_is_left_without_a_word(False)),
     ("forget passes what went ahead and what is tried again", forget_passes_what_went_ahead_and_what_is_tried_again),
     ("what the time ran out for is not lost", what_the_time_ran_out_for_is_not_lost),
     ("each is asked about with its own key", each_is_asked_about_with_its_own_key),

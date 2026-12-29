@@ -24,7 +24,7 @@ If asking again fails before any of the second answer is on screen, the first on
 
 The memory service can take a minute to start, so it does that behind the chat. A message waits two seconds at most for it, then goes ahead, and the model is told that memory is still starting. What was said meanwhile is saved in order once the service works, each message judged only by the provider it was sent to. Words typed only to open an address, which went to no AI, are neither judged nor saved. One that its AI gave no answer about, or that was stopped, is asked about again right before the next message to that AI.
 
-While that AI answers about nothing, everything waits, until Skink closes; one it doesn't answer about while it does about others is given up after the third try.
+While that AI answers about nothing, everything waits, until Skink closes; one it doesn't answer about while it does about others is given up after the third try. If it has answered about others after only one of those tries, it's asked again first.
 
 In `gecko` mode, the client is told of each message that's lost while the agent runs, with the notification `_skink/memory` and `{"memorySaveFailed": true}`: one that was given up, that the service failed on twice or couldn't store, or that was the oldest of more than 100 waiting. It doesn't say which. One that was given up counts as lost even if the service did what it asked to forget: no AI has judged the rest of it. Nobody is told of a late fact that's lost, because the service gives the same answer when there was nothing to lose, nor of a message over 4,000 characters, which is never sent.
 

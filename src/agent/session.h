@@ -395,9 +395,10 @@ private:
     bool counts = false;     // it gave none since it last did about another
     int passed = 0; // how often it then did about another, but not about this
     bool yields = false;     // put off before: gives way again, see saveAhead
-    // It has had its three tries, and its AI answered about another meanwhile.
-    // The next answer about another decides: see retain().
-    bool spent() const { return refused >= 3 && passed; }
+    // It has had its three tries, the last since its AI answered about another.
+    // The next such answer gives it up: see retain(). Without counts nothing
+    // would, so then it's asked about again.
+    bool spent() const { return refused >= 3 && passed && counts; }
     std::string turn; // its random ID for the service, the same at every try
     bool early = false; // typed before the service had seen to all before it
     bool again = false; // left for later before: see newestJudges
