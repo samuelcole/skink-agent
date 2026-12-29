@@ -628,10 +628,8 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
     // Said before the general lookup note, so that still covers anything the
     // open page isn't about.
     if (!turn.openPageHost.empty()) {
-      // Keep the old guidance when the newest memory may be the answer
-      // or the person specified which page to use.
-      const bool specific =
-          !turn.heldReminder.empty() || !addressesIn(asked).empty();
+      // Keep the old guidance if the person specified which page to use.
+      const bool specific = !addressesIn(asked).empty();
       prefix = openPageNote(turn) + "If this question is about that page, ";
       prefix += specific ? "don't search: read it with pages__webpane_read, then "
                          : "read it with pages__webpane_read before you search. "

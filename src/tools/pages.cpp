@@ -2117,32 +2117,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // an initial read, never after navigating, searching or taking action.
     else if (name == "pages__webpane_read" && !turn.hadTool &&
              !turn.openPageHost.empty() && turn.typedNow.empty() &&
-             !turn.quotedQuestion.empty() && turn.heldReminder.empty() &&
-             !chat.denied && canLookUp(turn)) {
-      context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion;
-      const bool actions = pressable(turn);
-      if (actions) {
-        context += "For a requested action use the page, not web search. ";
-        if (turn.asksEachPress)
-          context += "If one permitted press leads to the answer, try it first. ";
-      }
-      const bool archive = any_of(turn.catalog.begin(), turn.catalog.end(),
-          [](const auto &t) { return t.at("name") == kTaskSearch; });
-      if (archive)
-        context += "For a previous task call tasks__search first, not web search. ";
-      if (chat.recalled)
-        context += "For personal questions use memory, never web search. "
-                   "For public facts, search only if neither memory nor the "
-                   "page answers.]";
-      else {
-        if (actions || archive)
-          context += "Only for questions about public facts: ";
-        context += "If the text above answers that, answer from it. If it "
-                   "doesn't, even if it's about the same thing, don't say so "
-                   "and don't give an earlier answer again: call "
-                   "pages__web_search now, leaving out anything personal.]";
-      }
-    }
+             !turn.quotedQuestion.empty() && !chat.denied && canLookUp(turn))
+      context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion +
+                 "If neither this page nor what you remember answers a public "
+                 "question, call pages__web_search, leaving out anything personal.]";
   }
   // Beside the page too, and last: some answers come before anything is pointed
   // at.
