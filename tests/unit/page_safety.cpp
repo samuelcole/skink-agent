@@ -45,6 +45,10 @@ static void disclosure() {
   require(!leaks(open, {{"url", "https://trips.example/lisbon"}}));
   require(!leaks(open, {{"url", "https://www.trips.example/lisbon/?page=2"}}));
   require(leaks(open, {{"url", "https://trips.example/lisbon?q=My sister Ana lives at 12 Elm Road"}}));
+  // Words for a site's own search box go to that site.
+  require(leaks(open, {{"url", "https://x.example/"}, {"search", memory}}));
+  require(!leaks(open, {{"url", "https://x.example/"}, {"search", memory}}, {memory}));
+  require(!leaks(open, {{"url", "https://x.example/"}, {"search", "Lisbon photos"}}));
   const vector<string> longAddress{"see https://trips.example/a-long-path-to-the-lisbon-photos"};
   const auto opens = [&](const string &url) {
     return disclosesMemory(outboundArguments(open, {{"url", url}}, longAddress), longAddress, {});
