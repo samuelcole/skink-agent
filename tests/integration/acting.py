@@ -2152,6 +2152,19 @@ def a_close_with_its_log_gone_makes_no_new_one():
         assert not c.offers, c.offers
 
 
+def a_log_without_its_header_gets_no_item():
+    """A blank line first is no matter, but an event isn't a header."""
+    with chat(OWN) as c:
+        c.do(dict(name="pages__webpane_snapshot", arguments={}))
+        log = task_log(c)
+        header, rest = log.read_text(encoding="utf-8").split("\n", 1)
+        item = c.rpc("skink/items", action="add", text="Book")["result"]["item"]["identifier"]
+        for start, works in (("\n", False), ("\n" + header + "\n", True)):
+            log.write_text(start + rest, encoding="utf-8")
+            reply = c.rpc("skink/items", action="update", id=item, sessionId=c.sid)
+            assert ("result" in reply) == works, (start, reply)
+
+
 def a_close_that_cannot_be_saved_shows_no_offer_while_busy():
     if no_disk_trouble():
         return
@@ -2265,7 +2278,7 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_close_that_cannot_be_saved_keeps_the_address_and_the_answer, a_close_that_cannot_be_saved_still_withdraws,
            a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
            a_close_that_cannot_be_saved_shows_no_offer_while_busy,
-           a_close_with_its_log_gone_makes_no_new_one,
+           a_close_with_its_log_gone_makes_no_new_one, a_log_without_its_header_gets_no_item,
            a_close_that_cannot_be_saved_spares_what_is_left_later,
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.

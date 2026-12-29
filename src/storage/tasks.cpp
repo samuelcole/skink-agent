@@ -158,7 +158,9 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
   // through parseLine's event-shaped check; a header that fails to parse
   // at all just means an unreadable log, same as a missing one.
   try {
-    return json::parse(line);
+    auto header = json::parse(line);
+    header.at("identifier").get<string>(); // as open() needs it
+    return header;
   } catch (...) {
     return json();
   }
