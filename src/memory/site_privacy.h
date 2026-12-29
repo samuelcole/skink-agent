@@ -13,7 +13,8 @@ struct PersonalTerms {
   std::set<std::u32string> said;
   std::deque<std::string> typed;
   std::set<std::u32string> typedWords; // every word of those, short and common ones too
-  std::set<std::u32string> numbers; // the numbers in what was said: see numbersIn()
+  std::set<std::u32string> numbers; // the numbers in what was said or typed: see numbersIn()
+  std::string boxes; // the last values typed one after another with no letters in them
   // The user's own message.
   void hear(const std::string &message);
   // A value that went into a page's field.

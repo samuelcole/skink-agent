@@ -524,7 +524,8 @@ set<u32string> everyWordOf(const string &text) {
 }
 
 // Digits with no letter between them, one group at a time. In what someone wrote
-// a group is a whole word: the 1800 in shop1800 is part of a name.
+// a group is a whole word, or six digits or more: the 1800 in shop1800 is part of
+// a name, and PIN482913 holds a code.
 static vector<vector<Text>> digitGroups(View text, bool wholeWords) {
   vector<vector<Text>> out(1);
   eachRun(text, [&](View run, bool word) {
@@ -535,8 +536,6 @@ static vector<vector<Text>> digitGroups(View text, bool wholeWords) {
       return;
     }
     out.emplace_back();
-    if (wholeWords)
-      return;
     for (size_t i = 0; i < run.size();) {
       if (!digit(run[i])) {
         if (!out.back().empty())
@@ -547,7 +546,8 @@ static vector<vector<Text>> digitGroups(View text, bool wholeWords) {
       const size_t start = i;
       while (i < run.size() && digit(run[i]))
         ++i;
-      out.back().emplace_back(run.substr(start, i - start));
+      if (!wholeWords || i - start >= 6)
+        out.back().emplace_back(run.substr(start, i - start));
     }
   });
   return out;
@@ -605,6 +605,17 @@ void PersonalTerms::type(const string &value) {
       value.substr(start, value.find_last_not_of(" \t\r\n") - start + 1);
   hear(text);
   typedWords.merge(everyWordOf(text));
+  // A card or a code can have a box for each part of it, or for each digit.
+  const auto plain = foldText(text);
+  if (any_of(plain.begin(), plain.end(), digit) &&
+      none_of(plain.begin(), plain.end(), [](char32_t c) { return isWord(c) && !digit(c); })) {
+    boxes += " " + text;
+    if (boxes.size() > 128)
+      boxes.erase(0, boxes.size() - 128);
+    numbers.merge(numbersIn(boxes));
+  } else {
+    boxes.clear();
+  }
   // Shorter values ("11") would take the site's own words with them.
   if (codePoints(text).size() < 3 ||
       find(typed.begin(), typed.end(), text) != typed.end())

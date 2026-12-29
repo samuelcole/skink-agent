@@ -228,10 +228,10 @@ string SiteGuides::checkTool(const string &origin, const json &sent, const Perso
   for (const auto &memory : recalled)
     own.merge(wordsOf(memory));
   own = notInNotes(own, read(origin));
-  // Short typed words too, and José as jose. Not the most common ones: "for" and
-  // "this" say nothing about anyone, and are in most code.
+  // José as jose too. Not the shortest or most common words: "in", "i" and "for"
+  // say nothing about anyone, and are in most code.
   for (const auto &word : terms.typedWords)
-    if (word.size() < 3 || !wordsOf(utf8(word)).empty())
+    if (!wordsOf(utf8(word)).empty())
       own.insert(word);
   // The site's own name is no secret: the file is called after it.
   erase_if(own, [&](const u32string &word) { return holdsOwnWord(origin, {word}); });

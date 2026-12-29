@@ -152,13 +152,33 @@ static void numbers() {
       ++missed, fprintf(stderr, "saved in a default\n");
     guides.forget(shop);
   }
-  // Short typed text, and a word without its accent.
+  // A card or a code typed one box at a time, even with the same digits twice.
+  for (const auto &[boxes, code] : vector<pair<vector<string>, string>>{
+           {{"4929", "1183", "7264", "5031"}, "return pay('4929118372645031')"},
+           {{"Ana", "4111", "1111", "1111", "1111", "12/27"}, "return pay('4111 1111 1111 1111')"},
+           {{"4", "8", "2", "9", "1", "3"}, "return enter('482913')"}}) {
+    PersonalTerms terms;
+    for (const auto &box : boxes)
+      terms.type(box);
+    if (why(terms, code).empty())
+      ++missed, fprintf(stderr, "typed in boxes, saved: %s\n", code.c_str());
+  }
+  refused("code after letters", "PIN482913", "return enter('482-913')");
+  refused("code between letters", "AB482913C", "return enter('482913')");
+  // A word without its accent.
   for (const auto &[wrote, code] : multimap<string, string>{
-           {"42", "return size(42)"}, {"J D", "return find('j-d')"}, {"José", "return find('jose')"}}) {
+           {"José", "return find('jose')"}}) {
     PersonalTerms terms;
     terms.type(wrote);
     if (why(terms, code).empty())
       ++missed, fprintf(stderr, "typed, saved: %s\n", code.c_str());
+  }
+  // Words that are in most code say nothing about anyone.
+  for (const char *wrote : {"2 tickets in Paris", "What if I go", "ID", "2", "for this"}) {
+    PersonalTerms terms;
+    terms.type(wrote);
+    if (const auto said = why(terms, "for (const i in rows) if (i > 2) return new Map([[this.id, i]])"); !said.empty())
+      ++missed, fprintf(stderr, "refused after typing %s: %s\n", wrote, said.c_str());
   }
   // Other numbers are how a site works, and the site's own name is no secret.
   PersonalTerms terms;
