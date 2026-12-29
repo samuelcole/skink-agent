@@ -79,6 +79,8 @@ MemoryService::MemoryService(const atomic_bool &stop,
     require(required.empty());
   } catch (...) {
     close();
+    if (unreadable) // the pipe's thread is gone
+      throw MemoryUnreadable();
     throw;
   }
 }
@@ -103,6 +105,11 @@ void MemoryService::fail() {
 bool MemoryService::hasEnded() {
   lock_guard lock(guard);
   return ended;
+}
+
+bool MemoryService::isUnreadable() {
+  lock_guard lock(guard);
+  return unreadable;
 }
 
 bool MemoryService::isJudging() {
@@ -154,6 +161,12 @@ void MemoryService::run() {
       }
     }
   } catch (...) {
+    // skink-memory's CONTRACT.md: a store that's there and can't be read.
+    const bool cannotRead = !closing && child->exitCode() == 3;
+    {
+      lock_guard lock(guard);
+      unreadable = unreadable || cannotRead;
+    }
     fail();
   }
 }
@@ -170,6 +183,13 @@ void MemoryService::route(json message) {
     const auto found = calls.find(message.at("id").get<int>());
     if (found == calls.end())
       return;
+    // A read can fail after startup. Retire the connection rather than
+    // reporting its cached tools as proof that the store still works.
+    if (message.value(json::json_pointer("/result/isError"), json()) == true &&
+        message.value(json::json_pointer("/result/structuredContent/reason"),
+                      json()) == "unreadable") {
+      unreadable = ended = true;
+    }
     found->second->reply = std::move(message);
     if (judging == found->second)
       judging.reset();
@@ -196,8 +216,10 @@ json MemoryService::sample(Provider &judge, const json &params,
     append(role, item.at("content").at("text"));
   }
   require(!messages.empty());
+  // An online model may think for well over 1,000 tokens before it answers,
+  // and one that runs out has judged nothing: the message isn't saved.
   auto reply = judge.generate({inTurn ? "memory-turn" : "memory-behind",
-                               messages, {}, {}, false, &stop});
+                               messages, {}, {}, false, &stop, 4096});
   return {{"role", "assistant"},
           {"model", judge.id},
           {"stopReason", "endTurn"},

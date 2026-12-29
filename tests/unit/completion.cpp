@@ -15,7 +15,7 @@ static std::string opened(const std::string &url) {
 }
 
 int main() {
-  const std::string generic = "I don't have anything to add.";
+  const std::string generic = "Nothing to add.";
 
   require(opened("https://en.wikipedia.org/wiki/Main_Page") ==
           "Opened en.wikipedia.org.");

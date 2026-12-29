@@ -1,3 +1,4 @@
+#include "tools/archive.h"
 #include "tools/lookup.h"
 #include "net/http.h"
 #include "platform/text.h"
@@ -155,7 +156,14 @@ string date(int daysAhead) {
 string today() { return date(0); }
 string tomorrow() { return date(1); }
 
-string fullAddress(const string &url) {
+string fullAddress(const string &given) {
+  // The local model sometimes writes "http:// example.org", and the browser
+  // opens no such address. A space there can only be a slip. Anywhere else it
+  // could stand for something, so it's left for the browser to refuse.
+  string url = given;
+  for (const string scheme : {"http://", "https://"})
+    if (url.starts_with(scheme + " "))
+      url.erase(scheme.size(), url.find_first_not_of(' ', scheme.size()) - scheme.size());
   const string host = url.substr(0, url.find_first_of("/?#"));
   // Before any matching: std::regex recurses on long input. 253 is the
   // longest a site's name can be, and 6 more fit a port.
@@ -728,6 +736,26 @@ bool placeTyped(const set<string> &places, const string &url) {
          (port == usual && places.contains(host));
 }
 
+bool isSiteTool(const string &name) {
+  static const regex page("pages__[a-zA-Z0-9_-]+_page__[a-zA-Z0-9_-]+");
+  return regex_match(name, page);
+}
+
+bool siteToolFrom(const string &name, const string &host) {
+  string prefix;
+  bool apart = false;
+  for (const unsigned char c : host)
+    if (isascii(c) && isalnum(c)) {
+      if (apart && !prefix.empty())
+        prefix += '_';
+      prefix += static_cast<char>(tolower(c));
+      apart = false;
+    } else {
+      apart = true;
+    }
+  return !prefix.empty() && name.starts_with("pages__" + prefix + "_page__");
+}
+
 string stepText(const string &tool, const string &site, const string &status) {
   if (status == "left")
     return "Left the page to you";
@@ -738,10 +766,22 @@ string stepText(const string &tool, const string &site, const string &status) {
   if (tool == kSearchTool)
     return pick("Searching the web", "Searched the web",
                 "Couldn't search the web");
+  if (tool == kTaskSearch)
+    return pick("Looking in your completed tasks",
+                "Looked in your completed tasks",
+                "Couldn't look in your completed tasks");
+  if (tool == kTaskRead)
+    return pick("Reading ", "Read ", "Couldn't read ") +
+           (site.empty() ? "a completed task" : "your task \"" + site + "\"");
   if (tool == "pages__webpane_open") {
     if (failed)
       return "Couldn't open that page";
     return (done ? "Opened " : "Opening ") + (site.empty() ? "a page" : site);
+  }
+  if (tool == "pages__webpane_close") {
+    if (status == "kept")
+      return "Kept the page open";
+    return pick("Closing the page", "Closed the page", "Couldn't close the page");
   }
   if (tool == "pages__webpane_read" || tool == "pages__webpane_snapshot")
     return pick("Reading the page", "Read the page", "Couldn't read the page");
@@ -750,5 +790,14 @@ string stepText(const string &tool, const string &site, const string &status) {
                 "Looked for the passage");
   if (tool == "pages__webpane_act")
     return pick("Using the page", "Used the page", "Couldn't use the page");
+  if (tool == "pages__set_site_level")
+    return pick("Changing how far Skink may go", "Changed how far Skink may go",
+                "Didn't change how far Skink may go");
+  // A site's own tool. The site chose its name, so it's never shown.
+  // A linked service isn't the open page's, whatever its tool is called.
+  if (isSiteTool(tool) && !tool.starts_with("pages__linked__"))
+    return pick("Using a tool on ", "Used a tool on ",
+                "Couldn't use a tool on ") +
+           (site.empty() ? "a page" : site);
   return {};
 }

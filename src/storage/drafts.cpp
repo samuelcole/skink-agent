@@ -23,7 +23,7 @@ json Drafts::load() const {
       require(text.is_string());
     return doc;
   } catch (const exception &) {
-    throw DraftsUnreadable("Cannot read the unsent words: " + file.string());
+    throw DraftsUnreadable("Cannot read the unsent words: " + utf8Path(file));
   }
 }
 
@@ -35,30 +35,17 @@ json Drafts::read() const {
   return words;
 }
 
-void Drafts::set(const string &id, const string &text) const {
+void Drafts::setLocked(const string &id, const string &text) const {
   // Longer than an item's own text may be: a reply can hold a pasted page.
   require(text.size() <= 65536 && text.find('\0') == string::npos);
-  withFileLock(file.parent_path(), [&] {
-    auto doc = load();
-    auto &box = id.empty() ? doc : doc.at("items");
-    const string key = id.empty() ? "new" : id;
-    if (box.value(key, "") == text)
-      return;
-    if (text.empty())
-      box.erase(key);
-    else
-      box[key] = text;
-    saveStore(file, doc.dump());
-  });
-}
-
-void Drafts::remove(const vector<string> &ids) const {
-  withFileLock(file.parent_path(), [&] {
-    auto doc = load();
-    size_t gone = 0;
-    for (const auto &id : ids)
-      gone += doc.at("items").erase(id);
-    if (gone)
-      saveStore(file, doc.dump());
-  });
+  auto doc = load();
+  auto &box = id.empty() ? doc : doc.at("items");
+  const string key = id.empty() ? "new" : id;
+  if (box.value(key, "") == text)
+    return;
+  if (text.empty())
+    box.erase(key);
+  else
+    box[key] = text;
+  saveStore(file, doc.dump());
 }

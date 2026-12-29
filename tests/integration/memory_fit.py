@@ -16,6 +16,8 @@ import psutil
 
 from memory_runtime import make_runtime
 
+MEMORY_NOTE = ("This Mac" if sys.platform == "darwin" else "This device") + " ran short of memory. Close some apps and try again."
+
 binary, model = sys.argv[1:]
 binary = Path(binary).resolve()
 model = Path(model).resolve()
@@ -215,7 +217,7 @@ with tempfile.TemporaryDirectory() as root:
                     replay.append(message["params"]["update"]["content"]["text"])
             assert replay == [
                 "hello",
-                "There wasn't enough memory to run the model for this turn.",
+                MEMORY_NOTE,
             ], replay
         finally:
             proc.stdin.close()
@@ -519,7 +521,7 @@ with tempfile.TemporaryDirectory() as root:
                     if update["sessionUpdate"] == "agent_message_chunk":
                         reload_chunks.append(update["content"]["text"])
             # The first turn's own reply comes from a real model.
-            note = "There wasn't enough memory to run the model for this turn."
+            note = MEMORY_NOTE
             assert reload_chunks[-1:] == [note], reload_chunks
             assert reload_chunks.count(note) == 1, reload_chunks
         finally:

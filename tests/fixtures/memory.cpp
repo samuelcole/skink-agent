@@ -5,7 +5,9 @@
 // text included, and so does one about a step that was left to the person,
 // unless it says REDO: then the calls are made again. With TELL in it, a CALL
 // message ends with the last tool's result. A yes-or-no question about a button
-// gets "No.", or something else for one called Remove, Hm or Broken. A request
+// gets "No.", or something else for one called Remove, Hm or Broken. One about a
+// message that holds "FROM BEFORE" gets "yes", unless it's whether they're still
+// on the same request and one holds "NEW SUBJECT". A request
 // with "WAIT FOR STOP" anywhere in the user message, also in a question about
 // it, gets no answer until it's ended: by Stop, or by that question's own time
 // limit. Asked by the memory service whether to keep a message, it says yes, as
@@ -18,8 +20,8 @@
 using namespace std;
 class Scripted final : public Provider {
 public:
-  Scripted(const string &root, const atomic_bool &stop)
-      : Provider("native", "fixture", root, stop) {}
+  Scripted(const string &id, const string &root, const atomic_bool &stop)
+      : Provider(id, "fixture", root, stop) {}
   string start() override { return "fixture"; }
   common_chat_msg generate(const Generation &step) override {
     common_chat_msg reply;
@@ -32,6 +34,22 @@ public:
       while (!stopped && !(step.stop && *step.stop))
         this_thread::sleep_for(chrono::milliseconds(20));
       throw runtime_error("Stopped");
+    }
+    if (words.find("LOOK ASKS") != string::npos) {
+      reply.content = "It's a recipe. Shall I go on?";
+      return reply;
+    }
+    if ((words.find("still talking about the same request?") != string::npos &&
+         words.find("NEW SUBJECT") != string::npos) ||
+        (words.find("carry on with that request?") != string::npos &&
+         words.find("The stuffed one") != string::npos)) {
+      reply.content = "no";
+      return reply;
+    }
+    if (words.ends_with("Answer with one word, yes or no.") &&
+        words.find("FROM BEFORE") != string::npos) {
+      reply.content = "yes";
+      return reply;
     }
     if (step.messages.front().content.find(
             "You decide whether a message a person typed") != string::npos) {
@@ -49,6 +67,31 @@ public:
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
+      if (words.find("Should we keep this sentence?") != string::npos) {
+        const bool fact = words.find("\"The cheapest is the oak lamp at $9.50.\"") != string::npos ||
+                          (words.find("\"The library saved your list.\"") != string::npos &&
+                           words.find("Later site result: \"The library saved your list.") != string::npos);
+        reply.content = fact ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("rather than a question?") != string::npos) {
+        reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("rather than only an answer in words?") != string::npos) {
+        reply.content = words.find("JUST ASKING") != string::npos ? "No."
+                        : words.find("NOT CLEAR") != string::npos ? "Perhaps."
+                                                                  : "Yes.";
+        return reply;
+      }
+      if (words.find("say that this was done?") != string::npos) {
+        reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("a step in doing what the user wants?") != string::npos) {
+        reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
+        return reply;
+      }
       // "keep going" means go on; it corrects nothing and asks for no more.
       const bool goesOn = words.find("keep going") != string::npos &&
                           words.find("carry on with that request?") != string::npos;
@@ -59,25 +102,59 @@ public:
         (words.find("[You left this step") != string::npos &&
          words.find("REDO") == string::npos)) {
       reply.content = words;
+      if (words.ends_with("HISTORY SHOW")) {
+        reply.content.clear();
+        for (size_t i = 0; i + 1 < user; ++i)
+          if (step.messages[i].role == "user" || step.messages[i].role == "assistant")
+            reply.content += step.messages[i].content + "\n";
+        if (reply.content.empty())
+          reply.content = "No previous turns";
+      }
       if (step.chunk)
         step.chunk(reply.content);
     } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
       const auto script = nlohmann::json::parse(words.substr(at + 5));
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
-        done += step.messages[i].role == "tool";
+        // The agent's own read on hand-back isn't a scripted step.
+        done += step.messages[i].role == "tool" &&
+                step.messages[i].tool_call_id != "look-on-return";
       if (done < script.size()) {
         auto &call = reply.tool_calls.emplace_back();
         call.id = "scripted-" + to_string(done);
         call.name = script[done].at("name");
-        call.arguments = script[done].at("arguments").dump();
+        auto args = script[done].at("arguments");
+        // REDO: in the browser tests means the same button, not the same
+        // ref. Don't let a script replay an old ref without a fresh read.
+        const auto &last = step.messages.back();
+        if (words.find("REDO:") != string::npos &&
+            words.find("[You left this step") != string::npos &&
+            call.name == "pages__webpane_act" && args.at("actions").size() == 1) {
+          if (last.tool_call_id != "look-on-return")
+            throw runtime_error("missing fresh snapshot on hand-back");
+          smatch button;
+          const regex row(R"re(button "([^"]+)"[^\n]*\[ref=(e[0-9]+)\])re");
+          for (sregex_iterator it(last.content.begin(), last.content.end(), row), end;
+               it != end; ++it)
+            if (words.find("click button " + (*it)[1].str() + ". Any words") != string::npos) {
+              button = *it;
+              break;
+            }
+          if (button.empty())
+            throw runtime_error("the button to redo isn't on the returned page");
+          args["actions"][0]["ref"] = button[2].str();
+        }
+        call.arguments = args.dump();
       } else {
         // TELL: what the last tool gave the model, with Skink's own notes.
-        reply.content = words.find("TELL") != string::npos
-                            ? step.messages.back().content
-                            : "OK";
+        if (words.find("TELL") != string::npos)
+          reply.content = step.messages.back().content;
+        else
+          reply.content = script.empty() ? "OK" : script.back().value("answer", "OK");
         if (step.chunk)
           step.chunk(reply.content);
+        if (!script.empty() && script.back().value("truncate", false))
+          throw Truncated{};
       }
     } else if (step.messages.back().role == "user" && !step.tools.empty()) {
       for (auto id : {"first", "second"}) {
@@ -94,7 +171,19 @@ public:
     return reply;
   }
 };
-unique_ptr<Provider> selectProvider(const string &, const string &root,
+// Started as "codex" or a gateway's id, it passes for that one. What follows a
+// slash is the account.
+unique_ptr<Provider> selectProvider(const string &given, const string &root,
                                     const atomic_bool &stop) {
-  return make_unique<Scripted>(root, stop);
+  const auto slash = given.find('/');
+  const string source = given.substr(0, slash);
+  const bool online = source == "codex" || source.starts_with("gateway-");
+  // Its chats are kept where the real one's are: see Session::storeFor.
+  const string folder = !online             ? root
+                        : source == "codex" ? root + "/codex"
+                                            : root + "/gateways/" + source.substr(8);
+  auto made = make_unique<Scripted>(online ? source : "native", folder, stop);
+  if (online && slash != string::npos)
+    made->account = given.substr(slash + 1);
+  return made;
 }

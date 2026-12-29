@@ -33,6 +33,11 @@ std::string tomorrow();
 // example.org" or "Couldn't open that page". Empty for a tool with no wording
 // here. site may be empty. The status "left" is a step not taken because the
 // person was using the page.
+// A tool the open site offers, under the name the browser gave it.
+bool isSiteTool(const std::string &name);
+// Whether the browser would give a tool of the page on this host that name.
+// It keeps a host's letters and digits, with "_" for what's between them.
+bool siteToolFrom(const std::string &name, const std::string &host);
 std::string stepText(const std::string &tool, const std::string &site,
                      const std::string &status);
 // The host of an http(s) address, without "www."; empty if there is none.
@@ -41,9 +46,23 @@ std::string siteOf(const std::string &url);
 // notes and cut to `limit`: see pages.cpp.
 std::string siteText(const std::string &text, size_t limit);
 // "example.org/page" as "https://example.org/page". People and small models
-// leave the scheme out, and the browser opens only full addresses. Anything
-// that isn't plainly a site's name comes back unchanged.
+// leave the scheme out, and the browser opens only full addresses. Spaces right
+// after "https://" are taken out. Anything else that isn't plainly a site's name
+// comes back unchanged.
 std::string fullAddress(const std::string &url);
+
+// For retry comparisons only. Browsers supply a slash for an empty HTTP
+// path. Keep every other path, query and fragment byte intact.
+inline std::string withRootPath(std::string url) {
+  if (!url.starts_with("http://") && !url.starts_with("https://"))
+    return url;
+  const auto path = url.find_first_of("/?#", url.find("://") + 3);
+  if (path == std::string::npos)
+    url += '/';
+  else if (url[path] != '/')
+    url.insert(path, "/");
+  return url;
+}
 
 // A message that begins by asking to open an address, such as "open
 // example.org" or "go to https://example.org/a and tell me what it says".
