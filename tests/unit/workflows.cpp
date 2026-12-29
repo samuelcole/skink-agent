@@ -762,9 +762,8 @@ static void saidWords() {
     return in.guides.takeTopic(shop, id, "Topic: Messages\nMarlowe answers in the evening.", terms, anything, in.guides.generation());
   };
   require(note(store) == "not safe to keep");
-  const auto before = store.guides.read(shop);
   learnt(store, {.typed = "Marlowe"});
-  require(store.guides.read(shop) == before);
+  require(!has(store.guides.read(shop).dump(), "arlowe"));
   // Nor does opening the page again, for something else, make it so. The guide
   // itself can be what named it.
   Store plain;
@@ -779,9 +778,9 @@ static void saidWords() {
   require(note(plain).empty());
 }
 
-// Whatever a task would add, wherever it is and whatever the guide had before: if
-// it holds the whole of what was typed, or a long part of a memory, nothing of that
-// task is saved. An ordinary word they share stays, as in goose. Sam's choice.
+// Whatever a task would add, wherever it is and whatever the guide had before: the
+// whole of what was typed is blanked in it. If a name holds a memory, or a long part
+// of one, nothing of that task is saved. An ordinary word they share stays, as in goose.
 static void lastCheck() {
   const auto visit = [](const string &path, const string &button) {
     SiteTrace trace;
@@ -798,19 +797,24 @@ static void lastCheck() {
   const auto before = known.guides.read(shop);
   require(has(before.dump(), "/team/marlowe"));
   known.learn(visit("/team/marlowe/orders", "Marlowe"), "", "Marlowe");
-  require(known.guides.read(shop) == before);
+  const auto after = known.guides.read(shop);
+  size_t old = 0;
+  for (const auto &section : after.at("sections"))
+    old += has(section.dump(), "arlowe");
+  require(old == 1 && has(after.dump(), "/team/marlowe") && !has(after.dump(), "/marlowe/orders"));
   // In an address, in what looks like one of our own blanks, in a tool's name,
-  // and whatever its accents, capitals or the marks between its words.
+  // and whatever its capitals. An address can have dashes for its spaces. One that
+  // is spelled another way stays, as in goose: /AnaMarlowe after "Ana Marlowe".
   for (const auto &[typed, path, name] : vector<array<string, 3>>{
            {"Marlowe", "/marlowe", "Info"}, {"Marlowe", "/anamarlowe", "Info"}, {"Marlowe", "/people/{marlowe}", "Info"},
-           {"Ana Marlowe", "/people/ana-marlowe", "Info"}, {"Ana Marlowe", "/ana/marlowe", "Info"}, {"Ana Marlowe", "/AnaMarlowe", "Info"},
+           {"Ana Marlowe", "/people/ana-marlowe", "Info"}, {"Ana Marlowe", "/ana/marlowe", "Info"},
            {"Marlowe", "/people", "Select {Marlowe}"}, {"Marlowe", "/people", "{Marlowe}"}, {"Marlowe", "/people", "%7BMarlowe%7D"},
-           {"José", "/people", "Message JOSÉ"}, {"José", "/people", "MessageJose"}, {"José", "/people/jos%C3%A9", "Info"},
+           {"José", "/people", "Message JOSÉ"}, {"José", "/people/jos%C3%A9", "Info"},
            {"737", "/people", "Code737"}, {"R%41ven", "/people", "R%41ven"}, {"May", "/people/may", "Info"}, {"予約する", "/people", "今予約する"}}) {
     Store store;
     store.learn(visit(path, name), "", typed);
-    // Nothing is saved, or the name was already left out as a deeper part is.
     const auto saved = lowered(store.guides.read(shop).dump());
+    require(has(saved, "next")); // the rest of the task is kept
     for (const string part : {"marlowe", "jos", "/may", "予約する", "737", "ven"})
       require(!has(saved, part));
   }
@@ -878,18 +882,32 @@ static void namedAgain() {
 }
 
 // Naming a memory's words in the chat makes the page they name theirs, not the
-// whole memory as a button's name.
+// whole memory as a button's name. Nor is it saved without its number or email.
 static void memoryNamed() {
+  for (const string memory : {"Violet Orchard Lane", "Violet Orchard Lane 4829", "Ann Marlowe ann@marlowe.example oncology"})
+    for (const string wrote : {"Find " + memory, string("hello")}) {
+      Store store;
+      SiteTrace visit;
+      PersonalTerms terms;
+      visit.wrote = {wrote};
+      terms.hear(wrote);
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "click", "button", memory);
+      visit.act(shop, "click", "button", "Next");
+      store.guides.learn(visit, terms, anything, {memory});
+      require(store.guides.read(shop).is_null());
+    }
+  // Asking again for a page with a long address still teaches.
+  const string page = shop + "/current-and-upcoming-exhibitions-and-talks", asked = "When does " + page + " close?";
   Store store;
   SiteTrace visit;
   PersonalTerms terms;
-  visit.wrote = {"Find Violet Orchard Lane"};
-  terms.hear(visit.wrote.front());
-  visit.open(shop + "/", "Home");
-  visit.act(shop, "click", "button", "Violet Orchard Lane");
-  visit.act(shop, "click", "button", "Next");
-  store.guides.learn(visit, terms, anything, {"Violet Orchard Lane"});
-  require(store.guides.read(shop).is_null());
+  visit.wrote = {asked};
+  terms.hear(asked);
+  visit.open(page, "Shows");
+  visit.read(page, "Shows");
+  store.guides.learn(visit, terms, anything, {asked});
+  require(has(store.guides.read(shop).dump(), "/current-and-upcoming-exhibitions-and-talks"));
 }
 
 // Two results whose names were left out don't show that a word the person said
@@ -912,10 +930,11 @@ static void otherResult() {
   require(marked);
 }
 
-// A password, a card number or a code, if one ever was typed, isn't in what's
-// saved, wherever the site then shows it.
-static void secrets() {
-  for (const string secret : {"hunter2-Tulip", "4111 1111 1111 1111", "4111111111111111", "482913", "4829", "12/29", "737"})
+// A code or a card number typed into an ordinary box is blanked where the site shows
+// it the way it was typed. One the site writes differently isn't: "482-913" after
+// 482913 stays, as in goose. Nothing is typed into a password box: see lookup.py.
+static void typedAsShown() {
+  for (const string secret : {"hunter2-Tulip", "C++", "4111 1111 1111 1111", "4111111111111111", "482913", "4829", "12/29", "737"})
     for (const string place : {"address", "deeper", "query", "button", "inside", "link"}) {
       string joined = secret;
       erase(joined, ' ');
@@ -1116,7 +1135,7 @@ int main(int argc, char **argv) {
   if (on("named")) namedAgain();
   if (on("memory-named")) memoryNamed();
   if (on("result")) otherResult();
-  if (on("secrets")) secrets();
+  if (on("typed-as-shown")) typedAsShown();
   if (on("locked")) locked();
   if (on("unchanged")) unchangedPage();
   if (on("reads")) readsRepeat();

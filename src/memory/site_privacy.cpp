@@ -214,7 +214,7 @@ bool holdsEmail(View text) {
 
 struct Generalizer {
   const PersonalTerms &terms;
-  vector<Text> typed, typedSlugs, ids;
+  vector<Text> typed, typedSlugs, typedMarks, ids;
   set<Text> words;
 
   explicit Generalizer(const PersonalTerms &terms) : terms(terms) {
@@ -223,6 +223,8 @@ struct Generalizer {
       const auto name = slug(text);
       if (count_if(name.begin(), name.end(), isWord) >= 3)
         typedSlugs.push_back(name);
+      else // "C++" is mostly marks, which a slug loses
+        typedMarks.push_back(text);
       typed.push_back(std::move(text));
     }
     longestFirst(typed);
@@ -232,6 +234,9 @@ struct Generalizer {
                 [](auto &a, auto &b) { return a.size() > b.size(); });
   }
   bool holdsTyped(View text) const {
+    const auto plain = lower(Text(text));
+    if (any_of(typedMarks.begin(), typedMarks.end(), [&](const Text &t) { return plain.find(t) != Text::npos; }))
+      return true;
     const auto name = slug(text);
     return any_of(typedSlugs.begin(), typedSlugs.end(), [&](const Text &t) {
       for (auto at = name.find(t); at != Text::npos; at = name.find(t, at + 1))

@@ -445,68 +445,6 @@ bool holdsOwnWord(const string &text, const set<u32string> &own) {
   return theirs();
 }
 
-// Only its letters and digits, plainly spelled, with one space for each gap.
-static u32string spelled(const string &text) {
-  u32string out;
-  for (const char32_t c : foldText(text))
-    if (isWord(c))
-      out += c;
-    else if (!out.empty() && out.back() != U' ')
-      out += U' ';
-  if (!out.empty() && out.back() == U' ')
-    out.pop_back();
-  return out;
-}
-
-// Whether a text holds the whole of what was typed, anywhere in it, as in goose:
-// "737" is in "Code737". From five letters on also without its gaps, as in
-// /anamarlowe.
-static bool holdsTyped(const string &text, const vector<string> &typed) {
-  const auto closed = [](u32string words) {
-    erase(words, U' ');
-    return words;
-  };
-  const string plain = percentDecoded(text);
-  for (const auto &one : {text, plain, apart(plain)}) {
-    const auto words = spelled(one), whole = closed(words);
-    for (const auto &value : typed) {
-      const auto sought = spelled(value), joined = closed(sought);
-      if (joined.size() < 3)
-        continue; // "11" would take the site's own words with it
-      if (words.find(sought) != u32string::npos || (joined.size() >= 5 && whole.find(joined) != u32string::npos))
-        return true;
-    }
-  }
-  return false;
-}
-
-// Everything a page, a site or the AI wrote in what a task would add: addresses,
-// names, keys and tools. Titles and ids are made from those, and the rest is
-// written here. A field nobody thought of is looked at too.
-bool addsTyped(const json &added, const vector<string> &typed) {
-  static const set<string> made{"id", "section", "title", "blank", "hint", "do", "role", "source"};
-  if (added.is_string())
-    return !ourBlank(added) && holdsTyped(added, typed);
-  if (!added.is_structured())
-    return false;
-  for (const auto &[key, value] : added.items()) {
-    if (added.is_object() && made.contains(key))
-      continue;
-    if (key == "url" || key == "urlPattern") {
-      const string address = value;
-      string own;
-      for (const auto &part : partsOf(address))
-        own += "/" + (ourBlank(part) ? "" : part);
-      if (const auto query = address.find('?'); query != string::npos)
-        own += "/" + address.substr(query + 1, address.rfind("={words}") - query - 1);
-      if (holdsTyped(own, typed))
-        return true;
-    } else if (addsTyped(value, typed))
-      return true;
-  }
-  return false;
-}
-
 json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
             const set<u32string> &words, const json &guide) {
   using Entry = SiteTrace::Entry;

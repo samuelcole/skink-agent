@@ -4552,7 +4552,7 @@ def _():
         assert not r["guides"], (online, r["guides"])
 
 
-@check("a password, a card number or a code never reaches what's learned, and a private window learns nothing")
+@check("nothing is typed into a password box or learned from one, and a private window learns nothing")
 def _():
     how = dict(mode="gecko", page=HOURS_PAGE, learning=True, answers="allow", tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
     into = lambda ref, text: call("webpane_act", actions=[dict(ref=ref, do="type", text=text, why="To sign in", effect="none")])

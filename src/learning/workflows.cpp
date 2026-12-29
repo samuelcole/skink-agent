@@ -279,15 +279,25 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (fits(one.at("title"), kLongestTitle))
         incoming["workflows"].push_back(one);
     }
-    // Numbers, ids and email addresses.
-    generalizeMap(incoming, {});
-    if (addsTyped(incoming, typed))
+    // Before anything is blanked, as in goose: a memory without its number is
+    // still the memory. Addresses were checked above, with what the person wrote.
+    json names = json::array();
+    for (const auto &workflow : incoming["workflows"])
+      for (const auto &step : workflow.at("steps"))
+        names.push_back({step.value("tool", ""), step.value("/x-skink/action/name"_json_pointer, "")});
+    if (disclosesMemory(names, recalled, {}))
       continue;
+    // Numbers, ids, email addresses and the whole of what was typed, as in goose.
+    PersonalTerms blank;
+    for (const auto &text : typed)
+      blank.type(text);
+    blank.said.clear();
+    generalizeMap(incoming, blank);
     // Screening can take seconds. Don't hold the file lock while waiting or
     // recreate notes another window removed in the meantime.
     // Compare the actual string values, before JSON escaping changes
     // quotes, newlines and backslashes in remembered words.
-    if (trace.generation != generation() || disclosesMemory(incoming, recalled, {}) ||
+    if (trace.generation != generation() || disclosesMemory(incoming, recalled, trace.wrote) ||
         !mayKeep || !mayKeep(origin + "\n" + incoming.dump()))
       continue;
     changeGuide(origin, [&](json &guide) {
