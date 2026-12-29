@@ -29,6 +29,9 @@ nlohmann::json searchResults(const nlohmann::json &body, size_t limit);
 std::string today();
 std::string tomorrow();
 
+// How the names of a site's tools start, or nothing for no host.
+std::string siteToolStart(const std::string &host);
+
 // What a step is called for the person watching, such as "Opening
 // example.org" or "Couldn't open that page". Empty for a tool with no wording
 // here. site may be empty. The status "left" is a step not taken because the

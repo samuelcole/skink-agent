@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -57,6 +58,28 @@ bool parseLine(const string &line, const string &path, json &out,
     cerr << "skink-agent: skipping a malformed task log line in " << path
         << endl;
   return false;
+}
+
+// Goes over a log's events, the same way for everyone who reads them: in
+// binary, or Windows would end some lines, or the file, elsewhere. header gets
+// the first line.
+void scan(const filesystem::path &path, const function<void(json &)> &each,
+          string *header = nullptr) {
+  ifstream in(path, ios::binary);
+  const auto name = utf8Path(path);
+  bool first = true;
+  for (string line; getline(in, line);) {
+    if (line.empty() || line == "\r")
+      continue;
+    if (exchange(first, false)) {
+      if (header)
+        *header = line;
+      continue;
+    }
+    json event;
+    if (parseLine(line, name, event, in.eof()))
+      each(event);
+  }
 }
 } // namespace
 
@@ -124,15 +147,17 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
   auto p = logPath(root, session);
   if (!filesystem::exists(p))
     return json();
-  ifstream in(p);
+  ifstream in(p, ios::binary);
   string line;
-  if (!getline(in, line) || line.empty())
-    return json();
+  while (getline(in, line) && (line.empty() || line == "\r")) // as scan() does
+    ;
   // The header has no "type" field (it isn't an event), so this can't go
   // through parseLine's event-shaped check; a header that fails to parse
   // at all just means an unreadable log, same as a missing one.
   try {
-    return json::parse(line);
+    auto header = json::parse(line);
+    header.at("identifier").get<string>(); // as open() needs it
+    return header;
   } catch (...) {
     return json();
   }
@@ -141,23 +166,9 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
 vector<json> TaskLog::readEventsFor(const string &root,
                                     const string &session) {
   vector<json> events;
-  auto p = logPath(root, session);
-  if (!filesystem::exists(p))
-    return events;
-  ifstream in(p);
-  string line;
-  bool first = true;
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      first = false;
-      continue;
-    }
-    json event;
-    if (parseLine(line, utf8Path(p), event, in.eof()))
-      events.push_back(std::move(event));
-  }
+  const auto p = logPath(root, session);
+  if (filesystem::exists(p))
+    scan(p, [&](json &event) { events.push_back(std::move(event)); });
   return events;
 }
 
@@ -198,26 +209,11 @@ void TaskLog::open(const string &root, const string &session) {
   path = logPath(root, session);
   textBuffer.clear();
   require(filesystem::exists(path));
-  ifstream in(path);
-  string line;
-  bool first = true;
   int maxSeq = 0;
-  json header;
+  string header;
   receiptIds.clear();
   string openReceipt; // the controlId of the turn_start just seen, if any
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      // The header itself must be readable: without it there is no
-      // identifier or provenance to open this log as.
-      header = json::parse(line);
-      first = false;
-      continue;
-    }
-    json obj;
-    if (!parseLine(line, utf8Path(path), obj, in.eof()))
-      continue;
+  scan(path, [&](json &obj) {
     // A line can parse as a well-formed event (an object with a string
     // "type") and still carry a field of the wrong JSON type, or be
     // missing one this code expects (a hand-edited or partly-written
@@ -256,9 +252,10 @@ void TaskLog::open(const string &root, const string &session) {
         receiptIds.insert(openReceipt);
       openReceipt.clear();
     }
-  }
-  require(!first);
-  identifier = header.at("identifier").get<string>();
+  }, &header);
+  // The header itself must be readable: without it there is no identifier or
+  // provenance to open this log as.
+  identifier = json::parse(header).at("identifier").get<string>();
   sequence = maxSeq;
 }
 
@@ -279,7 +276,7 @@ void TaskLog::appendAll(vector<json> events) {
     event["at"] = now();
     lines += dumpSafe(event) + "\n";
   }
-  appendStore(path, lines);
+  appendStore(path, lines, false); // a new one would have no header
 }
 
 void TaskLog::text(const string &chunk) {
@@ -432,21 +429,7 @@ bool TaskLog::hasReceipt(const string &controlId) const {
 vector<json> TaskLog::readEvents() const {
   lock_guard lock(*guard);
   vector<json> events;
-  if (path.empty() || !filesystem::exists(path))
-    return events;
-  ifstream in(path);
-  string line;
-  bool first = true;
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      first = false;
-      continue;
-    }
-    json event;
-    if (parseLine(line, utf8Path(path), event, in.eof()))
-      events.push_back(std::move(event));
-  }
+  if (!path.empty() && filesystem::exists(path))
+    scan(path, [&](json &event) { events.push_back(std::move(event)); });
   return events;
 }
