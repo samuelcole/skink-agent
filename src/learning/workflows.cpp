@@ -203,15 +203,10 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
           return !entry.observed.empty() && namesRecalledPage(entry.observed, recalled);
         }))
       return learned;
-  // Nor are the person's own words saved, or a memory's.
-  auto own = terms.said;
-  // What they typed, or a memory says, isn't the site's even if it says so too.
-  auto never = terms.typedWords;
-  for (const auto &text : recalled)
-    never.merge(everyWordOf(text));
+  const auto &own = terms.said;
+  vector<string> typed(terms.typed.begin(), terms.typed.end());
   for (const auto &text : trace.typed)
-    never.merge(everyWordOf(text.text));
-  own.insert(never.begin(), never.end());
+    typed.push_back(text.text);
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
     for (const auto &entry : *list)
@@ -283,7 +278,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
     }
     // Numbers, ids and email addresses.
     generalizeMap(incoming, {});
-    if (addsWord(incoming, never))
+    if (addsTyped(incoming, typed))
       continue;
     // Screening can take seconds. Don't hold the file lock while waiting or
     // recreate notes another window removed in the meantime.

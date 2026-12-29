@@ -445,22 +445,49 @@ bool holdsOwnWord(const string &text, const set<u32string> &own) {
   return theirs();
 }
 
+// Only its letters and digits, plainly spelled, with one space for each gap.
+static u32string spelled(const string &text) {
+  u32string out;
+  for (const char32_t c : foldText(text))
+    if (isWord(c))
+      out += c;
+    else if (!out.empty() && out.back() != U' ')
+      out += U' ';
+  if (!out.empty() && out.back() == U' ')
+    out.pop_back();
+  return out;
+}
+
+// Whether a text holds the whole of what was typed: as whole words, or from five
+// letters on inside a longer word or without its gaps, as in /anamarlowe.
+static bool holdsTyped(const string &text, const vector<string> &typed) {
+  const auto closed = [](u32string words) {
+    erase(words, U' ');
+    return words;
+  };
+  const string plain = percentDecoded(text);
+  for (const auto &one : {plain, apart(plain)}) {
+    const auto words = U' ' + spelled(one) + U' ', whole = closed(words);
+    for (const auto &value : typed) {
+      const auto sought = spelled(value), joined = closed(sought);
+      if (joined.size() < 3)
+        continue; // "11" would take the site's own words with it
+      const bool unspaced = any_of(joined.begin(), joined.end(), [](char32_t c) { return c >= 0x0E00; });
+      if (words.find(U' ' + sought + U' ') != u32string::npos ||
+          ((joined.size() >= 5 || unspaced) && whole.find(joined) != u32string::npos))
+        return true;
+    }
+  }
+  return false;
+}
+
 // Everything a page, a site or the AI wrote in what a task would add: addresses,
 // names, keys and tools. Titles and ids are made from those, and the rest is
 // written here. A field nobody thought of is looked at too.
-bool addsWord(const json &added, const set<u32string> &never) {
+bool addsTyped(const json &added, const vector<string> &typed) {
   static const set<string> made{"id", "section", "title", "blank", "hint", "do", "role", "source"};
-  const auto holds = [&](const string &text) {
-    if (ourBlank(text))
-      return false;
-    const auto plain = percentDecoded(text);
-    for (const auto &one : {plain, apart(plain)})
-      if (holdsOwnWord(one, never) || holdsOwnWord(utf8(foldText(one)), never))
-        return true;
-    return false;
-  };
   if (added.is_string())
-    return holds(added);
+    return !ourBlank(added) && holdsTyped(added, typed);
   if (!added.is_structured())
     return false;
   for (const auto &[key, value] : added.items()) {
@@ -468,12 +495,14 @@ bool addsWord(const json &added, const set<u32string> &never) {
       continue;
     if (key == "url" || key == "urlPattern") {
       const string address = value;
-      const auto query = min(address.find('?'), address.size());
-      const auto parts = partsOf(address);
-      if (any_of(parts.begin(), parts.end(), holds) ||
-          (query < address.size() && holds(address.substr(query + 1, address.rfind("={words}") - query - 1))))
+      string own;
+      for (const auto &part : partsOf(address))
+        own += "/" + (ourBlank(part) ? "" : part);
+      if (const auto query = address.find('?'); query != string::npos)
+        own += "/" + address.substr(query + 1, address.rfind("={words}") - query - 1);
+      if (holdsTyped(own, typed))
         return true;
-    } else if (addsWord(value, never))
+    } else if (addsTyped(value, typed))
       return true;
   }
   return false;
