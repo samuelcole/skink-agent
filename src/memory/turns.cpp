@@ -51,7 +51,7 @@ bool changedSomething(const string &tool, const json &answer) {
            answer.value("forgot", false);
   if (tool == "memory_edit" || tool == "memory_restore")
     return !answer.value("memory", json()).is_null();
-  return tool == "delete" ||
+  return tool == "delete" || tool == "memory_clear_browsing" ||
          (tool == "memory_forget" && answer.value("forgotten", true));
 }
 // Whether the service can be told that a message is late. An app has its own
@@ -357,7 +357,7 @@ void Session::observeVisit(Provider &provider, const json &id, const json &p) {
   require(!text.empty() && characters(text) <= 1000 && !chat.empty() &&
           chat.size() <= 256 && !at.empty() && at.size() <= 40);
   unique_lock guard(memoryGuard);
-  require(memoryEnabled && !memoryStopped && !memoryTools.is_null());
+  require(memoryEnabled && !memoryStopped && !clearingVisits && !memoryTools.is_null());
   MemoryWork work{shared_ptr<Provider>(shared_ptr<void>(), &provider), "", nullptr, id, p};
   work.order = ++memoryOrder;
   memoryWork.push_back(std::move(work));
@@ -386,6 +386,11 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
     return {};
   }
   require(browserClient && provider && remembers(*provider));
+  if (action == "browsing_pending") {
+    clearingVisits = p.at("pending").get<bool>();
+    result(id, json::object());
+    return {};
+  }
   const auto flag = nativePath(storeRoot) / "memory-enabled";
   if (action == "status") {
     result(id, {{"enabled", memoryEnabled.load()}});
@@ -454,7 +459,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       "recall",        "retain",           "delete",      "map_get",
       "map_list",      "map_put",          "map_delete",  "site_tool_get",
       "site_tool_put", "site_tool_delete", "memory_list", "memory_edit",
-      "memory_forget", "memory_restore"};
+      "memory_forget", "memory_restore", "memory_clear_browsing"};
   require(allowed.contains(tool) && !p.value("_meta", json::object()).contains("skink/browsing"));
   MemoryWork work{provider, "", nullptr, id, p};
   // A page tool can need the site's saved guide while generation is waiting
@@ -502,7 +507,7 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
     // A queued visit must not undo a later history clear. Older memory
     // services don't know the marker and could ask a model to compare it.
     const auto &tools = service.tools.at("tools");
-    require(p.at("generation") == siteGuides.generation() &&
+    require(!clearingVisits && p.at("generation") == siteGuides.generation() &&
             any_of(tools.begin(), tools.end(), [](const auto &item) {
               return item.at("name") == "memory_clear_browsing";
             }));
@@ -530,7 +535,7 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
       stored = current.at("map").value("body", json());
   }
   auto arguments = siteRecord(tool, p.at("arguments"), meta, stored, work.terms);
-  const bool changes = tool == "retain" || tool == "delete" ||
+  const bool changes = tool == "retain" || tool == "delete" || tool == "memory_clear_browsing" ||
                        tool == "memory_edit" || tool == "memory_forget" ||
                        tool == "memory_restore";
   try {
@@ -613,6 +618,7 @@ bool Session::remembers(const Provider &provider) const {
 }
 
 void Session::openMemory(const Provider &provider) {
+  clearingVisits = browserClient && environmentVariable("SKINK_BROWSING_PENDING") == "1";
   if (!remembers(provider))
     return;
   auto flag = nativePath(storeRoot) / "memory-enabled";
@@ -682,6 +688,7 @@ bool shareSubject(const string &a, const string &b) {
 string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
                            string &note) {
   require(remembers(provider));
+  if (clearingVisits) return {};
   const bool tooLong = characters(text) > 1000;
   const auto deadline = chrono::steady_clock::now() + 2s;
   bool late = false, failed = false;
@@ -774,6 +781,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
     meta["skink/browsing"] = true;
   auto result = service.call(provider, turn.stopped, "recall",
                              {{"query", text}, {"top_k", 10}}, meta);
+  if (clearingVisits) return {};
   vector<pair<string, json>> records;
   vector<string> contents;
   size_t total = 0;
