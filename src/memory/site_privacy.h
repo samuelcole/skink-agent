@@ -13,6 +13,7 @@ struct PersonalTerms {
   std::set<std::u32string> said;
   std::deque<std::string> typed;
   std::set<std::u32string> typedWords; // every word of those, short and common ones too
+  std::set<std::u32string> numbers; // the numbers in what was said: see numbersIn()
   // The user's own message.
   void hear(const std::string &message);
   // A value that went into a page's field.
@@ -23,6 +24,13 @@ struct PersonalTerms {
 std::set<std::u32string> wordsOf(const std::string &text);
 // All of them, for what may never be saved.
 std::set<std::u32string> everyWordOf(const std::string &text);
+
+// The numbers of four digits or more in a text, without the spaces and
+// punctuation inside them: 4111 1111 1111 1111, +1 (415) 555-0132, 1984-03-07.
+// Which digits belong together isn't known, so each run of neighbors counts.
+std::set<std::u32string> numbersIn(const std::string &text);
+// Whether a text holds one of them, however it's spaced or punctuated there.
+bool holdsNumber(const std::string &text, const std::set<std::u32string> &numbers);
 
 // Generalizes a site's map in place. Account numbers, email addresses and
 // long ids go wherever they are, and so does anything the user typed. A word

@@ -100,8 +100,82 @@ static void kept() {
   filesystem::remove_all(root);
 }
 
+// What someone wrote as a number stays out however the code spaces it.
+static void numbers() {
+  const auto root = filesystem::temp_directory_path() / ("skink-numbers-" + to_string(random_device{}()));
+  SiteGuides guides;
+  guides.open(root.string());
+  const string shop = "https://shop1800.example";
+  const auto yes = [](const string &) { return true; };
+  const auto why = [&](const PersonalTerms &terms, const string &code, const vector<string> &recalled = {}) {
+    auto tool = good;
+    tool["code"] = code;
+    const auto said = guides.keepTool(shop, tool, terms, yes, guides.generation(), recalled);
+    require(said.empty() == !guides.tools(shop).empty());
+    guides.forget(shop);
+    return said;
+  };
+  int missed = 0;
+  const auto refused = [&](const char *what, const string &wrote, const string &code) {
+    PersonalTerms typed, said;
+    typed.type(wrote);
+    said.hear("Use " + wrote + " please");
+    if (why(typed, code).empty())
+      ++missed, fprintf(stderr, "typed, saved: %s: %s\n", what, code.c_str());
+    if (why(said, code).empty())
+      ++missed, fprintf(stderr, "said, saved: %s: %s\n", what, code.c_str());
+    if (why({}, code, {"They wrote " + wrote}).empty())
+      ++missed, fprintf(stderr, "remembered, saved: %s: %s\n", what, code.c_str());
+  };
+  refused("card", "4111 1111 1111 1111", "return pay('4111111111111111')");
+  refused("card", "4111111111111111", "return pay('4111 1111 1111 1111')");
+  refused("card", "4111111111111111", "return pay('4111-1111-1111-1111')");
+  refused("card", "4111-1111-1111-1111", "return pay(4111_1111_1111_1111)");
+  refused("card", "4111 1111 1111 1111", "return pay(['4111','1111','1111','1111'])");
+  refused("card", "4111 1111 1111 1111", "return fetch('/pay?card=4111%201111%201111%201111')");
+  refused("card and expiry", "4111 1111 1111 1111 12/27", "return pay('4111111111111111', 5)");
+  refused("code", "482 913", "return enter('482913')");
+  refused("code", "482913", "return enter('482-913')");
+  refused("phone", "+1 (415) 555-0132", "return call('4155550132')");
+  refused("phone", "415.555.0132", "return call('+14155550132')");
+  refused("date", "1984-03-07", "return born('19840307')");
+  refused("date", "19840307", "return born('1984/03/07')");
+  refused("short code", "4829", "return enter('48-29')");
+  refused("short code", "48 29", "return enter(4829)");
+  // In the inputs too, as a number.
+  {
+    PersonalTerms terms;
+    terms.type("482 913");
+    auto tool = good;
+    tool["inputSchema"]["properties"]["year"]["default"] = 482913;
+    if (guides.keepTool(shop, tool, terms, yes, guides.generation()).empty())
+      ++missed, fprintf(stderr, "saved in a default\n");
+    guides.forget(shop);
+  }
+  // Short typed text, and a word without its accent.
+  for (const auto &[wrote, code] : multimap<string, string>{
+           {"42", "return size(42)"}, {"J D", "return find('j-d')"}, {"José", "return find('jose')"}}) {
+    PersonalTerms terms;
+    terms.type(wrote);
+    if (why(terms, code).empty())
+      ++missed, fprintf(stderr, "typed, saved: %s\n", code.c_str());
+  }
+  // Other numbers are how a site works, and the site's own name is no secret.
+  PersonalTerms terms;
+  terms.type("4111 1111 1111 1111");
+  terms.hear("Ask shop1800 for 2 tickets on 3 May 2026, 482 913 is my code");
+  for (const char *code : {"await wait(5000); return fetch('/api/v2/orders?limit=2500')",
+                           "return fetch('https://shop1800.example/orders')",
+                           "const id = 20260101; return rows.slice(0, 10)"})
+    if (const auto said = why(terms, code); !said.empty())
+      ++missed, fprintf(stderr, "refused: %s: %s\n", code, said.c_str());
+  require(missed == 0);
+  filesystem::remove_all(root);
+}
+
 int main() {
   kept();
+  numbers();
   string why;
   const auto tool = parsed(json::object(), why);
   require(why.empty() && tool.at("description") == "Looks up your recent orders.");

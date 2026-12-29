@@ -228,6 +228,11 @@ string SiteGuides::checkTool(const string &origin, const json &sent, const Perso
   for (const auto &memory : recalled)
     own.merge(wordsOf(memory));
   own = notInNotes(own, read(origin));
+  // Short typed words too, and José as jose. Not the most common ones: "for" and
+  // "this" say nothing about anyone, and are in most code.
+  for (const auto &word : terms.typedWords)
+    if (word.size() < 3 || !wordsOf(utf8(word)).empty())
+      own.insert(word);
   // The site's own name is no secret: the file is called after it.
   erase_if(own, [&](const u32string &word) { return holdsOwnWord(origin, {word}); });
   const auto all = tool.at("name").get<string>() + "\n" + tool.at("description").get<string>() + "\n" +
@@ -243,6 +248,15 @@ string SiteGuides::checkTool(const string &origin, const json &sent, const Perso
   if (!held.empty())
     return "It holds words the user said, or ones from a memory: " + held + ". Use other words, or take "
            "them as an input, so the tool holds nothing about the user.";
+  auto numbers = terms.numbers;
+  for (const auto &text : terms.typed)
+    numbers.merge(numbersIn(text));
+  for (const auto &memory : recalled)
+    numbers.merge(numbersIn(memory));
+  erase_if(numbers, [&](const u32string &number) { return holdsNumber(origin, {number}); });
+  if (holdsNumber(all, numbers))
+    return "It holds a number the user wrote, or one from a memory, perhaps spaced differently. Take it "
+           "as an input instead, so the tool holds nothing about the user.";
   return {};
 }
 
