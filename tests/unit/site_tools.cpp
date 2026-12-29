@@ -101,7 +101,7 @@ static void kept() {
 }
 
 // What someone wrote as a number stays out however the code spaces it.
-static void numbers() {
+static void numbersStayOut() {
   const auto root = filesystem::temp_directory_path() / ("skink-numbers-" + to_string(random_device{}()));
   SiteGuides guides;
   guides.open(root.string());
@@ -195,7 +195,7 @@ static void numbers() {
 
 int main() {
   kept();
-  numbers();
+  numbersStayOut();
   string why;
   const auto tool = parsed(json::object(), why);
   require(why.empty() && tool.at("description") == "Looks up your recent orders.");
