@@ -61,16 +61,19 @@ std::string resultSite(const std::string &tool, const std::string &result);
 // {sections, workflows}. Null if it teaches nothing.
 // `own` is the words that belong to the person. They're left out, unless
 // `guide`, what's saved for the site, already has them in the same place, or
-// the site publishes them. `never` is what they typed or a memory says, which
-// stays out even then. One they only said also
-// stays in an address's first part and in the name of a button or a box. What
-// stays only for that is marked "said": it isn't proof that it's the site's.
+// the site publishes them. One also stays in an address's first part and in
+// the name of a button or a box. What stays only for that is marked "said": it
+// isn't proof that it's the site's. addsWord() then refuses what was typed.
 nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
                       const PersonalTerms &terms,
                       const std::set<std::u32string> &own = {},
-                      const nlohmann::json &guide = nullptr,
-                      const std::set<std::u32string> &never = {});
+                      const nlohmann::json &guide = nullptr);
+
+// The one check of what was typed or is in a memory, just before saving. If
+// what a task would add holds such a word anywhere, for whatever reason, none of
+// it is saved.
+bool addsWord(const nlohmann::json &added, const std::set<std::u32string> &never);
 
 // Whether a text holds one of these words. A longer one counts inside another
-// word too, as in /anamarlowe. Placeholders don't count.
+// word too, as in /anamarlowe.
 bool holdsOwnWord(const std::string &text, const std::set<std::u32string> &own);

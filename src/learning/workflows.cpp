@@ -134,53 +134,21 @@ json *workflowIn(json &guide, const string &id) {
   return nullptr;
 }
 
-bool sameOrHidden(const string &old, const string &now) {
-  stringstream was(old), is(now);
-  string a, b;
-  while (getline(was, a, '/')) {
-    if (!getline(is, b, '/') || (a != b && a != "{name}"))
-      return false;
+// Whether a step leaves out a name, of a control, a tool or a page. It could be any.
+bool leavesNameOut(const json &workflow) {
+  for (const auto &step : workflow.at("steps")) {
+    const auto name = step.value("/x-skink/action/name"_json_pointer, "");
+    if (step.value("tool", "") == "{tool}" || name == "{item}" ||
+        step.value("/x-skink/action/url"_json_pointer, "").find("{name}") != string::npos ||
+        name == "{" + step.value("/x-skink/action/role"_json_pointer, "") + "}")
+      return true;
   }
-  return !getline(is, b, '/');
-}
-
-string addressOf(const json &guide, const string &id) {
-  for (const auto &section : guide.at("sections"))
-    if (section.at("id") == id)
-      return section.contains("url") ? section.value("url", "") : section.value("urlPattern", "");
-  return {};
-}
-
-// Whether these are the same steps, but for words that were left out before.
-bool uncovers(const json &guide, const json &old, const json &incoming, const json &now) {
-  const auto &was = old.at("steps"), &is = now.at("steps");
-  if (!old.value("/x-skink/hidden"_json_pointer, false) || was.size() != is.size())
-    return false;
-  for (size_t i = 0; i < was.size(); ++i) {
-    if (was[i].value("tool", "") != is[i].value("tool", "") && was[i].value("tool", "") != "{tool}")
-      return false;
-    if (was[i].contains("section") != is[i].contains("section") || was[i].value("hint", "") != is[i].value("hint", ""))
-      return false;
-    if (was[i].contains("section") &&
-        !sameOrHidden(addressOf(guide, was[i].at("section")), addressOf(incoming, is[i].at("section"))))
-      return false;
-    auto a = was[i].value("/x-skink/action"_json_pointer, json::object()),
-         b = is[i].value("/x-skink/action"_json_pointer, json::object());
-    if (!sameOrHidden(a.value("url", ""), b.value("url", "")))
-      return false;
-    if (a.contains("name") && a.value("name", "") == "{" + a.value("role", "") + "}")
-      b["name"] = a["name"];
-    a.erase("url");
-    b.erase("url");
-    if (a != b)
-      return false;
-  }
-  return true;
+  return false;
 }
 
 // Steps a person did by hand don't say what they read at the end, as an AI's do.
 // So one of each is the same task when that's all that differs.
-bool sameButForReading(const json &guide, json old, const json &incoming, json now) {
+bool sameButForReading(json old, json now) {
   if (!old.value("/x-skink/browsed"_json_pointer, false) && !now.value("/x-skink/browsed"_json_pointer, false))
     return false;
   const auto plain = [](json &steps) {
@@ -197,7 +165,7 @@ bool sameButForReading(const json &guide, json old, const json &incoming, json n
   longer.erase(longer.size() - 1);
   plain(was);
   plain(is);
-  return was == is || uncovers(guide, old, incoming, now);
+  return was == is;
 }
 
 // The person's words that a site's notes don't have already. What's in the
@@ -274,7 +242,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (disclosesMemory(addresses, recalled, {}))
         continue;
     }
-    const auto taught = induce(trace, origin, terms, own, read(origin), never);
+    const auto taught = induce(trace, origin, terms, own, read(origin));
     if (!publicSite(origin) || taught.is_null())
       continue;
     json who = {{"source", "learned"}, {"at", milliseconds()}};
@@ -313,10 +281,10 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (fits(one.at("title"), kLongestTitle))
         incoming["workflows"].push_back(one);
     }
-    // What they said is out already, but for what the notes had without them.
-    auto others = terms;
-    others.said.clear();
-    generalizeMap(incoming, others);
+    // Numbers, ids and email addresses.
+    generalizeMap(incoming, {});
+    if (addsWord(incoming, never))
+      continue;
     // Screening can take seconds. Don't hold the file lock while waiting or
     // recreate notes another window removed in the meantime.
     // Compare the actual string values, before JSON escaping changes
@@ -337,13 +305,9 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         auto &known = guide["workflows"];
         const string id = workflow.at("id");
         auto before = find_if(known.begin(), known.end(), [&](const json &one) { return one.at("id") == id; });
-        // Nobody said this time what was left out before, so it's the site's.
         if (before == known.end())
           before = find_if(known.begin(), known.end(),
-                           [&](const json &one) { return uncovers(guide, one, incoming, workflow); });
-        if (before == known.end())
-          before = find_if(known.begin(), known.end(),
-                           [&](const json &one) { return sameButForReading(guide, one, incoming, workflow); });
+                           [&](const json &one) { return sameButForReading(one, workflow); });
         if (before != known.end()) {
           const auto old = before->value("x-skink", json::object());
           // Keep the page it ended on, if only the earlier run says.
@@ -355,11 +319,13 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
                 extra[mark] = true;
           }
           known.erase(before);
-          extra["runs"] = old.value("runs", 1) + 1;
+          // With a word of theirs left out, it can be another task.
+          const bool counts = !old.value("hidden", false) && !extra.value("hidden", false);
+          extra["runs"] = old.value("runs", 1) + counts;
           for (const char *mark : {"distilled", "browsed"})
             if (old.value(mark, false))
               extra[mark] = true;
-          if (old.value("said", false) && !extra.value("said", false))
+          if (old.value("said", false) && !extra.value("said", false) && !leavesNameOut(workflow))
             for (const auto &step : workflow.at("steps"))
               shown.insert(step.value("section", ""));
         }
@@ -469,10 +435,10 @@ string SiteGuides::takeTopic(const string &origin, const string &workflow, const
   generalizeMap(added, terms);
   auto &safe = added.at("/x-skink/guide/topics/0"_json_pointer);
   auto own = terms.said;
-  for (const auto &memory : recalled)
-    own.merge(wordsOf(memory));
   own = notInNotes(own, read(origin));
   own.insert(terms.typedWords.begin(), terms.typedWords.end());
+  for (const auto &memory : recalled)
+    own.merge(everyWordOf(memory));
   if (holdsOwnWord(safe.at("title").get<string>() + "\n" + safe.at("text").get<string>(), own))
     return "not safe to keep";
   safe["name"] = slug(safe.at("title").get<string>().substr(0, 40));

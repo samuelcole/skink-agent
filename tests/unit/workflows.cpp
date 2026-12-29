@@ -421,9 +421,7 @@ static void quotedMemory() {
   visit.open(shop + "/", "Home");
   visit.act(shop, "click", "button", name);
   visit.act(shop, "click", "button", "Next");
-  require(store.guides.learn(visit, {}, anything, {name}).size() == 1);
-  const auto saved = store.guides.read(shop).dump();
-  require(saved.find("iolet") == string::npos && saved.find("roster") == string::npos && saved.find("{button}") != string::npos);
+  require(store.guides.learn(visit, {}, anything, {name}).empty() && store.guides.read(shop).is_null());
 }
 
 static void recalledAddress(const string &suffix = "/roster/violet") {
@@ -526,10 +524,12 @@ static void ownWords() {
       if (!remembered)
         terms.hear("Write to Marlowe");
       const vector<string> recalled{remembered ? "Marlowe is my sister" : "Tea is at four"};
-      require(store.guides.learn(profile, terms, anything, recalled).size() == 1);
-      require(!holds(store, "arlowe") && holds(store, "{tab}") && holds(store, "Next"));
-      require(store.guides.learn(profile, terms, anything, recalled).size() == 1);
-      require(!holds(store, "arlowe"));
+      for (int i = 0; i < 2; ++i) {
+        const auto learned = store.guides.learn(profile, terms, anything, recalled);
+        // An address that starts with a memory's word isn't blanked: nothing is saved.
+        require(learned.size() == (path == "/team/marlowe"));
+        require(!holds(store, "arlowe") && holds(store, "{tab}") == !learned.empty() && holds(store, "Next") == !learned.empty());
+      }
     }
 }
 
@@ -546,8 +546,8 @@ static SiteTrace visitTo(const Site &site) {
   return visit;
 }
 
-// A word they said is kept once the same steps worked in a task where they
-// didn't say it, whatever the language. Until then the steps are, without it.
+// The steps are kept without a word they said, whatever the language. Without it
+// they can't be told from another task's, so they count from when nobody says it.
 static void learnsAlike() {
   for (const Site &site : {
            Site{"Search the hours", "When is it open?", "/hours", "Search", "The table is below the map."},
@@ -559,24 +559,23 @@ static void learnsAlike() {
     require(store.learn(visit, site.said).at(0).repeated.empty());
     auto saved = store.guides.read(shop).dump();
     require(saved.find(site.button) == string::npos && saved.find("{tab}") != string::npos && saved.find("Info") != string::npos);
-    // Said again, it's the same steps, and the AI may add a note.
-    const auto id = store.learn(visit, site.said).at(0).repeated;
-    require(!id.empty());
+    // Said again, that isn't a second success.
+    require(store.learn(visit, site.said).at(0).repeated.empty());
     require(store.guides.read(shop).dump().find(site.button) == string::npos);
-    PersonalTerms terms;
-    terms.hear(site.said);
-    require(store.guides.takeTopic(shop, id, "Finding it\n" + site.note, terms, anything).empty());
-    // Not said, the word comes back, and the count goes on.
-    store.learn(visit, site.other);
+    // Not said, the word is kept.
+    require(store.learn(visit, site.other).at(0).repeated.empty());
     auto guide = store.guides.read(shop);
     saved = guide.dump();
     require(saved.find(site.button) != string::npos && saved.find("\"" + site.path + "\"") != string::npos);
-    require(guide.at("workflows").size() == 1 && guide.at("/workflows/0/x-skink/runs"_json_pointer) == 3);
-    // It stays when they say it again.
-    store.learn(visit, site.said);
+    require(guide.at("workflows").size() == 2);
+    // It stays when they say it again, and then it is one.
+    const auto id = store.learn(visit, site.said).at(0).repeated;
+    require(!id.empty());
     guide = store.guides.read(shop);
-    require(guide.dump().find(site.button) != string::npos);
-    require(guide.at("workflows").size() == 1 && guide.at("/workflows/0/x-skink/runs"_json_pointer) == 4);
+    require(guide.at("workflows").size() == 2 && guide.at("/workflows/1/x-skink/runs"_json_pointer) == 2);
+    PersonalTerms terms;
+    terms.hear(site.said);
+    require(store.guides.takeTopic(shop, id, "Finding it\n" + site.note, terms, anything).empty());
   }
 }
 
@@ -588,16 +587,16 @@ static void differentSteps() {
   auto other = visitTo({"", "", "/info/hours", "Search", ""});
   other.act(shop, "click", "button", "More");
   store.learn(other, "What does it cost?");
-  // /info/hours was hidden, so /info/prices could be it. A longer way can't be.
+  // /info/hours was hidden, so nobody can tell whether /info/prices is it.
   const auto guide = store.guides.read(shop);
-  require(guide.at("workflows").size() == 2);
+  require(guide.at("workflows").size() == 3);
 }
 
 // A note is written by the AI, so a word they said may only be in it if the
 // site's steps showed it without them.
 static void ownNote() {
   Store store;
-  const Site site{"Search for Marlowe", "", "/hours", "Search", ""};
+  const Site site{"Search for Marlowe", "", "/hours", "Times", ""};
   store.learn(visitTo(site), site.said);
   const auto learned = store.learn(visitTo(site), site.said).at(0);
   const auto id = learned.repeated;
@@ -607,10 +606,9 @@ static void ownNote() {
   require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", terms, anything).empty());
   require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", {}, anything, {}, {"Marlowe"}).empty());
   require(!store.guides.takeTopic(shop, id, "Messages\nThe search covers messages too.", terms, anything).empty());
-  store.learn(visitTo(site), "Is it open?");
+  store.learn(visitTo({"", "", "/hours", "Search", ""}), "Is it open?");
   require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", terms, anything).empty());
-  const auto now = store.guides.read(shop).at("/workflows/0/id"_json_pointer).get<string>();
-  require(store.guides.takeTopic(shop, now, "Messages\nThe search covers messages too.", terms, anything).empty());
+  require(store.guides.takeTopic(shop, id, "Messages\nThe search covers messages too.", terms, anything).empty());
 }
 
 // A site only a memory named isn't kept, unless the person named it as well.
@@ -687,6 +685,10 @@ static void resultTitle() {
 }
 
 static bool has(const string &text, const string &part) { return text.find(part) != string::npos; }
+static string lowered(string text) {
+  transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
+  return text;
+}
 
 // Goose showed all it stored: the first page, what was read, and kinds of page.
 static void showsStored() {
@@ -703,9 +705,9 @@ static void showsStored() {
   // An address with nothing of the site's in it tells nobody anything.
   Store blank;
   SiteTrace name;
-  name.open(shop + "/marlowe", "Profile");
-  name.read(shop + "/marlowe", "Profile");
-  blank.learn(name, "", "Marlowe");
+  name.open(shop + "/88123", "Profile");
+  name.read(shop + "/88123", "Profile");
+  blank.learn(name);
   require(!blank.guides.read(shop).is_null() && blank.guides.shown(shop, true).empty());
 }
 
@@ -747,7 +749,7 @@ static void saidWords() {
                           Case{.path = "/team/may", .said = "hello", .typed = "May Turner"}, Case{.path = "/may", .said = "May", .typed = "May"},
                           Case{.path = "/team/may", .said = "hello", .memory = "May is my sister"}}) {
     const auto saved = alone(one);
-    require(!has(saved, one.path + "\"") && has(saved, "{name}"));
+    require(!has(saved, one.path + "\"") && (saved == "null" || has(saved, "{name}")));
   }
   // Only the first part of an address, and only a button or a box.
   const auto deeper = alone({.path = "/team/marlowe"});
@@ -771,9 +773,9 @@ static void saidWords() {
     return in.guides.takeTopic(shop, id, "Topic: Messages\nMarlowe answers in the evening.", terms, anything, in.guides.generation());
   };
   require(note(store) == "not safe to keep");
+  const auto before = store.guides.read(shop);
   learnt(store, {.typed = "Marlowe"});
-  const auto after = store.guides.read(shop).at("workflows");
-  require(after.size() == 2 && !has(after.back().dump(), "arlowe"));
+  require(store.guides.read(shop) == before);
   // Nor does opening the page again, for something else, make it so. The guide
   // itself can be what named it.
   Store plain;
@@ -786,6 +788,88 @@ static void saidWords() {
   // Once the same steps work where nobody said it, it is.
   learnt(plain, {.said = "hello"});
   require(note(plain).empty());
+}
+
+// Whatever a task would add, wherever it is and whatever the guide had before: a
+// word that was typed or is in a memory means nothing of that task is saved.
+static void lastCheck() {
+  const auto visit = [](const string &path, const string &button) {
+    SiteTrace trace;
+    trace.open(shop + "/", "Home");
+    trace.open(shop + path, "Page");
+    trace.act(shop, "click", "button", button);
+    trace.act(shop, "click", "button", "Next");
+    trace.read(shop + path, "Page");
+    return trace;
+  };
+  for (const bool remembered : {false, true}) {
+    const auto learn = [&](Store &store, const SiteTrace &trace) {
+      PersonalTerms terms;
+      if (!remembered)
+        terms.type("Li");
+      store.guides.learn(trace, terms, anything, remembered ? vector<string>{"Li is my sister"} : vector<string>{});
+    };
+    // The guide had the word already.
+    Store known;
+    known.learn(visit("/team/li", "Li"));
+    const auto before = known.guides.read(shop);
+    require(has(before.dump(), "/team/li"));
+    learn(known, visit("/team/li/orders", "Li"));
+    require(known.guides.read(shop) == before);
+    // In a search's address.
+    Store search;
+    SiteTrace typing;
+    typing.open(shop + "/", "Home");
+    typing.act(shop, "type", "searchbox", "Search", "", "", "Li");
+    typing.act(shop, "click", "button", "Go");
+    typing.read(shop + "/li/search?q=Li", "Results");
+    learn(search, typing);
+    require(search.guides.read(shop).is_null());
+    // In what looks like one of our own blanks, or a key, or a tool.
+    for (const string name : {"Select {Li}", "{Li}", "{li", "%7BLi%7D"}) {
+      Store braces;
+      learn(braces, visit("/people", name));
+      require(!has(lowered(braces.guides.read(shop).dump()), "li}") && !has(braces.guides.read(shop).dump(), "{li"));
+    }
+    Store path;
+    learn(path, visit("/people/{li}", "Info"));
+    require(!has(path.guides.read(shop).dump(), "{li"));
+    Store tool;
+    auto tools = visit("/people", "Info");
+    tools.tool("pages__shop_example_page__message_li");
+    learn(tool, tools);
+    require(!has(tool.guides.read(shop).dump(), "_li"));
+    // Another task on the site still teaches.
+    learn(tool, visit("/people", "Info"));
+    require(has(tool.guides.read(shop).dump(), "/people"));
+  }
+  // Whatever its accents or capitals.
+  for (const string name : {"Message JOSÉ", "MessageJose", "Jose"}) {
+    Store accents;
+    accents.learn(visit("/people", name), "", "José");
+    require(accents.guides.read(shop).is_null());
+  }
+  // A role is a page's own text as well.
+  Store role;
+  auto odd = visit("/people", "Info");
+  odd.act(shop, "click", "li", "More");
+  role.learn(odd, "", "Li");
+  require(!has(role.guides.read(shop).dump(), "li\""));
+  // A blank isn't a match: these are two tasks, and neither shows that the name
+  // the person said is the site's.
+  Store store;
+  PersonalTerms said;
+  said.hear("Write to Marlowe about violets");
+  for (const string role : {"tab", "link"}) {
+    auto first = visit("/marlowe", "Info");
+    first.act(shop, "click", role, "Violets");
+    store.guides.learn(first, said, anything);
+    auto second = visit("/marlowe", "Info");
+    second.act(shop, "click", role, "Cancel");
+    require(store.learn(second).at(0).repeated.empty() || role == "link");
+    for (const auto &section : store.guides.read(shop).at("sections"))
+      require(section.value("url", "") != "/marlowe" || section.value("/x-skink/said"_json_pointer, false));
+  }
 }
 
 // Another process has the notes' lock. Learning gives up at once, since the next
@@ -968,6 +1052,7 @@ int main(int argc, char **argv) {
   if (on("stored")) showsStored();
   if (on("published")) publishedWords();
   if (on("said")) saidWords();
+  if (on("last")) lastCheck();
   if (on("locked")) locked();
   if (on("unchanged")) unchangedPage();
   if (on("reads")) readsRepeat();
