@@ -305,21 +305,6 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         return;
       if (guide.is_null())
         guide = {{"version", 1}, {"sections", json::array()}, {"workflows", json::array()}};
-      // What was only said before, and is typed now, is theirs after all.
-      for (const char *list : {"sections", "workflows"}) {
-        json still = json::array();
-        for (const auto &one : guide.at(list)) {
-          json map;
-          map[list] = json::array();
-          map[list].push_back(one);
-          const json before = map;
-          if (one.value("/x-skink/said"_json_pointer, false))
-            generalizeMap(map, blank);
-          if (map == before)
-            still.push_back(one);
-        }
-        guide[list] = still;
-      }
       LearnedSite site{origin, ""};
       set<string> shown; // pages whose words the same steps now had without anybody saying them
       for (auto &workflow : incoming["workflows"]) {

@@ -761,7 +761,8 @@ static void saidWords() {
     require(has(alone({.path = path, .said = "hello"}), "\"" + path + "\""));
   require(has(alone({.path = "/orders/88123", .said = "hello"}), "/orders/{n}"));
   // What stayed this way isn't proof that the word is the site's: a note can't
-  // have it, and what's typed later still goes.
+  // have it. Typing it later blanks it in that task, not in what was saved before,
+  // as in goose.
   Store store;
   learnt(store, {});
   learnt(store, {});
@@ -773,7 +774,8 @@ static void saidWords() {
   };
   require(note(store) == "not safe to keep");
   learnt(store, {.typed = "Marlowe"});
-  require(!has(store.guides.read(shop).dump(), "arlowe"));
+  require(note(store) == "not safe to keep");
+  require(has(store.guides.read(shop).dump(), "Message {value}"));
   // Nor does opening the page again, for something else, make it so. The guide
   // itself can be what named it.
   Store plain;
@@ -1020,6 +1022,44 @@ static void typedAddresses() {
       for (const auto &step : workflow.at("steps"))
         require(!step.contains("section") || pages.contains(step.at("section").get<string>()));
   }
+  // What the site taught before stays, whatever is typed there later: "read" is
+  // in Skink's own words, and "events" in the address the person asked about.
+  for (const string word : {"read", "the", "ticket", "events"}) {
+    Store store;
+    const auto events = [&] {
+      SiteTrace visit;
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "click", "button", "Events");
+      visit.act(shop, "click", "button", "Tickets");
+      visit.read(shop + "/events", "Events");
+      return store.learn(visit, "show me the events");
+    };
+    events();
+    SiteTrace search;
+    search.open(shop + "/", "Home");
+    search.act(shop, "type", "textbox", "Search", "", "", word);
+    search.act(shop, "click", "button", "Go");
+    search.read(shop + "/find", "Results");
+    store.learn(search, "", word);
+    require(has(store.guides.read(shop).dump(), "Tickets") && has(store.guides.read(shop).dump(), "\"/events\""));
+    const auto again = events();
+    require(!again.empty() && !again.front().repeated.empty());
+  }
+  // Nor does another search start the count again.
+  Store cart;
+  for (const string word : {"lamp", "art", "lamp"}) {
+    SiteTrace visit;
+    visit.open(shop + "/", "Home");
+    visit.act(shop, "type", "textbox", "Search", "", "", word);
+    visit.act(shop, "click", "button", "Add to cart");
+    visit.read(shop + "/cart", "Cart");
+    cart.learn(visit, "add a " + word + " to my cart", word);
+  }
+  int most = 0;
+  const auto carts = cart.guides.read(shop);
+  for (const auto &workflow : carts.at("workflows"))
+    most = max(most, workflow.value("/x-skink/runs"_json_pointer, 0));
+  require(most >= 2);
   // Two buttons named by what was typed can be two tasks.
   Store store;
   for (const string word : {"violet", "amber"}) {
