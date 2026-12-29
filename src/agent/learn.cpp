@@ -80,7 +80,7 @@ bool Session::mayUseSavedTools(const Turn &turn, const string &origin) const try
 // Beside the site's own, with the same kind of name. The site's own wins. Only
 // where the window can run them, and the person lets Skink act.
 void Session::addSavedTools(Turn &turn, const json &reply, const vector<string> &sites, json &list) {
-  turn.savedToolsRun = turn.useSteps && siteAuthoringOn() && memoryEnabled &&
+  turn.savedToolsRun = turn.useSteps && !severalTasks && siteAuthoringOn() && memoryEnabled &&
       reply.value("/_meta/skink/savedTools"_json_pointer, json()) == true;
   const string origin = "https://" + turn.listedAddress;
   if (turn.listedAddress.empty() || !publicSite(origin) || !mayUseSavedTools(turn, origin))
@@ -277,7 +277,7 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
   // At most one question after a turn.
   const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
-  if (site == learned.end() || !siteAuthoringOn() || learnStopped || !memoryEnabled)
+  if (site == learned.end() || severalTasks || !siteAuthoringOn() || learnStopped || !memoryEnabled)
     return;
   const bool offers = !lesson.open.empty() && site->origin == lesson.open;
   common_chat_msg system, question, done, note;

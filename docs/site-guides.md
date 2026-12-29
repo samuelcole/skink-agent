@@ -26,7 +26,7 @@ If the person only named the site, a search or a page from its guide opens as it
 
 ## Learning how a site works
 
-`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It does nothing for a client that can show several tasks at work (`severalTasks` in [the protocol](protocol.md)), and nor does `SKINK_SITE_AUTHORING=1`. `SKINK_SITE_GUIDES=1` still works there. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. This works with one task or several (`severalTasks` in [the protocol](protocol.md)). With several tasks, `SKINK_SITE_AUTHORING=1` still has no effect: Skink neither asks for notes nor uses saved tools. Learning works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
 
 What's learned, in the same file for each site:
 

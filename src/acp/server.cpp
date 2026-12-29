@@ -477,7 +477,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         // The browser says this on every message. A missing or odd value
         // never lets a private window use or teach a guide.
         turn.siteTrace.reset();
-        turn.useSteps = siteLearningOn() && !severalTasks && browserClient && !browserApprovals &&
+        turn.useSteps = siteLearningOn() && browserClient && !browserApprovals &&
                         memoryEnabled &&
                         p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
         if (turn.useSteps && userTyped && !handedBack && !turn.retry && !looks)

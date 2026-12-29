@@ -211,8 +211,9 @@ bool SiteGuides::learning(const function<void()> &change) const {
   for (int tries = 0; tries < 10; ++tries) {
     if (tries)
       this_thread::sleep_for(chrono::milliseconds(20));
-    unique_lock<mutex> guard(changing, try_to_lock);
-    if (guard && tryFileLock(folder, change))
+    // Wait for our own tasks. Only another process can cost us a retry.
+    lock_guard<mutex> guard(changing);
+    if (tryFileLock(folder, change))
       return true;
   }
   return false;
