@@ -144,6 +144,15 @@ class Handler(BaseHTTPRequestHandler):
         what = "hold" if what.endswith(", hold") else what
         if "Answer with one word" in str(last["content"]):
             event({"content": "yes"}, "stop")
+        elif what == "visit":
+            route = ["home", "catalogue", "hours" if task == "ann" else "events"]
+            n = sum(t == task for t, _ in server.used) % 3
+            if last["role"] == "user" or n:
+                call = {"name": "pages__webpane_open", "arguments": json.dumps({"url": "https://library.example/" + route[n]})}
+                event({"tool_calls": [{"index": 0, "id": f"open-{n}", "type": "function", "function": call}]}, "tool_calls")
+            else:
+                server.gate(task).wait(LIMIT)
+                event({"content": "The library opens at nine."}, "stop")
         elif what.endswith("find what I did before") and last["role"] == "user":
             call = {"name": "tasks__search", "arguments": json.dumps({"query": "watering"})}
             event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
@@ -188,7 +197,12 @@ class Handler(BaseHTTPRequestHandler):
                     "type": "object", "properties": {"url": {"type": "string"}}}})
         elif request["method"] == "tools/call":
             self.server.used.append((task, request["params"]["arguments"]))
-            result = {"content": [{"type": "text", "text": "page-of-" + task}]}
+            text = "page-of-" + task
+            if request["params"]["name"] == "webpane_open":
+                text = json.dumps({"url": request["params"]["arguments"]["url"], "title": "Library"})
+            result = {"content": [{"type": "text", "text": text}]}
+        elif request["method"] == "skink/site_file" and request["params"]["path"] == "/llms.txt":
+            result = {"origin": "https://library.example", "text": "# Library\n> Every branch."}
         body = json.dumps({"jsonrpc": "2.0", "id": request.get("id"), "result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -1136,6 +1150,21 @@ def remembering(slow=0, more=None, **options):
             yield client, server
 
 
+def learning_together():
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.opens = True
+        tasks = ("ann", "bob")
+        prompts = [client.prompt("visit", task, skinkTyped=True, privateBrowsing=False) for task in tasks]
+        until(lambda: len(server.used) == 6, "both routes")
+        for task in tasks:
+            server.gate(task).set()
+        for prompt in prompts:
+            client.ended(prompt)
+        guide = Path(client.store, "site-guides/https-library.example.json")
+        until(lambda: guide.exists() and {"/hours", "/events"} <= {
+            s["url"] for s in json.loads(guide.read_text())["guide"]["sections"]}, "both routes saved")
+
+
 def looking_things_up():
     """One task is stopped while the window hasn't answered for its memories.
     Another looks something up meanwhile, and the memory service stays."""
@@ -1930,6 +1959,7 @@ for name, check in [
     ("too many requests", too_many_requests),
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
+    ("learning together", learning_together),
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
