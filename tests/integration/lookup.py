@@ -210,7 +210,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None, quick=None,
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
-        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn"):
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn", button=False, online_memory=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -273,7 +273,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if recall in ("nothing", "expire second"):
             env["SKINK_TEST_PERMISSION_SECONDS"] = "1"
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
-                         ("SKINK_SITE_GUIDES", learns)):
+                         ("SKINK_SITE_GUIDES", learns), ("SKINK_ONLINE_MEMORY", online_memory)):
             env.pop(name, None)
             if on:
                 env[name] = "1"
@@ -411,7 +411,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         time.sleep(0.02)
                     print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))), file=proc.stdin, flush=True)
                 threading.Thread(target=stop_soon, daemon=True).start()
-            extra = handed(then, bool(memories or unreadable))
+            extra = handed(then, not button and bool(memories or unreadable))
             if preview:  # the model starts on the words before they're sent
                 print(json.dumps(dict(jsonrpc="2.0", method="skink/preview",
                                       params=dict(sessionId=sid, words=then, token="t"))), file=proc.stdin, flush=True)
@@ -2680,6 +2680,35 @@ def _():
         assert "half past three" not in r["log"] + json.dumps(r["replay"]), "the guess was shown"
         assert len(r["searches"]) == 1 and r["searches"][0][0]["query"] == asked, r["searches"]
         assert r["calls"][3:] == [("webpane_open", OAK["args"]), ("webpane_read", {}), ("webpane_point", FOUND["args"])], r["calls"]
+
+
+@check("a cut online answer retains the typed question once, not the Go on button")
+def _():
+    question = "My daughter is allergic to nuts. Write a week of dinners."
+    seed = "The user likes soup."
+    cut = {"text": "Monday: tomato soup and bread. " * 12, "cut": True}
+    done = {"text": "Tuesday: lentils and rice."}
+    how = dict(mode="gecko", online=True, online_memory=True, question=question,
+               memories=[seed], recalls=False)
+    control = run([done], **how)
+    assert control["kept"] == [seed, question], control["kept"]
+    failed = run([{"fails": True}], fails=True, **how)
+    assert failed["stop"] == "failed" and failed["kept"] == [seed], failed["kept"]
+    disabled = run([cut], **{**how, "online_memory": False})
+    assert disabled["stop"] == "max_tokens" and disabled["kept"] == [seed], disabled["kept"]
+    stopped = run([done, {**cut, "slow": True}], then="Remember I like pears.", stop_then=1, **how)
+    assert stopped["kept"] == [seed, question] and "cancelled" in stopped["log"], stopped["kept"]
+    alone = run([cut], **how)
+    assert alone["stop"] == "max_tokens" and alone["kept"] == [seed, question], alone["kept"]
+    for restart in (False, True):
+        for words, button in (("Go on", True), ("go on", False)):
+            r = run([cut] if restart else [cut, done], restart=[done] if restart else None,
+                    then=words, button=button, **how)
+            assert r["stop"] == "max_tokens", (r["stop"], r["said"])
+            reply = "".join(u["content"]["text"] for u in r["resumed"] if u["sessionUpdate"] == "agent_message_chunk")
+            assert reply == done["text"], r["resumed"]
+            expected = [seed, question] + ([] if button else [words])
+            assert r["kept"] == expected, (restart, words, r["kept"])
 
 
 @check("going on, memory is asked about the question, and never keeps words that only say to go on")

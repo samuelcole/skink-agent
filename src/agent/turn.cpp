@@ -1365,6 +1365,19 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   // cleared busy) must never fall into a catch below and close it again.
   Attempt attempt{turn};
   auto &turnEnded = attempt.ended;
+  // A cut answer unwinds the try block. Keep the decision about the user's
+  // words, not the answer, for both ways of finishing the turn.
+  bool keepWords = false;
+  auto retainTyped = [&](unique_lock<mutex> &lock) {
+    if (!keepWords || !memoryEnabled)
+      return;
+    lock.unlock();
+    try {
+      retainTurn(turn, judge, visible);
+    } catch (...) {
+    }
+    lock.lock();
+  };
   auto closeTurn = [&](const string &stopReason, const string &tool = "") {
     if (turnEnded)
       return;
@@ -1592,6 +1605,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
+    // Words that only mean "go on" say nothing worth remembering.
+    keepWords = typed && (!goesOn || more);
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then
     // it's part of the question. Only in a note, a small model passed over it.
     const string asked =
@@ -2667,15 +2682,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Asked to say it isn't enough: Skink's own words may have ended the turn.
     if (turn.saysNoMemory && saysMemoryClosed(turn.said))
       chat.toldNoMemory = true;
-    // Words that only mean "go on" say nothing worth remembering.
-    if (typed && memoryEnabled && (!goesOn || more)) {
-      lock.unlock();
-      try {
-        retainTurn(turn, judge, visible);
-      } catch (...) {
-      }
-      lock.lock();
-    }
+    retainTyped(lock);
     const string ending = stopsHere ? "max_turn_requests" : "end_turn";
     closeTurn(ending);
     busy = false;
@@ -2685,7 +2692,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     result(id, response);
   } catch (Truncated &) {
     plan.reset();
-    lock_guard lock(approval);
+    unique_lock lock(approval);
     bool cancelled = turn.stopped;
     // The client has its own handling for "cancelled". For "max_tokens",
     // closeTurn() says so in the chat. What was said is kept here, or there'd
@@ -2702,6 +2709,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                  noteForStopReason(reason, "", spoke) + alreadyDone(turn.done));
     } catch (...) {
     }
+    if (!cancelled)
+      retainTyped(lock);
     closeTurn(reason);
     busy = false;
     result(id, {{"stopReason", reason}});
