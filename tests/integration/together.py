@@ -225,8 +225,8 @@ class Agent:
         self.may = {}  # session: whether its words may go now, None to say nothing
         self.sessions = {}
         threading.Thread(target=self.read, daemon=True).start()
-        self.initial = self.ask("initialize", protocolVersion=1,
-                 **({"_meta": {"skink": {"severalTasks": True}}} if together else {}))
+        options = {"_meta": {"skink": {"severalTasks": True}}} if together else {}
+        self.initial = self.ask("initialize", protocolVersion=1, **options)
 
     def read(self):
         for line in self.proc.stdout:
@@ -1552,10 +1552,26 @@ def saved_sign_in_stop():
             assert item(client)["stopReason"] == expected
             log = Path(client.store, "tasks", sid + ".jsonl")
             event = json.loads(log.read_text().splitlines()[-1])
+            assert set(event) == {"type", "seq", "at", "stopReason", "signIn"}, event
             assert event["signIn"] == expected, event
+        client.proc.stdin.close()
+        assert client.proc.wait(timeout=10) == 0
         again = Agent(server, client.store)
         try:
             assert item(again)["stopReason"] == expected
+            # An older log has only the original string. A malformed field
+            # must not let arbitrary names through on read, either.
+            original = log.read_text()
+            lines = original.splitlines()
+            for saved in (None, dict(reason="signed_out", provider="private-account")):
+                event.pop("signIn", None)
+                if saved:
+                    event["signIn"] = saved
+                lines[-1] = json.dumps(event)
+                log.write_text("\n".join(lines) + "\n")
+                old = item(again)
+                assert old["status"] == "failed" and "stopReason" not in old, old
+            log.write_text(original)
             again.sessions["ann"] = sid
             again.ask("session/load", sessionId=sid, cwd=again.store, mcpServers=[])
             again.ended(again.prompt("say", "ann"))

@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Reads one field of an already-parsed log event, giving back "fallback"
@@ -93,8 +94,7 @@ public:
   static std::vector<json> readEventsFor(const std::string &root,
                                          const std::string &session);
 
-  // The text of the last turn, cut to one short passage: what a list of
-  // tasks shows as the result without replaying the whole log.
+  // The last turn's short passage and optional sign-in failure for the list.
   static std::pair<std::string, json> lastResult(const std::string &root,
                                                  const std::string &session);
 

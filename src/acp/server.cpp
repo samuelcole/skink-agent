@@ -176,7 +176,7 @@ void Session::serve(Provider *provider, const string &modelName) {
                        {"mcpCapabilities", {{"http", true}}}}}};
         if (severalTasks)
           body["_meta"]["skink"]["severalTasks"] = true;
-        if (browserClient)
+        if (severalTasks && browserClient)
           body["_meta"]["skink"]["stopReason"] = true;
         if (backgroundLoadActive) {
           // See modelStatusGuard: read-the-state and send-this-reply are

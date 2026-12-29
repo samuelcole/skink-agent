@@ -29,6 +29,8 @@ For Try again the browser can send `_meta.skinkRetry: true` on `session/prompt`.
 
 A full disk while saving an item or draft gives `error.data.reason: "no_space"`. Other write failures don't.
 
+If the last turn failed because a known sign-in ended, the item also has `stopReason`, for example `{"reason":"sign_in_changed","provider":"ChatGPT"}`. The optional `signIn` field on `turn_end` stores only these [fixed labels](protocol.md#several-tasks-at-once), including `key_refused` for a direct refusal. A new turn (including a retry) supersedes it. Older logs need no change.
+
 Only an ACP client can call `skink/items`. No page tool or model output reaches it. Of the list, a model is only ever given completed tasks, as below.
 
 ## Completed tasks, for the model
