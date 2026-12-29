@@ -26,6 +26,17 @@ if hasattr(signal, "alarm"):
     signal.alarm(880)
 
 
+def take(lock):
+    """The lock the agent takes, held until the file is closed."""
+    if os.name == "nt":
+        import msvcrt
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
+
 def until(check, what, seconds=LIMIT):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -466,32 +477,34 @@ def closing_a_page_after_a_failed_delete():
 
 def stopping_while_another_process_has_the_list():
     """An answer is saved, which first undoes a deletion, but another process
-    has the list and doesn't give it back. The other tasks go on."""
-    import fcntl
+    has the list and doesn't give it back. Another task, already with an AI of
+    its own, still stops. One that hasn't read the list yet would wait for it."""
     with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
         gate, saving = Path(folder, "gate"), Path(folder, "saving")
         env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving)}
-        with agent(["ann", "bob", "cat"], native=True, env=env) as (client, _):
+        with agent(["ann", "bob", "cat"], native=True, env=env) as (client, server):
             client.ended(client.prompt("say", "bob"))
             gone = with_a_page(client, "bob")["id"]
-            a, c = client.prompt("gate-please", "ann"), client.prompt("say", "cat")
+            # Before there is a deletion to find: the first to find it is paused.
+            c = on(client, server, "cat", "one", "hold")
+            until(lambda: "cat" in server.asked, "cat's AI to be at work")
+            a = client.prompt("gate-please", "ann")
             until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
             assert "error" in client.reply(client.begin("skink/items", action="remove", id=gone))
             gate.touch()
             until(lambda: Path(f"{saving}.reached").exists(), "her answer to find the deletion")
             with open(Path(client.store, "items/lock"), "r+") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                take(lock)
                 saving.touch()
                 time.sleep(0.5)
                 client.stop("cat")
-                assert client.reply(c, 12)["result"]["stopReason"] in ("cancelled", "end_turn")
+                assert client.reply(c, 12)["result"]["stopReason"] == "cancelled"
             assert client.reply(a, 12)
 
 
 def an_answer_waits_for_the_list():
     """As above, for longer than a change waits. The answer isn't given up for
     that, whether the person stops waiting or not."""
-    import fcntl
     for stops in (False, True):
         with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
             gate, saving = Path(folder, "gate"), Path(folder, "saving")
@@ -505,7 +518,7 @@ def an_answer_waits_for_the_list():
                 gate.touch()
                 until(lambda: Path(f"{saving}.reached").exists(), "her answer to find the deletion")
                 with open(Path(client.store, "items/lock"), "r+") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    take(lock)
                     saving.touch()
                     time.sleep(8)
                     if stops:
@@ -525,7 +538,6 @@ def an_answer_waits_for_the_list():
 def an_answer_waits_though_the_delete_fails_beside_it():
     """As above, but the deletion only fails once her answer is being saved, so
     she can't see it coming."""
-    import fcntl
     with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
         gate, pause, undo = (Path(folder, name) for name in ("gate", "pause", "undo"))
         env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_PAUSE": str(pause),
@@ -542,7 +554,7 @@ def an_answer_waits_though_the_delete_fails_beside_it():
             pause.touch()
             until(lambda: Path(f"{undo}.reached").exists(), "her answer to find the deletion")
             with open(Path(client.store, "items/lock"), "r+") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                take(lock)
                 undo.touch()
                 time.sleep(8)
                 assert not [m for m in client.seen if m.get("id") == a and "method" not in m], client.seen[-1]
@@ -555,14 +567,13 @@ def an_answer_waits_though_the_delete_fails_beside_it():
 def opening_another_chat_while_the_list_is_held():
     """The chat is another AI's, whose own file isn't open yet. Another process
     left a deletion unfinished and has the list. Stop still gets through."""
-    import fcntl
     with agent(["ann", "bob"]) as (client, server):
         a = client.prompt("hold", "ann")
         until(lambda: "ann" in server.asked, "ann at work")
         items = Path(client.store, "items")
         items.mkdir(exist_ok=True)
         with open(items / "lock", "a+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            take(lock)
             (items / "removing").mkdir()
             opened = client.begin("session/load", sessionId="codex-1", cwd=client.store, mcpServers=[])
             time.sleep(0.5)
@@ -577,7 +588,6 @@ def opening_another_chat_while_the_list_is_held():
 def deleting_a_task_as_it_ends():
     """The list is locked by another process as a task's deletion comes, and
     the task ends meanwhile. The agent goes on, for it and for the others."""
-    import fcntl
     with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
         gate = Path(folder, "gate")
         with agent(["ann", "bob"], native=True, env={"SKINK_TEST_GATE": str(gate)}) as (client, _):
@@ -588,7 +598,7 @@ def deleting_a_task_as_it_ends():
             # Before that she reads the list herself, and would wait for the lock.
             until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
             with open(Path(client.store, "items/lock"), "r+") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
+                take(lock)
                 removed = client.begin("skink/items", action="remove", id=item)
                 time.sleep(1)  # the agent waits for the lock
                 gate.touch()
