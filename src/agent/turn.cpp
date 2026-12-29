@@ -1750,8 +1750,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     Favorite favored;
     // Their own question, with nothing left over and no page or site in it.
-    if (typed && memoryEnabled && turn.localTurn && browserClient &&
-        !browserApprovals && !undone.is_object() && !turn.looks && !turn.retry &&
+    if (siteSuggestionsOn() && typed && memoryEnabled && turn.localTurn &&
+        browserClient && !browserApprovals && !undone.is_object() && !turn.looks && !turn.retry &&
         turn.openPageHost.empty() && addressesIn(visible).empty())
       try {
         favored = favorite(turn, provider, visible);

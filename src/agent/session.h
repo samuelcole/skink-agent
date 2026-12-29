@@ -31,6 +31,9 @@
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
 bool siteGuidesOn();
+// Also on trial, by itself: thinking of a site the person told Skink about when
+// a question names none. A site they name can be searched without it.
+bool siteSuggestionsOn();
 bool siteAuthoringOn();
 bool siteLearningOn();
 inline constexpr std::size_t kLongestToolName = 64; // online models take no longer one

@@ -1,6 +1,8 @@
 # Site guides (on trial)
 
-When the window's `webpane_open` takes `search`, a question that names no site can lead to one the user told Skink about: "What should I make next?" can search their favorite woodworking plan site for something a friend wants. The local model decides in a few short questions (`src/memory/favorites.cpp`). Only memories of what the user typed count, the words are never a whole memory, and the user is asked before anything is opened. Online models never do this.
+When the window's `webpane_open` takes `search`, a site the user names can be searched with the site's own search.
+
+With `SKINK_SITE_SUGGESTIONS=1` too, a question that names no site can lead to one the user told Skink about: "What should I make next?" can search their favorite woodworking plan site for something a friend wants. The local model decides in a few short questions (`src/memory/favorites.cpp`). Only memories of what the user typed count, the words are never a whole memory, and the user is asked before anything is opened. Online models never do this.
 
 Skink can remember where a site's own search is, so it can open the results directly. This is off unless the launcher sets `SKINK_SITE_GUIDES=1`. Off, nothing is learned, shown or changed, but a site can still be forgotten.
 
