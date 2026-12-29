@@ -2946,6 +2946,15 @@ def _():
                 assert json.dumps(updates).count(stops) == 1, (case, updates[-4:])
             assert len(r["calls"]) == 60, (case, len(r["calls"]))
             assert stops in told_done(r["seen"][-len(after)]), (case, r["seen"][-len(after)])
+    # A small model that read the page last gave no answer, so nothing is
+    # highlighted.
+    r = run([press, YES] * 58 + [READ_IT, FOUND] + [ANSWER] * 3, **how)
+    assert [c[0] for c in r["calls"]] == ["webpane_act"] * 58 + ["webpane_read"], r["calls"][-3:]
+    assert r["said"].strip() == stops and r["stop"] == "max_turn_requests", (r["said"], r["stop"])
+    # One whose last step failed has said how that ended, and that alone.
+    r = run([press, YES] * 58 + [call("webpane_act", actions=[dict(ref="e9", do="click", why="To go on", effect="none")]), YES] + [ANSWER] * 3, **how)
+    assert "Skink couldn\u2019t press" in r["said"].replace("'", "\u2019") and stops not in r["said"], r["said"]
+    assert r["stop"] == "end_turn" and "goOn" not in json.dumps(r["updates"]), (r["stop"], r["updates"][-3:])
     # One that only looks around has nothing to go on with.
     r = run([press] + [READ_IT] * 20, online=True, **how)
     assert stops not in json.dumps(r["updates"]) and "goOn" not in json.dumps(r["updates"]), r["updates"][-3:]
