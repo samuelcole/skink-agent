@@ -600,6 +600,12 @@ def _():
         read = r["seen"][1]["messages"][-1]["content"]
         assert "Central Library" in read and "use memory, never web search" in read, read
         assert "call pages__web_search now" not in read, read
+    # A memory hit doesn't mean it answers the question.
+    r = run([READ_IT, ANSWER], mode="gecko", memories=["The user likes green tea."],
+            question="How old was the author when she died?", open_page={"host": "library.example"})
+    prompt, read = [s["messages"][-1]["content"] for s in r["seen"][:2]]
+    assert "green tea" in prompt and "before you search" in prompt, prompt
+    assert "Central Library" in read and "search only if neither memory nor the page answers" in read, read
     r = run([READ_IT, ANSWER], mode="gecko", archived=True, open_page={"host": "library.example"})
     assert "tasks__search" in r["seen"][0]["tools"]
     read = r["seen"][1]["messages"][-1]["content"]
