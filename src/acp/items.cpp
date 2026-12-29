@@ -76,11 +76,22 @@ void Session::itemRequest(const json &id, const json &p) {
 }
 
 // With the list locked, so the item can't get another chat meanwhile. What was
-// left on the page is withdrawn, now and after a restart. It's written
-// down before the address goes: if it can't be, both stay as they were.
+// left on the page is withdrawn, now and after a restart. It's written down
+// before the address goes. If it can't be, the address stays and the client
+// can try again, but what was left is withdrawn all the same: they closed it.
 void Session::pageClosed(const string &key) {
   if (key.empty() || !filesystem::exists(TaskLog::logPath(storeRoot, key)))
     return;
+  const auto save = [&](TaskLog &log) { // under taskStream
+    const int before = log.last();
+    try {
+      log.pageClosed();
+    } catch (...) {
+      unsavedCloses[key] = before;
+      throw;
+    }
+    unsavedCloses.erase(key);
+  };
   const auto open = live.find(key);
   if (open == live.end()) {
     {
@@ -90,29 +101,43 @@ void Session::pageClosed(const string &key) {
     }
     TaskLog log;
     log.open(storeRoot, key);
-    log.pageClosed();
+    lock_guard<mutex> stream(taskStream);
+    save(log);
     return;
   }
   const auto turn = turns.find(key);
+  exception_ptr failed;
+  bool resuming;
   {
     lock_guard<mutex> stream(taskStream);
-    open->second.task.pageClosed();
+    try {
+      save(open->second.task);
+    } catch (...) {
+      failed = current_exception();
+    }
     ++open->second.closes;
-    if (turn == turns.end() || !turn->second.running || !turn->second.resuming)
-      return;
+    resuming = turn != turns.end() && turn->second.running && turn->second.resuming;
   }
+  if (resuming)
+    endResumed(turn->second);
+  if (failed)
+    rethrow_exception(failed);
+}
+
+// Ends work taken up from a page that's closed now.
+void Session::endResumed(Turn &turn) {
   {
     // A question about something else isn't withdrawn with the page. One that
     // was never sent is nobody's to answer.
     lock_guard<mutex> guard(pendingPermissionGuard);
-    const auto &asked = turn->second.pendingPermission;
+    const auto &asked = turn.pendingPermission;
     if (asked && asked->sent && !asked->resolved &&
         (asked->title == kSearchTool || archiveTool(asked->title))) {
-      turn->second.endsWithCall = true;
+      turn.endsWithCall = true;
       return;
     }
   }
-  stop(turn->second); // takes approval, which comes before taskStream
+  stop(turn); // takes approval, which comes before taskStream
 }
 
 // The words the person hasn't sent. Only an ACP client reaches these too, and

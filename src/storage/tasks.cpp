@@ -274,12 +274,15 @@ void TaskLog::append(json event) {
 void TaskLog::appendAll(vector<json> events) {
   lock_guard lock(*guard);
   string lines;
+  int next = sequence;
   for (auto &event : events) {
-    event["seq"] = ++sequence;
+    event["seq"] = ++next;
     event["at"] = now();
     lines += dumpSafe(event) + "\n";
   }
   appendStore(path, lines);
+  // Only now: opened again, the log goes on from what it really holds.
+  sequence = next;
 }
 
 void TaskLog::text(const string &chunk) {

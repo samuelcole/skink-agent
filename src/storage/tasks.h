@@ -119,6 +119,8 @@ public:
   // The person closed the task's last page. Words still being written stay
   // where they are: if this can't be saved, they aren't lost with it.
   void pageClosed() { append({{"type", "page_closed"}}); }
+  // The number of the last event. A later one's is higher.
+  int last() const { return sequence; }
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
   // No rawInput is logged at all: see the .cpp for why. A live tool_call
   // keeps the original, full title and its rawInput; only what's written

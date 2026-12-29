@@ -327,7 +327,7 @@ string_view Session::replayTaskLocked(const string &key) {
               {{"content",
                 {{"type", "text"},
                  {"text", (replied && !text->empty() ? "\n\n" : "") + *text}}},
-               {"_meta", lastClose && &e < lastClose ? json::object() : handBackMeta(eventField<string>(e, "tool", ""),
+               {"_meta", (lastClose && &e < lastClose) || closedSince(key, e) ? json::object() : handBackMeta(eventField<string>(e, "tool", ""),
                                      eventField<string>(e, "site", ""),
                                      eventField<string>(e, "page", ""))}});
       replied = true;
@@ -437,12 +437,26 @@ json Session::handBackMeta(const string &tool, const string &site,
   return {{"skink", {{"handBack", offer}}}};
 }
 
+// Whether the person closed the page after this event, in a close that couldn't
+// be written down.
+bool Session::closedSince(const string &key, const json &event) const {
+  const auto close = unsavedCloses.find(key);
+  return close != unsavedCloses.end() &&
+         eventField<int>(event, "seq", 0) <= close->second;
+}
+
 // A step left at the end of the last turn can be taken up after a restart too.
 void Session::restoreLeft(const string &key) {
   auto &chat = live.at(key);
+  lock_guard<mutex> stream(taskStream);
   bool looked = false; // a look leaves what was left as it was
+  bool unsaved = unsavedCloses.contains(key);
   for (const auto &e : chat.task.readEvents()) {
     const auto type = eventField<string>(e, "type", "");
+    if (unsaved && !closedSince(key, e)) {
+      ++chat.closes;
+      unsaved = false;
+    }
     if (type == "turn_start")
       looked = eventField<bool>(e, "looked", false);
     if (type == "page_closed")
@@ -475,6 +489,7 @@ void Session::restoreLeft(const string &key) {
       chat.leftOffered = true;
     }
   }
+  chat.closes += unsaved;
 }
 
 string_view Session::replayTask(const string &key) {
