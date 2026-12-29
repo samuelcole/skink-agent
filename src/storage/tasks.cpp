@@ -7,11 +7,11 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <random>
 #include <regex>
-#include <sstream>
 using namespace std;
 using json = nlohmann::json;
 
@@ -58,6 +58,31 @@ bool parseLine(const string &line, const string &path, json &out,
     cerr << "skink-agent: skipping a malformed task log line in " << path
         << endl;
   return false;
+}
+
+// Goes over a log's events, the same way for everyone who reads or counts
+// them: in binary, or Windows would end some lines, or the file, elsewhere.
+// header gets the first line. Returns how many bytes were read.
+uintmax_t scan(const filesystem::path &path, const function<void(json &)> &each,
+               string *header = nullptr) {
+  ifstream in(path, ios::binary);
+  const auto name = utf8Path(path);
+  uintmax_t seen = 0;
+  bool first = true;
+  for (string line; getline(in, line);) {
+    seen += line.size() + !in.eof();
+    if (line.empty() || line == "\r")
+      continue;
+    if (exchange(first, false)) {
+      if (header)
+        *header = line;
+      continue;
+    }
+    json event;
+    if (parseLine(line, name, event, in.eof()))
+      each(event);
+  }
+  return seen;
 }
 } // namespace
 
@@ -125,10 +150,10 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
   auto p = logPath(root, session);
   if (!filesystem::exists(p))
     return json();
-  ifstream in(p);
+  ifstream in(p, ios::binary);
   string line;
-  if (!getline(in, line) || line.empty())
-    return json();
+  while (getline(in, line) && (line.empty() || line == "\r")) // as scan() does
+    ;
   // The header has no "type" field (it isn't an event), so this can't go
   // through parseLine's event-shaped check; a header that fails to parse
   // at all just means an unreadable log, same as a missing one.
@@ -139,43 +164,21 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
   }
 }
 
-// The events of a log opened in binary, the same way for everyone who reads or
-// counts them.
-static vector<json> eventsIn(istream &in, const string &path) {
-  vector<json> events;
-  string line;
-  bool first = true;
-  while (getline(in, line)) {
-    if (line.empty() || line == "\r")
-      continue;
-    if (exchange(first, false))
-      continue;
-    json event;
-    if (parseLine(line, path, event, in.eof()))
-      events.push_back(std::move(event));
-  }
-  return events;
-}
-
 vector<json> TaskLog::readEventsFor(const string &root,
                                     const string &session) {
-  auto p = logPath(root, session);
-  if (!filesystem::exists(p))
-    return {};
-  ifstream in(p, ios::binary);
-  return eventsIn(in, utf8Path(p));
+  vector<json> events;
+  const auto p = logPath(root, session);
+  if (filesystem::exists(p))
+    scan(p, [&](json &event) { events.push_back(std::move(event)); });
+  return events;
 }
 
 size_t TaskLog::countEvents(const string &root, const string &session) {
   const auto p = logPath(root, session);
-  ifstream in(p, ios::binary);
-  stringstream all;
-  all << in.rdbuf();
+  size_t count = 0;
+  const auto seen = scan(p, [&](json &) { ++count; });
   // A read that fails halfway ends like the file does.
-  if (all.str().size() != filesystem::file_size(p))
-    return 0;
-  all.clear();
-  return eventsIn(all, utf8Path(p)).size();
+  return seen == filesystem::file_size(p) ? count : 0;
 }
 
 string TaskLog::lastAnswer(const string &root, const string &session) {
@@ -215,26 +218,11 @@ void TaskLog::open(const string &root, const string &session) {
   path = logPath(root, session);
   textBuffer.clear();
   require(filesystem::exists(path));
-  ifstream in(path);
-  string line;
-  bool first = true;
   int maxSeq = 0;
-  json header;
+  string header;
   receiptIds.clear();
   string openReceipt; // the controlId of the turn_start just seen, if any
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      // The header itself must be readable: without it there is no
-      // identifier or provenance to open this log as.
-      header = json::parse(line);
-      first = false;
-      continue;
-    }
-    json obj;
-    if (!parseLine(line, utf8Path(path), obj, in.eof()))
-      continue;
+  scan(path, [&](json &obj) {
     // A line can parse as a well-formed event (an object with a string
     // "type") and still carry a field of the wrong JSON type, or be
     // missing one this code expects (a hand-edited or partly-written
@@ -273,9 +261,10 @@ void TaskLog::open(const string &root, const string &session) {
         receiptIds.insert(openReceipt);
       openReceipt.clear();
     }
-  }
-  require(!first);
-  identifier = header.at("identifier").get<string>();
+  }, &header);
+  // The header itself must be readable: without it there is no identifier or
+  // provenance to open this log as.
+  identifier = json::parse(header).at("identifier").get<string>();
   sequence = maxSeq;
 }
 
@@ -296,7 +285,7 @@ void TaskLog::appendAll(vector<json> events) {
     event["at"] = now();
     lines += dumpSafe(event) + "\n";
   }
-  appendStore(path, lines);
+  appendStore(path, lines, false); // a new one would have no header
 }
 
 void TaskLog::text(const string &chunk) {
@@ -448,8 +437,8 @@ bool TaskLog::hasReceipt(const string &controlId) const {
 
 vector<json> TaskLog::readEvents() const {
   lock_guard lock(*guard);
-  if (path.empty() || !filesystem::exists(path))
-    return {};
-  ifstream in(path, ios::binary);
-  return eventsIn(in, utf8Path(path));
+  vector<json> events;
+  if (!path.empty() && filesystem::exists(path))
+    scan(path, [&](json &event) { events.push_back(std::move(event)); });
+  return events;
 }

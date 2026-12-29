@@ -105,8 +105,6 @@ void Session::pageClosed(const string &key) {
     lock_guard<mutex> stream(taskStream);
     if (!failed)
       try {
-        // Writing to a log that's gone would start one without its header.
-        require(filesystem::exists(TaskLog::logPath(storeRoot, key)));
         (open == live.end() ? log : open->second.task).pageClosed();
         unsavedCloses.erase(key);
       } catch (...) {
