@@ -180,6 +180,10 @@ class Server(BaseHTTPRequestHandler):
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
+        elif "_page__" in name and args.get("id") in ("started", "silent", "unavailable"):
+            text = json.dumps({"playbackStarted": True, "date": "May 8"})
+            started = {"started": True, "silent": False, "unavailable": None}[args["id"]]
+            more = {"_meta": {"skink": {"playbackStarted": started}}}
         elif "_page__" in name and args.get("id") in ("unknown", "omitted", "mediaStarted", "e7", "e8"):
             text = json.dumps({"observedEffect": "mediaStarted", "date": "May 8"})
             if args["id"] != "omitted":
@@ -1543,6 +1547,22 @@ def expect_terminal(r, answer, requests=1):
     replay = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
     assert r["said"] == replay == answer, (r["said"], replay)
     assert len(r["seen"]) == requests and r["stop"] == "end_turn", (len(r["seen"]), r["stop"])
+
+
+@check("playback facts reach local and online models even without a proposal")
+def _():
+    for case, fact in (("started", "Skink observed audio or video playback starting."),
+                       ("silent", "Skink did not observe audio or video playback starting."),
+                       ("unavailable", "Skink could not check whether audio or video playback started.")):
+        action = call(ORDERS["name"], id=case)
+        opts = dict(mode="gecko", tools=(OPEN, READ, POINT, ORDERS), answers="allow")
+        for old in (False, True):
+            r = run([action, ANSWER], old_ui=old, **opts)
+            assert fact in told_last(r) and "May 8" in told_last(r), told_last(r)
+            assert r["calls"] == [(ORDERS["name"], {"id": case})]
+        r = run([ANSWER], moved=[action, ANSWER], **opts)
+        message = r["online"][1]["messages"][-1]["content"]
+        assert fact in message and "May 8" in message, message
 
 
 @check("a proposed observation is separate from the site call and never proves it worked")
