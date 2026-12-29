@@ -51,8 +51,9 @@ std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
 
 // The agent's own durable record of a task as it happens: what a person
 // watching would see, mid-turn and across a restart, never page text,
-// headers, recall resources or model-only nudges, and never fed to the
-// model. One append-only JSON Lines file per session,
+// headers, recall resources or model-only nudges. Crash recovery uses the
+// question and safe page-action lines for the model, not the whole log.
+// One append-only JSON Lines file per session,
 // STORE/tasks/<sessionId>.jsonl: a header line, then one JSON object per
 // event, each carrying its own "seq" and "at".
 //
@@ -106,9 +107,18 @@ public:
 
   // handedBack: the person pressed a button, so question is only for the model
   // and the log. The window is never sent it.
-  void turnStart(const std::string &question, bool handedBack = false);
+  // looked: they pressed it on a page, with no question at all.
+  // provider: the AI it goes to, as Provider::who() says. Empty if none.
+  // typed: the browser said that the person typed the question.
+  void turnStart(const std::string &question, bool handedBack = false,
+                 bool looked = false, const std::string &provider = "",
+                 bool typed = false, std::optional<size_t> priorTurns = {});
+  void disclosure(bool recalled);
   void text(const std::string &chunk);
   void flushText();
+  // The person closed the task's last page. Words still being written stay
+  // where they are: if this can't be saved, they aren't lost with it.
+  void pageClosed() { append({{"type", "page_closed"}}); }
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
   // No rawInput is logged at all: see the .cpp for why. A live tool_call
   // keeps the original, full title and its rawInput; only what's written
@@ -121,20 +131,31 @@ public:
   // left: it wasn't done because the person was using the page.
   void toolStatus(const std::string &toolCallId, const std::string &status,
                   const nlohmann::json &passage = nlohmann::json(),
-                  bool left = false);
+                  bool left = false, bool keptOpen = false);
+  // One of the things a call did, such as a click. text names what it was
+  // done to, never what was typed.
+  void toolStep(const std::string &toolCallId, const std::string &text,
+                const std::string &status, bool uncertain, size_t step);
+  // Model-only dispatch and outcome, never the arguments or the page's reply.
+  void pageAction(const std::string &toolCallId, const std::string &line,
+                  bool starting, size_t step);
   // The end of an answer that left a step to the person, and what is taken up
   // again when they hand the page back: the tool, and the address of a page
   // that was to be opened, if it holds no secret. Nothing else the call was
   // given is kept but its site: see toolCall.
   void handBack(const std::string &text, const std::string &asked,
             const std::string &tool, const std::string &url,
-            const std::string &site);
+            const std::string &site,
+                const std::string &page = "");
   void permissionOpen(const std::string &requestId,
                       const std::string &toolCallId);
   void permissionClose(const std::string &requestId,
                        const std::string &outcome);
   // tool: the sanitized name of the tool that failed the turn, if known.
-  void turnEnd(const std::string &stopReason, const std::string &tool = "");
+  // A failed request may already have opened the address in its question.
+  // Keep that fact, never another copy of the address or tool arguments.
+  void turnEnd(const std::string &stopReason, const std::string &tool = "",
+               bool openedRequest = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact

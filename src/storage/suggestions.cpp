@@ -147,7 +147,7 @@ json Suggestions::load() const {
     }
     return doc;
   } catch (const exception &) {
-    throw SuggestionsUnreadable("Cannot read the suggestions: " + file.string());
+    throw SuggestionsUnreadable("Cannot read the suggestions: " + utf8Path(file));
   }
 }
 

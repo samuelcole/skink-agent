@@ -1,4 +1,5 @@
 #include "learning/site_guides.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -93,14 +94,16 @@ static void forgotten() {
   for (const string &site : {shop, wiki})
     require(store.guides.keepSearch(site, "/search", "q"));
   ofstream(store.guides.file(shop).string() + ".tmp") << "shop.example";
-  store.guides.forget(shop);
-  store.guides.forget("../../x");
+  require(store.guides.forget(shop) && !store.guides.forget(shop));
+  require(!store.guides.forget("../../x"));
   int files = 0;
   for (const auto &entry : filesystem::recursive_directory_iterator(store.root))
     if (entry.is_regular_file()) {
       ifstream input(entry.path());
       const string text{istreambuf_iterator<char>(input), {}};
-      require(++files && (entry.path().string() + text).find("shop.example") == string::npos);
+      require((entry.path().string() + text).find("shop.example") == string::npos);
+      if (entry.path().filename() != "lock")
+        ++files;
     }
   require(files == 1 && !store.guides.searches(wiki).empty());
 }
@@ -126,12 +129,22 @@ static void damaged() {
 static void together() {
   for (int round = 0; round < 20; ++round) {
     Store store;
+    SiteGuides other;
+    other.open(store.root.string()); // separate Settings and chat instances
     vector<thread> tasks;
-    for (const string path : {"/search", "/find", "/shop", "/books", "/store"})
-      tasks.emplace_back([&store, path] { store.guides.keepSearch(shop, path, "q"); });
+    for (const string path : {"/search", "/find", "/shop", "/books", "/store"}) {
+      auto &writer = tasks.size() % 2 ? other : store.guides;
+      tasks.emplace_back([&writer, path] { writer.keepSearch(shop, path, "q"); });
+    }
     for (auto &task : tasks)
       task.join();
     require(store.guides.searches(shop).size() == 5);
+    // A failed lookup updating the miss count must not restore a deleted file,
+    // whichever instance takes the lock first.
+    thread updating([&] { store.guides.checkSearch(shop + "/search?q=a", ""); });
+    require(other.forget(shop));
+    updating.join();
+    require(!filesystem::exists(store.guides.file(shop)));
   }
 }
 
@@ -150,6 +163,40 @@ static void told() {
     require(!noSuchPage(answer));
 }
 
+// Sorted, paged, and never tripped up by a damaged or miscopied file.
+static void listed() {
+  Store store;
+  require(store.guides.list("").at("sites").empty() && store.guides.list("").at("total") == 0 &&
+          !store.guides.list("").at("more"));
+  vector<string> sites;
+  for (int i = 0; i < 51; ++i) {
+    string n = to_string(i);
+    sites.push_back("https://site" + string(n.size() < 2 ? "0" : "") + n + ".example");
+  }
+  for (const auto &site : sites)
+    require(store.guides.keepSearch(site, "/search", "q"));
+  // A damaged file and one copied under another site's name don't count.
+  ofstream(store.guides.file("https://damaged.example")) << "not json";
+  filesystem::copy_file(store.guides.file(sites[0]), store.guides.file("https://copied.example"));
+  auto sorted = sites;
+  sort(sorted.begin(), sorted.end());
+  auto first = store.guides.list("");
+  require(first.at("total") == 51 && first.at("more") == true && first.at("sites").size() == 50);
+  for (size_t i = 0; i < 50; ++i)
+    require(first.at("sites")[i].at("origin") == sorted[i]);
+  auto second = store.guides.list(sorted[49]);
+  require(!second.at("more") && second.at("total") == 51 && second.at("sites").size() == 1 &&
+          second.at("sites")[0].at("origin") == sorted[50]);
+  // The cursor named a site that's since been forgotten; paging still resumes
+  // right after where it was, not from the start.
+  require(store.guides.forget(sorted[49]));
+  auto full = store.guides.list("");
+  require(full.at("sites").size() == 50 && !full.at("more"));
+  auto resumed = store.guides.list(sorted[49]);
+  require(resumed.at("total") == 50 && resumed.at("sites").size() == 1 &&
+          resumed.at("sites")[0].at("origin") == sorted[50]);
+}
+
 int main() {
   told();
   kept();
@@ -158,4 +205,5 @@ int main() {
   forgotten();
   damaged();
   together();
+  listed();
 }

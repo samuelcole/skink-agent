@@ -21,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -35,6 +36,17 @@ public:
   void start(const std::string &source, const std::string &root, bool gecko);
 
 private:
+  // These fixed replies can be recorded as text without an AI answer.
+  static constexpr auto kNothingLeft = "There's nothing left to do.";
+  static constexpr auto kActionFailed = "That didn't work. Try asking again.";
+  static constexpr auto kControlFailed = "That control didn't work.";
+  static constexpr auto kActionNotDone =
+      "That isn't done. Skink didn't press or type anything on this page.";
+  static constexpr auto kCheckPageBeforeRetry =
+      "That didn't work. Check the page before trying again.";
+  static constexpr auto kAnswerTooLong =
+      "The AI ran out of room before it could answer. Try asking for something shorter.";
+
   // Guards each turn's pendingPermission: the one awaiting an answer, if any,
   // published outside the approval mutex (which approve() releases for up to 90 seconds
   // while changed.wait_for actually waits, so a concurrent mid-turn
@@ -76,9 +88,11 @@ private:
     std::string token, session;
     json catalog;
     std::vector<common_chat_msg> messages;
+    std::string address; // the open page's, as listed with the catalog
     std::future<common_chat_msg> generation;
   };
   struct LiveChat;
+  struct Attempt;
   // What one chat's turn knows and is waiting for. Each chat has its own, kept
   // after the turn ends, until the chat is closed or deleted: a preview of the
   // next one reads its tools. Whatever works on a turn is handed it, and never
@@ -94,6 +108,14 @@ private:
     // it, under taskStream, before the last status is sent. Other work can
     // keep the process busy without any turn running.
     std::atomic_bool running{false};
+    // It goes on with a step that was left, so closing the page stops it.
+    // Under taskStream.
+    bool resuming = false;
+    // The page was closed while this turn waited on a question about something
+    // else. That's still theirs to answer, but the turn ends with that call.
+    std::atomic_bool endsWithCall{false};
+    // The chat's count of closes when this turn's latest call began.
+    int closes = 0;
     // Joined before a turn is erased: busy clears a moment before it returns.
     std::thread worker;
     std::optional<Preview> plan; // made for this message, and maybe of use
@@ -101,10 +123,25 @@ private:
     // The catalog as the model was last given it. A page's tool that reads
     // differently now is never used as the one the model read about.
     json shown;
+    std::string shownHost; // the open page's, as of that list
+    // The open page's host for step lines. Unlike openPageHost it isn't
+    // cleared to keep the page out of what the model is told.
+    std::string listedHost;
+    // The host and port exactly as listed: now, and at the model's last request.
+    std::string listedAddress, shownAddress;
     bool localTurn = false;
+    size_t priorTurns = 0, omittedTurns = 0;
+    unsigned long order = 0;  // its message's place in line: see newestMemory
+    std::string typedAt;      // when it came
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
+    // They typed a message instead of answering. Never a yes, nor a lasting no:
+    // the turn ends without a word, and their message is the next one.
+    // Cleared by run(). Under approval while a request waits.
+    bool replied = false;
+    // What the AI's own history says of such a turn. Never shown.
+    std::string askedFirst;
     // Under pendingPermissionGuard.
     std::optional<PendingPermission> pendingPermission;
     // With a page open, recallTurn() keeps its reminder of the newest memory
@@ -113,6 +150,7 @@ private:
     // model answers without a tool and shares a word with the newest memory.
     // Empty when there's none to add.
     std::string heldReminder, newestMemory;
+    bool saysNoMemory = false; // asked to say its memories couldn't be opened
     bool ownSearch = false;
     // The page open beside the chat, from the page server's tools/list reply
     // _meta, read fresh each turn by tools(). Site-controlled text, sanitized
@@ -120,19 +158,60 @@ private:
     // host means no page is open.
     std::string openPageHost, openPagePath, openPageTitle;
     std::string terminalReply;
+    // What became of each step of the call under way, for the chat.
+    json stepLines = json::array();
+    // Steps the AI meant to do that weren't done, because one before them may
+    // have changed the page: for the AI, and as the person is told if it stops
+    // there. A small one said a message was sent when it had only been typed.
+    std::string undoneSteps;
+    SkippedSteps undoneShown;
+    bool movedOn = false; // something was done on a page since the last request
+    // First message of an online answer streamed alongside page actions.
+    std::optional<size_t> answerAt;
+    // Password, code and card fields the AI wanted to type in, by name.
+    std::vector<std::string> yours;
+    // Presses the AI has heard have an empty box beside them. Once is enough:
+    // it may be meant to be empty.
+    std::set<std::string> emptyTold;
+    // What a small model heard isn't what they asked for. Once: if it still
+    // means it, the person decides, however far it may go by itself.
+    std::set<std::string> misfitTold;
+    // Whether they clearly want only to know something. Asked at most once.
+    std::optional<bool> onlyAsking;
+    // They asked for something to be done on the page, and a small model was
+    // about to answer without looking at what the page's buttons are.
+    bool wantsDone = false;
+    // A small model was told it may press a button to find an answer. It can't
+    // tell a question from a request well enough, so no press then goes unasked,
+    // also on another site or at a higher level. A list of them still shares
+    // one question, for they may have asked for all of it. Only in this turn:
+    // from the next message the site's own setting decides.
+    bool asksEachPress = false;
+    // Something was done on the page and it hasn't been looked at since. And
+    // the press after which it looked the same as before, until it doesn't.
+    bool unseenStep = false, didStep = false, triedStep = false;
+    std::string changedNothing, laterSiteResult;
+    Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
+    std::string said; // everything this turn has shown so far
+    // What this turn has done on pages, or may have: see alreadyDone().
+    std::vector<std::string> done;
+    bool hadTool = false; // prior tool step in this attempt, including a lookup
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
     // The person used the page while this turn ran, so the browser refused to
     // open, point at or act on one. leftNote is what they're told at the end.
-    bool pageTaken = false;
+    bool pageTaken = false, takenThisReply = false;
+    void takePage() { pageTaken = takenThisReply = true; }
     std::string leftNote;
     std::string searchText; // what this turn's searches returned
     // The step that was left, while this turn takes it up. Once it's been tried
     // it loses its name: stopped now, it's not one to do again.
     json takingUp;
+    bool returning = false; // stays true after dispatch consumes takingUp
     bool stoppedAsking = false; // Stop, at a permission question, isn't a no
+    bool unanswered = false;    // nor is a question that ran out
     // When the yes-or-no questions about going on have to be answered by.
     std::chrono::steady_clock::time_point judgeBy;
     // hasRead: since the turn began, or the last yes, after which it may differ.
@@ -153,10 +232,39 @@ private:
     // follow-up like "does he mean more or fewer?"). Unlike quotedQuestion,
     // never shown to the model and never length-capped.
     std::string excerptQuestion;
-    ReaderOutcome reader;
+    bool siteFailed = false, remoteOnly = false;
+    // Another call in the same reply can lose its chance to run. Its
+    // adapter still owes the window and the task log a failed step.
+    std::optional<std::string> queuedReceipt() const {
+      if (replied)
+        return "Not done. The user wrote back instead.";
+      if (siteFailed || toolsLost)
+        return "Not done.";
+      if (!terminalReply.empty())
+        return terminalReply;
+      return std::nullopt;
+    }
     std::string quickControl;
+    // They pressed Skink's button on a page, with nothing typed. The message is
+    // the page's text, and Skink says something about it: no tool is offered,
+    // and none runs.
+    bool looks = false;
+    bool onSelection = false; // and part of the page was selected
+    bool retry = false; // window hint, checked against this chat's task log
+    bool openedRequest = false;
+    bool keptOpen = false; // the person declined a close this turn
+    bool keepPage = false; // a retry must not replace even a hidden page
+    std::string requestedAddress;
     bool onlyOpening = false; // the turn asked to open an address, and no more
+    // The completed tasks this turn's last search found, as the model was given
+    // them, and whether the person's own words ask for one: see archive.cpp.
+    json foundTasks = json::array();
+    std::optional<bool> archiveWanted;
+    // What they said, this turn, to sharing tasks done with another AI.
+    std::optional<bool> othersShared;
+    bool othersUnanswered = false; // asked, and nobody said yes or no
     std::string guidedSite; // the last site this turn's model saw a guide for
+    std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
   };
   std::map<std::string, Turn> turns;
   // Runs what belongs to no turn. Only the thread that reads requests uses it,
@@ -173,6 +281,8 @@ private:
   // time, a turn or other work.
   std::atomic_bool stopped{false}, busy{false};
   std::mutex output, approval;
+  // The item list's file lock comes before all of these: pageClosed() takes
+  // them inside it, so nothing holding one may ask for the list.
   // Ordering: approval, then taskStream, then pendingPermissionGuard
   // (never the reverse of any pair), and always outside output (which
   // send()/update() takes inside it). Not a leaf itself - it nests
@@ -220,20 +330,45 @@ private:
     json id = nullptr, call = nullptr; // or the client's own request
     PersonalTerms terms = {}; // what the user said, for a site's record
     bool guide = false;
-    int asked = 0; // how often its judge gave no answer
+    unsigned long order = 0; // its place in line: see newestMemory
+    bool late = false;       // late whatever its place
+    int failed = 0;          // how often it came to nothing by itself
+    std::string turn; // its random ID for the service, the same at every try
+    bool early = false; // typed before the service had seen to all before it
   };
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
   std::thread memoryWorker;
   std::atomic_bool memoryStopped{false};
   bool memoryStarting = false, memoryBusy = false;
+  // Why the last start failed: "start", or "unreadable" if the memories are
+  // there and can't be read. Empty once one works, and while there's no
+  // service to start, as during its download.
+  std::string memoryFailed;
   bool memoryAgain = false; // asked for during a start: if it fails, try again
   json memoryTools;                 // null until it has started
   std::vector<json> memoryWaiting;  // ids of unanswered "connect" requests
   std::deque<MemoryWork> memoryWork;
+  // What the person types, and what they change in the list of what Skink
+  // remembers, is numbered as it comes. newestMemory is the last of those that
+  // did something. The service is told that anything older is late: it only
+  // does what that asks to forget. Both under memoryGuard.
+  unsigned long memoryOrder = 0, newestMemory = 0;
+  // Whether some of what was typed while the service started isn't saved yet,
+  // unless the Mac is too short of memory for that. Call with memoryGuard.
+  bool catchingUp() const;
+  bool savingEarly = false, savesHeldBack = false;
+  bool waitedInVain = false; // for these: no question waits for them again
+  void changedMemories(unsigned long order);
+  void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it
   // could hold a password, so it's only here, and gone once the agent closes.
-  std::vector<MemoryWork> unjudged;
+  // Also what may or may not have been saved, as late. In order.
+  std::deque<MemoryWork> unjudged;
+  std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
+  void leaveUnjudged(MemoryWork &&work);
+  // For a message that's lost to memory. Call with memoryGuard.
+  void giveUp(const MemoryWork &work);
   void beginMemory(std::unique_lock<std::mutex> &guard);
   void runMemory();
   bool startMemory();
@@ -258,8 +393,15 @@ private:
                          const std::string &text, std::string &note);
   std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
                        const std::string &text);
+  // A site they told Skink of, and what to look for there: memory/favorites.cpp.
+  struct Favorite {
+    std::string url, search, context;
+  };
+  Favorite favorite(Turn &turn, Provider &provider, const std::string &asked);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
+  bool saveMessage(MemoryService &service, MemoryWork &save,
+                   const std::atomic_bool &stop, bool inTurn);
   void retain(MemoryService &service, MemoryWork &save,
               const std::atomic_bool &stop, bool inTurn);
   Permissions permissions;
@@ -269,6 +411,7 @@ private:
   std::string siteNotes(Turn &turn, const std::string &tool,
                         const std::string &text);
   Items items;
+  bool removalPending = false;
   void itemRequest(const json &id, const json &p);
   Drafts drafts;
   void draftRequest(const json &id, const json &p);
@@ -278,9 +421,16 @@ private:
   bool chatExists(const std::string &key) const;
   void describeItem(json &item);
   void removeItem(const json &id, const std::string &target);
-  void eraseChat(const std::string &key);
   bool browserApprovals = false;
+  // Whether this window offers "Do it for me". Until it says so, a level saved
+  // by another one goes no further than asking first.
+  bool offersOnOwn = false;
+  Permissions::Acting acting(const std::string &origin) const;
   std::string openPageNote(const Turn &turn) const;
+  json completedTasks(const Turn &turn) const;
+  bool offersArchive(const Turn &turn) const;
+  bool wantsArchive(Turn &turn, Provider &provider);
+  std::string readArchive(Turn &turn, const std::string &name, const json &args);
   std::string onlineHint(const Turn &turn) const;
   // Whether this turn's model may be given the web search: the local model
   // anywhere, an online one only in the new UI. The old UI, which approves
@@ -294,18 +444,19 @@ private:
     return !turn.localTurn && searches(turn);
   }
   bool canLookUp(const Turn &turn) const;
-  void pointAtAnswer(Turn &turn, Provider &provider,
+  void pointAtAnswer(Attempt &attempt, Provider &provider,
                      const std::vector<common_chat_msg> &messages);
   void record(Turn &turn, const std::string &visible, const std::string &note);
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(Turn &turn, const std::string &visible,
-                       const std::string &stopReason);
+                       const std::string &stopReason, bool userTyped);
+  void sayQuestion(const std::string &key, const std::string &text, bool typed);
   std::optional<Preview> preview;
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
   std::string instructions(const Turn &turn) const;
   static common_chat_msg
-  generate(const Turn &turn, Provider &provider,
+  generate(Turn &turn, Provider &provider,
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
            const agent_cpp::ResponseCallback &chunk = {},
@@ -321,6 +472,21 @@ private:
   std::map<std::string, ChatStore> otherStores;
   static std::string startedWith(const std::string &key);
   ChatStore &storeFor(const std::string &key);
+  // A retry can propose fewer controls than were left. Until a dispatch,
+  // refusal or new request, only the original list describes what was left.
+  class LeftNotice {
+    SkippedSteps original, deferred;
+
+  public:
+    void remember(const SkippedSteps &candidate, bool stopped);
+    void defer(const SkippedSteps &steps);
+    void clear() {
+      original.clear();
+      deferred.clear();
+    }
+    bool empty() const { return original.empty(); }
+    std::string text() const { return didNotTry(original, deferred); }
+  };
   struct LiveChat {
     std::pair<std::string, std::string> endpoint;
     std::vector<common_chat_msg> history;
@@ -335,21 +501,50 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    // Only live, browser-confirmed messages. Never populated from history.
+    std::set<std::u32string> searchWords;
+    void noteSearchWords(const std::string &visible);
+    bool lookedInCompletedTasks = false;
     // This task's own last question, raw and uncapped, for picking which
     // part of a long page answers a short follow-up ("does he mean more or
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // How far Skink set itself to go in this chat, by the site's origin, for
+    // and what the person's settings for that site were then. Once they choose
+    // something else, their choice counts and this doesn't: see actingLevel().
+    std::map<std::string, std::pair<ActingLevel, Permissions::Acting>> levels;
+    // Sites where the person said no to Skink going further in this chat, with
+    // their settings then. It doesn't ask again unless they change those.
+    std::map<std::string, Permissions::Acting> raisesDenied;
+    // What Skink asked about when the person wrote back instead of answering,
+    // for their next message only: a small model forgets its own calls.
+    std::string proposed;
     // The call that was left because the person was using the page, and what
     // they had asked for. If they hand the page back next, a local model gets
     // both again, since its history keeps no calls. The task log keeps what a
     // restart needs: see TaskLog::handBack.
     json leftUndone;
+    // Kept across task switches, never reconstructed from the task log.
+    LeftNotice leftNotice;
     std::string leftAsked;
+    // The last look at the whole page, without its refs, and what was pressed
+    // since. If it looks the same, the press did nothing to see. Its size and
+    // hash, so that no page's text is kept.
+    std::pair<size_t, size_t> look{};
+    bool inParts = false; // the last look showed only part of the page
+    std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
-    // The turn that offered it was stopped or failed, so its last words are no
-    // answer.
+    // How often the person closed the task's last page. A step that was left
+    // carries the count from then, so a close withdraws it without touching
+    // what the running turn is working with. Under taskStream.
+    int closes = 0;
+    bool stands(const json &left) const {
+      return left.is_object() && left.at("closes") == closes;
+    }
+    // The turn that offered it was stopped, failed or reached the limit, so its
+    // last words are no answer.
     bool leftCut = false;
     bool leftTyped = false; // leftAsked is the person's own words
     // Addresses the person typed in this task, oldest first, and sites that
@@ -359,6 +554,7 @@ private:
     // Every site the person named by address, local ones too. See notePlaces().
     std::set<std::string> typedPlaces;
     void noteTyped(const std::vector<std::string> &addresses);
+    bool toldNoMemory = false; // the person read that they couldn't be opened
   };
   // The UI can return to an already mounted editor without another
   // session/load. One prompt runs at a time. Only a successful load or new can
@@ -400,11 +596,14 @@ private:
   // Replays one session's task log as standard ACP session/updates, under
   // taskStream (assumed already held by the caller): flush, snapshot and
   // emit as one atomic step relative to any live write.
-  void replayTaskLocked(const std::string &key);
+  std::string_view replayTaskLocked(const std::string &key);
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
-  void replayTask(const std::string &key);
+  std::string_view replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
+  // The model's words, asked this alone. Empty with no answer by turn.judgeBy.
+  std::string askAlone(Turn &turn, Provider &provider,
+                       const std::string &question);
   std::string yesOrNo(Turn &turn, Provider &provider,
                       const std::string &question, bool plain = false);
   std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,
@@ -413,12 +612,23 @@ private:
                        const std::string &message, const std::string &asked);
   void offerHandBack(Turn &turn, const std::string &note);
   static json unnamed(const json &step);
+  void pageClosed(const std::string &key);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
-  bool pageUsed(Turn &turn);
+  bool pageUsed(Turn &turn, bool reporting = false);
+  static bool needsPage(const std::string &name) {
+    return name == "pages__webpane_open" || name == "pages__webpane_point" ||
+           name == "pages__webpane_act" || name == "pages__set_site_level";
+  }
   std::string openSite(const Turn &turn) const;
-  static json handBackMeta(const std::string &tool, const std::string &site);
+  // page: which page the offer is about, in the form the window gives its tools.
+  static json handBackMeta(const std::string &tool, const std::string &site,
+                           const std::string &page);
+  // Whether the call does something on the site that's open.
+  static bool actsOnSite(const std::string &name) {
+    return siteTool(name) || name == "pages__webpane_act";
+  }
   // The mid-turn peek case (session/load of the session busy in this very
   // process): takes taskStream itself, flushes, replays, and then - still
   // inside that same critical section - re-sends the exact same pending
@@ -440,9 +650,20 @@ private:
   std::pair<std::string, std::string> taskState(const std::string &key);
   static std::string taskStatusForStopReason(const std::string &stopReason);
   // The note saved in chats.json, and shown on replay, for a turn that
-  // didn't finish; empty for end_turn. tool must already be sanitized.
+  // didn't finish; empty for end_turn. tool must already be sanitized. spoke:
+  // part of an answer is above it.
   static std::string noteForStopReason(const std::string &stopReason,
-                                       const std::string &tool = "");
+                                       const std::string &tool = "",
+                                       bool spoke = false);
+  // The note as an update. For an answer that was cut short it also lets the
+  // window offer to go on.
+  static json noteUpdate(const std::string &stopReason, const std::string &note,
+                         bool spoke);
+  // What the turn that's ending did on pages, for the AI: its history keeps
+  // nothing else of a turn that didn't finish, and it could do it all again.
+  static std::string alreadyDone(const std::vector<std::string> &done);
+  void logPageAction(Turn &turn, const std::string &key,
+                     const std::string &line, bool starting);
   // A task log loaded fresh (never the live, busy session in this process)
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any
@@ -450,10 +671,9 @@ private:
   // then the turn itself to stopReason "failed". A no-op once the turn is
   // already closed, so loading the same session again writes nothing more.
   // Scans only events after the log's last turn_start, never the whole log.
-  // Takes the TaskLog itself, not a session key: openChat calls this
-  // before binding live[key]/sid at all, so a throw here (a real disk
-  // error closing the turn out) never leaves a half-bound chat behind.
-  void closeInterruptedTurn(TaskLog &task);
+  // Save the model's note before closing the log or binding live[key]/sid.
+  void closeInterruptedTurn(TaskLog &task, const std::string &key,
+                            const std::string &cwd);
 
   void send(json msg);
   void result(json id, json body = json::object());
@@ -476,14 +696,57 @@ private:
                       const json &receipts = json::array());
   json mcp(Turn &turn, std::string method, json params);
   json tools(Turn &turn);
+  std::string refreshTools(Turn &turn);
   // Returns the resolved outcome ("allowed", "denied", "expired" or
   // "cancelled"), not just whether it was allowed, so a caller can attach
   // the same outcome to the live tool_call_update that replay's own
   // _meta.skink.permission already carries for the same call.
   std::string approve(Turn &turn, json tool);
+  // The person took the page, so this call was left to them. `shown` goes
+  // beside their words if they hand it back; it's never saved.
+  // Whether a press nobody will be asked about is sure to do nothing big. A
+  // question of its own, about that button alone: anything but a clear no asks.
+  bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
+  bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool onlyAsking(Turn &turn);
+  bool asksBeforePress(const Turn &turn) const;
+  bool pressable(const Turn &turn) const;
+  bool wantsItDone(Turn &turn, const std::string &answer);
+  bool saysItIsDone(Turn &turn, const std::string &answer);
+  std::string afterUnchangedPress(Turn &turn, const std::string &answer);
+  void leavePage(Turn &turn, const std::string &name, const json &args,
+                 const std::string &site, const std::string &shown,
+                 const std::string &page = "");
+  // A yes to a question hands the page back.
+  void pageReturned(Turn &turn);
+  // The tool's result when the person wrote back instead of answering.
+  // proposed: what was asked about. done: what had run before it.
+  std::string repliedInstead(Turn &turn, const std::string &proposed,
+                             const std::string &done = "");
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
   std::string execute(Turn &turn, const std::string &name, const json &args);
+  // Clicking and typing, and how far to go on a site. Used where the agent
+  // does the asking; the old window and other clients keep their own gate.
+  struct PageResult {
+    std::string text;
+    bool failed = true;
+    bool unmade = false; // sent back before anything was done or asked
+    std::string seen; // the window's own words, if they ended it
+    // The person took the page: where, and the steps that didn't happen.
+    std::string leftOn, leftSteps;
+    SkippedSteps leftNotice;
+    // What a small model is spared from putting in its own words.
+    std::string reply;
+    std::optional<std::pair<std::string, ActingLevel>> level;
+  };
+  ActingLevel actingLevel(const Turn &turn, const std::string &origin) const;
+  // permission is the person's answer, if they were asked. It's set at once, so
+  // it's still known if the call then throws.
+  PageResult actOnPage(Turn &turn, const json &call, const json &args,
+                       std::string &permission);
+  PageResult setSiteLevel(Turn &turn, const json &call, const json &args,
+                          std::string &permission);
   struct FrameRoute {
     std::string extension, resourceUri;
   };

@@ -14,7 +14,11 @@
 
 // Only this call ended. The service goes on.
 struct CallStopped : std::runtime_error {
-  CallStopped() : runtime_error("stopped") {}
+  // Whether the AI had answered a question of this call's. If not, a save
+  // stored nothing. If so, the service may still store it.
+  bool judged;
+  explicit CallStopped(bool judged = false)
+      : runtime_error("stopped"), judged(judged) {}
 };
 struct CallLate : std::runtime_error {
   CallLate() : runtime_error("no answer in time") {}
@@ -22,6 +26,12 @@ struct CallLate : std::runtime_error {
 // The service had ended before this call was sent, so another can do it.
 struct CallUnsent : std::runtime_error {
   CallUnsent() : runtime_error("the memory service has ended") {}
+};
+
+// The person's memories are there, but the service can't read them. It has
+// changed nothing.
+struct MemoryUnreadable : std::runtime_error {
+  MemoryUnreadable() : runtime_error("the memories can't be read") {}
 };
 
 // Tasks share one, and call it from their own threads. A lookup is answered
@@ -32,6 +42,7 @@ class MemoryService {
   struct Call {
     bool judges = false;    // the service asks an AI during this one
     bool abandoned = false; // nobody waits for it now
+    bool judged = false;    // the AI has answered a question of its
     Clock::time_point giveUp;
     std::deque<json> questions;
     json reply;
@@ -46,6 +57,7 @@ class MemoryService {
   std::shared_ptr<Call> judging;
   int serial = 0;
   bool ended = false;
+  bool unreadable = false; // that's why it ended
 
   std::atomic_bool closing{false};
   std::unique_ptr<Cli> child; // used by the pipe's thread alone
@@ -65,7 +77,7 @@ class MemoryService {
 
 public:
   json tools;
-  // stop ends the start, which can take a minute.
+  // stop ends the start, which can take a minute. Throws MemoryUnreadable.
   MemoryService(const std::atomic_bool &stop,
                 const std::filesystem::path &runtime,
                 const std::filesystem::path &storage);
@@ -80,6 +92,9 @@ public:
   // Whether a save made now would have to wait for another's judge.
   bool isJudging();
   bool hasEnded();
+  // Only meaningful once hasEnded(): whether it ended because the store
+  // couldn't be read, as opposed to any other failure.
+  bool isUnreadable();
   // Fails every waiting call and stops the process.
   void close();
 };

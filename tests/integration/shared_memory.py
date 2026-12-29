@@ -1,6 +1,7 @@
 """One memory for every AI: local and online ones save to it, use it and judge for it."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,12 +24,20 @@ SERVICE = '''
 import json, os, queue, sys, threading, time
 from pathlib import Path
 slow = Path(sys.argv[sys.argv.index("--storage") + 1]) / "slow"
+def wait_while_held(name):
+    gate = slow.with_name(name)
+    deadline = time.monotonic() + 20
+    while gate.exists():
+        assert time.monotonic() < deadline, name
+        time.sleep(.05)
+wait_while_held('hold-start')
 if slow.exists():
     wait, *fails = slow.read_text().split()
     time.sleep(float(wait))
     if fails:
-        sys.exit(1)
+        sys.exit(int(fails[1]) if fails[1:] else 1)
 records = Path(sys.argv[sys.argv.index("--storage") + 1]) / "records"
+old = records.with_name("old")  # one that knows of no late messages
 facts = json.loads(records.read_text()) if records.exists() else []
 out, writes, answers = threading.Lock(), threading.Lock(), {}
 def send(**message):
@@ -43,8 +52,13 @@ def ask(req, text):
     return answers[asked].get()
 def call(req):
     p = req["params"]
+    if records.with_name("damaged").exists():
+        wait_while_held('hold-read')
+        send(id=req["id"], result=dict(isError=True, structuredContent=dict(reason="unreadable")))
+        return
     if p["name"].startswith("memory_"):
         did = dict(did=p["name"], given=p["arguments"], meta=p.get("_meta"))
+        did.update(memory={} if p["arguments"].get("id") == "m1" else None, forgotten=p["arguments"].get("id") == "m1")
         if p["name"] == "memory_edit":
             did["checked"] = "result" in ask(req, p["arguments"]["content"])
         send(id=req["id"], result={"structuredContent": did})
@@ -55,16 +69,30 @@ def call(req):
             os._exit(1)
         with writes:
             reply = ask(req, text)
+            wait_while_held('hold-save')
             if "hang up" in text:
                 time.sleep(2)
                 os._exit(1)
+            if "compare" in text:
+                ask(req, "Is it like another?")
             if "result" not in reply:
                 send(id=req["id"], result=dict(structuredContent=dict(
                     stored=False, reason="Not judged yet: no model answered.")))
                 return
-            facts.append(dict(content=text, judged=reply["result"]["content"]["text"],
+            if p["arguments"].get("late") and not text.startswith("Forget"):
+                send(id=req["id"], result=dict(structuredContent=dict(stored=False, reason="Too late: newer.")))
+                return
+            if "full disk" in text:
+                send(id=req["id"], result=dict(structuredContent=dict(stored=False, reason="The memory couldn't be saved.")))
+                return
+            if "Small talk" in text:
+                send(id=req["id"], result=dict(structuredContent=dict(stored=True, kept=False)))
+                return
+            facts.append(dict(content=text, late=p["arguments"].get("late", False), judged=reply["result"]["content"]["text"],
                               provenance=p["_meta"]["skink/provenance"]))
             records.write_text(json.dumps(facts))
+            if "went quiet" in text:
+                os._exit(1)
     elif "slowly" in p["arguments"].get("query", ""):
         time.sleep(4)
     elif "vanish" in p["arguments"].get("query", ""):
@@ -83,12 +111,16 @@ for line in sys.stdin:
         only = p["arguments"].pop("checked_only", False)
         with open(records.with_name("checked-only"), "a") as told:
             told.write(json.dumps([p["name"], only]) + "\\n")
+        if p["name"] == "retain":
+            with open(records.with_name("turns"), "a") as turns:
+                turns.write(json.dumps([p["arguments"]["content"], p["_meta"].get("skink/turn_id")]) + "\\n")
         with open(records.with_name("calls"), "a") as calls:
             calls.write(json.dumps([req["params"]["name"], req["params"]["arguments"]]) + "\\n")
         threading.Thread(target=call, args=(req,), daemon=True).start()
     else:
         send(id=req["id"], result={"tools": [
-            {"name": n} for n in ["retain", "recall", "delete", "consolidate",
+            {"name": n, "inputSchema": {"properties": {"late": {}} if n == "retain" and not old.exists() else {}}}
+            for n in ["retain", "recall", "delete", "consolidate",
                 "memory_list", "memory_edit", "memory_forget", "memory_restore"]]})
 '''
 
@@ -102,11 +134,13 @@ class Online(BaseHTTPRequestHandler):
         if self.path == "/mcp":
             return self.pages(request)
         name = self.path.split("/")[1]
-        assert self.headers["Authorization"] == "Bearer key-" + name
+        assert self.headers["Authorization"] == "Bearer " + getattr(self.server, "route_key", "key-" + name)
         self.server.requests.append((name, request))
         judging = request["messages"][0]["content"] == JUDGE
         if judging:
-            time.sleep(self.server.judge_waits)
+            time.sleep(3 if request["messages"][-1]["content"] == "Is it like another?" else self.server.judge_waits)
+        else:
+            time.sleep(self.server.chat_waits)
         if judging and (self.server.judge_fails or request["messages"][-1]["content"] == self.server.judge_skips):
             self.send_response(503)
             self.end_headers()
@@ -116,6 +150,8 @@ class Online(BaseHTTPRequestHandler):
         self.end_headers()
         delta, reason = {"content": name if judging else "OK"}, "stop"
         last = request["messages"][-1]
+        if not judging and self.server.obeys and "Begin by saying in one short sentence" in last["content"]:
+            delta = {"content": "I couldn't open my memories and can't save anything right now. OK"}
         if not judging and last["role"] == "user" and last["content"].endswith("Look it up."):
             call = dict(name="pages__web_search", arguments=json.dumps(dict(query="opening hours")))
             delta, reason = {"tool_calls": [dict(index=0, id="search", type="function", function=call)]}, "tool_calls"
@@ -142,7 +178,8 @@ class Online(BaseHTTPRequestHandler):
 with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         ThreadingHTTPServer(("127.0.0.1", 0), Online) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    server.requests, server.judge_fails, server.judge_skips, server.judge_waits, server.searches = [], False, None, 0, []
+    server.obeys = True
+    server.requests, server.judge_fails, server.judge_skips, server.judge_waits, server.chat_waits, server.searches = [], False, None, 0, 0, []
     asked, answers, ignored = [], ["allow"], []
     root, runtime = Path(tmp) / "store", Path(tmp) / "runtime"
     make_runtime(runtime, SERVICE)
@@ -170,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                 write(id=1, method=method, params=params)
                 return answered(1)
 
-            def answered(wanted):
+            def answered(wanted, on_question=None):
                 """The reply to that request, and what was said before it."""
                 chunks = []
                 if wanted in early:
@@ -182,12 +219,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                         continue
                     if "method" not in msg:
                         return msg, "".join(chunks)
+                    if msg.get("method") == "_skink/memory":
+                        assert "id" not in msg and msg["params"] == dict(memorySaveFailed=True), msg
+                        lost.append(msg)
                     if msg.get("method") == "_skink/recalled" and not ignored:
                         write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
                     if msg.get("method") == "session/request_permission":
                         asked.append(msg["params"]["toolCall"]["title"])
                         write(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=answers[0])))
                     update = msg.get("params", {}).get("update", {})
+                    if on_question and update.get("sessionUpdate") == "user_message_chunk":
+                        on_question()
                     if update.get("sessionUpdate") == "agent_message_chunk":
                         chunks.append(update["content"]["text"])
                 raise AssertionError("agent disconnected")
@@ -203,6 +245,20 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             finally:
                 proc.stdin.close()
                 proc.wait(timeout=15)
+
+    lost = []  # what the client was told about messages that are lost
+
+    def losses(rpc, wanted=0):
+        """How often it was told since the last look. Older messages are asked
+        about behind the chat, so it can take a moment."""
+        deadline = time.monotonic() + 30
+        while True:
+            time.sleep(.3)
+            rpc(CONTROL, action="status")
+            if len(lost) >= wanted or time.monotonic() > deadline:
+                break
+        told, lost[:] = len(lost), []
+        return told
 
     def say(rpc, text, typed=True, sid=None, **params):
         sid = sid or rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
@@ -231,6 +287,15 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         return [r for n, r in server.requests
                 if n == name and (r["messages"][0]["content"] == JUDGE) == judging]
 
+    def called():
+        return [json.loads(line) for line in (root / "memory/calls").read_text().splitlines()]
+
+    def until(ready, what, seconds=10):
+        deadline = time.monotonic() + seconds
+        while not ready():
+            assert time.monotonic() < deadline, what
+            time.sleep(.05)
+
     # A person who has only ever used an online AI.
     with start("first") as rpc:
         assert "result" in rpc(CONTROL, action="enable")[0]
@@ -240,11 +305,66 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         judged, = received("first", judging=True)
         assert [m["content"] for m in judged["messages"]] == [JUDGE, "I like birch spoons."]
         assert not judged.get("tools")
+        # Some online models think at length first, which counts as their reply.
+        chat, = received("first")
+        assert (chat["max_tokens"], judged["max_tokens"]) == (1024, 4096)
         # Words nobody typed are neither saved nor looked up.
         server.requests.clear()
         say(rpc, "A page said this.", typed=False)
         assert len(facts()) == 1 and "birch" not in json.dumps(received("first"))
         assert not received("first", judging=True)
+
+    # Two accounts at one server are two AIs: what one gave no answer about
+    # is never sent to the other. Use a separate store so these messages
+    # don't displace the spoons from the next check's five newest memories.
+    original = root, records
+    root = Path(tmp) / "accounts"
+    records = root / "memory/records"
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        ann, bob = (dict(route("second"), account=name) for name in ("ann", "bob"))
+        def judged(text):
+            deadline = time.monotonic() + 10
+            while text not in facts():
+                assert time.monotonic() < deadline, f"never saved: {text}"
+                time.sleep(.1)
+            return [r["messages"][1]["content"] for r in received("second", judging=True)]
+
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        server.judge_fails = True
+        say(rpc, "Forget the stew.", route=ann)
+        server.judge_fails = False
+        server.requests.clear()
+        say(rpc, "I like tin trays.", route=bob)
+        assert judged("I like tin trays.") == ["I like tin trays."]
+        # Its own account is still asked again. It's late by then.
+        server.requests.clear()
+        say(rpc, "I like oat cakes.", route=ann)
+        assert judged("I like oat cakes.") == ["Forget the stew.", "I like oat cakes."]
+        assert [f["late"] for f in json.loads(records.read_text())] == [False, True, False]
+
+        # An address alone cannot identify the account on a new route. The
+        # original provider instance may retry; another one may not.
+        server.judge_fails = True
+        server.route_key = "first-key"
+        say(rpc, "Forget my trumpet.", route=dict(route("second"), key=server.route_key))
+        server.judge_fails = False
+        server.requests.clear()
+        server.route_key = "second-key"
+        say(rpc, "I like violas.", route=dict(route("second"), key=server.route_key))
+        assert judged("I like violas.") == ["I like violas."]
+        del server.route_key
+
+        # What waits for one account makes the other's older message late, also
+        # before either was saved.
+        server.judge_fails = True
+        say(rpc, "Forget the kale.", route=ann)
+        say(rpc, "Forget the leeks.", route=bob)
+        server.judge_fails = False
+        say(rpc, "I like figs.", route=ann)
+        judged("I like figs.")
+        assert {f["content"]: f["late"] for f in json.loads(records.read_text())}["Forget the kale."] is True
+    root, records = original
 
     # After a restart, in another task.
     with start("first") as rpc:
@@ -277,8 +397,10 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert not received("second") and not received("second", judging=True)
         assert facts()["I like tin cups."] == "first"
 
-        # No answer from the judge: nothing is kept, until that AI has judged
-        # a later message. Another AI is never asked instead.
+        # No answer from the judge: nothing is kept, until that AI is asked
+        # again, right before its next message. Another AI is never asked
+        # instead, and once that has judged a later one, it's too late: what's
+        # saved could undo a later correction or Forget.
         server.judge_fails = True
         say(rpc, "I like oat bread.")
         server.judge_fails = False
@@ -286,14 +408,100 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         say(rpc, "I like brick walls.", route=route("second"))
         time.sleep(1)
         assert "I like oat bread." not in facts() and "oat bread" not in json.dumps(received("second", judging=True))
-        assert "oat bread" not in "".join(p.read_text() for p in (root / "memory").iterdir() if p.is_file() and p.name != "calls")
+        assert "oat bread" not in "".join(p.read_text() for p in (root / "memory").iterdir() if p.is_file() and p.name not in ("calls", "turns"))
+        def saved(text):
+            deadline = time.monotonic() + 10
+            while text not in facts():
+                assert time.monotonic() < deadline, f"never saved: {text}"
+                time.sleep(.1)
+            time.sleep(.5)
+
         say(rpc, "I like clay pots.")
-        deadline = time.monotonic() + 10
-        while "I like oat bread." not in facts():
-            assert time.monotonic() < deadline, "it was never asked about again"
-            time.sleep(.1)
-        assert facts()["I like oat bread."] == "first"
-        # One it never answers about is given up after three tries.
+        saved("I like clay pots.")
+        assert "I like oat bread." not in facts(), "it was saved after a later one"
+        server.judge_fails = True
+        say(rpc, "I like rye bread.")
+        say(rpc, "I like plum jam.")
+        server.judge_fails = False
+        say(rpc, "I like pine tables.")
+        saved("I like pine tables.")
+        assert list(facts())[-3:] == ["I like rye bread.", "I like plum jam.", "I like pine tables."]
+        assert facts()["I like rye bread."] == "first"
+        # The window's own changes to the list win too, and so does a message
+        # that waits for another AI.
+        meta = {"skink/provenance": dict(source="user_turn", chat_id="settings", at="2026-01-02T00:00:00Z", site=None, fragment=None)}
+        # A "Forget ..." that waited is still done, but late.
+        def late():
+            return {f["content"]: f["late"] for f in json.loads(records.read_text())}
+
+        for n, change in enumerate((("memory_forget", dict(id="m1")), ("memory_edit", dict(id="m1", content="I like soup.")), None)):
+            server.judge_fails = True
+            say(rpc, f"I like stew {n}.")
+            say(rpc, f"Forget dish {n}.")
+            deadline = time.monotonic() + 10
+            while f"Forget dish {n}." not in (root / "memory/calls").read_text().split('["retain", ')[-1]:
+                assert time.monotonic() < deadline, "it was never sent"
+                time.sleep(.05)
+            time.sleep(.5)
+            if not change:
+                say(rpc, "Forget the stew.", route=route("second"))
+            server.judge_fails = False
+            if change:
+                assert "result" in rpc(CONTROL, action="call", name=change[0], arguments=change[1], _meta=meta)[0]
+            say(rpc, f"I like bowl {n}.")
+            saved(f"I like bowl {n}.")
+            assert f"I like stew {n}." not in facts(), change
+            assert late().get(f"Forget dish {n}.") is True and late()[f"I like bowl {n}."] is False, change
+        # So does a change made while Skink still answers an earlier message.
+        # A call that changes nothing doesn't count.
+        for n, (name, given) in enumerate((("memory_forget", dict(id="m1")), ("memory_edit", dict(id="m1", content="I like soup.")),
+                                           ("memory_restore", dict(id="m1")), ("memory_list", {}), ("memory_forget", dict(id="gone")),
+                                           ("memory_edit", dict(id="gone", content="I like soup.")))):
+            changed = given.get("id") == "m1"
+            for text in (f"I like broth {n}.", f"Forget bread {n}."):
+                server.chat_waits = 2
+                sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+                server.requests.clear()
+                rpc.write(id=3, method="session/prompt", params=dict(
+                    sessionId=sid, prompt=[dict(type="text", text=text)], _meta=dict(skinkTyped=True)))
+                deadline = time.monotonic() + 10
+                while not received("first"):
+                    assert time.monotonic() < deadline, "it was never answered"
+                    time.sleep(.05)
+                assert "result" in rpc(CONTROL, action="call", name=name, arguments=given, _meta=meta)[0]
+                assert rpc.answered(3)[0]["result"]["stopReason"] == "end_turn"
+                server.chat_waits = 0
+            say(rpc, f"I like cups {n}.")
+            saved(f"I like cups {n}.")
+            assert (f"I like broth {n}." in facts()) != changed, name
+            assert late().get(f"Forget bread {n}.") is changed, name
+        # While it answers about nothing, everything waits.
+        server.judge_fails = True
+        outage = ["Forget the harp.", "I like flutes.", "I like bells.", "I like gongs.", "I like drums."]
+        for text in outage:
+            say(rpc, text)
+            time.sleep(.7)
+        assert not set(outage) & set(facts())
+        server.judge_fails = False
+        say(rpc, "I like lutes.")
+        saved("I like lutes.")
+        assert list(facts())[-6:] == [*outage, "I like lutes."] and not late()["Forget the harp."]
+        # A question to another AI, which is nothing to keep, isn't newer.
+        server.judge_fails = True
+        say(rpc, "I like oboes.")
+        server.judge_fails = False
+        say(rpc, "Small talk?", route=route("second"))
+        time.sleep(1)
+        say(rpc, "I like horns.")
+        saved("I like horns.")
+        assert list(facts())[-2:] == ["I like oboes.", "I like horns."] and "Small talk?" not in facts()
+        # None of these was given up. The late fact was, but the service gives
+        # the same answer when nothing is lost, so nobody is told.
+        assert losses(rpc) == 0
+        # The service couldn't store it, and nobody asks again.
+        say(rpc, "I like a full disk.")
+        assert losses(rpc, 1) == 1 and "I like a full disk." not in facts()
+        # One it never answers about, though it does about others, is given up.
         server.requests.clear()
         server.judge_skips = "I like glass beads."
         for text in ("I like glass beads.", "I like wax.", "I like silk.", "I like cork.", "I like felt."):
@@ -306,6 +514,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.judge_skips = None
         asked_about = [r for r in received("first", judging=True) if r["messages"][-1]["content"] == "I like glass beads."]
         assert len(asked_about) == 3 and "I like glass beads." not in facts(), len(asked_about)
+        assert losses(rpc, 1) == 1
+
+    # Only so many wait. The oldest goes for each that comes after that.
+    with start("second") as rpc:
+        server.judge_fails = True
+        for n in range(100):
+            say(rpc, f"I like number {n}.")
+        assert losses(rpc) == 0
+        say(rpc, "I like number 100.")
+        assert losses(rpc, 1) == 1
+        server.judge_fails = False
 
     # The local AI has the same memory, and what it's told goes in it too.
     checked_only()
@@ -388,6 +607,176 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert "I like copper pans." in json.dumps(sent) and starting not in json.dumps(sent)
         assert list(facts())[-1] == "What pans do I like?"
 
+    # Once it has started, a question waits a little for what was typed before
+    # then, or it would be answered from older memories alone.
+    slow.unlink()
+    startup, save = root / "memory/hold-start", root / "memory/hold-save"
+    startup.touch()
+    save.touch()
+    with start("first") as rpc:
+        server.requests.clear()
+        say(rpc, "I like amber beads.")
+        say(rpc, "I like silver rings.")
+        startup.unlink()
+        until(lambda: received("first", judging=True), "it was never judged")
+        server.requests.clear()
+        question = "What rings do I like?"
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        rpc.write(id=3, method="session/prompt", params=dict(
+            sessionId=sid, prompt=[dict(type="text", text=question)], _meta=dict(skinkTyped=True)))
+
+        # Watch the lookup itself, not the chat and the later save of the question.
+        def looked_up():
+            return any(tool == "recall" and args.get("query") == question for tool, args in called())
+
+        def check_wait():
+            # Start observing only once the agent has echoed the question.
+            try:
+                time.sleep(1)
+                assert not looked_up(), "it didn't wait for the earlier messages"
+            finally:
+                save.unlink()
+            until(looked_up, "it kept waiting after the saves were released", seconds=5)
+
+        assert rpc.answered(3, on_question=check_wait)[0]["result"]["stopReason"] == "end_turn"
+        assert not save.exists(), "the agent never echoed the question"
+        sent, = received("first")
+        assert "I like silver rings." in json.dumps(sent), sent
+    # When it can't start, the AI is told so once in each chat, and not that it's
+    # starting. After that it only hears not to deny it. The window hears why.
+    begin, cannot = "Begin by saying in one short sentence", "memories of earlier chats couldn't be opened"
+    # A running service can discover damage during a lookup, without exiting.
+    damaged = records.with_name("damaged")
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        damaged.touch()
+        slow.write_text("0 fail 3")
+        server.requests.clear()
+        say(rpc, "Which cups?")
+        assert begin in received("first")[0]["messages"][-1]["content"]
+        assert rpc(CONTROL, action="connect")[0]["error"]["data"] == dict(reason="unreadable")
+        damaged.unlink()
+        slow.write_text("0")
+        assert "result" in rpc(CONTROL, action="connect")[0]
+    # A cancelled lookup can get its refusal after nobody is waiting for it.
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        damaged.touch()
+        slow.write_text("0 fail 3")
+        held = records.with_name("hold-read")
+        held.touch()
+        before = len(called())
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        rpc.write(id=3, method="session/prompt", params=dict(
+            sessionId=sid, prompt=[dict(type="text", text="Which cups?")], _meta=dict(skinkTyped=True)))
+        until(lambda: len(called()) > before, "no lookup")
+        rpc.write(method="session/cancel", params=dict(sessionId=sid))
+        assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+        held.unlink()
+        until(lambda: rpc(CONTROL, action="connect")[0].get("error", {}).get("data") == dict(reason="unreadable"),
+              "the cached tools still say the store works")
+        damaged.unlink()
+    for code, reason in ((3, "unreadable"), (1, "start")):
+        slow.write_text(f"3 fail {code}")
+        with start("first") as rpc:
+            assert rpc(CONTROL, action="connect")[0]["error"]["data"] == dict(reason=reason)
+            server.requests.clear()
+            began = time.monotonic()
+            sid, _ = say(rpc, "What mugs do I like?")
+            say(rpc, "And bowls?", sid=sid)
+            say(rpc, "Which spoons?" + "a" * 1001)
+            assert time.monotonic() - began < 4, "messages waited for memory"
+            first, second, other = [sent["messages"][-1]["content"] for sent in received("first")]
+            assert all(cannot in text and starting not in text for text in (first, second, other))
+            assert begin in first and begin in other and begin not in second, (first, second, other)
+            for text in (first, second, other):
+                assert "can't save that change right now" in text
+                assert "Never say or imply that you noted it" in text
+            # A browser receipt isn't a model reply. The next question still
+            # needs the first warning, but not the question after that.
+            server.requests.clear()
+            server.searches.clear()
+            sid = rpc("session/new", cwd="/", mcpServers=[pages])[0]["result"]["sessionId"]
+            say(rpc, "Open https://example.org/", sid=sid)
+            assert server.searches and not received("first"), server.searches
+            say(rpc, "Which mugs?", sid=sid)
+            assert begin in received("first")[-1]["messages"][-1]["content"], "browser receipt consumed the warning"
+            say(rpc, "Which bowls?", sid=sid)
+            assert begin not in received("first")[-1]["messages"][-1]["content"]
+            # An AI that leaves it out is asked again.
+            server.obeys = False
+            sid, _ = say(rpc, "Which plates?")
+            server.obeys = True
+            for due in (True, False):
+                say(rpc, "Which trays?", sid=sid)
+                assert (begin in received("first")[-1]["messages"][-1]["content"]) == due, due
+            # One that was stopped before its answer never said it.
+            server.requests.clear()
+            server.chat_waits = 2
+            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            rpc.write(id=3, method="session/prompt", params=dict(
+                sessionId=sid, prompt=[dict(type="text", text="Which forks?")], _meta=dict(skinkTyped=True)))
+            deadline = time.monotonic() + 10
+            while not received("first"):
+                assert time.monotonic() < deadline, "it was never asked"
+                time.sleep(.05)
+            rpc.write(method="session/cancel", params=dict(sessionId=sid))
+            assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+            server.chat_waits = 0
+            say(rpc, "Which knives?", sid=sid)
+            assert begin in received("first")[-1]["messages"][-1]["content"]
+            # Once it works again, nobody hears of it.
+            slow.write_text("0")
+            assert rpc(CONTROL, action="connect")[0]["result"]["tools"]
+            server.requests.clear()
+            say(rpc, "Which spoons do I like?", sid=sid)
+            assert cannot not in received("first")[0]["messages"][-1]["content"]
+
+    # It doesn't wait for one that doesn't start.
+    slow.write_text("0 fail")
+    with start("first") as rpc:
+        server.judge_waits = 2
+        say(rpc, "I like opal rings.")
+        began = time.monotonic()
+        say(rpc, "Which opal rings do I like?")
+        assert time.monotonic() - began < 4, "it waited for nothing"
+        # Then the download is there, and what was typed meanwhile is saved.
+        slow.write_text("0")
+        assert rpc(CONTROL, action="connect")[0]["result"]["tools"]
+        deadline = time.monotonic() + 10
+        while not received("first", judging=True):
+            assert time.monotonic() < deadline, "it was never judged"
+            time.sleep(.05)
+        server.requests.clear()
+        say(rpc, "Which rings are opal?")
+        sent, = received("first")
+        assert "I like opal rings." in json.dumps(sent), sent
+    slow.write_text("4")
+    # Not for long, not after Stop, and not again for the same ones.
+    with start("first") as rpc:
+        server.requests.clear()
+        server.judge_waits = 25
+        say(rpc, "I like jade pins.")
+        deadline = time.monotonic() + 10
+        while not received("first", judging=True):
+            assert time.monotonic() < deadline, "it was never judged"
+            time.sleep(.05)
+        sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+        server.requests.clear()
+        rpc.write(id=3, method="session/prompt", params=dict(
+            sessionId=sid, prompt=[dict(type="text", text="What pins do I like?")], _meta=dict(skinkTyped=True)))
+        time.sleep(1)
+        assert not received("first"), "it didn't wait"
+        began = time.monotonic()
+        rpc.write(method="session/cancel", params=dict(sessionId=sid))
+        assert rpc.answered(3)[0]["result"]["stopReason"] == "cancelled"
+        assert time.monotonic() - began < 1 and not received("first")
+        for least, most in ((7, 10), (0, 2)):
+            began = time.monotonic()
+            say(rpc, "Which pins do I like?")
+            assert least <= time.monotonic() - began < most, time.monotonic() - began
+    server.judge_waits = 0
+
     # Nor do messages wait for the window's own requests to memory, which are
     # done in turn, or for a slow judge.
     slow.write_text("5")
@@ -430,15 +819,6 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
 
     # A save or a call of the window's never makes a message wait or fail, and
     # page guides go first, in the order they were asked for.
-    def called():
-        return [json.loads(line) for line in (root / "memory/calls").read_text().splitlines()]
-
-    def until(ready, what, seconds=10):
-        deadline = time.monotonic() + seconds
-        while not ready():
-            assert time.monotonic() < deadline, what
-            time.sleep(.05)
-
     def canceller(rpc):
         def cancel(text, wait=.5, **params):
             """Says it, and cancels that a moment later."""
@@ -509,19 +889,42 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert "didn't answer in time" in told and "still starting" not in told
         assert recalls not in told
         remembers()
-        # Cancelled while it's being saved: the next one is judged by its own
-        # AI only, and this one once its own AI has judged a later one.
+        # Cancelled while it's being judged: nothing is saved of it yet. The
+        # next one is judged by its own AI only, and is newer once it's saved.
         server.requests.clear()
         server.judge_waits = 3
         cancel("I like tin whistles.", lambda: until(lambda: received("first", judging=True), "never judged"))
         server.judge_waits = 0
         say(rpc, "I like linen.", route=route("second"))
         until(lambda: "I like linen." in facts(), "the next one was never saved")
-        assert "I like tin whistles." not in facts()
         assert facts()["I like linen."] == "second"
         assert "tin whistles" not in json.dumps(received("second", judging=True))
         remembers()
-        until(lambda: facts().get("I like tin whistles.") == "first", "it was never asked about again")
+        assert "I like tin whistles." not in facts()
+        # The window's list doesn't wait for the AI after that, and with the same
+        # AI, both are saved in order. So is a "Forget ...".
+        for text in ("I like tin drums.", "Forget the drums."):
+            time.sleep(1)  # for what's still being saved
+            server.requests.clear()
+            server.judge_waits = 3
+            cancel(text, lambda: until(lambda: received("first", judging=True), "never judged"))
+            began = time.monotonic()
+            assert "result" in rpc(CONTROL, action="call", name="memory_list", arguments={})[0]
+            assert time.monotonic() - began < 1, "the list waited"
+            server.judge_waits = 0
+            say(rpc, f"I like jute. {text}")
+            until(lambda: f"I like jute. {text}" in facts(), "the next one was never saved")
+            assert list(facts())[-2:] == [text, f"I like jute. {text}"]
+        # Cancelled once its AI has judged it: the service saves it all the
+        # same. It goes again only as late, which does what it asks to forget.
+        for text in ("I like to compare maps.", "Forget to compare globes."):
+            server.requests.clear()
+            cancel(text, lambda: until(lambda: len(received("first", judging=True)) == 2, "never compared"))
+            until(lambda: text in facts(), "the service dropped it")
+            say(rpc, f"I like twine. {text}")
+            until(lambda: f"I like twine. {text}" in facts(), "the next one was never saved")
+            assert called().count(["retain", {"content": text}]) == 1, "it was sent twice"
+            assert called().count(["retain", {"content": text, "late": True}]) == 1
 
     # A service that ends is started again for what's left.
     slow.write_text("3")
@@ -531,6 +934,64 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         slow.unlink()
         until(lambda: "I like onyx pins." in facts(), "what came after it was lost")
         assert "I like jade rings." in facts() and "This will crash it." not in facts()
+
+    # It ends after it saved one, and before it says so: that isn't sent again,
+    # nor is anything from before the agent itself was started again.
+    with start("first") as rpc:
+        sent = lambda text: called().count(["retain", {"content": text}])
+        say(rpc, "The line went quiet.")
+        say(rpc, "I like opal.")
+        until(lambda: "I like opal." in facts(), "what came after it was lost")
+        assert "The line went quiet." in facts() and sent("The line went quiet.") == 1
+        assert called().count(["retain", {"content": "The line went quiet.", "late": True}]) == 1
+        server.judge_fails = True
+        say(rpc, "I like amber.")
+        until(lambda: sent("I like amber.") == 1, "it was never sent")
+        time.sleep(.5)
+        server.judge_fails = False
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        say(rpc, "I like pearls.")
+        until(lambda: "I like pearls." in facts(), "it was never saved")
+        assert sent("I like amber.") == 1 and "I like amber." not in facts()
+
+    # Each message has a random ID, and keeps it however often it's sent, so
+    # that the service can tell it from the same words said again.
+    sends = {}
+    for line in (root / "memory/turns").read_text().splitlines():
+        text, turn = json.loads(line)
+        if text in ("I like felt hats.", "I like wool hats."):
+            assert turn is None  # the window's own call, passed on as it came
+            continue
+        assert re.fullmatch("[0-9a-f]{32}", turn or ""), (text, turn)
+        sends.setdefault(text, []).append(turn)
+    for text in ("The line went quiet.", "I like to compare maps.", "Forget to compare globes."):
+        assert len(sends[text]) == 2 and len(set(sends[text])) == 1, sends[text]
+    owners = {turn: text for text, turns in sends.items() for turn in turns}
+    assert len(owners) == sum(len(set(turns)) for turns in sends.values()), "two messages share an ID"
+    with start("first") as rpc:
+        for n in (1, 2):
+            say(rpc, "I like jet beads.")
+            until(lambda: sent("I like jet beads.") == n, "it was never sent")
+    said = [turn for text, turn in map(json.loads, (root / "memory/turns").read_text().splitlines()) if "jet beads" in text]
+    assert len(set(said)) == 2, "said twice, it's two messages"
+
+    # A service that doesn't know of late messages isn't sent any.
+    # What is isn't sent at all then.
+    (root / "memory/old").touch()
+    with start("first") as rpc:
+        assert "result" in rpc(CONTROL, action="connect")[0]
+        server.judge_fails = True
+        say(rpc, "I like quartz.")
+        until(lambda: sent("I like quartz.") == 1, "it was never sent")
+        time.sleep(.5)
+        server.judge_fails = False
+        assert "result" in rpc(CONTROL, action="call", name="memory_forget", arguments=dict(id="m1"))[0]
+        say(rpc, "I like agate.")
+        until(lambda: "I like agate." in facts(), "it was never saved")
+        assert "I like quartz." not in facts() and sent("I like quartz.") == 1
+        assert losses(rpc, 1) == 1
+    (root / "memory/old").unlink()
 
     # It ends while a save waits for a cancelled one's place, or while nobody
     # is calling. What it never saw is saved by the next one.
@@ -574,7 +1035,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                 meta = {"skink/provenance": now} if name == "memory_edit" else {}
                 reply = rpc(CONTROL, action="call", name=name, arguments=arguments, _meta=meta)[0]
                 looked = dict(checked=True) if name == "memory_edit" else {}
-                assert reply.get("result") == dict(did=name, given=arguments, meta=meta, **looked), (online, reply)
+                assert {k: v for k, v in reply.get("result", {}).items() if k not in ("memory", "forgotten")} == dict(did=name, given=arguments, meta=meta, **looked), (online, reply)
             asked = [r["messages"][-1]["content"] for r in received("first", judging=True)]
             assert len(server.requests) == len(asked) and asked == (["I like straw hats."] if online else []), asked
             assert ("memory_edit", bool(online)) in checked_only()
@@ -602,14 +1063,25 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
     # that save can't bring it back.
     with start("first") as rpc:
         assert "result" in rpc(CONTROL, action="connect")[0]
-        (root / "memory/calls").unlink()
+        (root / "memory/calls").write_text("")
         slow_save = dict(action="call", name="retain", arguments=dict(content="I like wool hats."),
                          _meta={"skink/provenance": now})
+        server.judge_waits = 2
         rpc.write(id=2, method=CONTROL, params=recall)
         rpc.write(id=3, method=CONTROL, params=slow_save)
         rpc.write(id=4, method=CONTROL, params=dict(action="call", name="memory_forget", arguments=dict(id="m1")))
-        for n in (2, 3, 4):
-            assert "result" in rpc.answered(n)[0]
+        # Read meanwhile: a pipe on Windows holds less than these answers, and
+        # the agent would wait for room.
+        replies = []
+        reader = threading.Thread(target=lambda: replies.extend(rpc.answered(n)[0] for n in (2, 3, 4)), daemon=True)
+        reader.start()
+        # The service does calls side by side, so the save has to be done, and
+        # not only sent, by the time the other arrives.
+        until(lambda: "memory_forget" in [name for name, _ in called()], "it was never forgotten")
+        assert "I like wool hats." in facts(), "it didn't wait for the save"
+        server.judge_waits = 0
+        reader.join(10)
+        assert len(replies) == 3 and all("result" in reply for reply in replies), replies
         assert [name for name, _ in called()] == ["recall", "retain", "memory_forget"]
 
     # What the user said in a chat stays out of a site's map, also when the
@@ -658,3 +1130,42 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         assert "error" in rpc(CONTROL, action="connect")[0]
         say(rpc, "I like glass bowls.")
         assert starting not in json.dumps(received("first"))
+
+    # A message that waits because no worker could be started for it isn't
+    # overtaken by a later one, which would make it too late to save. Asking for
+    # the service again is enough to save it.
+    slow.unlink()
+    blocked = Path(tmp) / "no-worker"
+    os.environ["SKINK_TEST_MEMORY_THREAD"] = str(blocked)
+    for tree, then in (("ash", "say more"), ("yew", "connect")):
+        with start("first") as rpc:
+            assert "result" in rpc(CONTROL, action="enable")[0]
+            assert "result" in rpc(CONTROL, action="connect")[0]
+            held = root / "memory/hold-save"  # the service stays busy with a stopped save
+            held.touch()
+            server.judge_waits = 2
+            server.requests.clear()
+            sid = rpc("session/new", cwd="/", mcpServers=[])[0]["result"]["sessionId"]
+            rpc.write(id=3, method="session/prompt", params=dict(
+                sessionId=sid, prompt=[dict(type="text", text="I like stopped clocks.")], _meta=dict(skinkTyped=True)))
+            until(lambda: received("first", judging=True), "it was never judged")
+            rpc.write(method="session/cancel", params=dict(sessionId=sid))
+            rpc.answered(3)
+            blocked.touch()
+            waits = f"I like {tree} trees."
+            say(rpc, waits, route=route("second"))
+            blocked.unlink()
+            server.judge_waits = 0
+            held.unlink()
+            time.sleep(1)  # the service is done with it
+            assert not records.exists() or waits not in facts()
+            if then == "connect":
+                assert "result" in rpc(CONTROL, action="connect")[0]
+                until(lambda: records.exists() and waits in facts(), "it was never saved")
+                continue
+            longer = "I like elm trees. " * 60  # too long to look anything up for
+            say(rpc, longer, route=route("second"))
+            until(lambda: records.exists() and waits in facts() and longer.strip() in {f.strip() for f in facts()},
+                  "the one that waited was lost")
+            assert [f[:10] for f in facts()][-2:] == [waits[:10], longer[:10]], [f[:20] for f in facts()][-3:]
+    del os.environ["SKINK_TEST_MEMORY_THREAD"]
