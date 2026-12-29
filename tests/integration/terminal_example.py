@@ -384,8 +384,11 @@ if os.name == "posix":
         slow.write_text("#!/bin/sh\nexec sleep 60\n")
         slow.chmod(0o755)
         example = start(Path(root) / "store", str(slow))
-        until(lambda: children(example.pid), example)
-        (agent,) = children(example.pid)
+        # Kept from the look that found it: pgrep can miss a process for a
+        # moment while it becomes another program, as this one does.
+        found = []
+        until(lambda: found.extend(children(example.pid)) or found, example)
+        (agent,) = found
         time.sleep(0.5)
         os.killpg(example.pid, signal.SIGINT)
         out, errors = example.communicate(timeout=30)
