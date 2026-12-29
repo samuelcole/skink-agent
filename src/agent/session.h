@@ -636,6 +636,7 @@ private:
   // stored is the site's current map, or null.
   PersonalTerms personalTerms(const json &meta);
   json siteEpisode(const json &params);
+  void observeVisit(Provider &provider, const json &id, const json &params);
   json siteRecord(const std::string &tool, json arguments, json &meta,
                   const json &stored, PersonalTerms terms);
 

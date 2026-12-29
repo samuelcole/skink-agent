@@ -201,7 +201,10 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "skink/site-episode") {
         require(provider && browserClient && !browserApprovals && siteLearningOn() &&
                 environmentVariable("SKINK_SITE_EPISODES") == "1" && memoryEnabled && !memoryStopped);
-        result(id, siteEpisode(p));
+        if (p.at("action") == "observe")
+          observeVisit(*provider, id, p);
+        else
+          result(id, siteEpisode(p));
       } else if (m == "skink/site-guides") {
         // From the window, never a page. It carries no words a person typed,
         // so an address that isn't plain is refused without saying why.

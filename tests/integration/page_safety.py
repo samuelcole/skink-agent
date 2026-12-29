@@ -35,7 +35,7 @@ for line in sys.stdin:
     p = req.get("params", {})
     result = {}
     if req["method"] == "tools/list":
-        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
+        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate", "memory_clear_browsing"]]}
     elif req["method"] == "tools/call":
         with open(root / "calls", "a", encoding="utf-8") as out:
             out.write(json.dumps(p) + "\\n")
@@ -151,8 +151,9 @@ class Agent:
 
 @contextmanager
 def agent(root, server, mode="gecko", memory=True, model="local", guides=False,
-          episodes=False, learning=False):
+          episodes=False, learning=False, browsing=False):
     env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(root / "runtime"),
+               SKINK_BROWSING_MEMORY="1" if browsing else "0",
                SKINK_SITE_EPISODES="1" if episodes else "0", SKINK_SITE_LEARNING="1" if learning else "0",
                SKINK_SITE_GUIDES="1" if guides else "0")
     binary = sys.argv[2] if model == "--setup" else sys.argv[1]
@@ -477,7 +478,7 @@ def learning_by_hand():
                 if options.get("memory") is False:
                     assert "result" in a.rpc("_skink/memory", action="disable")
                 assert "error" in a.rpc(method, action="start"), options
-        with agent(root, server, episodes=True, learning=True) as a:
+        with agent(root, server, episodes=True, learning=True, browsing=True) as a:
             response = a.rpc(method, action="start")
             assert response.get("result") == {"generation": ""}, response
             run = dict(action="learn", generation="", origin=ORIGIN, steps=steps)
@@ -492,7 +493,22 @@ def learning_by_hand():
             workflow, = json.loads(file.read_text())["guide"]["workflows"]
             assert workflow["x-skink"]["browsed"] and workflow["x-skink"]["runs"] == 1
             assert "{text}" in json.dumps(workflow) and not server.calls
+            observation = dict(chatId="task-1", at="2026-12-28T12:00:00Z", text="Searched shop.example for fabric.")
+            visit = dict(action="observe", generation="", origin=ORIGIN, observation=observation)
+            for invalid in (dict(origin=ORIGIN + "/private"), dict(observation=dict(observation, text="")),
+                            dict(observation=dict(observation, value="secret")), dict(steps=steps)):
+                assert "error" in a.rpc(method, **(visit | invalid))
+            assert "result" in a.rpc("_skink/memory", action="connect")
+            assert "result" in a.rpc(method, **visit)
+            calls = (root / "memory/calls").read_text().splitlines()
+            saved, = [json.loads(line) for line in calls if json.loads(line)["name"] == "retain"]
+            assert saved["arguments"]["content"] == observation["text"]
+            assert saved["_meta"]["skink/browsing"] is True
+            assert saved["_meta"]["skink/provenance"] == dict(source="observed", site=ORIGIN,
+                chat_id="task-1", at=observation["at"], fragment=None)
+            assert "fabric" not in file.read_text() and not server.calls
             assert "result" in a.rpc("skink/site-guides", action="forget", site=ORIGIN)
+            assert "error" in a.rpc(method, **visit)
             a.rpc(method, **run)
             assert not file.exists(), "an episode begun before Forget returned"
             (file.parent / ".generation").write_text("damaged")
