@@ -309,8 +309,11 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   } place{turn.line, turn.line ? turn.line->joinIfIdle(learnStopped) : 0};
   if (place.line && !place.ticket)
     return;
+  // The gateway stops the request on sign-out. Also discard a reply that
+  // reached us just as the window withdrew this account.
+  const auto allowed = [&] { return !learnStopped && memoryEnabled && !*provider.left; };
   const auto safe = [&](const string &words) {
-    return !learnStopped && memoryEnabled && !disclosesMemory(json::parse(words), lesson.recalled, {});
+    return allowed() && !disclosesMemory(json::parse(words), lesson.recalled, {});
   };
   mutex guard;
   condition_variable answered;
@@ -324,7 +327,7 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   json tool;
   try {
     // A refused tool can be put right once, from what the refusal says.
-    for (int tries = 2; tries && !learnStopped; --tries) {
+    for (int tries = 2; tries && allowed(); --tries) {
       // Background work: a chat's own message goes first.
       const auto reply = provider.generate({"memory-behind", asked, tools, {}, !offers, &learnStopped});
       if (reply.tool_calls.empty()) {
@@ -363,7 +366,7 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   }
   answered.notify_all();
   limit.wait();
-  if (learnStopped || (said.empty() && tool.is_null()))
+  if (!allowed() || (said.empty() && tool.is_null()))
     return;
   if (!tool.is_null()) {
     if (!siteGuides.keepTool(site->origin, tool, lesson.terms, safe, lesson.trace.generation, lesson.recalled).empty())

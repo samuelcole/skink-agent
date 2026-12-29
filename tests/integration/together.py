@@ -1584,10 +1584,30 @@ def a_replaced_model_is_asked_nothing_more():
             assert {"ann", "bob"} <= {task for task, _, keeps in after if keeps}, (together, after)
 
 
-def on(client, server, task, account, what="say", typed=False):
+def sign_out_during_note():
+    """The window has already received the answer and dropped the live turn."""
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.opens = True
+        server.gate("ann").set()
+        server.gate("wait for disconnect").set()
+        client.ended(on(client, server, "bob", "other"))
+        for _ in range(2):
+            client.ended(on(client, server, "ann", "one", "visit", typed=True, privateBrowsing=False))
+        assert server.gate("asked for note").wait(5), "no question after the answer"
+        disconnected = server.gate("disconnected")
+        leave(client, server, "other")
+        assert not disconnected.wait(1), "leaving another account ended the question"
+        leave(client, server, "one")
+        assert disconnected.wait(4), "sign-out left the question running"
+        client.ended(client.prompt("say", "cat"))
+        guide = Path(client.store, "site-guides/https-library.example.json")
+        assert "workflows" in guide.read_text() and "Branches" not in guide.read_text()
+
+
+def on(client, server, task, account, what="say", typed=False, **meta):
     if task not in client.sessions:
         client.new(task)
-    return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=typed),
+    return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=typed, **meta),
                         prompt=[dict(type="text", text=f"{what} task-{task}")],
                         route=dict(api=server.base + "/other/v1", model="stand-in", key="key-" + account, account=account))
 
@@ -2134,6 +2154,7 @@ for name, check in [
     ("replies keep their order", replies_keep_their_order),
     ("learning together", learning_together),
     ("notes only when idle", notes_only_when_idle),
+    ("sign out during note", sign_out_during_note),
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),
