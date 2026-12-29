@@ -1182,10 +1182,12 @@ static auto afterTurns(const vector<common_chat_msg> &messages, size_t count) {
 
 // Retry just the rejected generation, never the loop that executes actions.
 common_chat_msg Session::generate(Turn &turn, Provider &provider,
-                                  const vector<common_chat_msg> &messages,
+                                  const vector<common_chat_msg> &given,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
                                   bool speakOnly) {
+  const auto allowed = withoutSavedTools(turn, given);
+  const auto &messages = allowed ? *allowed : given;
   for (;;) {
     require(!turn.stopped);
     try {
@@ -1370,6 +1372,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       return;
     turnEnded = true;
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
+    turn.toolNotes.clear();
     turn.siteTrace.reset();
     bool logged = true;
     {
@@ -1761,7 +1764,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       named = siteGuides.named(asked, turn.useSteps);
     if (const string site = named;
         !site.empty())
-      if (const string known = siteGuides.shown(site, turn.useSteps); !known.empty()) {
+      if (const string known = siteGuides.shown(site, turn.useSteps) + savedToolNotes(turn, site); !known.empty()) {
         user.content += known;
         offerGuide(turn, known);
         turn.guidedSite = site;

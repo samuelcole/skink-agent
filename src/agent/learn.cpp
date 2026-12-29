@@ -4,8 +4,10 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "learning/site_text.h"
+#include "learning/site_tools.h"
 #include "platform/platform.h"
 #include "tools/disclosure.h"
+#include "tools/lookup.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -35,6 +37,81 @@ json guideTool() {
           {"part", {{"type", "integer"}, {"minimum", 1}}}}}}}};
 }
 
+json savedTool(const json &listed) {
+  return listed.value("/_meta/skink/savedTool"_json_pointer, json());
+}
+
+// Offered only for its one save after a turn. The code gets one input.
+static json saveTool(size_t longest) {
+  const json words = {{"type", "string"}}, yes = {{"type", "boolean"}};
+  return {
+      {"name", kSaveTool},
+      {"description",
+       "Save a tool for this site, for later visits. code is the body of an async JavaScript "
+       "function of input, run in the page's own window: it can use the page, its variables and "
+       "functions, and fetch from the site. It must return JSON data. name: lowercase letters, "
+       "digits and underscores, at most " + to_string(longest) + " characters. description: one "
+       "plain sentence for the user, saying what it does. inputSchema: a JSON Schema object. "
+       "readsOnly: true if it changes nothing. destructive: true if it can pay, post, send or "
+       "delete."},
+      {"inputSchema",
+       {{"type", "object"},
+        {"required", {"name", "description", "code", "inputSchema"}},
+        {"properties",
+         {{"name", words}, {"description", words}, {"code", words},
+          {"inputSchema", {{"type", "object"}}}, {"readsOnly", yes}, {"destructive", yes}}}}}};
+}
+
+// What the window is shown and runs.
+static json sentTool(const string &origin, const json &tool) {
+  json sent = {{"origin", origin}};
+  for (const char *key : {"name", "description", "code", "inputSchema", "readsOnly", "destructive", "revision"})
+    sent[key] = tool.at(key);
+  return sent;
+}
+
+// Whether the window can run them, and this chat's level there lets Skink act.
+bool Session::mayUseSavedTools(const Turn &turn, const string &origin) const try {
+  return siteAuthoringOn() && turn.savedToolsRun && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
+} catch (...) {
+  return false; // settings that can't be read might have said no
+}
+
+// Beside the site's own, with the same kind of name. The site's own wins. Only
+// where the window can run them, and the person lets Skink act.
+void Session::addSavedTools(Turn &turn, const json &reply, const vector<string> &sites, json &list) {
+  turn.savedToolsRun = turn.useSteps && siteAuthoringOn() && memoryEnabled &&
+      reply.value("/_meta/skink/savedTools"_json_pointer, json()) == true;
+  const string origin = "https://" + turn.listedAddress;
+  if (turn.listedAddress.empty() || !publicSite(origin) || !mayUseSavedTools(turn, origin))
+    return;
+  size_t bytes = 0;
+  for (const auto &tool : siteGuides.tools(origin)) {
+    const string name = siteToolStart(turn.listedAddress) + tool.at("name").get<string>();
+    const string description = "Made by Skink on an earlier visit, not by the site. The user is "
+        "asked before each use, so don't ask first. " + tool.at("description").get<string>();
+    bytes += description.size() + tool.at("inputSchema").dump().size();
+    if (name.size() > kLongestToolName || siteHasTool(sites, name) || bytes > 8'000 ||
+        tool.value("failures", 0) >= kMostToolFailures)
+      continue;
+    list.push_back({{"name", name}, {"description", description}, {"inputSchema", tool.at("inputSchema")},
+                    {"_meta", {{"skink", {{"savedTool", sentTool(origin, tool)}}}}}});
+  }
+}
+
+// Another window can forget or replace a tool, or the person lower how far Skink
+// may act, while the question about it is open. A yes was for what it showed.
+bool Session::savedToolStands(const Turn &turn, const json &saved) const try {
+  const string origin = saved.at("origin");
+  const auto kept = siteGuides.tools(origin);
+  return mayUseSavedTools(turn, origin) &&
+         any_of(kept.begin(), kept.end(), [&](const json &tool) {
+           return tool.value("failures", 0) < kMostToolFailures && sentTool(origin, tool) == saved;
+         });
+} catch (...) {
+  return false; // settings that can't be read might have said no
+}
+
 // The window fetches it from the open page's own site, and only if that's still
 // `origin`: no cookies, no redirects. It's kept for this chat only, so its parts
 // stay the same.
@@ -60,6 +137,35 @@ string Session::siteFile(Turn &turn, const string &origin, const string &path) {
   if (kept.size() >= files)
     kept.clear();
   return kept[address] = text;
+}
+
+// The names of this site's saved tools, so that the AI knows of them before the
+// site is open. Kept as written, to take out again: see withoutSavedTools().
+string Session::savedToolNotes(Turn &turn, const string &site) {
+  if (!mayUseSavedTools(turn, site))
+    return {};
+  const auto index = siteToolIndex(siteGuides.tools(site), {});
+  if (index.empty())
+    return {};
+  const string notes = "\n\n" + framedText(index);
+  turn.toolNotes.emplace_back(site, notes);
+  return notes;
+}
+
+// What the AI is sent, without the saved tools it may not use now. A level
+// lowered in the middle of a message counts at once, for what it was told too.
+// Nothing, if there's nothing to take out.
+optional<vector<common_chat_msg>> Session::withoutSavedTools(const Turn &turn, const vector<common_chat_msg> &messages) const {
+  optional<vector<common_chat_msg>> out;
+  for (const auto &[site, notes] : turn.toolNotes)
+    if (!mayUseSavedTools(turn, site)) {
+      if (!out)
+        out = messages;
+      for (auto &message : *out)
+        if (const auto at = message.content.find(notes); at != string::npos)
+          message.content.erase(at, notes.size());
+    }
+  return out;
 }
 
 string Session::publisherNotes(Turn &turn, const string &site) {
@@ -144,6 +250,17 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
     out.trace.wrote = userWords[turn.sid].messages;
   }
   out.recalled = chat.recalledTexts;
+  // A tool is only for the site that's open: that's whose tools are known.
+  const string open = turn.listedAddress.empty() ? "" : "https://" + turn.listedAddress;
+  const string start = siteToolStart(turn.listedAddress);
+  if (start.size() + 8 <= kLongestToolName && publicSite(open) && mayUseSavedTools(turn, open)) {
+    out.open = open;
+    out.longest = kLongestToolName - start.size();
+    out.save = page(turn, saveTool(min<size_t>(48, out.longest)))->get_definition();
+    for (const auto &t : turn.catalog)
+      if (const string name = t.at("name"); name.starts_with(start) && savedTool(t).is_null())
+        out.sites.push_back(name.substr(start.size()));
+  }
   out.system = instructions(turn);
   out.asked = turn.asked; // as they wrote it, without the notes and memories beside it
   return out;
@@ -151,16 +268,18 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
 
 // After the task has ended. The steps are saved at once, without asking
 // anything. With SKINK_SITE_AUTHORING, the second time the same AI is asked once
-// for what they don't show. It has ten seconds, and a new message, Stop or
-// quitting ends it. It's that turn's own provider, so the account is the chat's
-// too. Nothing it says is run or shown: its words can only become a topic.
+// for what they don't show, or for a tool. It has ten seconds, and a new message,
+// Stop or quitting ends it. It's that turn's own provider, so the account is the
+// chat's too. Nothing it says is run or shown: it can only become a topic or a
+// tool.
 void Session::learnSites(const Lesson &lesson, Provider &provider) {
   const auto mayKeep = [&](const string &) { return memoryEnabled.load(); };
-  const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled);
+  const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
   // At most one question after a turn.
   const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
   if (site == learned.end() || !siteAuthoringOn() || learnStopped || !memoryEnabled)
     return;
+  const bool offers = !lesson.open.empty() && site->origin == lesson.open;
   common_chat_msg system, question, done, note;
   system.role = "system";
   system.content = lesson.system;
@@ -168,7 +287,20 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   question.content = lesson.asked;
   done.role = "assistant";
   done.content = "Done.";
-  note.content = site->request + pagesFrom(site->origin, lesson.trace);
+  note.content = offers ? site->request : siteGuides.topicRequest(site->origin, site->repeated);
+  if (note.content.empty())
+    return;
+  if (offers)
+    if (const auto index = siteToolIndex(siteGuides.tools(site->origin), lesson.sites); !index.empty())
+      note.content += "\n\n" + framedText(index);
+  note.content += pagesFrom(site->origin, lesson.trace);
+  vector<common_chat_msg> asked = {system, question, done, note};
+  vector<common_chat_tool> tools;
+  if (offers)
+    tools.push_back(lesson.save);
+  const auto safe = [&](const string &words) {
+    return !learnStopped && memoryEnabled && !disclosesMemory(json::parse(words), lesson.recalled, {});
+  };
   mutex guard;
   condition_variable answered;
   bool over = false;
@@ -177,29 +309,55 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
     if (!answered.wait_for(lock, chrono::seconds(10), [&] { return over; }))
       learnStopped = true;
   });
-  const auto finish = [&] {
-    {
-      lock_guard<mutex> lock(guard);
-      over = true;
-    }
-    answered.notify_all();
-    limit.wait();
-  };
-  common_chat_msg reply;
+  string said;
+  json tool;
   try {
-    // Background work: a chat's own message goes first.
-    reply = provider.generate({"memory-behind", {system, question, done, note}, {}, {}, true, &learnStopped});
+    // A refused tool can be put right once, from what the refusal says.
+    for (int tries = 2; tries && !learnStopped; --tries) {
+      // Background work: a chat's own message goes first.
+      const auto reply = provider.generate({"memory-behind", asked, tools, {}, !offers, &learnStopped});
+      if (reply.tool_calls.empty()) {
+        said = reply.content;
+        break;
+      }
+      if (!offers || reply.tool_calls.size() != 1 || reply.tool_calls[0].name != kSaveTool)
+        break;
+      const auto sent = json::parse(reply.tool_calls[0].arguments);
+      string why;
+      const string name = sent.is_object() && sent.value("name", json()).is_string() ? sent.at("name") : json("");
+      if (name.size() > lesson.longest)
+        why = "Its name is too long.";
+      else if (siteHasTool(lesson.sites, name))
+        why = "The site has a tool with that name.";
+      else
+        why = siteGuides.checkTool(site->origin, sent, lesson.terms, lesson.recalled);
+      if (why.empty()) {
+        tool = sent;
+        break;
+      }
+      common_chat_msg result;
+      result.role = "tool";
+      result.tool_name = kSaveTool;
+      result.tool_call_id = reply.tool_calls[0].id;
+      result.content = "Not saved. " + why;
+      asked.push_back(reply);
+      asked.push_back(result);
+    }
   } catch (...) {
-    finish();
-    return;
+    said.clear(); // the steps are saved already
   }
-  finish();
-  if (learnStopped || !reply.tool_calls.empty() || reply.content.empty())
+  {
+    lock_guard<mutex> lock(guard);
+    over = true;
+  }
+  answered.notify_all();
+  limit.wait();
+  if (learnStopped || (said.empty() && tool.is_null()))
     return;
-  siteGuides.takeTopic(
-      site->origin, site->repeated, reply.content, lesson.terms,
-      [&](const string &words) {
-        return !learnStopped && memoryEnabled && !disclosesMemory(json::parse(words), lesson.recalled, {});
-      },
-      lesson.trace.generation, lesson.recalled);
+  if (!tool.is_null()) {
+    if (!siteGuides.keepTool(site->origin, tool, lesson.terms, safe, lesson.trace.generation, lesson.recalled).empty())
+      return;
+    said = "nothing"; // settled: these steps are not asked about again
+  }
+  siteGuides.takeTopic(site->origin, site->repeated, said, lesson.terms, safe, lesson.trace.generation, lesson.recalled);
 }
