@@ -330,7 +330,7 @@ def restart(store):
         pass
 
 
-points = ["staging", "staged", "renaming", "before", "after", "cleanup", "full"]
+points = ["staging", "staged", "renaming", "before", "after", "cleanup", "full", "refused"]
 if os.name == "posix" and os.geteuid() != 0:
     points.append("denied")
 for point in points:
@@ -353,6 +353,13 @@ for point in points:
                 error = agent.refuse("skink/items", action="remove", id=top)
                 assert error["data"] == {"reason": "no_space"}
                 assert (store / "items/removing/list").exists()
+                agent.call("skink/items", action="remove", id=top)
+            elif point == "refused":
+                agent.refuse("skink/items", action="remove", id=top)
+                assert (store / "items/removing/list").exists()
+                # Nothing was done with this one, and the reason says so.
+                error = agent.refuse("skink/items", action="update", id=keep, page=None)
+                assert error.get("data") == {"reason": "items_unreadable"}, error
                 agent.call("skink/items", action="remove", id=top)
             elif point == "denied":
                 # The draft and both transcripts are already replaced when

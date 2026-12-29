@@ -194,6 +194,13 @@ unique_ptr<Provider> selectProvider(const string &, const string &root,
       --failures;
       throw NoSpace();
     }
+    // The same, but refused, and at the next request too.
+    static int refusals = 4;
+    if (string(crash) == "refused" && refusals &&
+        (string(point) == "before" || string(point) == "undo")) {
+      --refusals;
+      throw runtime_error("refused");
+    }
   };
   if (getenv("SKINK_TEST_SECOND_STORE"))
     return make_unique<Scripted>(root + "/second", stop);
