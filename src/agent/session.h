@@ -604,6 +604,11 @@ private:
   // session/load. One prompt runs at a time. Only a successful load or new can
   // bind a chat.
   std::map<std::string, LiveChat> live;
+  // Chats with a close that couldn't be written down. Every offer in such a
+  // log is from before it: offerHandBack() writes the close first. They stay
+  // withdrawn, also when the chat is opened again, for as long as this process
+  // runs. Under taskStream.
+  std::set<std::string> unsavedCloses;
   // Chats whose page was last seen asking for proof of a person. A chat can be
   // closed and opened again with the page still there. Used like live.
   // userWordsGuard guards it.
@@ -657,6 +662,7 @@ private:
   void offerHandBack(Turn &turn, const std::string &note);
   static json unnamed(const json &step);
   void pageClosed(const std::string &key);
+  void endResumed(Turn &turn);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);

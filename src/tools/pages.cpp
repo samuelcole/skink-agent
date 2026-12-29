@@ -2011,7 +2011,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             "If they named a place or a business, begin with who runs that "
             "site, by the name in the page's title, such as \"Oakdale Museum "
             "says\". If that's a different place or branch from the one they "
-            "named, add \"I couldn't find that for\" and the place they named. "
+            "named, add \"That information wasn't found for\" and the place they named. "
             "If the page didn't say what they asked, or lists only other days, "
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
@@ -2205,6 +2205,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                  "never say it wasn't found.]";
     else if (turn.searched && looked)
       context += checkPage(turn.quotedQuestion);
+    // The local model otherwise stops at "the page doesn't say". Only on
+    // an initial read, never after navigating, searching or taking action.
+    else if (name == "pages__webpane_read" && !turn.hadTool &&
+             !turn.openPageHost.empty() && turn.typedNow.empty() &&
+             !turn.quotedQuestion.empty() && !chat.denied && canLookUp(turn))
+      context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion +
+                 "If neither this page nor what you remember answers a public "
+                 "question, call pages__web_search, leaving out anything personal.]";
   }
   // Beside the page too, and last: some answers come before anything is pointed
   // at.

@@ -35,7 +35,9 @@ void prepareStore(const std::filesystem::path &tmp, const std::string &data);
 
 // Appends one line to a file, creating it with owner-only permissions (like
 // saveStore) if it doesn't exist yet. Creates the parent directory too.
-void appendStore(const std::filesystem::path &path, const std::string &line);
+// Without create, a file that isn't there is an error.
+void appendStore(const std::filesystem::path &path, const std::string &line,
+                 bool create = true);
 
 // Runs critical() while holding an exclusive, cross-process file lock on
 // "lock" inside directory, releasing it before returning (or on throw).
