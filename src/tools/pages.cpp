@@ -1427,7 +1427,7 @@ string Session::execute(Turn &turn, const string &name, const json &given,
     }
     update(turn.sid, "tool_call", call);
   }
-  string text;
+  string text, playback;
   bool kept = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
@@ -1677,15 +1677,27 @@ string Session::execute(Turn &turn, const string &name, const json &given,
       failed = r.value("isError", false);
       // A site's text or structuredContent cannot attest to a browser
       // observation. Missing evidence (including an older host) is unknown.
-      if (!failed && !expectedEffect.empty()) {
+      if (!failed && browserClient && siteTool(name) && !name.starts_with("pages__linked__")) {
         const auto meta = r.find("_meta");
         const json skink = meta != r.end() && meta->is_object()
                                ? meta->value("skink", json()) : json();
-        const auto wanted = expectedEffect == "mediaStart" ? "mediaStarted" : expectedEffect;
-        if (wanted == "unknown" || !skink.is_object() ||
-            skink.value("observedEffect", json()) != wanted) {
-          turn.siteFailed = true;
-          turn.terminalReply = kUnconfirmed;
+        if (!expectedEffect.empty()) {
+          const auto wanted = expectedEffect == "mediaStart" ? "mediaStarted" : expectedEffect;
+          if (wanted == "unknown" || !skink.is_object() ||
+              skink.value("observedEffect", json()) != wanted) {
+            turn.siteFailed = true;
+            turn.terminalReply = kUnconfirmed;
+          }
+        }
+        // This one fact comes from the browser, never the site result. It
+        // describes a transition, not its cause or whether sound was audible.
+        if (skink.contains("playbackStarted")) {
+          const auto &started = skink.at("playbackStarted");
+          playback = !started.is_boolean()
+              ? "\n[Skink could not check whether audio or video playback started.]"
+              : started.get<bool>()
+                    ? "\n[Skink observed audio or video playback starting.]"
+                    : "\n[Skink did not observe audio or video playback starting.]";
         }
       }
       if (does)
@@ -2039,7 +2051,7 @@ string Session::execute(Turn &turn, const string &name, const json &given,
     if (turn.siteFailed)
       context = turn.terminalReply;
     else if (ran && !failed && (siteTool(name) || name.starts_with("pages__linked__")))
-      context = siteContext(name, text);
+      context = siteContext(name, text, playback);
     else
       context = toolContext(failed ? "" : name, text, turn.excerptQuestion);
     if (looked && !failed) {
@@ -2063,7 +2075,7 @@ string Session::execute(Turn &turn, const string &name, const json &given,
       !asksForPerson(turn.sid))
     siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
   if (const string lost = refreshTools(turn); !lost.empty())
-    return (turn.localTurn ? context : text) + lost;
+    return (turn.localTurn ? context : text + playback) + lost;
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
@@ -2126,7 +2138,7 @@ string Session::execute(Turn &turn, const string &name, const json &given,
   if (!turn.localTurn) {
     if (name == "pages__webpane_open" && !known.empty() && typedInstead.empty())
       turn.guideSuffixes.push_back(known);
-    return text + known;
+    return text + playback + known;
   }
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its
