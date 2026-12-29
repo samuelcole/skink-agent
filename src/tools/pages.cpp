@@ -1294,6 +1294,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
              "brackets.";
   return out;
 }
+constexpr size_t kLongestSiteSearch = 200;
 bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
 string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   const bool steps = turn.useSteps && memoryEnabled;
@@ -1323,6 +1324,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   json args = given;
   // Opens an address the site's guide gave, and whether that's a search.
   bool fromGuide = false, guidedSearch = false;
+  bool siteSearch = false; // looks for something with a site's own search
   if (name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
@@ -1349,6 +1351,25 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     guidedSearch = search && fromGuide;
     args["url"] = address;
     turn.typedOpened.push_back(address);
+    // Words for the site's own search. The window finds its box on this page and
+    // opens the results, without typing on it. A page they typed themselves is
+    // opened as it is, and so is any page when the window doesn't offer this.
+    const bool offered = any_of(turn.shown.begin(), turn.shown.end(), [&](const json &tool) {
+      return tool.at("name") == name &&
+             tool.value("inputSchema", json::object()).value("properties", json::object()).contains("search");
+    });
+    const auto same = [&](const string &typed) {
+      return withRootPath(fullAddress(typed)) == withRootPath(address);
+    };
+    const bool typedPage = any_of(turn.typedNow.begin(), turn.typedNow.end(), same) ||
+                           any_of(task.typedAddresses.begin(), task.typedAddresses.end(), same);
+    if (args.contains("search") &&
+        (!offered || !args.at("search").is_string() ||
+         args.at("search").get<string>().find_first_not_of(" \t\r\n") == string::npos ||
+         ((address != wanted || typedPage) &&
+          address.find_first_of("/?#", address.find("://") + 3) < address.size() - 1)))
+      args.erase("search");
+    siteSearch = args.contains("search");
   }
   string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
@@ -1407,10 +1428,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
-           (guidedSearch && turn.useSteps));
+           (guidedSearch && turn.useSteps) ||
+           // A site's own search tells that site what's looked for. It asks
+           // even about words the person typed: a web search doesn't.
+           (siteSearch && !browserApprovals));
       // Skink offered this address with a gap for words, so what fills it is
       // asked about like a web search.
-      if (disclosure && browserClient && guidedSearch) {
+      if (disclosure && browserClient && guidedSearch && !siteSearch) {
         const string url = args.at("url");
         string words = url.substr(min(url.find('=', url.find('?')), url.size() - 1) + 1);
         replace(words.begin(), words.end(), '+', ' ');
@@ -1499,6 +1523,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Another call in the same reply, after a lost catalog or an uncertain action.
       sentBack = failed = true;
       text = "Not done.";
+    } else if (siteSearch && args.at("search").get<string>().size() > kLongestSiteSearch) {
+      // Words to look for, never a passage or what they wrote.
+      sentBack = true;
+      text = "Too much to search for. Give only the few words to look for.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
       // Nor is this one made, and no hint should suggest a way around it.
