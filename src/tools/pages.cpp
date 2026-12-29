@@ -320,6 +320,8 @@ json Session::tools(Turn &turn) {
   if (offersArchive(turn))
     for (auto &t : archiveTools(!turn.localTurn))
       list.push_back(std::move(t));
+  if (turn.guideReadable)
+    list.push_back(guideTool());
   // The page is the person's for the rest of this turn. Offered these, a model
   // tries again, or says that pages wouldn't open.
   if (!turn.pageTaken)
@@ -887,6 +889,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     update(turn.sid, "tool_call_update", shown);
   };
   const auto tell = [&](const PageStep &step, StepEnd end) {
+    if (turn.siteTrace && end == StepEnd::Done)
+      turn.siteTrace->act(page->origin, step.act, step.role, step.name, step.under, step.key, step.text);
     tellLine(stepLine(step, end), end);
   };
   constexpr const char *partly =
@@ -1293,13 +1297,19 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
 constexpr size_t kLongestSiteSearch = 200;
 bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
 string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
-  if (!siteGuidesOn() || tool != "pages__webpane_open")
+  const bool steps = turn.useSteps && memoryEnabled;
+  if ((!siteGuidesOn() && !steps) || tool != "pages__webpane_open")
     return {};
   const string site = siteOrigin(openedPage(text));
-  if (site.empty() || site == turn.guidedSite)
+  if (site.empty())
     return {};
-  turn.guidedSite = site;
-  return siteGuides.shown(site);
+  // The site's own guide first: where both say something, its word counts.
+  string notes = publisherNotes(turn, site);
+  if (site != turn.guidedSite) {
+    turn.guidedSite = site;
+    notes += siteGuides.shown(site, steps);
+  }
+  return notes;
 }
 string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
@@ -1313,8 +1323,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     turn.closes = turn.chat->closes;
   }
   json args = given;
-  bool guidedSearch = false; // opens a search the site's guide gave
-  bool siteSearch = false;   // looks for something with a site's own search
+  // Opens an address the site's guide gave, and whether that's a search.
+  bool fromGuide = false, guidedSearch = false;
+  bool siteSearch = false; // looks for something with a site's own search
   if (!queued && name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
@@ -1326,16 +1337,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         replace(task.typedAddresses.begin(), task.typedAddresses.end(), typed, copy);
         typed = copy;
       }
-    const bool guided = siteGuidesOn() && !turn.guidedSite.empty() &&
-                        siteOrigin(wanted) == turn.guidedSite &&
-                        siteGuides.searching(wanted);
+    const bool steps = turn.useSteps && memoryEnabled;
+    const bool here = (siteGuidesOn() || steps) && !turn.guidedSite.empty() &&
+                      siteOrigin(wanted) == turn.guidedSite;
+    const bool search = here && siteGuides.searching(wanted, steps);
+    const bool guided = search || (here && steps && siteGuides.names(wanted));
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
     if (turn.keepPage && withRootPath(address) == turn.requestedAddress)
       return "Skink already opened that address before this retry. The current "
              "page may have changed. It was left in place.";
-    guidedSearch = guided && address == wanted;
+    fromGuide = guided && address == wanted;
+    guidedSearch = search && fromGuide;
     args["url"] = address;
     turn.typedOpened.push_back(address);
     // Words for the site's own search. The window finds its box on this page and
@@ -1415,9 +1429,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
+           (guidedSearch && turn.useSteps) ||
            // A site's own search tells that site what's looked for. It asks
            // even about words the person typed: a web search doesn't.
            (siteSearch && !browserApprovals));
+      // Skink offered this address with a gap for words, so what fills it is
+      // asked about like a web search.
+      if (disclosure && browserClient && guidedSearch && !siteSearch) {
+        const string url = args.at("url");
+        string words = url.substr(min(url.find('=', url.find('?')), url.size() - 1) + 1);
+        replace(words.begin(), words.end(), '+', ' ');
+        if (typedSearch(percentDecoded(words), chat.searchWords))
+          return false;
+      }
       if (disclosure && browserClient && !browserApprovals && name == kSearchTool) {
         if (typedSearch(args.at("query").get_ref<const string &>(), chat.searchWords))
           return false;
@@ -1501,6 +1525,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       // Nor is this one made, and no hint should suggest a way around it.
       sentBack = true;
       text = why;
+      turn.siteTrace.reset();
       if (turn.localTurn && siteTool(name) && why == disclosureRefusal) {
         turn.siteFailed = true;
         turn.terminalReply = "Stopped.";
@@ -1597,6 +1622,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         const auto found = searchWeb(args, turn.stopped);
         r = {{"isError", found.failed},
              {"content", {{{"type", "text"}, {"text", found.text}}}}};
+      } else if (turn.guideReadable && name == kGuideRead) {
+        const auto part = readGuide(turn, args);
+        r = {{"isError", part.empty()},
+             {"content", {{{"type", "text"},
+                           {"text", part.empty() ? "The site's guide has no such part." : part}}}}};
       } else {
         ran = true;
         // Said before it's sent: a stop can come before the answer does.
@@ -1648,6 +1678,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      // Kept for learning now, before anything of Skink's is added to it.
+      if (turn.siteTrace && !failed) {
+        const auto site = resultSite(name, text);
+        turn.siteTrace->keepPage(site, text);
+        // The words in the page's own menus. Compared in memory only: never
+        // shown to the AI, logged or saved.
+        const json menus = r.value("/_meta/skink/navigation"_json_pointer, json());
+        if (menus.is_string() && menus.get_ref<const string &>().size() <= 32000)
+          turn.siteTrace->publish(site, menus);
+      }
       // Said by the browser beside the text, where a page can't put it.
       kept = !failed && name == "pages__webpane_close" &&
              r.contains("structuredContent") &&
@@ -1841,19 +1881,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // date: what they typed comes next. The window calls that a failure too. Any
   // other error may be a check for a person, and that page stays open for them.
   string typedInstead;
-  if (guidedSearch && !sentBack && !chat.denied && turn.terminalReply.empty() &&
+  if (fromGuide && !sentBack && !chat.denied && turn.terminalReply.empty() &&
       noSuchPage(text))
     for (const auto &typed : turn.typedNow)
       if (typedInstead.empty() && siteOf(typed) == siteOf(args.at("url")))
         typedInstead = typed;
-  // They named this page, or the site a guide's search is on. Looking for
+  // They named this page, or the site a guide's page is on. Looking for
   // another could end on a site that only resembles it. Asked to look for it,
   // the next turn may.
   if (failed && !left && !sentBack && !chat.denied && turn.terminalReply.empty() &&
       typedInstead.empty() &&
       name == "pages__webpane_open" && turn.typedNow.size() == 1 &&
       (args.value("url", json()) == turn.typedNow.front() ||
-       (guidedSearch && siteOf(args.at("url")) == siteOf(turn.typedNow.front()))))
+       (fromGuide && siteOf(args.at("url")) == siteOf(turn.typedNow.front()))))
     turn.terminalReply = "That page didn't open.";
   if (siteToolsOnline(turn) && ran && siteTool(name) &&
       text.size() > kMostSiteResult) {
@@ -2024,11 +2064,32 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       args.contains("url") && args.at("url").is_string() &&
       !asksForPerson(turn.sid))
     siteGuides.checkSearch(args.at("url"), failed ? "" : openedPage(text));
+  if (turn.siteTrace && !turn.stopped &&
+      (name == "pages__webpane_open" || name == "pages__webpane_act")) {
+    if (failed || sentBack || unmade)
+      turn.siteTrace->failed.insert(name);
+    else
+      turn.siteTrace->failed.erase(name);
+  }
+  if (turn.siteTrace && !failed && !turn.stopped) {
+    // A linked service can supply the answer. What's left isn't a set of steps
+    // that another task can repeat. A site's own tool is there for that task too.
+    if (name.starts_with("pages__linked__") || asksForPerson(turn.sid))
+      turn.siteTrace.reset();
+    else if (siteTool(name))
+      turn.siteTrace->tool(name);
+    else {
+      if (name == "pages__webpane_open" && args.contains("url") && args.at("url").is_string())
+        turn.siteTrace->asked.push_back(args.at("url"));
+      turn.siteTrace->observe(name, text);
+    }
+  }
   if (const string lost = refreshTools(turn); !lost.empty())
     return (turn.localTurn ? context : text) + lost;
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
+  offerGuide(turn, known);
   if (!failed && !turn.undoneSteps.empty() &&
       (name == "pages__webpane_read" || name == "pages__webpane_snapshot"))
     known += "\n\n[Skink's note, not the page's. Still not done: " +
