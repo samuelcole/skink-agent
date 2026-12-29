@@ -61,7 +61,8 @@ public:
         auto &second = reply.tool_calls.emplace_back();
         second.id = "also-" + to_string(next);
         second.name = turn.at("also").at("tool");
-        second.arguments = turn.at("also").at("args").dump();
+        const auto &also = turn.at("also");
+        second.arguments = also.value("raw", also.at("args").dump());
       }
     }
     if (turn.contains("text")) {
