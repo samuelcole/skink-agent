@@ -61,12 +61,10 @@ struct Own {
   const set<u32string> &words;
   set<pair<string, string>> controls; // role and name
   vector<vector<string>> paths;
-  const set<u32string> *published = nullptr, &never;
-  // Whether the person's words may stay in this, though nothing shows they're the site's.
-  bool maySay(const string &text) const { return !holdsOwnWord(text, never); }
+  const set<u32string> *published = nullptr;
   // Whether the site itself publishes every word of this part of an address.
   bool sites(const string &part) const {
-    if (!published || holdsOwnWord(part, never))
+    if (!published)
       return false;
     const auto text = codePoints(percentDecoded(part));
     size_t letters = count_if(text.begin(), text.end(), [](char32_t c) { return isWord(c) || isMark(c); });
@@ -78,9 +76,8 @@ struct Own {
     }
     return !text.empty() && !letters;
   }
-  Own(const set<u32string> &words, const json &guide, const set<u32string> *published,
-      const set<u32string> &never)
-      : words(words), published(published), never(never) {
+  Own(const set<u32string> &words, const json &guide, const set<u32string> *published)
+      : words(words), published(published) {
     if (!guide.is_object())
       return;
     const auto said = [](const json &one) { return one.value("/x-skink/said"_json_pointer, false); };
@@ -108,6 +105,24 @@ struct Own {
   }
 };
 
+// A page can write any role it likes. These say nothing about anyone.
+bool knownRole(const string &role) {
+  static const set<string> roles{
+      "article", "button", "cell", "checkbox", "columnheader", "combobox", "gridcell", "heading", "img", "input",
+      "link", "listbox", "listitem", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row",
+      "rowheader", "searchbox", "select", "slider", "spinbutton", "summary", "switch", "tab", "textarea", "textbox",
+      "treeitem"};
+  return roles.contains(role);
+}
+
+// A part this file leaves blank, whole. Text a page wrote that only looks like
+// one, as in "Select {Li}", isn't.
+bool ourBlank(const string &text) {
+  static const set<string> blanks{"{n}", "{name}", "{words}", "{text}", "{heading}", "{tool}", "{item}"};
+  return blanks.contains(text) ||
+         (text.size() > 2 && text.front() == '{' && text.back() == '}' && knownRole(text.substr(1, text.size() - 2)));
+}
+
 // Controls are named by the site's interface. Anything else (a link, a list
 // item, a cell) is named by the page's content, which on a signed-in page is
 // the user's own: their events, files and orders.
@@ -119,14 +134,11 @@ string stepName(const SiteTrace::Entry &step, const Own &own, bool &said) {
   if (controls.contains(step.role) && (!holdsOwnWord(step.name, own.words) || own.controls.contains({step.role, step.name})))
     return step.name;
   static const set<string> buttonOrBox{"button", "textbox", "searchbox", "combobox"};
-  if (buttonOrBox.contains(step.role) && own.maySay(step.name)) {
+  if (buttonOrBox.contains(step.role)) {
     said = true;
     return step.name;
   }
-  const bool word = !step.role.empty() &&
-                    all_of(step.role.begin(), step.role.end(),
-                           [](char c) { return c >= 'a' && c <= 'z'; });
-  return word ? "{" + step.role + "}" : "{item}";
+  return knownRole(step.role) ? "{" + step.role + "}" : "{item}";
 }
 
 string trimmedLower(const string &text) {
@@ -227,7 +239,7 @@ optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page, 
 // A search keeps its path, which has only words from plainSearchPath().
 bool hideOwn(PageKind &kind, const string &origin, const Own &own, bool &said) {
   if (const auto query = kind.path.find('?'); query != string::npos) {
-    if (!holdsOwnWord(kind.path.substr(query + 1), own.words))
+    if (!holdsOwnWord(kind.path.substr(query + 1, kind.path.find('=', query) - query - 1), own.words))
       return false;
     kind = {kind.path.substr(0, query), false, kind.title, ""};
     return true;
@@ -236,8 +248,8 @@ bool hideOwn(PageKind &kind, const string &origin, const Own &own, bool &said) {
   string path;
   bool hidden = false;
   for (size_t i = 0; i < parts.size(); ++i) {
-    if (holdsOwnWord(parts[i], own.words) && !own.named(parts, i) && !own.sites(parts[i])) {
-      if (i == 1 && own.maySay(parts[i])) {
+    if (!ourBlank(parts[i]) && holdsOwnWord(parts[i], own.words) && !own.named(parts, i) && !own.sites(parts[i])) {
+      if (i == 1) {
         said = true;
         path += "/" + parts[i];
         continue;
@@ -389,34 +401,26 @@ void SiteTrace::tool(const string &name) {
   steps.push_back({origin, "tool", "", "", "", "", name.substr(at + mark.size())});
 }
 
-// Its name, unless it holds the person's words or a number that may be theirs.
-static string toolName(const string &name, const set<u32string> &own) {
+// "messageLi" and "message_li" as "message Li".
+static string apart(const string &name) {
   string words;
-  size_t digits = 0;
   for (size_t i = 0; i < name.size(); ++i) {
     const unsigned char c = name[i];
     if (i && isupper(c) && islower(static_cast<unsigned char>(name[i - 1])))
       words += ' ';
     words += c == '_' || c == '-' ? ' ' : name[i];
-    digits += isdigit(c) != 0;
   }
-  return digits > 3 || name.size() > 64 || holdsOwnWord(words, own) ? "{tool}" : name;
+  return words;
+}
+
+// Its name, unless it holds the person's words or a number that may be theirs.
+static string toolName(const string &name, const set<u32string> &own) {
+  const auto digits = count_if(name.begin(), name.end(), [](unsigned char c) { return isdigit(c); });
+  return digits > 3 || name.size() > 64 || holdsOwnWord(apart(name), own) ? "{tool}" : name;
 }
 
 bool holdsOwnWord(const string &text, const set<u32string> &own) {
-  u32string plain;
-  for (size_t i = 0; i < text.size(); ++i) {
-    const auto end = text[i] == '{' ? text.find('}', i) : string::npos;
-    if (end != string::npos) {
-      plain += U' ';
-      i = end;
-    } else {
-      const auto next = min(text.find('{', i + 1), text.size());
-      plain += codePoints(percentDecoded(text.substr(i, next - i)));
-      i = next - 1;
-    }
-  }
-  plain = lower(plain);
+  const u32string plain = lower(codePoints(percentDecoded(text)));
   u32string word;
   const auto theirs = [&] {
     if (word.empty())
@@ -441,14 +445,77 @@ bool holdsOwnWord(const string &text, const set<u32string> &own) {
   return theirs();
 }
 
+// Only its letters and digits, plainly spelled, with one space for each gap.
+static u32string spelled(const string &text) {
+  u32string out;
+  for (const char32_t c : foldText(text))
+    if (isWord(c))
+      out += c;
+    else if (!out.empty() && out.back() != U' ')
+      out += U' ';
+  if (!out.empty() && out.back() == U' ')
+    out.pop_back();
+  return out;
+}
+
+// Whether a text holds the whole of what was typed: as whole words, or from five
+// letters on inside a longer word or without its gaps, as in /anamarlowe.
+static bool holdsTyped(const string &text, const vector<string> &typed) {
+  const auto closed = [](u32string words) {
+    erase(words, U' ');
+    return words;
+  };
+  const string plain = percentDecoded(text);
+  for (const auto &one : {plain, apart(plain)}) {
+    const auto words = U' ' + spelled(one) + U' ', whole = closed(words);
+    for (const auto &value : typed) {
+      const auto sought = spelled(value), joined = closed(sought);
+      if (joined.size() < 3)
+        continue; // "11" would take the site's own words with it
+      const bool unspaced = any_of(joined.begin(), joined.end(), [](char32_t c) { return c >= 0x0E00; });
+      if (words.find(U' ' + sought + U' ') != u32string::npos ||
+          ((joined.size() >= 5 || unspaced) && whole.find(joined) != u32string::npos))
+        return true;
+    }
+  }
+  return false;
+}
+
+// Everything a page, a site or the AI wrote in what a task would add: addresses,
+// names, keys and tools. Titles and ids are made from those, and the rest is
+// written here. A field nobody thought of is looked at too.
+bool addsTyped(const json &added, const vector<string> &typed) {
+  static const set<string> made{"id", "section", "title", "blank", "hint", "do", "role", "source"};
+  if (added.is_string())
+    return !ourBlank(added) && holdsTyped(added, typed);
+  if (!added.is_structured())
+    return false;
+  for (const auto &[key, value] : added.items()) {
+    if (added.is_object() && made.contains(key))
+      continue;
+    if (key == "url" || key == "urlPattern") {
+      const string address = value;
+      string own;
+      for (const auto &part : partsOf(address))
+        own += "/" + (ourBlank(part) ? "" : part);
+      if (const auto query = address.find('?'); query != string::npos)
+        own += "/" + address.substr(query + 1, address.rfind("={words}") - query - 1);
+      if (holdsTyped(own, typed))
+        return true;
+    } else if (addsTyped(value, typed))
+      return true;
+  }
+  return false;
+}
+
 json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
-            const set<u32string> &words, const json &guide, const set<u32string> &never) {
+            const set<u32string> &words, const json &guide) {
   using Entry = SiteTrace::Entry;
   const auto known = trace.published.find(origin);
-  const Own own(words, guide, known == trace.published.end() ? nullptr : &known->second, never);
+  const Own own(words, guide, known == trace.published.end() ? nullptr : &known->second);
   size_t ordinary = 0;
   bool said = false; // whether a word of theirs stayed only because they said it
-  bool hidden = false; // whether the person's words were left out of the steps
+  bool hidden = false; // whether the person's words were left out of a name
   vector<Entry> entries;
   for (const auto &entry : trace.steps) {
     if (entry.origin != origin)
@@ -482,7 +549,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
       if (!kind)
         return nullptr;
       bool theirs = false;
-      hidden = hideOwn(*kind, origin, own, theirs) || hidden;
+      hideOwn(*kind, origin, own, theirs);
       addSection(*kind, theirs);
       lastTitle = kind->title;
       section = sectionId(kind->path);
@@ -499,7 +566,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
       steps.push_back(step);
       continue;
     } else {
-      action = {{"do", entry.what}, {"role", entry.role}, {"name", stepName(entry, own, said)}};
+      action = {{"do", entry.what}, {"role", knownRole(entry.role) ? entry.role : "item"}, {"name", stepName(entry, own, said)}};
       hidden = hidden || (action.at("name") != entry.name && holdsOwnWord(entry.name, words));
       if (entry.what == "type")
         action["text"] = "{text}";
@@ -527,7 +594,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
     if (!kind)
       return nullptr;
     bool theirs = false;
-    hidden = hideOwn(*kind, origin, own, theirs) || hidden;
+    hideOwn(*kind, origin, own, theirs);
     addSection(*kind, theirs);
     read = {{"id", "learned-read-" + lettersHash(kind->path)},
             {"title", "Read " + kind->title},

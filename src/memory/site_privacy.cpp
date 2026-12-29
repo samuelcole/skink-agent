@@ -502,10 +502,11 @@ set<u32string> wordsOf(const string &text) {
 
 set<u32string> everyWordOf(const string &text) {
   set<Text> words;
-  eachRun(codePoints(text), [&](View run, bool word) {
-    if (word)
-      words.insert(lower(Text(run)));
-  });
+  for (const auto &spelled : {codePoints(text), foldText(text)}) // José is jose too
+    eachRun(spelled, [&](View run, bool word) {
+      if (word)
+        words.insert(lower(Text(run)));
+    });
   return words;
 }
 

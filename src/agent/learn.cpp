@@ -247,6 +247,7 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
   {
     lock_guard<mutex> guard(userWordsGuard);
     out.terms = userWords[turn.sid].terms;
+    out.trace.wrote = userWords[turn.sid].messages;
   }
   out.recalled = chat.recalledTexts;
   // A tool is only for the site that's open: that's whose tools are known.

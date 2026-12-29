@@ -212,14 +212,16 @@ bool disclosesMemory(const json &value, const vector<string> &recalled,
   return false;
 }
 
-bool namesRecalledPage(const string &url, const vector<string> &recalled) {
+bool namesRecalledPage(const string &url, const vector<string> &recalled,
+                       const vector<string> &typed) {
   const auto address = parseAddress(url, true);
   if (!address)
     return false;
-  for (auto key = address->key; key.find('/') != string::npos; key.erase(key.rfind('/')))
-    if (any_of(recalled.begin(), recalled.end(),
-               [&](const string &text) { return namesAddress(text, key); }))
+  for (auto key = address->key; key.find('/') != string::npos; key.erase(key.rfind('/'))) {
+    const auto names = [&](const string &text) { return namesAddress(text, key); };
+    if (any_of(recalled.begin(), recalled.end(), names) && none_of(typed.begin(), typed.end(), names))
       return true;
+  }
   return false;
 }
 

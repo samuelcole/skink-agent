@@ -21,8 +21,10 @@ bool disclosesMemory(const nlohmann::json &value,
                      const std::vector<std::string> &typed);
 
 // Whether a recalled text names this page or one above it, whatever query or
-// fragment either has. A site's home page says nothing, so it never counts.
-bool namesRecalledPage(const std::string &url, const std::vector<std::string> &recalled);
+// fragment either has. A site's home page says nothing, so it never counts. Nor
+// does an address the person typed in this chat as well.
+bool namesRecalledPage(const std::string &url, const std::vector<std::string> &recalled,
+                       const std::vector<std::string> &typed);
 
 // Whether a recalled text names any page of this site, or of the site this one
 // is part of.

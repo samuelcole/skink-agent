@@ -24,6 +24,7 @@ struct SiteTrace {
   std::vector<Entry> reads; // origin, path and title
   // Compared in memory, never saved: the addresses the model asked for, before
   // any redirect, and what this turn typed, on which site and by which step.
+  std::vector<std::string> wrote; // the person's own messages in this chat, whole
   std::vector<std::string> asked;
   struct Typed {
     std::string origin, text;
@@ -61,18 +62,22 @@ std::string resultSite(const std::string &tool, const std::string &result);
 // {sections, workflows}. Null if it teaches nothing.
 // `own` is the words that belong to the person. They're left out, unless
 // `guide`, what's saved for the site, already has them in the same place, or
-// the site publishes them. `never` is what they typed or a memory says, which
-// stays out even then. One they only said also
-// stays in an address's first part and in the name of a button or a box. What
-// stays only for that is marked "said": it isn't proof that it's the site's.
+// the site publishes them. One also stays in an address's first part and in
+// the name of a button or a box. What stays only for that is marked "said": it
+// isn't proof that it's the site's. addsTyped() then refuses what was typed.
 nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
                       const PersonalTerms &terms,
                       const std::set<std::u32string> &own = {},
-                      const nlohmann::json &guide = nullptr,
-                      const std::set<std::u32string> &never = {});
+                      const nlohmann::json &guide = nullptr);
+
+// The one check of what was typed, just before saving. If what a task would add
+// holds the whole of it anywhere, for whatever reason, none of it is saved. One
+// ordinary word of a longer text may stay, as in goose. disclosesMemory() does
+// the same for a memory, or a long part of one.
+bool addsTyped(const nlohmann::json &added, const std::vector<std::string> &typed);
 
 // Whether a text holds one of these words. A longer one counts inside another
-// word too, as in /anamarlowe. Placeholders don't count.
+// word too, as in /anamarlowe.
 bool holdsOwnWord(const std::string &text, const std::set<std::u32string> &own);
 
 // The words that a site's notes don't have already. What's in the notes came
