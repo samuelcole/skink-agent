@@ -222,6 +222,9 @@ private:
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
     bool unseenStep = false, didStep = false, triedStep = false;
+    // The window looked for something with a site's own search. Nothing was
+    // pressed or typed for it, but it was done.
+    bool siteSearched = false;
     std::string changedNothing, laterSiteResult;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
@@ -897,6 +900,7 @@ private:
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
+  bool onlyTheSearch(Turn &turn, const std::string &answer);
   std::string afterUnchangedPress(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,
                  const std::string &site, const std::string &shown,
