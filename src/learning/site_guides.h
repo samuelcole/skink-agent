@@ -114,7 +114,7 @@ public:
                bool worked) const;
   // Step hints are separately gated from remembered searches, and so are the
   // tools Skink made: they're named only where they'd be offered.
-  std::string shown(const std::string &origin, bool steps = false, bool mayTool = true) const;
+  std::string shown(const std::string &origin, bool steps = false) const;
   // The site a message names by its address, if there's a guide for it.
   std::string named(const std::string &message, bool steps = false) const;
 };

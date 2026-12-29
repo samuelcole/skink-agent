@@ -15,6 +15,8 @@
 // message opens a page twice.
 #include "providers/provider.h"
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
 #include <regex>
 #include <sstream>
 #include <thread>
@@ -166,6 +168,14 @@ public:
         }
         call.arguments = args.dump();
       } else {
+        // Capture the input independently of any cleanup of the answer.
+        if (const char *path = getenv("SKINK_TEST_LAST_TOOL")) {
+          const auto &last = step.messages.back();
+          ofstream(path, ios::app) << nlohmann::json{{"name", last.tool_name},
+                                                     {"text", last.content},
+                                                     {"tools", step.tools.size()}}.dump()
+                                   << '\n';
+        }
         // TELL: what the last tool gave the model, with Skink's own notes.
         if (words.find("TELL") != string::npos)
           reply.content = step.messages.back().content;

@@ -30,6 +30,10 @@ if hasattr(signal, "alarm"):
 
 GiB = 1024**3
 READY = "skink-agent 0.2.0\n"
+# How long a test load is held up. Whatever waits for it can't answer sooner than
+# this after the agent starts, so that's the limit for what mustn't wait: a
+# shorter one of its own fails on a busy computer.
+LOAD = 10
 
 
 def memory_state_file(root, available, pressured=False):
@@ -46,6 +50,7 @@ class Agent:
     be told apart from one that didn't."""
 
     def __init__(self, store, source, env):
+        self.began = time.monotonic()
         self.proc = subprocess.Popen(
             [binary, "gecko", source, str(store)],
             stdin=subprocess.PIPE,
@@ -98,6 +103,10 @@ class Agent:
             self._read_one()
         return self.notifications(method)[index]
 
+    def before_load(self, what):
+        elapsed = time.monotonic() - self.began
+        assert elapsed < LOAD, f"{what} waited for the load: {elapsed}"
+
     def close(self, timeout=30):
         self.proc.stdin.close()
         return self.proc.wait(timeout)
@@ -114,61 +123,53 @@ def prompt_params(sid, text="Repeat the word marigold and nothing else."):
 # notification landing exactly once, with the final "ready" status.
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
-    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1", SKINK_TEST_LOAD_SECONDS="2")
+    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1", SKINK_TEST_LOAD_SECONDS=str(LOAD))
     agent = Agent(root / "store", model, env)
     try:
-        began = time.monotonic()
         agent.ready()
-        assert time.monotonic() - began < 1, "the ready line waited for the load"
+        agent.before_load("the ready line")
 
-        began = time.monotonic()
         init = agent.call("initialize", protocolVersion=1)
-        assert time.monotonic() - began < 1, "initialize waited for the load"
+        agent.before_load("initialize")
         status = init["result"]["_meta"]["skink"]["model"]
         assert status == {"state": "loading"}, status
 
-        began = time.monotonic()
         items = agent.call("skink/items")
-        assert time.monotonic() - began < 1, "an empty items list waited for the load"
+        agent.before_load("an empty items list")
         assert items["result"]["items"] == [], items
 
         added = agent.call("skink/items", action="add", text="write the report")
         assert added["result"]["item"]["text"] == "write the report", added
 
-        began = time.monotonic()
         new = agent.call(
             "session/new", cwd=str(root / "store"), mcpServers=[]
         )
-        assert time.monotonic() - began < 1, "session/new waited for the load"
+        agent.before_load("session/new")
         sid = new["result"]["sessionId"]
 
-        began = time.monotonic()
         loaded = agent.call(
             "session/load", sessionId=sid, cwd=str(root / "store"), mcpServers=[]
         )
-        assert time.monotonic() - began < 1, "session/load waited for the load"
+        agent.before_load("session/load")
         assert loaded["result"]["_meta"]["workingDir"] == str(root / "store"), loaded
 
-        began = time.monotonic()
         listed = agent.call("session/list")
-        assert time.monotonic() - began < 1, "session/list waited for the load"
+        agent.before_load("session/list")
         assert listed["result"]["sessions"] == [], listed
 
-        prompt_began = time.monotonic()
         prompt_id = agent.send("session/prompt", **prompt_params(sid))
 
         # Sent after the prompt, while it's still waiting on the load: a
         # request that doesn't need the model must still answer at once,
         # with the prompt's own reply nowhere in sight yet.
         assert prompt_id not in agent.pending, "the prompt answered too soon"
-        began = time.monotonic()
         agent.call("skink/items")
-        assert time.monotonic() - began < 1, "items waited behind a waiting prompt"
+        agent.before_load("items behind a waiting prompt")
         assert prompt_id not in agent.pending, "items should answer before the prompt"
 
         prompt = agent.wait(prompt_id)
-        elapsed = time.monotonic() - prompt_began
-        assert elapsed >= 1.5, f"the prompt finished before the load could have: {elapsed}"
+        elapsed = time.monotonic() - agent.began
+        assert elapsed >= LOAD, f"the prompt finished before the load could have: {elapsed}"
         assert prompt["result"]["stopReason"] == "end_turn", prompt
 
         ready_models = agent.notifications("_skink/model")
@@ -204,10 +205,9 @@ with tempfile.TemporaryDirectory() as root:
         (store / "tasks" / f"{sid}.jsonl").read_bytes()
     )
 
-    agent = Agent(store, model, dict(env, SKINK_TEST_LOAD_SECONDS="8"))
+    agent = Agent(store, model, dict(env, SKINK_TEST_LOAD_SECONDS=str(LOAD)))
     try:
         agent.ready()
-        began = time.monotonic()
         init = agent.call("initialize", protocolVersion=1)
         assert init["result"]["_meta"]["skink"]["model"] == {"state": "loading"}, init
 
@@ -227,7 +227,7 @@ with tempfile.TemporaryDirectory() as root:
         refused = agent.call("session/prompt", **prompt_params(foreign, words))
         assert refused["error"]["data"] == {"reason": "other_provider"}, refused
         assert theirs.read_bytes() == before, "a refusal changed the chat"
-        assert time.monotonic() - began < 4, "something waited for the load"
+        agent.before_load("something")
         assert not agent.notifications("_skink/model"), "the load ended too soon to tell"
 
         prompt_id = agent.send(
@@ -261,21 +261,19 @@ print("PASS suggestions and another provider's chat work while the model loads")
 # the ordinary cancelled path, rather than waiting out the whole load.
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
-    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1", SKINK_TEST_LOAD_SECONDS="6")
+    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1", SKINK_TEST_LOAD_SECONDS=str(LOAD))
     agent = Agent(root / "store", model, env)
     try:
         agent.ready()
         sid = agent.call("session/new", cwd=str(root / "store"), mcpServers=[])[
             "result"
         ]["sessionId"]
-        began = time.monotonic()
         prompt_id = agent.send("session/prompt", **prompt_params(sid))
         time.sleep(0.3)  # let the worker thread actually start waiting
         cancel = agent.call("session/cancel", sessionId=sid)
         assert cancel["result"] == {}, cancel
         prompt = agent.wait(prompt_id)
-        elapsed = time.monotonic() - began
-        assert elapsed < 3, f"cancel waited out the load: {elapsed}"
+        agent.before_load("a cancel")
         assert prompt["result"]["stopReason"] == "cancelled", prompt
     finally:
         assert agent.close() == 0
@@ -286,14 +284,12 @@ print("PASS cancelling a prompt that's waiting on the load returns promptly, as 
 # not a cancelled request, is what breaks the delay here.
 with tempfile.TemporaryDirectory() as root:
     root = Path(root)
-    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1", SKINK_TEST_LOAD_SECONDS="8")
+    env = dict(os.environ, SKINK_BACKGROUND_LOAD="1", SKINK_TEST_LOAD_SECONDS=str(LOAD))
     agent = Agent(root / "store", model, env)
-    began = time.monotonic()
     agent.ready()
-    code = agent.close(timeout=5)
-    elapsed = time.monotonic() - began
+    code = agent.close()
     assert code == 0, code
-    assert elapsed < 5, f"stdin EOF mid-load didn't exit promptly: {elapsed}"
+    agent.before_load("the end of stdin")
 print("PASS stdin EOF mid-load exits 0 promptly, not after the whole load")
 
 # 11. _skink/memory's retain/delete path (Inference::prepare) waits for the

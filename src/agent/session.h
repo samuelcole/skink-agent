@@ -29,6 +29,7 @@
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
 bool siteGuidesOn();
+bool siteAuthoringOn();
 bool siteLearningOn();
 inline constexpr std::size_t kLongestToolName = 64; // online models take no longer one
 inline constexpr const char *kGuideRead = "pages__webpane_guide_read";
@@ -100,6 +101,7 @@ private:
     std::future<common_chat_msg> generation;
   };
   struct LiveChat;
+  struct Attempt;
   // What one chat's turn knows and is waiting for. Each chat has its own, kept
   // after the turn ends, until the chat is closed or deleted: a preview of the
   // next one reads its tools. Whatever works on a turn is handed it, and never
@@ -203,6 +205,7 @@ private:
     std::string said; // everything this turn has shown so far
     // What this turn has done on pages, or may have: see alreadyDone().
     std::vector<std::string> done;
+    bool hadTool = false; // prior tool step in this attempt, including a lookup
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
@@ -239,6 +242,17 @@ private:
     // never shown to the model and never length-capped.
     std::string excerptQuestion;
     bool siteFailed = false, remoteOnly = false;
+    // Another call in the same reply can lose its chance to run. Its
+    // adapter still owes the window and the task log a failed step.
+    std::optional<std::string> queuedReceipt() const {
+      if (replied)
+        return "Not done. The user wrote back instead.";
+      if (siteFailed || toolsLost)
+        return "Not done.";
+      if (!terminalReply.empty())
+        return terminalReply;
+      return std::nullopt;
+    }
     std::string quickControl;
     // They pressed Skink's button on a page, with nothing typed. The message is
     // the page's text, and Skink says something about it: no tool is offered,
@@ -262,6 +276,8 @@ private:
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
     std::string textSite;               // the last site whose own llms.txt was looked for
     bool savedToolsRun = false;         // the window can run tools Skink wrote
+    // What this turn's AI was told of them: the site, and the words.
+    std::vector<std::pair<std::string, std::string>> toolNotes;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
@@ -398,10 +414,34 @@ private:
   void offerGuide(Turn &turn, const std::string &notes);
   // Adds the tools Skink wrote for the open site to the site's own.
   bool mayUseSavedTools(const Turn &turn, const std::string &origin) const;
+  std::string savedToolNotes(Turn &turn, const std::string &site);
+  std::optional<std::vector<common_chat_msg>> withoutSavedTools(const Turn &turn, const std::vector<common_chat_msg> &messages) const;
   bool savedToolStands(const Turn &turn, const json &saved) const;
   void addSavedTools(Turn &turn, const json &reply, const std::vector<std::string> &sites, json &list);
   std::string readGuide(Turn &turn, const json &args);
-  void learnSites(Turn &turn, Provider &provider);
+  // What a finished turn teaches. It's all copied out before the task ends, so
+  // that learning touches nothing of a chat that may be used again meanwhile.
+  struct Lesson {
+    SiteTrace trace;
+    PersonalTerms terms;
+    std::vector<std::string> recalled;
+    std::string system, asked;
+    // Set when the AI may also write a tool for the site that was open.
+    std::string open;
+    size_t longest = 0; // a tool's name
+    common_chat_tool save;
+    std::vector<std::string> sites; // the names of the site's own tools
+  };
+  std::optional<Lesson> lesson(Turn &turn);
+  void learnSites(const Lesson &lesson, Provider &provider);
+  // Ends the question for a note: a new message, Stop or quitting. Cleared as
+  // each turn starts.
+  std::atomic_bool learnStopped{false};
+  // A site they told Skink of, and what to look for there: memory/favorites.cpp.
+  struct Favorite {
+    std::string url, search, context;
+  };
+  Favorite favorite(Turn &turn, Provider &provider, const std::string &asked);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
   bool saveMessage(MemoryService &service, MemoryWork &save,
@@ -448,7 +488,7 @@ private:
     return !turn.localTurn && searches(turn);
   }
   bool canLookUp(const Turn &turn) const;
-  void pointAtAnswer(Turn &turn, Provider &provider,
+  void pointAtAnswer(Attempt &attempt, Provider &provider,
                      const std::vector<common_chat_msg> &messages);
   void record(Turn &turn, const std::string &visible, const std::string &note);
   // Saves and logs a question that failed before run() could start its turn.
@@ -459,8 +499,7 @@ private:
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
   std::string instructions(const Turn &turn) const;
-  static common_chat_msg
-  generate(Turn &turn, Provider &provider,
+  common_chat_msg generate(Turn &turn, Provider &provider,
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
            const agent_cpp::ResponseCallback &chunk = {},
@@ -506,9 +545,6 @@ private:
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
     std::map<std::string, std::string> siteFiles; // llms.txt and what it links to, never saved
-    // A site's own guide may be in what the AI was shown or said here, so
-    // nothing the AI writes in this chat goes into a saved guide.
-    bool sawSiteText = false;
     // Only live, browser-confirmed messages. Never populated from history.
     std::set<std::u32string> searchWords;
     void noteSearchWords(const std::string &visible);
@@ -609,6 +645,9 @@ private:
   // replays.
   std::string_view replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
+  // The model's words, asked this alone. Empty with no answer by turn.judgeBy.
+  std::string askAlone(Turn &turn, Provider &provider,
+                       const std::string &question);
   std::string yesOrNo(Turn &turn, Provider &provider,
                       const std::string &question, bool plain = false);
   std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,

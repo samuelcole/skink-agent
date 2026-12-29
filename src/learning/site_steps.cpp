@@ -3,6 +3,7 @@
 #include "site_guides.h"
 #include "platform/text.h"
 #include "tools/bot_check.h"
+#include "tools/lookup.h"
 #include <algorithm>
 #include <cctype>
 #include <optional>
@@ -60,7 +61,24 @@ struct Own {
   const set<u32string> &words;
   set<pair<string, string>> controls; // role and name
   vector<vector<string>> paths;
-  Own(const set<u32string> &words, const json &guide) : words(words) {
+  const set<u32string> *published = nullptr, &never;
+  // Whether the site itself publishes every word of this part of an address.
+  bool sites(const string &part) const {
+    if (!published || holdsOwnWord(part, never))
+      return false;
+    const auto text = codePoints(percentDecoded(part));
+    size_t letters = count_if(text.begin(), text.end(), [](char32_t c) { return isWord(c) || isMark(c); });
+    // wordsOf() leaves out short and common words. One of those isn't known.
+    for (const auto &word : wordsOf(utf8(text))) {
+      if (!published->contains(word) || word.size() > letters)
+        return false;
+      letters -= word.size();
+    }
+    return !text.empty() && !letters;
+  }
+  Own(const set<u32string> &words, const json &guide, const set<u32string> *published,
+      const set<u32string> &never)
+      : words(words), published(published), never(never) {
     if (!guide.is_object())
       return;
     for (const auto &section : guide.at("sections"))
@@ -116,14 +134,29 @@ string trimmedLower(const string &text) {
 // It's the one field that holds what was typed on this site before the page came,
 // but for capitals and spaces around it, whatever the site calls it. A word the
 // question shares with a category or a sort order is no evidence, and neither are
-// two fields that both match, or an address opened without typing.
+// two fields that both match, or an address opened without typing. Nor is a page
+// that was open already: something was done after the typing, and it led here from
+// another address.
 string searchKey(const SiteTrace::Entry &page, const SiteTrace &trace) {
   const string &query = page.query;
   static const regex plain("[A-Za-z][A-Za-z0-9_.-]{0,29}");
+  const auto cameAfter = [&](size_t typing) {
+    if (page.after <= typing)
+      return false;
+    bool elsewhere = false;
+    for (const auto *list : {&trace.steps, &trace.reads})
+      for (const auto &entry : *list)
+        if (entry.origin == page.origin && !entry.path.empty() && entry.after < typing) {
+          if (entry.path == page.path && entry.query == page.query)
+            return false;
+          elsewhere = true;
+        }
+    return elsewhere;
+  };
   set<string> typed;
   for (const auto &text : trace.typed)
     if (const auto value = trimmedLower(text.text);
-        !value.empty() && text.origin == page.origin && text.after <= page.after)
+        !value.empty() && text.origin == page.origin && cameAfter(text.after))
       typed.insert(value);
   vector<string> found;
   for (size_t from = 0; from < query.size();) {
@@ -142,16 +175,13 @@ string searchKey(const SiteTrace::Entry &page, const SiteTrace &trace) {
   return found.size() == 1 ? found.front() : "";
 }
 
-// Which menus and signs of being signed in a site has isn't known here, so
-// every site counts as signed in, with no words of its own. That only makes a
-// guide vaguer.
+// Every site counts as signed in. That only makes a guide vaguer.
 //
 // Nothing if the page can't be described safely: a title is what shows that a
 // nested part, as in /projects/violet, names one page of a kind.
-optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page,
-                          const PersonalTerms &terms) {
+optional<PageKind> kindOf(const SiteTrace &trace, const SiteTrace::Entry &page, const Own &own) {
   const auto kindWith = [&](const string &title) {
-    return pageKind(page.origin, page.path, title, true, [](const string &) { return false; });
+    return pageKind(page.origin, page.path, title, true, [&](const string &part) { return own.sites(part); });
   };
   // Only public words make a supported search path, so no title is needed.
   if (const auto key = searchKey(page, trace); !key.empty()) {
@@ -198,14 +228,14 @@ bool hideOwn(PageKind &kind, const string &origin, const Own &own) {
   string path;
   bool hidden = false;
   for (size_t i = 0; i < parts.size(); ++i) {
-    if (holdsOwnWord(parts[i], own.words) && !own.named(parts, i)) {
+    if (holdsOwnWord(parts[i], own.words) && !own.named(parts, i) && !own.sites(parts[i])) {
       parts[i] = "{name}";
       hidden = true;
     }
     path += (i ? "/" : "") + parts[i];
   }
   if (hidden)
-    kind = pageKind(origin, path, "", true, [](const string &) { return false; });
+    kind = pageKind(origin, path, "", true, [&](const string &part) { return own.sites(part); });
   return hidden;
 }
 
@@ -305,6 +335,59 @@ void SiteTrace::read(const string &url, const string &title) {
   reads.push_back({origin, "read", pathOf(url), queryOf(url), title, "", "", "", "", steps.size(), url});
 }
 
+void SiteTrace::publish(const string &origin, const string &text) {
+  constexpr size_t most = 3000;
+  if (!publicSite(origin))
+    return;
+  auto &words = published[origin];
+  for (const auto &word : wordsOf(text))
+    if (words.size() < most)
+      words.insert(word);
+}
+
+void SiteTrace::keepPage(const string &origin, const string &text) {
+  constexpr size_t most = 24576;
+  if (!publicSite(origin) || text.size() > most)
+    return;
+  pages.emplace_back(origin, text);
+  size_t size = 0;
+  for (const auto &[site, words] : pages)
+    size += words.size();
+  while (size > 4 * most) {
+    size -= pages.front().second.size();
+    pages.erase(pages.begin());
+  }
+}
+
+void SiteTrace::tool(const string &name) {
+  constexpr string_view mark = "_page__";
+  const auto at = name.find(mark);
+  if (at == string::npos || steps.size() == kMostEntries)
+    return;
+  // The site whose page was open last, if the tool is its.
+  const auto page = find_if(steps.rbegin(), steps.rend(), [](const Entry &e) { return e.what == "open"; });
+  string origin = page == steps.rend() ? "" : page->origin;
+  if (!reads.empty() && (page == steps.rend() || reads.back().after > page->after))
+    origin = reads.back().origin;
+  if (origin.empty() || !siteToolFrom(name, origin.substr(origin.find("://") + 3)))
+    return;
+  steps.push_back({origin, "tool", "", "", "", "", name.substr(at + mark.size())});
+}
+
+// Its name, unless it holds the person's words or a number that may be theirs.
+static string toolName(const string &name, const set<u32string> &own) {
+  string words;
+  size_t digits = 0;
+  for (size_t i = 0; i < name.size(); ++i) {
+    const unsigned char c = name[i];
+    if (i && isupper(c) && islower(static_cast<unsigned char>(name[i - 1])))
+      words += ' ';
+    words += c == '_' || c == '-' ? ' ' : name[i];
+    digits += isdigit(c) != 0;
+  }
+  return digits > 3 || name.size() > 64 || holdsOwnWord(words, own) ? "{tool}" : name;
+}
+
 bool holdsOwnWord(const string &text, const set<u32string> &own) {
   u32string plain;
   for (size_t i = 0; i < text.size(); ++i) {
@@ -343,10 +426,12 @@ bool holdsOwnWord(const string &text, const set<u32string> &own) {
   return theirs();
 }
 
-json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &terms,
-            const set<u32string> &words, const json &guide) {
+json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &,
+            const set<u32string> &words, const json &guide, const set<u32string> &never) {
   using Entry = SiteTrace::Entry;
-  const Own own(words, guide);
+  const auto known = trace.published.find(origin);
+  const Own own(words, guide, known == trace.published.end() ? nullptr : &known->second, never);
+  size_t ordinary = 0;
   bool hidden = false; // whether the person's words were left out of the steps
   vector<Entry> entries;
   for (const auto &entry : trace.steps) {
@@ -376,7 +461,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
   for (const auto &entry : entries) {
     json action, section;
     if (entry.what == "open") {
-      auto kind = kindOf(trace, entry, terms);
+      auto kind = kindOf(trace, entry, own);
       if (!kind)
         return nullptr;
       hidden = hideOwn(*kind, origin, own) || hidden;
@@ -388,6 +473,13 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
       // A workflow starts where a page was opened, not with a click left over
       // from the page before.
       continue;
+    } else if (entry.what == "tool") {
+      // What it did is the site's own. Only that it was used here is noted.
+      const json step = {{"tool", toolName(entry.name, words)}};
+      hidden = hidden || (step.at("tool") == "{tool}" && entry.name != "{tool}");
+      identity.push_back(step);
+      steps.push_back(step);
+      continue;
     } else {
       action = {{"do", entry.what}, {"role", entry.role}, {"name", stepName(entry, own)}};
       hidden = hidden || (action.at("name") != entry.name && holdsOwnWord(entry.name, words));
@@ -396,6 +488,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
       if (entry.what == "press")
         action["key"] = entry.key;
     }
+    ++ordinary;
     json step = {{"action", action}};
     if (!section.is_null())
       step["section"] = section;
@@ -412,7 +505,7 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
                                 [&](const Entry &r) { return r.origin == origin && r.after == trace.steps.size(); });
   json read;
   if (lastRead != trace.reads.rend()) {
-    auto kind = kindOf(trace, *lastRead, terms);
+    auto kind = kindOf(trace, *lastRead, own);
     if (!kind)
       return nullptr;
     hidden = hideOwn(*kind, origin, own) || hidden;
@@ -424,7 +517,8 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
                {"action", {{"do", "open"}, {"url", kind->path}}}},
               {{"hint", kReadHint}}}}};
   }
-  if (steps.size() >= 3) {
+  // Nor do a page and its tools: they're offered whenever it's open.
+  if (steps.size() >= 3 && ordinary >= 2) {
     // A form can reach its results without another open. Associate the
     // final read with this workflow and its identity, not just the form.
     if (!read.is_null()) {

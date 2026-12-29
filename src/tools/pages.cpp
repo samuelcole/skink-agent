@@ -1299,6 +1299,7 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
              "brackets.";
   return out;
 }
+constexpr size_t kLongestSiteSearch = 200;
 bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
 string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   const bool steps = turn.useSteps && memoryEnabled;
@@ -1311,7 +1312,7 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   string notes = publisherNotes(turn, site);
   if (site != turn.guidedSite) {
     turn.guidedSite = site;
-    notes += siteGuides.shown(site, steps, mayUseSavedTools(turn, site));
+    notes += siteGuides.shown(site, steps) + savedToolNotes(turn, site);
   }
   return notes;
 }
@@ -1319,7 +1320,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   require(!turn.stopped && !turn.looks && given.is_object());
   constexpr auto keptMessage =
       "The person chose to keep the page open. Do not ask again this turn.";
-  if (turn.keptOpen && name == "pages__webpane_close")
+  const auto queued = turn.queuedReceipt();
+  if (!queued && turn.keptOpen && name == "pages__webpane_close")
     return keptMessage;
   {
     lock_guard<mutex> stream(taskStream);
@@ -1328,7 +1330,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   json args = given;
   // Opens an address the site's guide gave, and whether that's a search.
   bool fromGuide = false, guidedSearch = false;
-  if (name == "pages__webpane_open" && args.contains("url") &&
+  bool siteSearch = false; // looks for something with a site's own search
+  if (!queued && name == "pages__webpane_open" && args.contains("url") &&
       args.at("url").is_string()) {
     // Before anything is shown, logged, asked or opened, so all of it is about
     // the address that opens.
@@ -1354,6 +1357,25 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     guidedSearch = search && fromGuide;
     args["url"] = address;
     turn.typedOpened.push_back(address);
+    // Words for the site's own search. The window finds its box on this page and
+    // opens the results, without typing on it. A page they typed themselves is
+    // opened as it is, and so is any page when the window doesn't offer this.
+    const bool offered = any_of(turn.shown.begin(), turn.shown.end(), [&](const json &tool) {
+      return tool.at("name") == name &&
+             tool.value("inputSchema", json::object()).value("properties", json::object()).contains("search");
+    });
+    const auto same = [&](const string &typed) {
+      return withRootPath(fullAddress(typed)) == withRootPath(address);
+    };
+    const bool typedPage = any_of(turn.typedNow.begin(), turn.typedNow.end(), same) ||
+                           any_of(task.typedAddresses.begin(), task.typedAddresses.end(), same);
+    if (args.contains("search") &&
+        (!offered || !args.at("search").is_string() ||
+         args.at("search").get<string>().find_first_not_of(" \t\r\n") == string::npos ||
+         ((address != wanted || typedPage) &&
+          address.find_first_of("/?#", address.find("://") + 3) < address.size() - 1)))
+      args.erase("search");
+    siteSearch = args.contains("search");
   }
   string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
@@ -1412,10 +1434,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           turn.chat->recalled &&
           (!browserClient ||
            (name == kSearchTool && (turn.ownSearch || !browserApprovals)) ||
-           (guidedSearch && turn.useSteps));
+           (guidedSearch && turn.useSteps) ||
+           // A site's own search tells that site what's looked for. It asks
+           // even about words the person typed: a web search doesn't.
+           (siteSearch && !browserApprovals));
       // Skink offered this address with a gap for words, so what fills it is
       // asked about like a web search.
-      if (disclosure && browserClient && guidedSearch) {
+      if (disclosure && browserClient && guidedSearch && !siteSearch) {
         const string url = args.at("url");
         string words = url.substr(min(url.find('=', url.find('?')), url.size() - 1) + 1);
         replace(words.begin(), words.end(), '+', ' ');
@@ -1499,17 +1524,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                    "the tools it has now."
                  : "";
     };
-    if (turn.replied) {
-      text = "Not done. The user wrote back instead.";
-    } else if (turn.siteFailed) {
-      sentBack = failed = true;
-      text = "Not done.";
-    } else if (!turn.terminalReply.empty()) {
-      text = turn.terminalReply;
-    } else if (turn.toolsLost) {
-      // Another call in the same reply, after a lost catalog or an uncertain action.
-      sentBack = failed = true;
-      text = "Not done.";
+    if (queued) {
+      sentBack = true;
+      text = *queued;
+    } else if (siteSearch && args.at("search").get<string>().size() > kLongestSiteSearch) {
+      // Words to look for, never a passage or what they wrote.
+      sentBack = true;
+      text = "Too much to search for. Give only the few words to look for.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
       // Nor is this one made, and no hint should suggest a way around it.
@@ -1685,6 +1706,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
+      // Kept for learning now, before anything of Skink's is added to it.
+      if (turn.siteTrace && !failed) {
+        const auto site = resultSite(name, text);
+        turn.siteTrace->keepPage(site, text);
+        // The words in the page's own menus. Compared in memory only: never
+        // shown to the AI, logged or saved.
+        const json menus = r.value("/_meta/skink/navigation"_json_pointer, json());
+        if (menus.is_string() && menus.get_ref<const string &>().size() <= 32000)
+          turn.siteTrace->publish(site, menus);
+      }
       // Said by the browser beside the text, where a page can't put it.
       kept = !failed && name == "pages__webpane_close" &&
              r.contains("structuredContent") &&
@@ -1702,12 +1733,20 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.at("structuredContent").value("skink", json()) == "page_in_use";
       // The old window asks after dispatch. Match its exact No/Talk replies
       // on its gated built-ins only, never errors from a page's own tool.
+      const bool talk = text == "The user wants to talk this over first. Nothing was done. "
+                                "Ask them what they'd like changed, then propose again.";
       const bool declined = browserApprovals && failed &&
           (name == "pages__webpane_act" || name == "pages__set_site_level" ||
            name == "pages__webpane_tool_run") &&
-          (text == "The user said no. Nothing was done." ||
-           text == "The user wants to talk this over first. Nothing was done. "
-                   "Ask them what they'd like changed, then propose again.");
+          (text == "The user said no. Nothing was done." || talk);
+      if (declined) {
+        chat.denied = true;
+        if (does)
+          turn.done.pop_back();
+        turn.terminalReply = talk && !turn.hadTool && turn.done.empty()
+            ? "Nothing was done. What would you like changed?"
+            : "Stopped.";
+      }
       if (does)
         logPageAction(turn, key, left || declined ? "" : turn.done.back(), false);
       if (!failed && name == "pages__webpane_open") {
@@ -1824,9 +1863,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     }
     update(turn.sid, "tool_call_update", done);
   }
-  // This was queued beside a failed call. Its own failure handling must
-  // not replace the site's error with a terminal reply about a skipped step.
-  if (turn.siteFailed && sentBack)
+  // A queued call cannot replace an earlier receipt or create a new one
+  // for a tool that never ran. The old window reports lost site tools below.
+  if (queued && !(turn.toolsLost && turn.terminalReply.empty() &&
+                  browserApprovals && siteTool(name)))
     return text;
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
@@ -2060,10 +2100,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       turn.siteTrace->failed.erase(name);
   }
   if (turn.siteTrace && !failed && !turn.stopped) {
-    // A site's own tool, or a linked service, can supply the answer. What's
-    // left isn't a set of steps that another task can repeat.
-    if (siteTool(name) || name.starts_with("pages__linked__") || asksForPerson(turn.sid))
+    // A linked service can supply the answer. What's left isn't a set of steps
+    // that another task can repeat. A site's own tool is there for that task too.
+    if (name.starts_with("pages__linked__") || asksForPerson(turn.sid))
       turn.siteTrace.reset();
+    else if (siteTool(name))
+      turn.siteTrace->tool(name);
     else {
       if (name == "pages__webpane_open" && args.contains("url") && args.at("url").is_string())
         turn.siteTrace->asked.push_back(args.at("url"));

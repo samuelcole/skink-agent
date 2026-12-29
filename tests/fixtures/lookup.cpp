@@ -48,8 +48,10 @@ public:
     if (turn.contains("slow"))
       for (int n = 0; n < 1500 && !(step.stop && *step.stop); ++n)
         this_thread::sleep_for(chrono::milliseconds(20));
-    if (turn.contains("slow") && step.stop && *step.stop)
+    if (turn.contains("slow") && step.stop && *step.stop) {
+      ofstream(string(getenv("SKINK_TEST_REQUESTS")) + ".stopped", ios::app) << seen["messages"].back()["content"].dump() << "\n";
       throw runtime_error("Stopped");
+    }
     common_chat_msg reply;
     reply.role = "assistant";
     if (turn.contains("tool")) {
@@ -61,7 +63,8 @@ public:
         auto &second = reply.tool_calls.emplace_back();
         second.id = "also-" + to_string(next);
         second.name = turn.at("also").at("tool");
-        second.arguments = turn.at("also").at("args").dump();
+        const auto &also = turn.at("also");
+        second.arguments = also.value("raw", also.at("args").dump());
       }
     }
     if (turn.contains("text")) {
