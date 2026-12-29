@@ -2807,7 +2807,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   } catch (Truncated &) {
     plan.reset();
     lock_guard lock(approval);
-    bool cancelled = turn.stopped;
+    bool cancelled = turn.stopped && !turn.left;
     // The client has its own handling for "cancelled". For "max_tokens",
     // closeTurn() says so in the chat. What was said is kept here, or there'd
     // be nothing to go on from.
@@ -2858,7 +2858,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // does, stop() (which also takes this lock) could never set stopped,
     // deadlocking a cancel against this very turn.
     string failure = "failed";
-    bool credit = false;
+    bool credit = false, left = false;
     try {
       throw;
     } catch (const ContextTooLong &) {
@@ -2868,12 +2868,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       failure = error.reason == Refused::Reason::key    ? "key_refused"
                 : error.reason == Refused::Reason::limit ? "limit_reached"
                                                           : "model_refused";
+    } catch (const SignedOut &) {
+      left = true;
     } catch (...) {
     }
-    const bool refused = failure != "failed";
     plan.reset();
     lock_guard lock(approval);
-    bool cancelled = turn.stopped;
+    // Leaving its account stops a turn, but that isn't the person's Stop.
+    if (turn.left || (left && !turn.stopped))
+      failure = "signed_out";
+    const bool refused = failure != "failed";
+    bool cancelled = turn.stopped && failure != "signed_out";
     // turnEnded already true here means the turn actually succeeded
     // (closeTurn("end_turn") already ran) and it was only the reply after
     // it - result() itself - that threw, landing here. The real,
@@ -2941,6 +2946,36 @@ void Session::stop(Turn &turn) {
       turn.pendingPermission->resolved = true;
   }
   changed.notify_all();
+}
+// Each connection to an account is made with this, so that all of them end when
+// it's left. One made after that starts afresh.
+void Session::joinAccount(Provider &provider) {
+  if (provider.account.empty())
+    return;
+  auto &left = accounts[provider.who()];
+  if (!left)
+    left = provider.left;
+  provider.left = left;
+}
+// The person signed out of an account, or its sign-in was replaced or refused.
+// Only what uses it ends: its tasks, and what it hadn't been asked about yet.
+void Session::leaveAccount(const string &who) {
+  const auto known = accounts.find(who);
+  if (known == accounts.end())
+    return;
+  for (auto &[key, turn] : turns)
+    if (turn.who == who && turn.running) {
+      {
+        lock_guard lock(approval);
+        if (turn.stopped)
+          continue; // the person's own Stop came first
+        turn.left = true;
+      }
+      stop(turn);
+    }
+  *known->second = true; // after its tasks know why
+  accounts.erase(known);
+  forgetJudge(who);
 }
 void Session::stop() {
   stopped = true;

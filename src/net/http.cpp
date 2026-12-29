@@ -16,7 +16,7 @@ constexpr long streamIdleSeconds = 120;
 struct Body {
   CURL *handle;
   const LineHandler &line;
-  const atomic_bool *stop;
+  const atomic_bool *stop, *left;
   bool readBadRequest;
   bool watchIdle;
   string data;
@@ -69,7 +69,7 @@ struct Body {
       if (b.line) {
         size_t end;
         while ((end = b.data.find('\n')) != string::npos) {
-          require(!b.stop || !*b.stop);
+          require((!b.stop || !*b.stop) && (!b.left || !*b.left));
           b.line(b.data.substr(0, end));
           b.data.erase(0, end + 1);
         }
@@ -82,19 +82,19 @@ struct Body {
 };
 // Called once there's a connection, just before the request goes out.
 struct Sending {
-  const atomic_bool *stop;
+  const atomic_bool *stop, *left;
   bool started = false;
 };
 int beforeSending(void *ctx, char *, char *, int, int) {
   auto &sending = *static_cast<Sending *>(ctx);
-  if (sending.stop && *sending.stop)
+  if ((sending.stop && *sending.stop) || (sending.left && *sending.left))
     return CURL_PREREQFUNC_ABORT;
   sending.started = true;
   return CURL_PREREQFUNC_OK;
 }
 int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   const auto &b = *static_cast<const Body *>(ctx);
-  if (*b.stop)
+  if (*b.stop || (b.left && *b.left))
     return 1;
   return b.watchIdle && chrono::steady_clock::now() - b.lastData >=
                             chrono::seconds(streamIdleSeconds);
@@ -105,7 +105,7 @@ int progress(void *ctx, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
 string postJson(const string &url, const string &auth,
                 const nlohmann::json &payload, const atomic_bool *stop,
                 const LineHandler &line, const HttpOptions &options) {
-  if (stop && *stop)
+  if ((stop && *stop) || (options.left && *options.left))
     throw NotSent();
   unique_ptr<CURL, decltype(&curl_easy_cleanup)> c(curl_easy_init(),
                                                    curl_easy_cleanup);
@@ -113,7 +113,7 @@ string postJson(const string &url, const string &auth,
   require(h);
   string body = payload.dump();
   // Explicit deadlines (including memory work) always bound the whole call.
-  Body b{h, line, stop, options.refusal != nullptr,
+  Body b{h, line, stop, options.left, options.refusal != nullptr,
          stop && line && !options.timeoutSeconds, {}};
   unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
       curl_slist_append(nullptr, "Content-Type: application/json"),
@@ -147,7 +147,7 @@ string postJson(const string &url, const string &auth,
     require(curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L) == CURLE_OK);
     require(curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, progress) == CURLE_OK);
   }
-  Sending sending{stop};
+  Sending sending{stop, options.left};
   // Without it nobody could tell what was sent, so nothing is.
   require(curl_easy_setopt(h, CURLOPT_PREREQDATA, &sending) == CURLE_OK &&
           curl_easy_setopt(h, CURLOPT_PREREQFUNCTION, beforeSending) ==

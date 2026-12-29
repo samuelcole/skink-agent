@@ -122,6 +122,10 @@ private:
     // True from the message that starts it until its reply is about to be sent.
     // running clears a little earlier.
     std::atomic_bool active{false};
+    // The account it uses, as Provider::who(), and whether the person left that
+    // while it ran. Only the dispatch thread uses who. left is under approval.
+    std::string who;
+    bool left = false;
     // It goes on with a step that was left, so closing the page stops it.
     // Under taskStream.
     bool resuming = false;
@@ -456,6 +460,12 @@ private:
   // asked again goes to it if only the model changed since: the person may have
   // replaced one that could store what it's sent. Under memoryGuard.
   std::map<std::string, std::shared_ptr<Provider>> newestJudges;
+  // What every connection to an account shares, by who(). Only the dispatch
+  // thread uses it.
+  std::map<std::string, std::shared_ptr<std::atomic_bool>> accounts;
+  void joinAccount(Provider &provider);
+  void leaveAccount(const std::string &who);
+  void forgetJudge(const std::string &who);
   void leaveUnjudged(MemoryWork &&work);
   // A message won't be remembered: its AI gave no answer about it three times,
   // or too many wait. Every such loss comes here, with memoryGuard held, and

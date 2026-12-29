@@ -26,6 +26,8 @@ struct HttpOptions {
   long timeoutSeconds = 0; // 0 keeps postJson's own limit
   // Small, complete 400 or Otari credit 402 body, never sent to the line handler.
   std::string *refusal = nullptr;
+  // Ends the request like stop: the account it's for was left.
+  const std::atomic_bool *left = nullptr;
 };
 std::string postJson(const std::string &url, const std::string &auth,
                      const nlohmann::json &payload,

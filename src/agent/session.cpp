@@ -69,6 +69,7 @@ string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "failed" || stopReason == "memory" ||
       stopReason == "model_missing" || stopReason == "model_refused" ||
       stopReason == "context_too_long" || stopReason == "key_refused" ||
+      stopReason == "signed_out" ||
       stopReason == "limit_reached")
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens" ||
@@ -108,6 +109,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return "The AI service turned this down.";
   if (stopReason == "key_refused")
     return "The AI service didn't accept your key.";
+  if (stopReason == "signed_out")
+    return "Skink stopped here, because the sign-in for this AI changed.";
   if (stopReason == "limit_reached")
     return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same

@@ -571,6 +571,7 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const string tool = p.at("name");
   // Without the model, the memory service decides by crude rules and still
   // reports success. Refuse first, so the client can send the call again.
+  require(!*provider.left || !MemoryService::asksModel(tool));
   if (tool == "retain" || tool == "delete")
     provider.prepare(memoryStopped);
   auto meta = p.value("_meta", json::object());
@@ -1370,6 +1371,24 @@ Session::nextUnjudged(const Provider &judge) {
   });
 }
 
+// Nothing more is asked of an account that was left, not even whether to save
+// what was said to it, and no other AI is sent that. So it's lost.
+void Session::forgetJudge(const string &who) {
+  {
+    lock_guard guard(memoryGuard);
+    newestJudges.erase(who);
+    const auto lost = [&](auto &work) {
+      if (!*work.judge->left || work.judge->who() != who || !work.id.is_null())
+        return false;
+      giveUp(work);
+      return true;
+    };
+    erase_if(unjudged, lost);
+    erase_if(memoryWork, lost);
+  }
+  memoryChanged.notify_all();
+}
+
 // To be asked about again right before the next message to the same AI. No
 // other AI is sent it.
 void Session::leaveUnjudged(MemoryWork &&work) {
@@ -1377,6 +1396,8 @@ void Session::leaveUnjudged(MemoryWork &&work) {
   const bool ended = endedMeanwhile.erase(work.order);
   if (!memoryEnabled || memoryStopped)
     return;
+  if (*work.judge->left)
+    return giveUp(work);
   work.again = true;
   if (work.failed >= 2)
     return giveUp(work);
@@ -1416,6 +1437,10 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   json words = {{"content", save.text}};
   {
     lock_guard guard(memoryGuard);
+    if (*save.judge->left) {
+      giveUp(save);
+      return true;
+    }
     if (const auto newest = newestJudges.find(save.judge->who());
         save.again && newest != newestJudges.end() &&
         sameJudge(*save.judge, *newest->second) &&

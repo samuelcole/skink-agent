@@ -40,14 +40,15 @@ public:
     const auto *gateway = dynamic_cast<const Gateway *>(&other);
     return gateway && gateway->key == key;
   }
-  common_chat_msg generate(const Generation &step) override {
+  common_chat_msg generate(const Generation &step) override try {
     const auto &stop = step.stop ? *step.stop : stopped;
     // Several tasks at once can be more than the server takes. It says so
     // before the first word, so asking again repeats nothing.
     for (int tries = 1;; ++tries)
       try {
+        require(!*left);
         return chatCompletion(step, stop, api + "/chat/completions", model, key,
-                              nullptr, false, &omitTemperature);
+                              nullptr, false, &omitTemperature, left.get());
       } catch (const Refused &refused) {
         const long wait =
             refused.retryAfter ? refused.retryAfter : 1L << (tries - 1);
@@ -57,11 +58,15 @@ public:
         (*step.held)(true);
         const auto until =
             chrono::steady_clock::now() + chrono::seconds(wait);
-        while (!stop && chrono::steady_clock::now() < until)
+        while (!stop && !*left && chrono::steady_clock::now() < until)
           this_thread::sleep_for(chrono::milliseconds(20));
         require(!stop);
         (*step.held)(false);
       }
+  } catch (...) {
+    if (*left)
+      throw SignedOut();
+    throw;
   }
 };
 
