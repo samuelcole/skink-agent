@@ -3,6 +3,8 @@
 // permission timing (allow/deny/cancel) is exact, instead of depending on a
 // small real model's own, less predictable tool-calling.
 #include "providers/provider.h"
+#include "storage/items.h"
+#include "platform/platform.h"
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
@@ -27,6 +29,28 @@ public:
     common_chat_msg reply;
     reply.role = "assistant";
     const auto &last = step.messages.back();
+    if (const auto *path = getenv("SKINK_TEST_SYSTEM_PROMPT")) {
+      if (step.messages.front().role == "system")
+        ofstream(path) << step.messages.front().content << '\n' << last.content;
+      else if (last.content.starts_with("An assistant was cut short") ||
+               last.content.starts_with("A user asked an assistant:") ||
+               last.content.starts_with("A user told an assistant to carry on")) {
+        common_chat_msg judgment;
+        judgment.role = "assistant";
+        judgment.content = last.content.starts_with("An assistant was cut short") ? "yes" : "no";
+        return judgment;
+      }
+    }
+    // Only room for the system and the original question. A quick control
+    // must still replan; a silent answer's extra reminder cannot fit.
+    for (const auto &message : step.messages) {
+      if (message.content.find("tiny-context") == string::npos)
+        continue;
+      if (step.messages.size() > 2)
+        throw ContextTooLong{};
+      if (last.content.find("silent") != string::npos)
+        return reply;
+    }
     // This turn's own request, even once "last" is a later tool result,
     // and even in a later turn with earlier ones still in history: only
     // "point-chain-please" chains a second tool call onto a search's result.
@@ -59,7 +83,9 @@ public:
             fclose(f);
           }
       reply.content =
-          last.content == "Denied. Do not retry." ? "Can't search." : "Found it.";
+          last.content == "Denied. Do not retry." ||
+                  last.content.starts_with("Not done: the user didn't answer")
+              ? "Can't search." : "Found it.";
       if (step.chunk)
         step.chunk(reply.content);
       return reply;
@@ -154,5 +180,22 @@ public:
 };
 unique_ptr<Provider> selectProvider(const string &, const string &root,
                                     const atomic_bool &stop) {
+  Removal::checkpoint = [](const char *point) {
+    const char *crash = getenv("SKINK_TEST_REMOVAL_CRASH");
+    if (!crash)
+      return;
+    if (string(point) == crash)
+      std::_Exit(73);
+    // The publish and both immediate attempts at undo run out of space.
+    // The next request can recover, without restarting the provider.
+    static int failures = 3;
+    if (string(crash) == "full" && failures &&
+        (string(point) == "before" || string(point) == "undo")) {
+      --failures;
+      throw NoSpace();
+    }
+  };
+  if (getenv("SKINK_TEST_SECOND_STORE"))
+    return make_unique<Scripted>(root + "/second", stop);
   return make_unique<Scripted>(root, stop);
 }

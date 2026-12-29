@@ -19,8 +19,13 @@ struct Generation {
   // Ends this step instead of the provider's own flag, for work that outlives
   // the turn it came from.
   const std::atomic_bool *stop = nullptr;
+  // The longest reply asked of an online model, its thinking included.
+  int maxTokens = 1024;
 };
 
+// The provider rejected the input before producing any output. Distinct
+// from a reply that ran out of tokens after generation began.
+struct ContextTooLong {};
 struct Truncated {};
 
 // The outcome of a startup background load, reported once to onDone. memory
@@ -42,6 +47,10 @@ protected:
 
 public:
   const std::string id, name, store;
+  // Which sign-in it's used with, if the application says. Two at one server
+  // share its id, but not what they were told.
+  std::string account;
+  std::string who() const { return account.empty() ? id : id + "/" + account; }
   virtual ~Provider() = default;
   // Called once after locking the store. Returns the model ID for this
   // connection.

@@ -22,10 +22,53 @@ int main() {
                         {"url", std::string(240, 'x')}});
   auto outline = json{{"sections", sections}}.dump();
   auto index = toolContext(name, outline);
+  for (auto field : {"available", "unavailable"}) {
+    auto wrapped = siteContext(name, json{{field, sections}}.dump());
+    require(wrapped.starts_with(json(field).dump() + ":\nRows in order"));
+    require(wrapped.size() <= 12288);
+  }
   require(index.size() < 12288);
-  require(index.find("Chapter 2 \"Title\" \"chapter-1-1-2\"") !=
-          std::string::npos);
-  require(index.find("Chapter 300 ") != std::string::npos);
+  require(index == toolContext("pages__radio_page__episode_list", outline));
+  require(index.find("chapter-1-1-300") != std::string::npos);
+  require(index.find("chapter-1-1-2\"") != std::string::npos);
+  // Positions count rows, not numbers embedded in opaque identifiers.
+  auto list = json::array();
+  for (int i = 1; i <= 36; ++i)
+    list.push_back({{"code", "x-" + std::to_string(i / 12 + 1) + "-7"},
+                    {"label", "Track"}, {"notes", std::string(500, 'x')}});
+  const auto tracks = json{{"tracks", list}}.dump();
+  auto numbered = toolContext("pages__linked__playlist", tracks);
+  require(numbered.find("7: \"x-1-7\"") != std::string::npos);
+  require(numbered.find("36: \"x-4-7\"") != std::string::npos);
+  require(numbered.find("notes") != std::string::npos);
+  require(numbered.size() <= 12288);
+  for (auto &row : list)
+    row["code"] = std::string(64, 'a');
+  list.back()["code"] = std::string(64, 'b');
+  auto opaque = toolContext("pages__radio_page__list", list.dump());
+  require(opaque.find("36: \"" + std::string(64, 'b') + "\"") != std::string::npos);
+  require(opaque.size() <= 12288);
+  json dense = json::array();
+  for (int i = 0; i < 170; ++i)
+    dense.push_back({{"id", std::string(57, 'a') + std::to_string(100 + i)},
+                     {"label", "x"}});
+  auto exact = toolContext("pages__radio_page__list", dense.dump());
+  require(exact.find(std::string(57, 'a') + "269") != std::string::npos);
+  require(exact.size() <= 12288);
+  // The index fits on its own but not alongside the site-result note.
+  json wide = json::array();
+  for (int i = 1; i <= 36; ++i)
+    wide.push_back({{"code", "item-1-" + std::to_string(i)},
+                    {"link", std::string(310, 'x')}, {"name", "Label"}});
+  auto alone = toolContext(name, wide.dump());
+  require(alone.size() <= 12288 && alone.find(std::string(310, 'x')) != std::string::npos);
+  auto together = siteContext(name, wide.dump());
+  require(together.size() <= 12288 && together.find("[Skink's note:") != std::string::npos);
+  require(together.find("Columns omitted: \"link\"") != std::string::npos);
+  require(together.find("7: \"item-1-7\" \"Label\"") != std::string::npos);
+  require(together.find("36: \"item-1-36\"") != std::string::npos);
+  require(toolContext(name, R"({"sections":[{"id":"x"}]})") ==
+          R"({"sections":[{"id":"x"}]})");
   require(toolContext(name, "not JSON") == "not JSON");
   require(toolContext("read", "short") == "short");
   auto clipped = toolContext("read", std::string(12287, 'x') + "📚");
@@ -82,15 +125,6 @@ int main() {
   pages = {four[0], look("https://b.example/", "\n\n" + std::string(200000, 'x'))};
   dropOldLooks(pages);
   require(pages[0].content == kOldLook && pages[1].content.size() > 200000);
-  ReaderOutcome reader;
-  reader.observe("pages__linked__open_reader", false,
-                 "Remote reader result only. The visible page did not move.");
-  require(reader.remoteOnly);
-  reader.observe("pages__webpane_point", false, "Highlighted");
-  reader.observe("pages__webpane_open", true, "Failed");
-  require(reader.remoteOnly);
-  reader.observe("pages__webpane_open", false, "Opened");
-  require(!reader.remoteOnly);
 
   // webpane_read, over budget: the right piece survives regardless of where
   // on the page it sits, a no-match question falls back to the plain start,

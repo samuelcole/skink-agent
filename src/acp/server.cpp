@@ -83,6 +83,18 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         continue;
       }
+      // Even rollback may have been refused. Don't let a later chat save
+      // be overwritten when the original file can finally be restored.
+      if (removalPending) {
+        try {
+          items.recoverPending();
+          removalPending = false;
+        } catch (const NoSpace &) {
+          if (!id.is_null())
+            errorReply(id, -32603, {{"reason", "no_space"}});
+          continue;
+        }
+      }
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
       if (m == "skink/preview" && id.is_null()) {
@@ -128,7 +140,9 @@ void Session::serve(Provider *provider, const string &modelName) {
                        m == "session/close")) {
         if (busy)
           stop();
-        worker.join();
+        // Removing an item may already have joined the completed sample.
+        if (worker.joinable())
+          worker.join();
         sampling = false;
       }
       if (m == "initialize") {
@@ -331,8 +345,8 @@ void Session::serve(Provider *provider, const string &modelName) {
           update(key, "agent_message_chunk",
                  {{"content",
                    {{"type", "text"},
-                    {"text", "I can't use part of that message, so I "
-                             "skipped this turn."}}}});
+                    {"text", "Skink can't read part of that message, so "
+                             "nothing was done with it."}}}});
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -341,7 +355,18 @@ void Session::serve(Provider *provider, const string &modelName) {
         // Gecko can request an automatic highlight after a denial, even
         // though the rejected search produced no passage to point at.
         auto &chat = live.at(key);
-        if (visible.empty() && chat.denied) {
+        // The window's button, pressed on a page with nothing typed. The page's
+        // text is for the model alone, so nothing in it can pass for theirs.
+        const bool looks =
+            p.value("_meta", json::object()).value("skinkLook", false);
+        require(!looks || visible.empty());
+        // Set by the window's own button, never by words: see handBackMeta.
+        const bool handedBack =
+            p.value("_meta", json::object()).value("skinkHandBack", false);
+        // It may have been pressed just before the page was closed.
+        const bool withdrawn = handedBack && chat.closes &&
+                               !(chat.leftOffered && chat.stands(chat.leftUndone));
+        if (withdrawn || (visible.empty() && chat.denied && !looks)) {
           result(id, {{"stopReason", "end_turn"}});
           continue;
         }
@@ -350,7 +375,11 @@ void Session::serve(Provider *provider, const string &modelName) {
         Turn &turn = turns[key];
         turn.sid = key;
         turn.chat = &chat;
-        stopped = turn.stopped = false;
+        stopped = turn.stopped = turn.endsWithCall = false;
+        turn.looks = looks;
+        turn.onSelection =
+            looks &&
+            p.value("_meta", json::object()).value("skinkSelection", false);
         if (p.contains("_meta") && p.at("_meta").contains("skinkControl")) {
           require(!routed && localTools && !visible.empty() && visible == prompt &&
                   visible.size() <= 512);
@@ -392,9 +421,10 @@ void Session::serve(Provider *provider, const string &modelName) {
             !visible.empty() &&
             (!browserClient ||
              p.value("_meta", json::object()).value("skinkTyped", false));
-        // Set by the window's own button, never by words: see handBackMeta.
-        const bool handedBack =
-            p.value("_meta", json::object()).value("skinkHandBack", false);
+        turn.retry = browserClient && !looks && !handedBack &&
+                     p.value("/_meta/skinkRetry"_json_pointer, json()) == true;
+        turn.keepPage = turn.retry &&
+                        p.value("/_meta/skinkHasPage"_json_pointer, json()) == true;
         // Only browser chrome writes this private method. Public prompts
         // ignore route fields, even in a Gecko process.
         // The session's own providers outlive every use of them.
@@ -417,12 +447,12 @@ void Session::serve(Provider *provider, const string &modelName) {
                 alternateLocal = std::move(candidate);
               } catch (const MemoryRefusal &refusal) {
                 lock_guard lock(approval);
-                recordUnstarted(turn, visible, "memory");
+                recordUnstarted(turn, visible, "memory", userTyped && !handedBack);
                 errorReply(id, -32603, memoryErrorData(refusal));
                 continue;
               } catch (...) {
                 lock_guard lock(approval);
-                recordUnstarted(turn, visible, "failed");
+                recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
                 errorReply(id, -32603, {{"reason", "turn_failed"}});
                 continue;
               }
@@ -444,6 +474,8 @@ void Session::serve(Provider *provider, const string &modelName) {
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where busy
         // is already true for this turn but its running mark still isn't.
+        turn.closes = chat.closes;
+        turn.resuming = handedBack; // typed words may mean it too: see run()
         turn.running = true;
         turn.plan = std::exchange(preview, nullopt);
         try {
@@ -458,7 +490,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           turn.stopped = true;
           turn.plan.reset();
           lock_guard lock(approval);
-          recordUnstarted(turn, visible, "failed");
+          recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
           errorReply(id, -32603, {{"reason", "turn_failed"}});
         }
       } else if (m.starts_with("_goose/unstable/")) {
@@ -602,7 +634,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   string model;
   if (provider) {
     homeId = provider->id;
-    store.open(provider->store.c_str());
+    store.open(provider->store.c_str(), items);
     openMemory(*provider);
     if (backgroundLoadActive) {
       // Local::start() always returns this fixed ID regardless of outcome.

@@ -258,12 +258,14 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
 }
 bool effectAsks(const string &effect) { return effect != "none"; }
 bool alwaysAsks(const PageStep &step) {
-  return effectAsks(step.effect) || !step.alwaysAsks.empty();
+  return step.doubted || effectAsks(step.effect) || !step.alwaysAsks.empty();
 }
 
 bool neverTypes(const PageStep &step) {
+  // An arrow moves a list, such as the month a card runs out.
   const bool edits = step.act == "type" || step.key == "Space" ||
-                     step.key == "Backspace" || step.key == "Delete";
+                     step.key == "Backspace" || step.key == "Delete" ||
+                     step.key.starts_with("Arrow");
   // A field the window doesn't vouch for counts as one.
   const auto it = step.target.find("secret");
   return edits && (it == step.target.end() || *it != false);
@@ -334,11 +336,9 @@ string skipped(const string &reason) {
 
 // The page's words on one line, with nothing that could close the quotes
 // around them or turn the text after them around.
-static string quoted(const PageStep &step) {
-  if (step.name.empty())
-    return (string_view("aeiou").find(step.role[0]) == string::npos ? "a " : "an ") +
-           step.role + " with no name";
-  static const array<string_view, 17> out = {
+static string cleanName(const PageStep &step) {
+  static const array<string_view, 22> out = {
+      "\u0085", "\u00ad", "\u200b", "\u2060", "\ufeff",
       "\"",     "\u201c", "\u201d", "\u201e", "\u201f", "\u200e",
       "\u200f", "\u061c", "\u202a", "\u202b", "\u202c", "\u202d",
       "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"};
@@ -353,8 +353,24 @@ static string quoted(const PageStep &step) {
   for (const char c : name)
     if (c != ' ' || (!clean.empty() && clean.back() != ' '))
       clean += c;
+  // Letters nobody can see, which a model reads all the same: each is four
+  // bytes, and these are the first two.
+  for (size_t at; (at = clean.find("\xf3\xa0")) != string::npos;)
+    clean.erase(at, 4);
   while (!clean.empty() && clean.back() == ' ')
     clean.pop_back();
+  return clean;
+}
+
+static string quoted(const PageStep &step) {
+  const string clean = cleanName(step);
+  if (clean.empty()) {
+    // The page can say this too, so only one plain word of it is repeated.
+    static const regex plain("[a-z]{1,20}");
+    const string role = regex_match(step.role, plain) ? step.role : "control";
+    return (string_view("aeiou").find(role[0]) == string::npos ? "a " : "an ") +
+           role + " with no name";
+  }
   return "\u201c" + shorten(clean, 120) + "\u201d";
 }
 
@@ -384,20 +400,60 @@ string leftLine(const PageStep &step, size_t left, bool ran) {
              : "Left " + to_string(left) + " things alone";
 }
 
-string notDoneYet(const vector<PageStep> &steps, size_t from) {
+string notDoneYet(const SkippedSteps &steps, size_t most) {
+  if (steps.empty())
+    return {};
   string out = "Not done yet: ";
-  const size_t most = 3, end = min(steps.size(), from + most);
-  for (size_t i = from; i < end; ++i)
-    out += (i == from ? "" : ", ") + quoted(steps[i]);
+  const size_t end = min(steps.size(), most);
+  for (size_t i = 0; i < end; ++i)
+    out += (i == 0 ? "" : ", ") + steps[i].label;
   return out + (steps.size() > end ? " and " + to_string(steps.size() - end) + " more." : ".");
 }
 
 string quotedName(const PageStep &step) { return quoted(step); }
 
-string didNot(const PageStep &step, bool pageChanged) {
-  string what = stepLine(step, StepEnd::Not).substr(string("Couldn't ").size());
+static string actionWords(const PageStep &step) {
   if (step.act == "click")
-    what = "press " + quoted(step);
+    return "press " + quoted(step);
+  return stepLine(step, StepEnd::Not).substr(string("Couldn't ").size());
+}
+
+SkippedSteps skippedSteps(const vector<PageStep> &steps, size_t from) {
+  SkippedSteps result;
+  for (size_t i = from; i < steps.size(); ++i) {
+    const auto &step = steps[i];
+    result.push_back({cleanName(step), quoted(step), actionWords(step)});
+  }
+  return result;
+}
+
+string didNotTry(const SkippedSteps &original, const SkippedSteps &extra) {
+  // Leave room for at least one new control within the three-name limit.
+  vector<string> parts;
+  for (const auto &step : original)
+    if (!step.name.empty() && parts.size() < (extra.empty() ? 3u : 2u))
+      parts.push_back(step.action);
+  if (parts.empty())
+    return notDoneYet(extra);
+  const size_t room = 3 - parts.size();
+  const size_t others = original.size() - parts.size();
+  if (others)
+    parts.push_back(others == 1 ? "do the other step"
+                                : "do the other " + to_string(others) + " steps");
+  string out = "Skink didn't ";
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i)
+      out += parts.size() == 2 ? " or " : i + 1 == parts.size() ? ", or " : ", ";
+    out += parts[i];
+  }
+  out += ".";
+  if (!extra.empty())
+    out += "\n\n" + notDoneYet(extra, room);
+  return out;
+}
+
+string didNot(const PageStep &step, bool pageChanged) {
+  const string what = actionWords(step);
   return pageChanged ? "The page changed, so Skink didn't " + what + "."
                      : "Skink couldn't " + what + ". Nothing was done.";
 }

@@ -220,10 +220,15 @@ common_chat_msg Codex::generate(const Generation &step) try {
       chunk(text.substr(sent.size()));
     result.content = text;
   } else {
-    check(text.empty() && sent.empty() && Json::parse(args).is_object());
+    // It's told to leave the words out, but may write "Let me open it." with the
+    // call. They're shown before it, as another online AI's are.
+    check(text.starts_with(sent) && Json::parse(args).is_object());
     check(any_of(tools.begin(), tools.end(), [&](const Json &t) {
       return t.at("function").at("name") == name;
     }));
+    if (chunk && text.size() > sent.size())
+      chunk(text.substr(sent.size()));
+    result.content = text;
     auto &tool = result.tool_calls.emplace_back();
     tool.name = name;
     tool.arguments = args;

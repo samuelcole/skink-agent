@@ -22,6 +22,8 @@ struct PageStep {
   // From the window, never the model. Empty until describeSteps().
   std::string role, name, under;
   std::vector<std::string> alwaysAsks;
+  // A small model couldn't say it has to do with what they asked for.
+  bool doubted = false;
   // The boxes beside a button that have nothing in them, by name.
   std::vector<std::string> empty;
   std::string around; // the words on the page beside it
@@ -81,11 +83,19 @@ std::string stepLine(const PageStep &step, StepEnd end);
 // A step that Skink knows wasn't done: "The page changed, so Skink didn't press
 // “Next”." or, for another reason, "Skink couldn't press “Next”. …"
 std::string didNot(const PageStep &step, bool pageChanged);
+// Keep the cleaned name before display shortening for matching retries.
+// Never keep the text to type or a page ref. Generic labels have no name.
+struct SkippedControl {
+  std::string name, label, action;
+};
+using SkippedSteps = std::vector<SkippedControl>;
+SkippedSteps skippedSteps(const std::vector<PageStep> &steps, size_t from);
+std::string didNotTry(const SkippedSteps &original, const SkippedSteps &deferred);
 // "… so “Password” is yours to fill in."
 std::string yoursToFill(const std::vector<std::string> &names);
 std::string quotedName(const PageStep &step);
 // "Not done yet: “Send”." for the end of an answer that stopped before these.
-std::string notDoneYet(const std::vector<PageStep> &steps, size_t from);
+std::string notDoneYet(const SkippedSteps &steps, size_t most = 3);
 // One line for the rest of a list the person has just read: `left` steps from
 // this one on, after `ran` of them.
 std::string leftLine(const PageStep &step, size_t left, bool ran);
