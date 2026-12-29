@@ -409,10 +409,15 @@ void SiteGuides::clear() const {
       saveStore(folder / ".generation", TaskLog::mintIdentifier());
     vector<filesystem::path> files;
     for (const auto &entry : filesystem::directory_iterator(folder))
-      if (!entry.path().filename().string().starts_with("."))
+      // Not the lock held here: another Skink could then make and hold a new one.
+      if (const auto name = entry.path().filename(); name != ".generation" && name != "lock")
         files.push_back(entry.path());
+    error_code failed;
     for (const auto &path : files)
-      filesystem::remove(path);
+      if (error_code error; !filesystem::remove(path, error) && error)
+        failed = error;
+    if (failed)
+      throw filesystem::filesystem_error("Cannot clear site notes", folder, failed);
   });
 }
 

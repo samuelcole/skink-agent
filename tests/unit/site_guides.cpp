@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <set>
 #include <thread>
 #include <vector>
 using namespace std;
@@ -241,9 +242,27 @@ static void cleared() {
   const string before = guides.generation();
   guides.clear();
   require(guides.list("").at("total") == 0 && !guides.generation().empty() && guides.generation() != before);
+  // Only the marker and the lock stay. With the lock gone, another Skink could
+  // make a new one and hold it at the same time.
+  set<string> left;
   for (const auto &entry : filesystem::directory_iterator(folder))
-    require(entry.path().filename().string().starts_with("."));
+    left.insert(entry.path().filename().string());
+  const set<string> stays{".generation", "lock"};
+  require(left == stays);
   require(guides.keepSearch(shop, "/search", "q"));
+  // One that can't be deleted is an error, never "done". The rest still go, and
+  // what was under way is still void.
+  const auto stuck = folder / "https-stuck.example.json";
+  filesystem::create_directories(stuck / "inside");
+  const string second = guides.generation();
+  bool failed = false;
+  try {
+    guides.clear();
+  } catch (const exception &) {
+    failed = true;
+  }
+  require(failed && guides.generation() != second && !filesystem::exists(guides.file(shop)));
+  filesystem::remove_all(stuck);
   // Nothing to clear, and nothing being learned: nothing is written.
   Store unused;
   filesystem::remove_all(unused.root);
