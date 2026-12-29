@@ -93,6 +93,11 @@ void Session::serve(Provider *provider, const string &modelName) {
           if (!id.is_null())
             errorReply(id, -32603, {{"reason", "no_space"}});
           continue;
+        } catch (const exception &) {
+          // With a reason: the request was never looked at.
+          if (!id.is_null())
+            errorReply(id, -32603, {{"reason", "items_unreadable"}});
+          continue;
         }
       }
       string m = msg.at("method");

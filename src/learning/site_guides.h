@@ -50,6 +50,8 @@ class SiteGuides {
   bool learning(const std::function<void()> &change) const;
   void changeGuide(const std::string &origin, const std::function<void(json &)> &change,
                    bool keep = true) const;
+  std::filesystem::path toolsFile(const std::string &origin) const;
+  void saveTools(const std::string &origin, const json &tools) const;
   std::string stepHints(const std::string &origin) const;
 
 public:
@@ -88,7 +90,7 @@ public:
   std::vector<LearnedSite> learn(const SiteTrace &trace, const PersonalTerms &terms,
                                  const Check &mayKeep,
                                  const std::vector<std::string> &recalled = {},
-                                 bool keep = true) const;
+                                 bool keep = true, bool mayTool = false) const;
   std::string topicRequest(const std::string &origin, const std::string &workflow) const;
   std::string takeTopic(const std::string &origin, const std::string &workflow,
                         const std::string &reply, const PersonalTerms &terms,
@@ -98,7 +100,23 @@ public:
   // there's no such part.
   std::string topic(const std::string &origin, const std::string &name) const;
   std::string workflow(const std::string &origin, const std::string &id) const;
-  // Step hints are separately gated from remembered searches.
+  // The tools Skink wrote for the site: see site_tools.h. Kept in a file of
+  // their own beside its notes, and forgotten with them. Empty if there are
+  // none, or the file is damaged.
+  json tools(const std::string &origin) const;
+  // Saves one, or mends the one with its name. `started` is generation() from
+  // before the turn. Returns why not, worded for the AI, or nothing.
+  std::string keepTool(const std::string &origin, const json &sent, const PersonalTerms &terms,
+                       const Check &mayKeep, const std::string &started = {},
+                       const std::vector<std::string> &recalled = {}) const;
+  // The same checks, saving nothing: what the AI can put right before it's kept.
+  std::string checkTool(const std::string &origin, const json &sent, const PersonalTerms &terms,
+                        const std::vector<std::string> &recalled = {}) const;
+  // Counts how a run went, unless the tool was mended meanwhile. Never throws.
+  void toolRan(const std::string &origin, const std::string &name, const std::string &revision,
+               bool worked) const;
+  // Step hints are separately gated from remembered searches, and so are the
+  // tools Skink made: they're named only where they'd be offered.
   std::string shown(const std::string &origin, bool steps = false) const;
   // The site a message names by its address, if there's a guide for it.
   std::string named(const std::string &message, bool steps = false) const;

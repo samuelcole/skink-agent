@@ -27,7 +27,6 @@ constexpr size_t kOpenPageHostLimit = 260, kOpenPagePathLimit = 500,
 // What one page's own tools may add to each request to an online model.
 constexpr size_t kMostSiteTools = 32, kMostSiteToolBytes = 16'000;
 // Services refuse a whole request over one longer or repeated name.
-constexpr size_t kLongestToolName = 64;
 const string siteWords = "The site's words, not Skink's: ";
 // What one of them may answer to an online model, which keeps the whole answer
 // for the rest of the chat. As much as reading a page gives.
@@ -286,10 +285,15 @@ json Session::tools(Turn &turn) {
     siteToolBytes += bytes;
     return true;
   };
+  vector<string> sites;
   for (auto &t : available) {
     auto name = "pages__" + t.at("name").get<string>();
+    if (siteTool(name))
+      sites.push_back(name);
     if (!shallow(t))
       continue;
+    if (!savedTool(t).is_null())
+      t.at("_meta").at("skink").erase("savedTool"); // the agent's to say
     if (name == "pages__webpane_open" || name == "pages__webpane_read" ||
         name == "pages__webpane_snapshot" || name == "pages__webpane_act" ||
         name == "pages__set_site_level" || name == "pages__webpane_point" ||
@@ -317,6 +321,7 @@ json Session::tools(Turn &turn) {
     list.push_back(searchTool());
     turn.ownSearch = true;
   }
+  addSavedTools(turn, reply, sites, list);
   if (offersArchive(turn))
     for (auto &t : archiveTools(!turn.localTurn))
       list.push_back(std::move(t));
@@ -556,7 +561,7 @@ struct Session::Page : Tool {
   common_chat_tool get_definition() const override {
     // Page text is marked as the site's too. The small local model used the
     // tools as well with this as without.
-    const bool marked = session.searches(turn) && siteTool(get_name());
+    const bool marked = session.searches(turn) && siteTool(get_name()) && savedTool(def).is_null();
     return {get_name(),
             (marked ? siteWords : "") + def.value("description", ""),
             def.at("inputSchema").dump()};
@@ -1309,7 +1314,7 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   string notes = publisherNotes(turn, site);
   if (site != turn.guidedSite) {
     turn.guidedSite = site;
-    notes += siteGuides.shown(site, steps);
+    notes += siteGuides.shown(site, steps) + savedToolNotes(turn, site);
   }
   return notes;
 }
@@ -1460,6 +1465,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                               [&](auto &t) { return t.at("name") == name; });
       if (it == turn.catalog.end())
         return true;
+      // Skink's own is asked about on every run, with the exact input, whatever
+      // the site's setting allows without asking.
+      if (const auto saved = savedTool(*it); !saved.is_null()) {
+        call["_meta"]["skink"]["savedTool"] = saved;
+        return !ask();
+      }
       const auto decision = permissions.decide(*it);
       if (decision == Permissions::Decision::Refuse)
         return true;
@@ -1503,7 +1514,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         return it == list.end()
                    ? json()
                    : json{it->value("description", json()),
-                          it->value("inputSchema", json())};
+                          it->value("inputSchema", json()), savedTool(*it)};
       };
       const json now = in(turn.catalog);
       // Two sites can give a tool the same name and words. It's used only on
@@ -1610,10 +1621,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       left = true;
       text = kLeftToThem;
       leavePage(turn, name, args, openSite(turn), name + " with " + args.dump());
+    } else if (const auto agreed = call.value("/_meta/skink/savedTool"_json_pointer, json());
+               !agreed.is_null() && !savedToolStands(turn, agreed)) {
+      text = "This tool was changed or forgotten, or Skink may no longer act here, so it "
+             "wasn't used.";
     } else {
       if (name == "pages__webpane_act")
         noteTypedIntoPage(turn, args);
-      json r;
+      json r, saved;
       string shown; // the tool, in the note of what was done
       called = true;
       // The person may have set up a search in the UI since the last list.
@@ -1660,6 +1675,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         // which cuts it for the local model only.
         if (name == "pages__webpane_snapshot" && !turn.localTurn)
           asked["_meta"]["skink"]["online"] = true;
+        if (const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
+                                    [&](auto &t) { return t.at("name") == name; });
+            it != turn.catalog.end())
+          saved = savedTool(*it);
+        if (!saved.is_null())
+          asked["_meta"]["skink"]["savedTool"] = saved;
         if (does)
           logPageAction(turn, key, turn.done.back(), true);
         try {
@@ -1673,6 +1694,13 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         }
       }
       failed = r.value("isError", false);
+      // Only the tool's own fault counts, which the window says. A page that
+      // moved on, or was in use, says nothing about the tool.
+      if (!saved.is_null()) {
+        const auto said = r.value("structuredContent", json::object());
+        if (!failed || (said.is_object() && said.value("skink", json()) == "saved_tool_failed"))
+          siteGuides.toolRan(saved.at("origin"), saved.at("name"), saved.at("revision"), !failed);
+      }
       if (does)
         turn.done.back() = "Used " + shown +
                            (failed ? ", which answered with an error" : "");
@@ -1985,7 +2013,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             "If they named a place or a business, begin with who runs that "
             "site, by the name in the page's title, such as \"Oakdale Museum "
             "says\". If that's a different place or branch from the one they "
-            "named, add \"I couldn't find that for\" and the place they named. "
+            "named, add \"That information wasn't found for\" and the place they named. "
             "If the page didn't say what they asked, or lists only other days, "
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "
@@ -2078,8 +2106,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // that another task can repeat. A site's own tool is there for that task too.
     if (name.starts_with("pages__linked__") || asksForPerson(turn.sid))
       turn.siteTrace.reset();
-    else if (siteTool(name))
-      turn.siteTrace->tool(name);
+    else if (siteTool(name)) {
+      // One Skink wrote isn't the site's, and its own list names it.
+      if (call.value("/_meta/skink/savedTool"_json_pointer, json()).is_null())
+        turn.siteTrace->tool(name);
+    }
     else {
       if (name == "pages__webpane_open" && args.contains("url") && args.at("url").is_string())
         turn.siteTrace->asked.push_back(args.at("url"));
@@ -2176,6 +2207,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                  "never say it wasn't found.]";
     else if (turn.searched && looked)
       context += checkPage(turn.quotedQuestion);
+    // The local model otherwise stops at "the page doesn't say". Only on
+    // an initial read, never after navigating, searching or taking action.
+    else if (name == "pages__webpane_read" && !turn.hadTool &&
+             !turn.openPageHost.empty() && turn.typedNow.empty() &&
+             !turn.quotedQuestion.empty() && !chat.denied && canLookUp(turn))
+      context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion +
+                 "If neither this page nor what you remember answers a public "
+                 "question, call pages__web_search, leaving out anything personal.]";
   }
   // Beside the page too, and last: some answers come before anything is pointed
   // at.

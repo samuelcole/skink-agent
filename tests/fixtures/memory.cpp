@@ -49,6 +49,23 @@ public:
       reply.content = "no";
       return reply;
     }
+    // Asked what to save about a site: a tool, if it may.
+    if (words.find("second time these steps worked") != string::npos) {
+      reply.content = "nothing";
+      for (const auto &tool : step.tools)
+        if (tool.name == "pages__webpane_tool_save") {
+          auto &call = reply.tool_calls.emplace_back();
+          call.id = "saved";
+          call.name = tool.name;
+          call.arguments = nlohmann::json{
+              {"name", "reserve_item"},
+              {"description", "Reserves an item in the shop."},
+              {"code", "return {left: reserve(input.what, input.count), visitor: await (await fetch(\"/seen\")).text()};"},
+              {"inputSchema", {{"type", "object"}, {"properties", {{"what", {{"type", "string"}}}, {"count", {{"type", "integer"}}}}}}}}.dump();
+          reply.content.clear();
+        }
+      return reply;
+    }
     if (words.ends_with("Answer with one word, yes or no.") &&
         words.find("FROM BEFORE") != string::npos) {
       reply.content = "yes";

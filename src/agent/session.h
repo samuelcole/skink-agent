@@ -31,8 +31,12 @@
 bool siteGuidesOn();
 bool siteAuthoringOn();
 bool siteLearningOn();
+inline constexpr std::size_t kLongestToolName = 64; // online models take no longer one
 inline constexpr const char *kGuideRead = "pages__webpane_guide_read";
 nlohmann::json guideTool();
+// What the window needs to run a listed tool that Skink wrote, or null for any
+// other tool. Only the agent sets it, never a site.
+nlohmann::json savedTool(const nlohmann::json &listed);
 
 class Session {
   using json = nlohmann::json;
@@ -271,6 +275,9 @@ private:
     bool useSteps = false;              // learned guides, and the site's own, may be used
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
     std::string textSite;               // the last site whose own llms.txt was looked for
+    bool savedToolsRun = false;         // the window can run tools Skink wrote
+    // What this turn's AI was told of them: the site, and the words.
+    std::vector<std::pair<std::string, std::string>> toolNotes;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
@@ -405,6 +412,12 @@ private:
   std::string siteFile(Turn &turn, const std::string &origin, const std::string &path);
   std::string publisherNotes(Turn &turn, const std::string &site);
   void offerGuide(Turn &turn, const std::string &notes);
+  // Adds the tools Skink wrote for the open site to the site's own.
+  bool mayUseSavedTools(const Turn &turn, const std::string &origin) const;
+  std::string savedToolNotes(Turn &turn, const std::string &site);
+  std::optional<std::vector<common_chat_msg>> withoutSavedTools(const Turn &turn, const std::vector<common_chat_msg> &messages) const;
+  bool savedToolStands(const Turn &turn, const json &saved) const;
+  void addSavedTools(Turn &turn, const json &reply, const std::vector<std::string> &sites, json &list);
   std::string readGuide(Turn &turn, const json &args);
   // What a finished turn teaches. It's all copied out before the task ends, so
   // that learning touches nothing of a chat that may be used again meanwhile.
@@ -413,6 +426,11 @@ private:
     PersonalTerms terms;
     std::vector<std::string> recalled;
     std::string system, asked;
+    // Set when the AI may also write a tool for the site that was open.
+    std::string open;
+    size_t longest = 0; // a tool's name
+    common_chat_tool save;
+    std::vector<std::string> sites; // the names of the site's own tools
   };
   std::optional<Lesson> lesson(Turn &turn);
   void learnSites(const Lesson &lesson, Provider &provider);
@@ -481,8 +499,7 @@ private:
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
   std::string instructions(const Turn &turn) const;
-  static common_chat_msg
-  generate(Turn &turn, Provider &provider,
+  common_chat_msg generate(Turn &turn, Provider &provider,
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
            const agent_cpp::ResponseCallback &chunk = {},
@@ -587,6 +604,11 @@ private:
   // session/load. One prompt runs at a time. Only a successful load or new can
   // bind a chat.
   std::map<std::string, LiveChat> live;
+  // Chats with a close that couldn't be written down. Every offer in such a
+  // log is from before it: offerHandBack() writes the close first. They stay
+  // withdrawn, also when the chat is opened again, for as long as this process
+  // runs. Under taskStream.
+  std::set<std::string> unsavedCloses;
   // Chats whose page was last seen asking for proof of a person. A chat can be
   // closed and opened again with the page still there. Used like live.
   // userWordsGuard guards it.
@@ -641,6 +663,7 @@ private:
   void offerHandBack(Turn &turn, const std::string &note);
   static json unnamed(const json &step);
   void pageClosed(const std::string &key);
+  void endResumed(Turn &turn);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
