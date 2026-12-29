@@ -210,7 +210,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None, quick=None,
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
-        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn"):
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn", suggests=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -232,6 +232,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     nudge is a message for the model alone, that the person never sees, sent
     before then. lists_fail says which of the window's lists of tools fail,
     counted from 1, and lists_bad that they come back without a list.
+    suggests lets it think of a remembered site when a question names none.
     learns has it keep and use site guides. tell is what the window tells it about
     sites before the first question.
     taken is how many tool calls ran before the person used the page. It's
@@ -273,7 +274,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         if recall in ("nothing", "expire second"):
             env["SKINK_TEST_PERMISSION_SECONDS"] = "1"
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
-                         ("SKINK_SITE_GUIDES", learns)):
+                         ("SKINK_SITE_GUIDES", learns), ("SKINK_SITE_SUGGESTIONS", suggests)):
             env.pop(name, None)
             if on:
                 env[name] = "1"
@@ -4101,7 +4102,7 @@ def _():
     assert not opens(r) and not r["asked"], (r["asked"], r["calls"])
 
 
-MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
+MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, suggests=True, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
             memories=["The user takes the 8:10 train.", "The user's favorite woodworking plan site is planbarn.example.",
                       "Petra wants a yellow birdhouse with two doors.", "Mina wants tickets to a concert."])
 # Depends on them, the first site, it could help, the first two facts below, and the words.
@@ -4148,10 +4149,20 @@ def _():
             ([ANSWER], dict(MAKE, source="import")),
             ([ANSWER], dict(MAKE, tools=(OPEN, READ, POINT))),                  # the window doesn't offer it
             ([ANSWER], dict(MAKE, online=True)),
+            ([ANSWER], dict(MAKE, suggests=False)),                             # not switched on
             ([ANSWER], dict(MAKE, open_page={"host": "shop.example"}))):
         r = run(script, **ask)
         assert r["said"] == ANSWER["text"] and not r["asked"] and not r["calls"], (script, r["said"], r["asked"], r["calls"])
         assert len(r["seen"]) == len(script), (script, len(r["seen"]))
+
+
+@check("with suggestions off, a site they name is still searched when they ask")
+def _():
+    words = {"url": "https://planbarn.example", "search": "yellow birdhouse"}
+    for on in (False, True):
+        r = run([call("webpane_open", **words), READ_IT, FOUND, {"text": "Yes, it has one."}],
+                **dict(MAKE, suggests=on, question="Search planbarn.example for a yellow birdhouse."))
+        assert [args for name, args in r["calls"] if name == "webpane_open"] == [words] and not r["asked"], (on, r["asked"], r["calls"])
 
 
 @check("the window is told which addresses the person typed, in this task only")

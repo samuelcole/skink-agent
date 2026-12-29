@@ -1292,6 +1292,9 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
 }
 constexpr size_t kLongestSiteSearch = 200;
 bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
+bool siteSuggestionsOn() {
+  return environmentVariable("SKINK_SITE_SUGGESTIONS") == "1";
+}
 string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   if (!siteGuidesOn() || tool != "pages__webpane_open")
     return {};
