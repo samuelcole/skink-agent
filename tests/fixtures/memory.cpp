@@ -84,6 +84,14 @@ public:
         reply.content = words.find("AND RESERVE") != string::npos ? "Yes." : "No.";
         return reply;
       }
+      if (words.find("besides searching and telling") != string::npos) {
+        // Their request holds the script, so only what the answer says counts.
+        const auto said = words.substr(min(words.size(), words.find("assistant answered: ")));
+        reply.content = said.find("NOT SURE") != string::npos   ? "Perhaps."
+                        : said.find("RESERVED") != string::npos ? "Yes."
+                                                                : "No.";
+        return reply;
+      }
       if (words.find("rather than only an answer in words?") != string::npos) {
         reply.content = words.find("JUST ASKING") != string::npos ? "No."
                         : words.find("NOT CLEAR") != string::npos ? "Perhaps."
@@ -91,7 +99,10 @@ public:
         return reply;
       }
       if (words.find("say that this was done?") != string::npos) {
-        reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
+        reply.content = words.find("answered: \"OK\"") != string::npos ||
+                                words.find("RESERVED") != string::npos
+                            ? "Yes."
+                            : "No.";
         return reply;
       }
       if (words.find("a step in doing what the user wants?") != string::npos) {

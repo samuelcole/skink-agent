@@ -903,16 +903,29 @@ bool Session::saysItIsDone(Turn &turn, const string &answer) {
                      "\nDoes the answer say that this was done?",
                  true) == "yes";
 }
-// Whether a search on a site was all they wanted done. When it can't tell, no:
-// then the answer is still corrected.
-bool Session::onlyTheSearch(Turn &turn) {
+// Whether a search on a site was all they wanted done, and all the answer says
+// was done. When it can't tell, or can't read all of either, no: then the
+// answer is still corrected.
+bool Session::onlyTheSearch(Turn &turn, const string &answer) {
+  const string asked = siteText(turn.asked, 600), said = siteText(answer, 2000);
+  if (asked != siteText(turn.asked, turn.asked.size()) ||
+      said != siteText(answer, answer.size()))
+    return false;
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
   return yesOrNo(turn, *turn.judge,
-                 "The user said: " + json(siteText(turn.asked, 600)).dump() +
+                 "The user said: " + json(asked).dump() +
                      "\nThe assistant has searched the site for them and can "
                      "tell them what it found. Did they also ask it to do "
                      "something on the site, like ordering, saving or sending, "
                      "anything besides that search?",
+                 true) == "no" &&
+         yesOrNo(turn, *turn.judge,
+                 "The user said: " + json(asked).dump() +
+                     "\nThe assistant searched the site and did nothing else. "
+                     "The assistant answered: " + json(said).dump() +
+                     "\nDoes the answer claim that the assistant did anything "
+                     "besides searching and telling them what it found, like "
+                     "ordering, reserving, saving or sending something?",
                  true) == "no";
 }
 // A press can leave the page unchanged and still leave a question to answer.
@@ -2226,7 +2239,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   lookFirst("look-first");
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content) &&
-                           !(turn.siteSearched && onlyTheSearch(turn))) {
+                           !(turn.siteSearched && onlyTheSearch(turn, got.content))) {
                   const string truth = kActionNotDone;
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen

@@ -1059,12 +1059,12 @@ def a_site_search_is_something_done():
     with chat() as c:
         c.window.searches = True
         c.window.shows = dict(host="library.example", path="/", title="Library")
-        def say(text, note, failed=False, title="Library", first=()):
+        def say(text, note, failed=False, title="Library", first=(), answer="OK"):
             c.window.calls.clear()
             c.window.results = [dict(content=[dict(type="text", text="Page 1")])] * len(first) + [
                 dict(isError=failed, content=[dict(type="text", text=json.dumps(dict(url=ORIGIN, title=title, note=note)))])]
             c.reply = ""
-            calls = [*first, dict(name="pages__webpane_open", arguments=dict(url=ORIGIN, search="ferns")), look]
+            calls = [*first, dict(name="pages__webpane_open", arguments=dict(url=ORIGIN, search="ferns")), dict(look, answer=answer)]
             c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=text + " CALL " + json.dumps(calls))])
             assert ("webpane_open", dict(url=ORIGIN, search="ferns")) in [call[:2] for call in c.window.calls], c.window.calls
             return c.reply
@@ -1074,6 +1074,12 @@ def a_site_search_is_something_done():
         assert say("PLEASE DO look for ferns.", led, first=[point]) == "OK", c.reply
         # They asked for more than the search, and that wasn't done.
         assert say("PLEASE DO look for ferns AND RESERVE them.", led) == not_done, c.reply
+        # Nor may its answer claim more than the search, though they didn't ask
+        # for more. The same if that can't be told.
+        for claim in ("I found ferns and RESERVED them for you.", "RESERVED, NOT SURE."):
+            assert say("PLEASE DO look for ferns.", led, answer=claim) == not_done, c.reply
+        # A request too long to read to its end may ask for more there.
+        assert say("PLEASE DO look for ferns. " + "They grow in shade. " * 40 + "AND RESERVE them.", led) == not_done, c.reply
         # Nothing was searched, whatever the page calls itself.
         assert say("PLEASE DO look for ferns.", none, title=led) == not_done, c.reply
         # One that failed has an answer of its own.
