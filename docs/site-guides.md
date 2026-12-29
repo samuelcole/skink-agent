@@ -2,7 +2,7 @@
 
 When the window's `webpane_open` takes `search`, a question that names no site can lead to one the user told Skink about: "What should I make next?" can search their favorite woodworking plan site for something a friend wants. The local model decides in a few short questions (`src/memory/favorites.cpp`). Only memories of what the user typed count, the words are never a whole memory, and the user is asked before anything is opened. Online models never do this.
 
-Skink can remember where a site's own search is, so it can open the results directly. This is off unless the launcher sets `SKINK_SITE_GUIDES=1`. Off, nothing is learned, shown or changed, but a site can still be forgotten. The same goes for a client that can show several tasks at work (`severalTasks` in [the protocol](protocol.md)): nothing is learned or used then, whatever the settings say.
+Skink can remember where a site's own search is, so it can open the results directly. This is off unless the launcher sets `SKINK_SITE_GUIDES=1`. Off, nothing is learned, shown or changed, but a site can still be forgotten.
 
 Only an ACP client can call `skink/site-guides`, never a page or a model:
 
@@ -26,7 +26,7 @@ If the person only named the site, a search or a page from its guide opens as it
 
 ## Learning how a site works
 
-`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It does nothing for a client that can show several tasks at work (`severalTasks` in [the protocol](protocol.md)), and nor does `SKINK_SITE_AUTHORING=1`. `SKINK_SITE_GUIDES=1` still works there. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
 
 What's learned, in the same file for each site:
 
