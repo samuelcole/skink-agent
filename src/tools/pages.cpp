@@ -2011,7 +2011,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
             "If they named a place or a business, begin with who runs that "
             "site, by the name in the page's title, such as \"Oakdale Museum "
             "says\". If that's a different place or branch from the one they "
-            "named, add \"I couldn't find that for\" and the place they named. "
+            "named, add \"That information wasn't found for\" and the place they named. "
             "If the page didn't say what they asked, or lists only other days, "
             "say you couldn't find out. If they asked about several things, "
             "name each one you couldn't find. Listed isn't available: give "

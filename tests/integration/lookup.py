@@ -2305,6 +2305,8 @@ def _():
     other = r["seen"][3]["messages"][-1]["content"]
     assert "exactly that one" in other and "Tomorrow is " not in other, other
     assert "begin with who runs that site" in pointed, pointed
+    branch = r["seen"][4]["messages"][-1]["content"]
+    assert "That information wasn't found for" in branch and "I couldn't find that for" not in branch, branch
     # Said to the model only, never shown or kept as the page's own words.
     assert "exactly that one" not in json.dumps(r["updates"]) + json.dumps(r["replay"]) + r["log"]
     # A long page is cut to fit. The note isn't part of what's cut.
