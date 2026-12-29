@@ -438,25 +438,28 @@ def closing_a_page_after_a_failed_delete():
 
 def stopping_while_another_process_has_the_list():
     """An answer is saved, which first undoes a deletion, but another process
-    has the list and doesn't give it back. The other tasks go on."""
+    has the list and doesn't give it back. Another task, already with its AI,
+    still stops. One that hasn't read the list yet would wait for it."""
     import fcntl
     with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
-        gate, saving = Path(folder, "gate"), Path(folder, "saving")
-        env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving)}
+        gate, saving, thinking = (Path(folder, name) for name in ("gate", "saving", "thinking"))
+        env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving),
+               "SKINK_TEST_THINKING": str(thinking)}
         with agent(["ann", "bob", "cat"], native=True, env=env) as (client, _):
             client.ended(client.prompt("say", "bob"))
             gone = with_a_page(client, "bob")["id"]
-            a, c = client.prompt("gate-please", "ann"), client.prompt("say", "cat")
+            a, c = client.prompt("gate-please", "ann"), client.prompt("wait-please", "cat")
             until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
             assert "error" in client.reply(client.begin("skink/items", action="remove", id=gone))
             gate.touch()
             until(lambda: Path(f"{saving}.reached").exists(), "her answer to find the deletion")
+            until(thinking.exists, "cat's AI to be at work")
             with open(Path(client.store, "items/lock"), "r+") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 saving.touch()
                 time.sleep(0.5)
                 client.stop("cat")
-                assert client.reply(c, 12)["result"]["stopReason"] in ("cancelled", "end_turn")
+                assert client.reply(c, 12)["result"]["stopReason"] == "cancelled"
             assert client.reply(a, 12)
 
 
