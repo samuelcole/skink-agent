@@ -241,6 +241,26 @@ json withObservation(json schema) {
   return schema;
 }
 } // namespace
+
+bool Session::offersObservation(const json &definition) const {
+  const auto &name = definition.at("name").get_ref<const string &>();
+  return browserClient && siteTool(name) && !name.starts_with("pages__linked__") &&
+         canPropose(definition.at("inputSchema"));
+}
+
+bool Session::sameArguments(const Turn &turn, const string &name, json past, json next) const {
+  // Only our own proposal is absent from the dispatched arguments. A site
+  // may have a real field of the same name, or the gateway may reuse IDs.
+  if ((past.contains(effectKey) || next.contains(effectKey)) &&
+      any_of(turn.shown.begin(), turn.shown.end(), [&](const json &def) {
+        return def.at("name") == name && offersObservation(def);
+      })) {
+    if (past.is_object()) past.erase(effectKey);
+    if (next.is_object()) next.erase(effectKey);
+  }
+  return past == next;
+}
+
 json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
@@ -594,9 +614,7 @@ struct Session::Page : Tool {
   }
 
   bool observations() const {
-    return session.browserClient && siteTool(get_name()) &&
-           !get_name().starts_with("pages__linked__") &&
-           canPropose(def.at("inputSchema"));
+    return session.offersObservation(def);
   }
 
   string execute(const json &args) override {

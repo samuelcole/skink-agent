@@ -401,6 +401,17 @@ def repeated_site_call(server, store):
         repeated = ask("before silence")
         assert len(server.seen) == 3 and not server.steps, (len(server.seen), server.steps, repeated)
         assert "error" in repeated and server.calls == before + 1, (repeated, server.calls - before)
+
+        # Some gateways number calls afresh on each reply. Different site
+        # arguments still identify a distinct step after history shortening.
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+        server.room = 6
+        assert "result" in ask("first") and "result" in ask("second")
+        server.steps = [("", TOOL, {"query": "one"}), ("", TOOL, {"query": "two"})]
+        before = server.calls
+        distinct = ask("before silence")
+        assert not server.steps and any(len(m) > server.room for m in server.seen)
+        assert server.calls == before + 2, (distinct, server.calls - before)
         del server.steps, server.call_id, server.room
 
 

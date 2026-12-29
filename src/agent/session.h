@@ -455,7 +455,7 @@ private:
   std::string catalogSession;
   std::string hint(const Turn &turn, const std::string &asked) const;
   std::string instructions(const Turn &turn) const;
-  static common_chat_msg
+  common_chat_msg
   generate(Turn &turn, Provider &provider,
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
@@ -464,6 +464,8 @@ private:
   void anticipate(Provider &, const json &);
   void discardPreview();
   static bool siteTool(const std::string &name);
+  bool offersObservation(const json &definition) const;
+  bool sameArguments(const Turn &, const std::string &name, json past, json next) const;
   ChatStore store;
   // The provider this process runs, and the stores of chats that others
   // started, opened when one is first needed. A chat stays in the store of
