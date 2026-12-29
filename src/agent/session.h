@@ -393,6 +393,11 @@ private:
                          const std::string &text, std::string &note);
   std::string recalled(Turn &turn, MemoryService &service, Provider &provider,
                        const std::string &text);
+  // A site they told Skink of, and what to look for there: memory/favorites.cpp.
+  struct Favorite {
+    std::string url, search, context;
+  };
+  Favorite favorite(Turn &turn, Provider &provider, const std::string &asked);
   void retainTurn(Turn &turn, std::shared_ptr<Provider> provider,
                   const std::string &text);
   bool saveMessage(MemoryService &service, MemoryWork &save,
@@ -596,6 +601,9 @@ private:
   // replays.
   std::string_view replayTask(const std::string &key);
   void restoreLeft(const std::string &key);
+  // The model's words, asked this alone. Empty with no answer by turn.judgeBy.
+  std::string askAlone(Turn &turn, Provider &provider,
+                       const std::string &question);
   std::string yesOrNo(Turn &turn, Provider &provider,
                       const std::string &question, bool plain = false);
   std::string meansGoOn(Turn &turn, Provider &provider, const std::string &message,

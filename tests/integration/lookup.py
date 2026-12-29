@@ -210,7 +210,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None, quick=None,
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
-        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False):
+        stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn"):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -225,7 +225,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     list has one for each turn, None for no page, and the last one stays.
     raw_meta, when given, replaces tools/list's whole _meta verbatim, for
     testing a malformed reply the real browser would never send.
-    memories are what the memory service recalls, newest last.
+    memories are what the memory service recalls, newest last. Without recalls it
+    has them, but finds none like the question. source is where they're from.
     after_call is what the window offers once a tool has run.
     trusted is a site the person's saved permissions let Skink use.
     nudge is a message for the model alone, that the person never sees, sent
@@ -283,8 +284,10 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             Path(root, "store/memory").mkdir(parents=True)
             Path(root, "store/memory-enabled").write_bytes(b"1\n")  # exactly this, on Windows too
             Path(root, "store/memory/records").write_text(json.dumps([dict(content=words, provenance=dict(
-                source="user_turn", site=None, at=f"2026-01-{day:02d}T13:00:00Z", fragment=None,
+                source=source, site="https://shop.example" if source == "observed" else None, at=f"2026-01-{day:02d}T13:00:00Z", fragment=None,
                 chat_id="another-chat")) for day, words in enumerate(memories or [], 1)]))
+            if not recalls:
+                Path(root, "store/memory/quiet").touch()
             env["SKINK_MEMORY_RUNTIME"] = str(Path(root, "runtime"))
             meta = dict(_meta=dict(skinkTyped=True))
         if trusted or on_own:
@@ -4037,6 +4040,109 @@ def _():
     # Off, nothing is kept.
     r = run([ANSWER], tell=[search], **{**ask, "learns": False})
     assert r["told"] == [{"kept": False}] and not r["guides"]
+
+
+@check("words for a site's own search go with the page it's opened on, and nowhere else")
+def _():
+    site = "https://library.example"
+    ask = dict(mode="gecko", learns=True, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT))
+    opens = lambda r: [args for name, args in r["calls"] if name == "webpane_open"]
+    for online in (False, True):
+        r = run([call("webpane_open", url=site, search="Emma"), READ_IT, FOUND, {"text": "Yes, it has Emma."}], online=online,
+                question="does library.example have Emma?", **ask)
+        assert opens(r) == [{"url": site, "search": "Emma"}], r["calls"]
+        # They typed a page of their own, so that's opened as it is.
+        r = run([call("webpane_open", url=site, search="Emma"), READ_IT, FOUND, ANSWER], online=online, question=f"does {site}/new list Emma?", **ask)
+        assert opens(r)[0] == {"url": site + "/new"}, r["calls"]
+        r = run([call("webpane_open", url=site + "/new", search="Emma"), READ_IT, FOUND, ANSWER], online=online, question=f"does {site}/new list Emma?", **ask)
+        assert opens(r)[0] == {"url": site + "/new"}, r["calls"]
+        # Nothing to look for is no search.
+        for odd in ("", "  ", 4, None, ["Emma"]):
+            r = run([call("webpane_open", url=site, search=odd), READ_IT, FOUND, ANSWER], online=online, question="does library.example have Emma?", **ask)
+            assert opens(r) == [{"url": site}], (odd, r["calls"])
+        # Words to look for, never a passage.
+        r = run([call("webpane_open", url=site, search="Emma " * 41), call("webpane_open", url=site, search="Emma"), READ_IT, FOUND, ANSWER], online=online,
+                question="does library.example have Emma?", **ask)
+        assert opens(r) == [{"url": site, "search": "Emma"}], r["calls"]
+
+
+@check("a chat that recalled memory asks before a site's own search, as before a search of the web")
+def _():
+    site, words = "https://library.example", {"url": "https://library.example", "search": "Emma"}
+    ask = dict(mode="gecko", tools=(tool("webpane_open", url=STR, search=STR), READ, POINT), question="does library.example have Emma?")
+    script = [call("webpane_open", **words), READ_IT, FOUND, ANSWER]
+    opens = lambda r: [args for name, args in r["calls"] if name == "webpane_open"]
+    for where in (dict(script=script), dict(script=[ANSWER], moved=script)):
+        r = run(recall="allow", **where, **ask)
+        assert r["asked"] == ["pages__webpane_open"] and words in opens(r), (r["asked"], r["calls"])
+        r = run(recall="deny", **where, **ask)
+        assert r["asked"] == ["pages__webpane_open"] and words not in opens(r), (r["asked"], r["calls"])
+    # Without a memory, or without words to look for, there's nothing to ask.
+    assert not run(script, **ask)["asked"]
+    assert not run([call("webpane_open", url=site), READ_IT, FOUND, ANSWER], recall="deny", **ask)["asked"]
+    # A window that doesn't offer it: words the model makes up change nothing.
+    plain = {**ask, "tools": (tool("webpane_open", url=STR), READ, POINT)}
+    for odd in ("Emma", "Emma " * 41):
+        made = [call("webpane_open", url=site, search=odd), READ_IT, FOUND, ANSWER]
+        for where in (dict(script=made), dict(script=[ANSWER], moved=made)):
+            r = run(recall="deny", **where, **plain)
+            assert not r["asked"] and {"url": site} in opens(r) and not any("search" in args for args in opens(r)), (r["asked"], r["calls"])
+    # Nor does a yes send the memory itself.
+    r = run([call("webpane_open", url=site, search="who has a remembered detail"), ANSWER], recall="allow", **ask)
+    assert not opens(r) and not r["asked"], (r["asked"], r["calls"])
+
+
+MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
+            memories=["The user takes the 8:10 train.", "The user's favorite woodworking plan site is planbarn.example.",
+                      "Petra wants a yellow birdhouse with two doors.", "Mina wants tickets to a concert."])
+# Depends on them, the first site, it could help, the first two facts below, and the words.
+THINKS = [{"text": "Yes"}, {"text": "1"}, {"text": "yes."}, {"text": "1, 2"}, {"text": '"yellow birdhouse"\n'}]
+
+
+@check("a question that names no site can use a remembered site's own search, for something remembered")
+def _():
+    site, reads = "https://planbarn.example", [READ_IT, {"text": "A birdhouse for Petra."}]
+    opens = lambda r: [args for name, args in r["calls"] if name == "webpane_open"]
+    r = run(THINKS + reads, answers="allow", **MAKE)
+    assert r["asked"] == ["pages__webpane_open"] and opens(r) == [{"url": site, "search": "yellow birdhouse"}], (r["asked"], r["calls"], r["said"])
+    assert r["said"].endswith("A birdhouse for Petra."), r["said"]
+    # Newest first, without the site among the wishes. What it answers with is only what the search came from.
+    listed = r["seen"][3]["messages"][0]["content"]
+    assert "1. Mina wants tickets" in listed and "2. Petra wants" in listed and "planbarn" not in listed, listed
+    given = r["seen"][5]["messages"][-1 if r["seen"][5]["messages"][-1]["role"] == "user" else -3]["content"]
+    assert "yellow birdhouse" in given and site[8:] in given and "Mina" not in given and "8:10" not in given, given
+    # Nothing is sent before they say so.
+    r = run(THINKS + reads, answers="deny", **MAKE)
+    assert r["asked"] == ["pages__webpane_open"] and not opens(r), (r["asked"], r["calls"])
+    # Left to the person, who had taken the page, it's the same search once it's handed back.
+    r = run(THINKS + reads, answers="allow", taken=0, then_free=True, then=HANDED, **MAKE)
+    assert opens(r)[-1] == {"url": site, "search": "yellow birdhouse"}, (r["asked"], r["calls"], r["said"])
+    # A whole memory is never the words, with its full stop or without. Nobody is even asked.
+    for whole in ("Mina wants tickets to a concert.", "Petra likes newts"):
+        r = run(THINKS[:4] + [{"text": whole}, ANSWER], **dict(MAKE, memories=[*MAKE["memories"][:3], whole.rstrip(".") + "."]))
+        assert not opens(r) and not r["asked"], (whole, r["asked"], r["calls"])
+
+
+@check("a remembered site is left alone unless it could help, and only one they told Skink of counts")
+def _():
+    lone = dict(MAKE, memories=["The user takes the 8:10 train."])
+    for script, ask in (
+            ([{"text": "No"}, ANSWER], MAKE),                                   # the same answer for anyone
+            ([{"text": "It depends."}, ANSWER], MAKE),
+            ([THINKS[0], {"text": "none"}, ANSWER], MAKE),
+            ([THINKS[0], {"text": "7"}, ANSWER], MAKE),                         # no such line
+            ([THINKS[0], THINKS[1], {"text": "no"}, ANSWER], MAKE),
+            ([*THINKS[:4], {"text": "a birdhouse\nor tickets"}, ANSWER], MAKE),  # not words for a box
+            ([*THINKS[:4], {"text": "birdhouse " * 9}, ANSWER], MAKE),
+            ([ANSWER], lone),
+            ([ANSWER], dict(MAKE, source="observed")),                          # a page can name itself
+            ([ANSWER], dict(MAKE, source="import")),
+            ([ANSWER], dict(MAKE, tools=(OPEN, READ, POINT))),                  # the window doesn't offer it
+            ([ANSWER], dict(MAKE, online=True)),
+            ([ANSWER], dict(MAKE, open_page={"host": "shop.example"}))):
+        r = run(script, **ask)
+        assert r["said"] == ANSWER["text"] and not r["asked"] and not r["calls"], (script, r["said"], r["asked"], r["calls"])
+        assert len(r["seen"]) == len(script), (script, len(r["seen"]))
 
 
 @check("the window is told which addresses the person typed, in this task only")
