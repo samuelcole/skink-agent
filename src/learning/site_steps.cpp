@@ -226,6 +226,19 @@ json sectionFor(const PageKind &kind) {
 
 } // namespace
 
+string resultSite(const string &tool, const string &result) {
+  string address;
+  if (tool == "pages__webpane_open") {
+    address = openedPage(result);
+  } else if (tool == "pages__webpane_read" || tool == "pages__webpane_snapshot") {
+    constexpr string_view url = "\n\nURL: ";
+    if (const auto a = result.find(url); a != string::npos && result.find('\n') == a)
+      address = result.substr(a + url.size(), result.find('\n', a + url.size()) - a - url.size());
+  }
+  const auto host = address.find("://");
+  return host == string::npos ? "" : address.substr(0, address.find_first_of("/?#", host + 3));
+}
+
 void SiteTrace::observe(const string &tool, const string &result) {
   if (tool == "pages__webpane_open") {
     const auto url = openedPage(result);
