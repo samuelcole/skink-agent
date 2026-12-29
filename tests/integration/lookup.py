@@ -4614,6 +4614,10 @@ def _():
         assert r["said"] and "own guide, /llms" not in str(r["seen"]), r["said"]
 
 
+# "1/2" runs every other check, so that a slow computer has time for all of them.
+if len(sys.argv) > 2:
+    first, step = map(int, sys.argv[2].split("/"))
+    checks = checks[first - 1::step]
 # Each check has its own agents, servers and folders.
 with ThreadPoolExecutor(4) as pool:
     results = list(pool.map(result, checks))

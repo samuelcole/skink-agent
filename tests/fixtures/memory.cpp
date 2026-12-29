@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <regex>
+#include <sstream>
 #include <thread>
 using namespace std;
 class Scripted final : public Provider {
@@ -115,7 +116,9 @@ public:
       if (step.chunk)
         step.chunk(reply.content);
     } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
-      const auto script = nlohmann::json::parse(words.substr(at + 5));
+      // Skink's own notes can follow the calls.
+      nlohmann::json script;
+      istringstream(words.substr(at + 5)) >> script;
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
         // The agent's own read on hand-back isn't a scripted step.
