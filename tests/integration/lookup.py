@@ -688,7 +688,7 @@ def _():
         r = run([first, GOOD, ANSWER], mode="gecko", memories=FORGET, open_page=PARTY,
                 question="When do doors open for Tom's party?")
         assert not r["calls"] and not r["asked"] and not r["searches"], r["calls"]
-        expect_terminal(r, GAVE_UP, requests)
+        expect_terminal(r, first["text"] if requests == 1 else GAVE_UP, requests)
         assert all(not request["tools"] for request in r["seen"][1:])
 
 
@@ -716,8 +716,59 @@ def _():
             r = run([first, GOOD, ANSWER], tools=(OPEN, READ, tool(name)), mode="gecko", old_ui=True,
                     page={"refusal": refused})
             assert [n for n, _ in r["calls"]] == [name], r["calls"]
-            expect_terminal(r, "Stopped.")
+            expect_terminal(r, "Nothing was done. What would you like changed?" if "talk" in refused else "Stopped.")
             assert r["steps"] == r["replayed"], r["steps"]
+
+
+@check("recheck: writing is not a failed action, even after a previous lookup")
+def _():
+    for where in ({}, ONLINE):
+        for text in ("I will call you tonight.", "I'll check the numbers and reply by Friday."):
+            question = "Write a text saying: " + text
+            r = run([{"text": text}, GOOD], question=question, **where)
+            expect_terminal(r, text)
+            assert not r["calls"]
+            r = run([GOOD, ANSWER, {"text": text}, GOOD], then=question, **where)
+            assert [name for name, _ in r["calls"]] == ["webpane_open"]
+            for key, expected in (("resumed", text), ("replay", ANSWER["text"] + text)):
+                shown = "".join(u["content"]["text"] for u in r[key] if u["sessionUpdate"] == "agent_message_chunk")
+                assert shown == expected, (key, shown)
+
+
+@check("recheck: a reminder correction is verified without starting an action")
+def _():
+    tools = (OPEN, READ, tool("webpane_snapshot"), tool("webpane_act", id=STR))
+    r = run([FROM_MEMORY, {"text": "Done, I sent the RSVP."}, YES, YES, GOOD], tools=tools,
+            mode="gecko", memories=FORGET, open_page=PARTY, question="RSVP for Julie on this page")
+    assert not r["calls"] and not r["asked"], r["calls"]
+    expect_terminal(r, "That isn't done. Skink didn't press or type anything on this page.", 4)
+    assert all(not request["tools"] for request in r["seen"][1:])
+
+
+@check("recheck: the last step can verify a claim but cannot dispatch")
+def _():
+    tools = (OPEN, READ, tool("webpane_snapshot"), tool("webpane_act", id=STR))
+    r = run([call("webpane_snapshot")] * 11 + [{"text": "Done, I sent the RSVP."}, YES, YES, GOOD],
+            tools=tools, mode="gecko", open_page=PARTY, question="RSVP for Julie on this page")
+    assert [name for name, _ in r["calls"]] == ["webpane_snapshot"] * 11, r["calls"]
+    expect_terminal(r, "That isn't done. Skink didn't press or type anything on this page.", 14)
+    assert all(not request["tools"] for request in r["seen"][11:])
+
+
+@check("recheck: Talk asks what to change only when nothing was done this turn")
+def _():
+    talk = "The user wants to talk this over first. Nothing was done. Ask them what they'd like changed, then propose again."
+    action = call("set_site_level", level="act", reason="Requested")
+    how = dict(tools=(OPEN, READ, tool("set_site_level")), mode="gecko", old_ui=True, page={"refusal": talk})
+    question = "Nothing was done. What would you like changed?"
+    r = run([action, GOOD], **how)
+    expect_terminal(r, question)
+    r = run([GOOD, action, GOOD], **how)
+    expect_terminal(r, "Stopped.", 2)
+    r = run([GOOD, ANSWER, action, GOOD], then="Change the setting", **how)
+    assert [name for name, _ in r["calls"]] == ["webpane_open", "set_site_level"]
+    shown = "".join(u["content"]["text"] for u in r["resumed"] if u["sessionUpdate"] == "agent_message_chunk")
+    assert len(r["seen"]) == 3 and shown == question, r["resumed"]
 
 
 @check("gate: a promise alone is not evidence of completed work")
@@ -726,9 +777,8 @@ def _():
         for claim in ("Done.", "I checked the website."):
             r = run([{"text": "I'll search for the library's hours."}, {"text": claim}], **where)
             assert not r["calls"] and not r["searches"]
-            assert claim not in r["said"] and GAVE_UP in r["said"], r["said"]
-            replay = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
-            assert replay == r["said"] and r["stop"] == "end_turn", replay
+            assert claim not in r["said"], r["said"]
+            expect_terminal(r, "I'll search for the library's hours.")
 
 
 @check("gate: malformed queued arguments cannot destroy the first receipt")
@@ -792,7 +842,7 @@ def _():
 @check("a promise can recover an answer but cannot start a search")
 def _():
     r = run([{"text": "I'll search for the library's hours."}, call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])
-    expect_terminal(r, GAVE_UP)
+    expect_terminal(r, "I'll search for the library's hours.")
     assert not r["searches"] and not r["calls"]
     r = run([GOOD, READ_IT, FOUND, {"text": FILMS + PROMISE}, ANSWER])
     assert r["said"] == FILMS + PROMISE + "\n\n" + ANSWER["text"], r["said"]

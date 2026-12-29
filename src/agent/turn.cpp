@@ -85,6 +85,7 @@ struct Session::Attempt {
       attempt.reserve();
     }
     void after_tool_execution(string &name, ToolResult &result) override {
+      attempt.turn.hadTool = true;
       if (result.has_error() && !attempt.turn.stopped &&
           none_of(initial.begin(), initial.end(),
                   [&](const auto &t) { return t.at("name") == name; }))
@@ -1349,6 +1350,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   turn.lastToolName.clear();
   turn.said.clear();
   turn.done.clear();
+  turn.hadTool = false;
   turn.openedRequest = false;
   turn.requestedAddress.clear();
   // Closes the task's own turn at most once, however it ends: result()
@@ -2012,9 +2014,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             const auto held = [&](auto sent, size_t limit) {
               string opening;
               bool streaming = false;
-              const bool ranNothing =
-                  none_of(sent.begin(), sent.end(),
-                          [](const auto &m) { return m.role == "tool"; });
+              const bool ranNothing = !turn.hadTool;
               // Going on with a part that isn't answered yet, words that no
               // lookup came before are a guess: a small model made up a
               // number that way. They're never shown.
@@ -2148,9 +2148,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 got.role = "assistant";
                 got.tool_calls.push_back(look);
               };
-              const bool may = !turn.pageTaken && attempt.canDispatch();
-              const bool canLook =
-                  may && !lastRequest && offers("pages__webpane_snapshot");
+              // Checking a claim does not authorize a look or a press.
+              const bool may = !turn.pageTaken && !turn.chat->denied;
+              const bool canLook = may && attempt.canDispatch() &&
+                                   offers("pages__webpane_snapshot");
               const bool onPage = may && pressable(turn);
               const bool canPress = onPage && canLook;
               const bool ends = got.tool_calls.empty();
@@ -2170,7 +2171,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                     used("pages__webpane_act");
                 const bool says = ends && !silent(got.content);
                 if (!askedIfWanted && (!looked || says) &&
-                    (canPress || looked)) {
+                    (canPress || looked || (says && (attempt.recovering || lastRequest)))) {
                   askedIfWanted = true;
                   turn.wantsDone = wantsItDone(turn, says ? got.content : string{});
                   require(!turn.stopped);
@@ -2223,17 +2224,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 const auto unfinished = [&](const string &said) {
                   return endsOnPromise(said) || untrue(said);
                 };
-                const bool promised =
-                    (!acted || denied) && unfinished(got.content);
+                // Without a tool step, these may be the very words the
+                // person wanted written. Neither act nor invent a failure.
+                const bool promised = (!acted || denied) &&
+                    (untrue(got.content) || (!ranNothing && endsOnPromise(got.content)));
                 // Once a tool has run, "Here is the email" may be the answer.
                 const bool offered = left == 11 && !acted && !denied &&
                                      onlyOffers(got.content);
                 if (quiet || promised || offered || wroteCall) {
                   common_chat_msg rest;
-                  // Without a single tool result, another model answer
-                  // cannot establish that the promised work happened.
-                  if (!(ranNothing && endsOnPromise(got.content)) &&
-                      attempt.recover()) {
+                  if (attempt.recover()) {
                     if (reminderWaits)
                       remind();
                     auto again = sent;
@@ -2430,15 +2430,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 const bool wroteCall = words.finish();
                 if (wroteCall)
                   reply.content = words.said;
-                if (!turn.looks && reply.tool_calls.empty() &&
-                    endsOnPromise(reply.content) &&
-                    none_of(messages.begin(), messages.end(),
-                            [](const auto &m) { return m.role == "tool"; })) {
-                  // Online words have already streamed. Settle the promise
-                  // explicitly, both on screen and in the saved reply.
-                  chunk("\n\n"s + kActionFailed);
-                  reply.content += "\n\n"s + kActionFailed;
-                } else if (wroteCall && reply.tool_calls.empty() && !turn.looks) {
+                if (wroteCall && reply.tool_calls.empty() && !turn.looks) {
                   // It takes the call for made. What it has must do.
                   const string before = reply.content;
                   spoke = spoke || !silent(before);

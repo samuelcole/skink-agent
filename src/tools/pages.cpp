@@ -1637,17 +1637,19 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
              r.at("structuredContent").value("skink", json()) == "page_in_use";
       // The old window asks after dispatch. Match its exact No/Talk replies
       // on its gated built-ins only, never errors from a page's own tool.
+      const bool talk = text == "The user wants to talk this over first. Nothing was done. "
+                                "Ask them what they'd like changed, then propose again.";
       const bool declined = browserApprovals && failed &&
           (name == "pages__webpane_act" || name == "pages__set_site_level" ||
            name == "pages__webpane_tool_run") &&
-          (text == "The user said no. Nothing was done." ||
-           text == "The user wants to talk this over first. Nothing was done. "
-                   "Ask them what they'd like changed, then propose again.");
+          (text == "The user said no. Nothing was done." || talk);
       if (declined) {
         chat.denied = true;
-        turn.terminalReply = "Stopped.";
         if (does)
           turn.done.pop_back();
+        turn.terminalReply = talk && !turn.hadTool && turn.done.empty()
+            ? "Nothing was done. What would you like changed?"
+            : "Stopped.";
       }
       if (does)
         logPageAction(turn, key, left || declined ? "" : turn.done.back(), false);

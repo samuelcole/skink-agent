@@ -196,6 +196,7 @@ private:
     std::string said; // everything this turn has shown so far
     // What this turn has done on pages, or may have: see alreadyDone().
     std::vector<std::string> done;
+    bool hadTool = false; // prior tool step in this attempt, including a lookup
     // This turn's looking up: pages that wouldn't open, whether the last page
     // read still has to be pointed at, and whether a search has run.
     int failedOpens = 0;
