@@ -2205,6 +2205,14 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                  "never say it wasn't found.]";
     else if (turn.searched && looked)
       context += checkPage(turn.quotedQuestion);
+    // The local model otherwise stops at "the page doesn't say". Only on
+    // an initial read, never after navigating, searching or taking action.
+    else if (name == "pages__webpane_read" && !turn.hadTool &&
+             !turn.openPageHost.empty() && turn.typedNow.empty() &&
+             !turn.quotedQuestion.empty() && !chat.denied && canLookUp(turn))
+      context += "\n\n[Skink's note, not the page's. " + turn.quotedQuestion +
+                 "If neither this page nor what you remember answers a public "
+                 "question, call pages__web_search, leaving out anything personal.]";
   }
   // Beside the page too, and last: some answers come before anything is pointed
   // at.

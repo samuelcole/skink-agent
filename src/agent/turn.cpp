@@ -627,17 +627,23 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
   else if (turn.localTurn && canLookUp(turn)) {
     // Said before the general lookup note, so that still covers anything the
     // open page isn't about.
-    if (!turn.openPageHost.empty())
-      prefix =
-          openPageNote(turn) +
-          "If this question is "
-          "about that page, don't search: read it with pages__webpane_read, "
-          "then use pages__webpane_point to copy the shortest exact words "
+    if (!turn.openPageHost.empty()) {
+      // Keep the old guidance if the person specified which page to use.
+      const bool specific = !addressesIn(asked).empty();
+      prefix = openPageNote(turn) + "If this question is about that page, ";
+      prefix += specific ? "don't search: read it with pages__webpane_read, then "
+                         : "read it with pages__webpane_read before you search. "
+                           "If it answers, ";
+      prefix +=
+          "use pages__webpane_point to copy the shortest exact words "
           "that give the answer. Pick a passage that supports the answer, "
           "not one that just repeats the question. For a "
           "why question, quote the reason, not the event. Then answer in one "
-          "or two sentences from the page without describing your steps. If "
-          "it doesn't say, tell them so, or look it up as below.]\n";
+          "or two sentences from the page without describing your steps. ";
+      prefix += specific
+                    ? "If it doesn't say, tell them so, or look it up as below.]\n"
+                    : "If it doesn't, search as below.]\n";
+    }
     prefix +=
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
