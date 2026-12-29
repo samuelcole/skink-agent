@@ -11,6 +11,7 @@
 #include <limits>
 #include <random>
 #include <regex>
+#include <sstream>
 using namespace std;
 using json = nlohmann::json;
 
@@ -138,45 +139,43 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
   }
 }
 
-vector<json> TaskLog::readEventsFor(const string &root,
-                                    const string &session) {
+// The events of a log opened in binary, the same way for everyone who reads or
+// counts them.
+static vector<json> eventsIn(istream &in, const string &path) {
   vector<json> events;
-  auto p = logPath(root, session);
-  if (!filesystem::exists(p))
-    return events;
-  ifstream in(p);
   string line;
   bool first = true;
   while (getline(in, line)) {
-    if (line.empty())
+    if (line.empty() || line == "\r")
       continue;
-    if (first) {
-      first = false;
+    if (exchange(first, false))
       continue;
-    }
     json event;
-    if (parseLine(line, utf8Path(p), event, in.eof()))
+    if (parseLine(line, path, event, in.eof()))
       events.push_back(std::move(event));
   }
   return events;
 }
 
+vector<json> TaskLog::readEventsFor(const string &root,
+                                    const string &session) {
+  auto p = logPath(root, session);
+  if (!filesystem::exists(p))
+    return {};
+  ifstream in(p, ios::binary);
+  return eventsIn(in, utf8Path(p));
+}
+
 size_t TaskLog::countEvents(const string &root, const string &session) {
   const auto p = logPath(root, session);
   ifstream in(p, ios::binary);
-  string line;
-  size_t count = 0;
-  uintmax_t seen = 0;
-  bool first = true;
-  while (getline(in, line)) {
-    seen += line.size() + !in.eof();
-    json event;
-    if (!line.empty() && !exchange(first, false) &&
-        parseLine(line, utf8Path(p), event, in.eof()))
-      ++count;
-  }
+  stringstream all;
+  all << in.rdbuf();
   // A read that fails halfway ends like the file does.
-  return seen == filesystem::file_size(p) ? count : 0;
+  if (all.str().size() != filesystem::file_size(p))
+    return 0;
+  all.clear();
+  return eventsIn(all, utf8Path(p)).size();
 }
 
 string TaskLog::lastAnswer(const string &root, const string &session) {
@@ -449,22 +448,8 @@ bool TaskLog::hasReceipt(const string &controlId) const {
 
 vector<json> TaskLog::readEvents() const {
   lock_guard lock(*guard);
-  vector<json> events;
   if (path.empty() || !filesystem::exists(path))
-    return events;
-  ifstream in(path);
-  string line;
-  bool first = true;
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      first = false;
-      continue;
-    }
-    json event;
-    if (parseLine(line, utf8Path(path), event, in.eof()))
-      events.push_back(std::move(event));
-  }
-  return events;
+    return {};
+  ifstream in(path, ios::binary);
+  return eventsIn(in, utf8Path(path));
 }
