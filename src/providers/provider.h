@@ -19,8 +19,11 @@ struct Generation {
   // Ends this step instead of the provider's own flag, for work that outlives
   // the turn it came from.
   const std::atomic_bool *stop = nullptr;
-  // The longest reply asked of an online model, its thinking included.
-  int maxTokens = 1024;
+  // The longest reply requested through Chat Completions, thinking included.
+  // Some models spent all 1,024 tokens thinking. Give ordinary requests as
+  // much room as the memory judge, which sets its own limit separately.
+  static constexpr int kGatewayReplyTokens = 4096;
+  int maxTokens = kGatewayReplyTokens;
   // Told true when the server has too much to do and the step waits to ask it
   // again, and false when it does. Without this, such a step fails at once.
   const std::function<void(bool)> *held = nullptr;
