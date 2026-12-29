@@ -64,9 +64,10 @@ std::string resultSite(const std::string &tool, const std::string &result);
 // `guide`, what's saved for the site, already has them in the same place, or
 // the site publishes them. One also stays in an address's first part and in
 // the name of a button or a box. What stays only for that is marked "said": it
-// isn't proof that it's the site's. learn() then blanks what was typed.
+// isn't proof that it's the site's. learn() then blanks what was typed, `typed`,
+// which counts here only in the ids.
 nlohmann::json induce(const SiteTrace &trace, const std::string &origin,
-                      const PersonalTerms &terms,
+                      const PersonalTerms &typed,
                       const std::set<std::u32string> &own = {},
                       const nlohmann::json &guide = nullptr);
 

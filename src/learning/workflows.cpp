@@ -210,6 +210,10 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
   vector<string> typed(terms.typed.begin(), terms.typed.end());
   for (const auto &text : trace.typed)
     typed.push_back(text.text);
+  PersonalTerms blank;
+  for (const auto &text : typed)
+    blank.type(text);
+  blank.said.clear();
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
     for (const auto &entry : *list)
@@ -240,7 +244,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
       if (disclosesMemory(addresses, recalled, trace.wrote))
         continue;
     }
-    const auto taught = induce(trace, origin, terms, own, read(origin));
+    const auto taught = induce(trace, origin, blank, own, read(origin));
     if (!publicSite(origin) || taught.is_null())
       continue;
     json who = {{"source", "learned"}, {"at", milliseconds()}};
@@ -288,10 +292,6 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
     if (disclosesMemory(names, recalled, {}))
       continue;
     // Numbers, ids, email addresses and the whole of what was typed, as in goose.
-    PersonalTerms blank;
-    for (const auto &text : typed)
-      blank.type(text);
-    blank.said.clear();
     generalizeMap(incoming, blank);
     // Screening can take seconds. Don't hold the file lock while waiting or
     // recreate notes another window removed in the meantime.
@@ -305,6 +305,21 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         return;
       if (guide.is_null())
         guide = {{"version", 1}, {"sections", json::array()}, {"workflows", json::array()}};
+      // What was only said before, and is typed now, is theirs after all.
+      for (const char *list : {"sections", "workflows"}) {
+        json still = json::array();
+        for (const auto &one : guide.at(list)) {
+          json map;
+          map[list] = json::array();
+          map[list].push_back(one);
+          const json before = map;
+          if (one.value("/x-skink/said"_json_pointer, false))
+            generalizeMap(map, blank);
+          if (map == before)
+            still.push_back(one);
+        }
+        guide[list] = still;
+      }
       LearnedSite site{origin, ""};
       set<string> shown; // pages whose words the same steps now had without anybody saying them
       for (auto &workflow : incoming["workflows"]) {

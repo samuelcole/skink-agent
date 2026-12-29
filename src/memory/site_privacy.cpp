@@ -214,7 +214,7 @@ bool holdsEmail(View text) {
 
 struct Generalizer {
   const PersonalTerms &terms;
-  vector<Text> typed, typedSlugs, typedMarks, ids;
+  vector<Text> typed, typedSlugs, typedShort, typedMarks, ids;
   set<Text> words;
 
   explicit Generalizer(const PersonalTerms &terms) : terms(terms) {
@@ -223,8 +223,14 @@ struct Generalizer {
       const auto name = slug(text);
       if (count_if(name.begin(), name.end(), isWord) >= 3)
         typedSlugs.push_back(name);
-      else // "C++" is mostly marks, which a slug loses
+      else { // "C++" is mostly marks, which a slug loses
         typedMarks.push_back(text);
+        // "J D" is j-d and "#42" is 42, but only as words of their own.
+        const auto from = find_if(name.begin(), name.end(), isWord);
+        const auto to = find_if(name.rbegin(), name.rend(), isWord).base();
+        if (to - from > 1)
+          typedShort.emplace_back(from, to);
+      }
       typed.push_back(std::move(text));
     }
     longestFirst(typed);
@@ -238,6 +244,8 @@ struct Generalizer {
     if (any_of(typedMarks.begin(), typedMarks.end(), [&](const Text &t) { return plain.find(t) != Text::npos; }))
       return true;
     const auto name = slug(text);
+    if (any_of(typedShort.begin(), typedShort.end(), [&](const Text &t) { return (U"-" + name + U"-").find(U"-" + t + U"-") != Text::npos; }))
+      return true;
     return any_of(typedSlugs.begin(), typedSlugs.end(), [&](const Text &t) {
       for (auto at = name.find(t); at != Text::npos; at = name.find(t, at + 1))
         if (hasAt(name, at, t))
@@ -640,6 +648,8 @@ static void strip(json &map, const PersonalTerms &terms, json *alongside) {
   });
   eachStep([&](json &step, json *action) {
     change(&step, "section", id);
+    // Part of a tool's name isn't a name. Without all of it, only that one was used.
+    change(&step, "tool", [&](View value) { return g.plain(value) == value ? Text(value) : Text(U"{tool}"); });
     change(&step, "hint", text);
     change(member(&step, "x-skink"), "expect", text);
     for (auto key : {"name", "under"})
