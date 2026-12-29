@@ -53,6 +53,7 @@ public:
   // Which sign-in it's used with, if the application says. Two at one server
   // share its id, but not what they were told.
   std::string account;
+  std::string company; // Optional display label, never part of routing.
   std::string who() const { return account.empty() ? id : id + "/" + account; }
   // Set once the person has left that account. Everything that was made for it
   // shares this, and none of it asks anything again: see Session::leaveAccount().

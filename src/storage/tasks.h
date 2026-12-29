@@ -95,8 +95,8 @@ public:
 
   // The text of the last turn, cut to one short passage: what a list of
   // tasks shows as the result without replaying the whole log.
-  static std::string lastAnswer(const std::string &root,
-                                const std::string &session);
+  static std::pair<std::string, json> lastResult(const std::string &root,
+                                                 const std::string &session);
 
   bool isOpen() const { return !path.empty(); }
   // Starts a brand-new log with its header. The file must not already exist.
@@ -157,7 +157,8 @@ public:
   // A failed request may already have opened the address in its question.
   // Keep that fact, never another copy of the address or tool arguments.
   void turnEnd(const std::string &stopReason, const std::string &tool = "",
-               bool openedRequest = false);
+               bool openedRequest = false, const std::string &company = "",
+               const std::string &reason = "");
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact
