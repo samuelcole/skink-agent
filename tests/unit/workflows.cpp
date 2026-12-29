@@ -872,6 +872,26 @@ static void lastCheck() {
   }
 }
 
+// A password, a card number or a code, if one ever was typed, isn't in what's
+// saved, wherever the site then shows it.
+static void secrets() {
+  for (const string secret : {"hunter2-Tulip", "4111 1111 1111 1111", "4111111111111111", "482913", "12/29", "737"})
+    for (const string place : {"address", "deeper", "query", "button", "link"}) {
+      string joined = secret;
+      erase(joined, ' ');
+      Store store;
+      SiteTrace visit;
+      visit.open(shop + "/", "Home");
+      visit.act(shop, "type", "textbox", "Code", "", "", secret);
+      visit.act(shop, "click", place == "link" ? "link" : "button", place == "button" || place == "link" ? "Use " + secret : "Next");
+      visit.read(shop + (place == "address" ? "/" + joined : place == "deeper" ? "/pay/" + joined : place == "query" ? "/pay?code=" + joined : "/pay"), "Pay");
+      store.learn(visit, "", secret);
+      const auto saved = store.guides.read(shop).dump() + store.guides.shown(shop, true);
+      for (const string &part : {secret, joined})
+        require(!has(saved, part));
+    }
+}
+
 // Another process has the notes' lock. Learning gives up at once, since the next
 // message and quitting wait for it. A later task can teach the same.
 static void locked() {
@@ -1053,6 +1073,7 @@ int main(int argc, char **argv) {
   if (on("published")) publishedWords();
   if (on("said")) saidWords();
   if (on("last")) lastCheck();
+  if (on("secrets")) secrets();
   if (on("locked")) locked();
   if (on("unchanged")) unchangedPage();
   if (on("reads")) readsRepeat();

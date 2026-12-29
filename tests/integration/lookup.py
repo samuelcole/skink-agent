@@ -137,6 +137,8 @@ class Server(BaseHTTPRequestHandler):
                     return {**plain, "name": " \u200b "}
                 if ref == "box":
                     return {**plain, "name": "Search", "role": "textbox"}
+                if ref == "password":
+                    return {**plain, "name": "Password", "role": "textbox", "secret": True}
                 if ref == "search_button":
                     return {**plain, "name": "Search"}
                 if ref == "covered_label":
@@ -4534,6 +4536,24 @@ def _():
     r = run([call("webpane_open", url="https://library.example/roster?am"), READ_IT, FOUND, ANSWER], recall="allow",
             memories=["My work schedule is https://library.example/roster?early"], learning=True, **ask)
     assert not r["guides"], r["guides"]
+
+
+@check("a password, a card number or a code never reaches what's learned, and a private window learns nothing")
+def _():
+    how = dict(mode="gecko", page=HOURS_PAGE, learning=True, answers="allow", tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+    into = lambda ref, text: call("webpane_act", actions=[dict(ref=ref, do="type", text=text, why="To sign in", effect="none")])
+    typed = lambda r: [args for name, args in r["calls"] if name == "webpane_act"]
+    for online in (False, True):
+        # The control: an ordinary box is typed in, and the step is learned without the text.
+        r = run([GOOD, into("box", "Tulip"), *ROUTE[1:]], online=online, **how)
+        assert typed(r) and "searchbox" not in str(typed(r)), (online, r["calls"], r["said"])
+        assert "{text}" in str(r["guides"]) and "ulip" not in str(r["guides"]), (online, r["guides"])
+        for text in ("hunter2-Tulip", "4111 1111 1111 1111", "482913"):
+            script = [GOOD, into("password", text), *ROUTE[1:]]
+            r = run(script, online=online, **how)
+            assert not typed(r) and text not in str(r["guides"]), (online, text, r["calls"], r["guides"])
+            r = run(script, online=online, private=True, **how)
+            assert not r["guides"], (online, r["guides"])
 
 
 @check("after memory was used, a site's saved search asks before words the person didn't type leave")
