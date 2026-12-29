@@ -547,6 +547,8 @@ private:
   // withdrawn, also when the chat is opened again, for as long as this process
   // runs. Under taskStream.
   std::map<std::string, size_t> unsavedCloses;
+  // Where in the log that was, as far as it's known by now. Null without one.
+  const size_t *unsavedClose(const std::string &key);
   // Chats whose page was last seen asking for proof of a person. A chat can be
   // closed and opened again with the page still there. Used like live.
   // userWordsGuard guards it.

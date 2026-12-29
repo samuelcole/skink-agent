@@ -1071,9 +1071,7 @@ void Session::offerHandBack(Turn &turn, const string &note) {
     return;
   }
   // This one is newer than a close that couldn't be saved or placed in the log.
-  if (const auto close = unsavedCloses.find(turn.sid);
-      close != unsavedCloses.end() && !close->second)
-    close->second = chat.task.readEvents().size();
+  unsavedClose(turn.sid);
   chat.task.handBack(turn.leftNote, chat.leftAsked, tool, known ? url : "",
                      left.at("site"), left.value("page", ""));
   update(turn.sid, "agent_message_chunk",

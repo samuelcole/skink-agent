@@ -93,6 +93,9 @@ public:
   static std::vector<json> readEventsFor(const std::string &root,
                                          const std::string &session);
 
+  // How many events readEvents() gives, or 0 if not all of the log was read.
+  static size_t countEvents(const std::string &root, const std::string &session);
+
   // The text of the last turn, cut to one short passage: what a list of
   // tasks shows as the result without replaying the whole log.
   static std::string lastAnswer(const std::string &root,

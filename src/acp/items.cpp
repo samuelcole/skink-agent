@@ -83,36 +83,36 @@ void Session::pageClosed(const string &key) {
   if (key.empty())
     return;
   const auto open = live.find(key);
+  const auto turn = turns.find(key);
   exception_ptr failed;
-  try {
-    if (!filesystem::exists(TaskLog::logPath(storeRoot, key)))
-      return;
-    TaskLog log;
-    if (open == live.end()) {
+  bool resuming = false;
+  TaskLog log;
+  if (open == live.end())
+    try {
+      if (!filesystem::exists(TaskLog::logPath(storeRoot, key)))
+        return;
       {
         // As in openChat: another process may have this chat.
         lock_guard lock(approval);
         storeFor(key);
       }
       log.open(storeRoot, key);
+    } catch (...) {
+      failed = current_exception();
     }
-    lock_guard<mutex> stream(taskStream);
-    (open == live.end() ? log : open->second.task).pageClosed();
-    unsavedCloses.erase(key);
-  } catch (...) {
-    failed = current_exception();
-  }
-  bool resuming = false;
-  const auto turn = turns.find(key);
   {
+    // All at once, so that no offer from before it is written after it.
     lock_guard<mutex> stream(taskStream);
-    if (failed) {
-      auto &before = unsavedCloses[key] = 0;
+    if (!failed)
       try {
-        before = TaskLog::readEventsFor(storeRoot, key).size();
+        (open == live.end() ? log : open->second.task).pageClosed();
+        unsavedCloses.erase(key);
       } catch (...) {
-        // Not known: see unsavedCloses.
+        failed = current_exception();
       }
+    if (failed) {
+      unsavedCloses[key] = 0;
+      unsavedClose(key);
     }
     if (open != live.end()) {
       ++open->second.closes;

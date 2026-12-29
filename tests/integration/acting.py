@@ -2136,6 +2136,21 @@ def a_close_that_cannot_be_saved_covers_all_that_was_there():
                 assert log.read_bytes() == before, (change, opened, "it was taken up")
 
 
+def a_close_that_cannot_be_saved_shows_no_offer_while_busy():
+    if no_disk_trouble():
+        return
+    with chat(OWN) as c:
+        item = task_item(c)
+        leave_a_step(c)
+        ask_and_hold(c, LOOKING, prompt=[dict(type="text", text="Something else. CALL " + json.dumps(
+            [dict(name="pages__webpane_snapshot", arguments={})]))])
+        refuse_close(c, item, task_log(c), 0)
+        watch_offers(c)
+        c.open(c.sid)
+        assert not c.offers, c.offers
+        let_go(c)
+
+
 def a_close_that_cannot_be_saved_spares_what_is_left_later():
     if no_disk_trouble():
         return
@@ -2233,6 +2248,7 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            an_old_close_keeps_a_newer_notice, withdrawing_the_offer_keeps_the_answer, using_a_page_that_is_closed_offers_nothing, a_late_hand_back_changes_nothing,
            a_close_that_cannot_be_saved_keeps_the_address_and_the_answer, a_close_that_cannot_be_saved_still_withdraws,
            a_close_that_cannot_be_saved_stops_the_hand_back, a_close_that_cannot_be_saved_covers_all_that_was_there,
+           a_close_that_cannot_be_saved_shows_no_offer_while_busy,
            a_close_that_cannot_be_saved_spares_what_is_left_later,
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.

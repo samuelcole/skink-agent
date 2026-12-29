@@ -161,6 +161,24 @@ vector<json> TaskLog::readEventsFor(const string &root,
   return events;
 }
 
+size_t TaskLog::countEvents(const string &root, const string &session) {
+  const auto p = logPath(root, session);
+  ifstream in(p, ios::binary);
+  string line;
+  size_t count = 0;
+  uintmax_t seen = 0;
+  bool first = true;
+  while (getline(in, line)) {
+    seen += line.size() + !in.eof();
+    json event;
+    if (!line.empty() && !exchange(first, false) &&
+        parseLine(line, utf8Path(p), event, in.eof()))
+      ++count;
+  }
+  // A read that fails halfway ends like the file does.
+  return seen == filesystem::file_size(p) ? count : 0;
+}
+
 string TaskLog::lastAnswer(const string &root, const string &session) {
   string answer;
   // Skink's own line isn't the result, unless there's no other.

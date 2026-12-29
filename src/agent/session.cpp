@@ -193,8 +193,8 @@ string_view Session::replayTaskLocked(const string &key) {
   // earlier one, and "" isn't a toolCallId either. eventField's
   // fallback stays only for the cosmetic fields below (title, kind).
   const json *lastClose = nullptr;
-  if (const auto close = unsavedCloses.find(key); close != unsavedCloses.end())
-    lastClose = events.data() + min(close->second, events.size());
+  if (const auto *close = unsavedClose(key))
+    lastClose = events.data() + (*close ? min(*close, events.size()) : events.size());
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
     if (type == "page_closed" && (!lastClose || lastClose < &e))
@@ -439,21 +439,33 @@ json Session::handBackMeta(const string &tool, const string &site,
   return {{"skink", {{"handBack", offer}}}};
 }
 
+const size_t *Session::unsavedClose(const string &key) {
+  const auto close = unsavedCloses.find(key);
+  if (close == unsavedCloses.end())
+    return nullptr;
+  // It couldn't be read then. No newer offer was written since: offerHandBack()
+  // asks here first.
+  if (!close->second)
+    try {
+      close->second = TaskLog::countEvents(storeRoot, key);
+    } catch (...) {
+      // Still not known.
+    }
+  return &close->second;
+}
+
 // A step left at the end of the last turn can be taken up after a restart too.
 void Session::restoreLeft(const string &key) {
   auto &chat = live.at(key);
   lock_guard<mutex> stream(taskStream);
   bool looked = false; // a look leaves what was left as it was
   const auto events = chat.task.readEvents();
-  const auto close = unsavedCloses.find(key);
-  const bool unsaved = close != unsavedCloses.end();
-  // It couldn't be read then. Nothing was added since: that takes opening it.
-  if (unsaved && !close->second)
-    close->second = events.size();
+  const auto *close = unsavedClose(key);
+  const size_t until = close && *close ? min(*close, events.size()) : events.size();
   for (size_t i = 0; i < events.size(); ++i) {
     const auto &e = events[i];
     const auto type = eventField<string>(e, "type", "");
-    if (unsaved && i == close->second)
+    if (close && i == until)
       ++chat.closes;
     if (type == "turn_start")
       looked = eventField<bool>(e, "looked", false);
@@ -487,7 +499,7 @@ void Session::restoreLeft(const string &key) {
       chat.leftOffered = true;
     }
   }
-  if (unsaved && close->second >= events.size())
+  if (close && until == events.size())
     ++chat.closes;
 }
 
