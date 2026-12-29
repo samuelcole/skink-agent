@@ -250,6 +250,8 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
     out.trace.wrote = userWords[turn.sid].messages;
   }
   out.recalled = chat.recalledTexts;
+  // Nor may notes outlast the history that a visited site came from.
+  out.recalled.insert(out.recalled.end(), chat.visitedSites.begin(), chat.visitedSites.end());
   // A tool is only for the site that's open: that's whose tools are known.
   const string open = turn.listedAddress.empty() ? "" : "https://" + turn.listedAddress;
   const string start = siteToolStart(turn.listedAddress);
