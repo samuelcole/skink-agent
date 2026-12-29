@@ -1643,6 +1643,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           (text == "The user said no. Nothing was done." ||
            text == "The user wants to talk this over first. Nothing was done. "
                    "Ask them what they'd like changed, then propose again.");
+      if (declined) {
+        chat.denied = true;
+        turn.terminalReply = "Stopped.";
+        if (does)
+          turn.done.pop_back();
+      }
       if (does)
         logPageAction(turn, key, left || declined ? "" : turn.done.back(), false);
       if (!failed && name == "pages__webpane_open") {

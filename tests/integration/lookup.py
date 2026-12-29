@@ -180,6 +180,10 @@ class Server(BaseHTTPRequestHandler):
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
+        elif name == "browser_control":
+            text = "Completed " + args["action"]
+        elif name in ("webpane_tool_run", "set_site_level", "webpane_act") and isinstance(s.page, dict):
+            text, failed = s.page["refusal"], True
         elif "_page__" in name and str(args.get("id", "")).startswith("error:"):
             text, failed = args["id"][6:], True
         elif "_page__" in name and args.get("id") == "broken":
@@ -203,7 +207,7 @@ class Server(BaseHTTPRequestHandler):
 def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when does the library close today?",
         recall=None, mode="acp", results=RESULTS, cancel=False,
         page="The Central Library closes at 8 p.m. on Tuesday.", then=None,
-        online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None,
+        online=False, old_ui=False, moved=None, later=None, open_page=None, raw_meta=None, quick=None,
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False):
@@ -368,6 +372,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 print(json.dumps(dict(jsonrpc="2.0", method="session/cancel", params=dict(sessionId=sid))),
                       file=proc.stdin, flush=True)
             threading.Thread(target=stop, daemon=True).start()
+        if quick:
+            meta.setdefault("_meta", {})["skinkQuick"] = quick
         ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt, **meta)
         server.release.set()
         if other:
@@ -676,6 +682,67 @@ def _():
         assert len(r["seen"]) <= 2 and all(not s["tools"] for s in r["seen"][1:]), question
 
 
+@check("gate: a reminder cannot restore tools or buy a third generation")
+def _():
+    for first, requests in ((FROM_MEMORY, 2), ({"text": "I will search for Julie."}, 1)):
+        r = run([first, GOOD, ANSWER], mode="gecko", memories=FORGET, open_page=PARTY,
+                question="When do doors open for Tom's party?")
+        assert not r["calls"] and not r["asked"] and not r["searches"], r["calls"]
+        expect_terminal(r, GAVE_UP, requests)
+        assert all(not request["tools"] for request in r["seen"][1:])
+
+
+@check("gate: a quick control needs a real first proposal")
+def _():
+    zoom = call("browser_control", action="zoom_in")
+    how = dict(tools=(OPEN, tool("browser_control", action=STR)), mode="gecko", old_ui=True,
+               question="Zoom in", quick="zoom_in")
+    r = run([zoom, ANSWER], **how)
+    assert r["calls"] == [("browser_control", zoom["args"])], r["calls"]
+    expect_terminal(r, "Completed zoom in.")
+    r = run([{"text": "I will zoom in."}, zoom, ANSWER], **how)
+    assert not r["calls"], r["calls"]
+    expect_terminal(r, "That control didn't work.")
+
+
+@check("gate: an old window refusal ends the batch and the attempt")
+def _():
+    for refused in ("The user said no. Nothing was done.",
+                    "The user wants to talk this over first. Nothing was done. Ask them what they'd like changed, then propose again."):
+        for name, args in (("webpane_tool_run", {"name": "find", "input": {}}),
+                           ("set_site_level", {"level": "act", "reason": "Requested"}),
+                           ("webpane_act", {"actions": [{"ref": "e1", "do": "click"}]})):
+            first = {"tool": "pages__" + name, "args": args, "also": GOOD}
+            r = run([first, GOOD, ANSWER], tools=(OPEN, READ, tool(name)), mode="gecko", old_ui=True,
+                    page={"refusal": refused})
+            assert [n for n, _ in r["calls"]] == [name], r["calls"]
+            expect_terminal(r, "Stopped.")
+            assert r["steps"] == r["replayed"], r["steps"]
+
+
+@check("gate: a promise alone is not evidence of completed work")
+def _():
+    for where in ({}, ONLINE):
+        for claim in ("Done.", "I checked the website."):
+            r = run([{"text": "I'll search for the library's hours."}, {"text": claim}], **where)
+            assert not r["calls"] and not r["searches"]
+            assert claim not in r["said"] and GAVE_UP in r["said"], r["said"]
+            replay = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
+            assert replay == r["said"] and r["stop"] == "end_turn", replay
+
+
+@check("gate: malformed queued arguments cannot destroy the first receipt")
+def _():
+    name = "shop_example_page__orders"
+    for raw in ("null", "[]", "{"):
+        first = dict(call(name, id="broken"), also=dict(GOOD, raw=raw))
+        r = run([first, ANSWER], tools=(OPEN, READ, tool(name, id=STR)), answers="allow")
+        expect_terminal(r, 'Skink got this error: "Something went wrong."')
+        assert r["calls"] == [(name, {"id": "broken"})]
+        for updates in (r["updates"], r["replay"]):
+            assert [u["status"] for u in updates if u["sessionUpdate"] == "tool_call_update"] == ["failed", "failed"]
+
+
 @check("attempt: denial ends generation as well as dispatch")
 def _():
     for where, step in ((dict(mode="gecko"), call("web_search", query="library hours")),
@@ -725,8 +792,8 @@ def _():
 @check("a promise can recover an answer but cannot start a search")
 def _():
     r = run([{"text": "I'll search for the library's hours."}, call("web_search", query="library hours"), GOOD, READ_IT, FOUND, ANSWER])
-    expect_terminal(r, GAVE_UP, 2)
-    assert not r["searches"] and not r["calls"] and not r["seen"][-1]["tools"]
+    expect_terminal(r, GAVE_UP)
+    assert not r["searches"] and not r["calls"]
     r = run([GOOD, READ_IT, FOUND, {"text": FILMS + PROMISE}, ANSWER])
     assert r["said"] == FILMS + PROMISE + "\n\n" + ANSWER["text"], r["said"]
     replayed = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
@@ -1920,10 +1987,10 @@ def _():
     # A second request that fails doesn't cost the answer there was.
     r = run([FROM_MEMORY, {"fails": True}], open_page=PARTY, **ask)
     assert r["said"] == FROM_MEMORY["text"] and r["stop"] == "end_turn", r["said"]
-    # Asked again after an empty reply, it's still reminded.
+    # The correction is the single recovery, even when it produces silence.
     r = run([FROM_MEMORY, {"text": " "}, REMINDED], open_page=PARTY, **ask)
-    assert r["said"].strip() == REMINDED["text"], r["said"]
-    assert [REMINDER in json.dumps(m["messages"]).replace('\\"', '"') for m in r["seen"]] == [False, True, True], r["seen"]
+    expect_terminal(r, GAVE_UP, 2)
+    assert not r["seen"][1]["tools"] and REMINDER in asked(r)[1]
     # A blank reply is followed by a request without tools. It can't read the page then, so it's reminded.
     r = run([{"text": " "}, REMINDED], open_page=PARTY, **ask)
     assert r["said"].strip() == REMINDED["text"] and r["seen"][1]["tools"] == [], r["said"]

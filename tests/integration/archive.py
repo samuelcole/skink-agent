@@ -89,7 +89,7 @@ class Agent:
     def rpc(self, method, **params):
         self.serial += 1
         self.answer, self.results, self.steps, self.asked = "", [], [], 0
-        self.calls = []
+        self.calls, self.statuses = [], []
         self.send(id=self.serial, method=method, params=params)
         for line in self.proc.stdout:
             msg = json.loads(line)
@@ -114,7 +114,9 @@ class Agent:
             if update.get("sessionUpdate") == "tool_call":
                 self.calls.append(update["title"])
             if update.get("sessionUpdate") == "tool_call_update":
-                self.steps.append(update.get("_meta", {}).get("skink", {}).get("step"))
+                details = update.get("_meta", {}).get("skink", {})
+                self.statuses.append((update["status"], details.get("permission")))
+                self.steps.append(details.get("step"))
                 if "content" in update:
                     self.results.append((update["status"], update["content"][0]["content"]["text"]))
         raise AssertionError("agent disconnected")
@@ -477,6 +479,10 @@ def an_online_ai_asks_about_anothers_tasks():
                 told = a.ask("Marrow FROM BEFORE?", others, search, ends=ends)
                 assert a.asked == 1 and a.answer == "", (share, a.asked, a.answer)
                 assert not any(r[0] == "completed" or any(word in r[1] for word in hidden) for r in told), (share, told)
+                if share == "stop":
+                    assert a.statuses == [("failed", "cancelled")], a.statuses
+                    a.open(a.sid)
+                    assert a.statuses == [("failed", "cancelled")], a.statuses
                 a.share = True
                 assert "stuffed" in a.ask("Marrow FROM BEFORE?", others)[0][1] and a.asked == 1, share
             # A yes is for what fits, not for the last ones when nothing does.

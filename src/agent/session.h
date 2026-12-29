@@ -438,7 +438,7 @@ private:
     return !turn.localTurn && searches(turn);
   }
   bool canLookUp(const Turn &turn) const;
-  void pointAtAnswer(Turn &turn, Provider &provider,
+  void pointAtAnswer(Attempt &attempt, Provider &provider,
                      const std::vector<common_chat_msg> &messages);
   void record(Turn &turn, const std::string &visible, const std::string &note);
   // Saves and logs a question that failed before run() could start its turn.

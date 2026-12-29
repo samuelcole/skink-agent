@@ -404,9 +404,11 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   } catch (const ModelMissing &) {
     ends = current_exception();
   } catch (...) {
-    require(!turn.stopped);
+    // Settle the pending step in the log and window before propagating Stop.
+    if (turn.stopped)
+      ends = current_exception();
     failed = true;
-    text = "The completed tasks couldn't be read. Tell the user so.";
+    text = ends ? "Stopped." : "The completed tasks couldn't be read. Tell the user so.";
   }
   const char *status = failed ? "failed" : "completed";
   json done = {
