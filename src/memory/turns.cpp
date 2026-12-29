@@ -688,7 +688,6 @@ bool shareSubject(const string &a, const string &b) {
 string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
                            string &note) {
   require(remembers(provider));
-  if (clearingVisits) return {};
   const bool tooLong = characters(text) > 1000;
   const auto deadline = chrono::steady_clock::now() + 2s;
   bool late = false, failed = false;
@@ -775,13 +774,16 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
 string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
                          const string &text) {
   json meta = json::object();
-  if (browserClient && !browserApprovals && siteLearningOn() &&
+  const bool pending = clearingVisits;
+  if (!pending && browserClient && !browserApprovals && siteLearningOn() &&
       environmentVariable("SKINK_SITE_EPISODES") == "1" &&
       environmentVariable("SKINK_BROWSING_MEMORY") == "1")
     meta["skink/browsing"] = true;
   auto result = service.call(provider, turn.stopped, "recall",
                              {{"query", text}, {"top_k", 10}}, meta);
-  if (clearingVisits) return {};
+  // A failed purge must not turn off ordinary chat recall. A local model
+  // can receive observations without the online opt-in, so filter here too.
+  const bool holdVisits = pending || clearingVisits;
   vector<pair<string, json>> records;
   vector<string> contents;
   size_t total = 0;
@@ -798,7 +800,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
     string source = p.at("source"), chat = p.at("chat_id"), at = p.at("at"),
            content = item.at("content");
     bool site = source == "observed" || source == "inferred";
-    if (!sources.contains(source) || !regex_match(at, date) ||
+    if ((holdVisits && site) || !sources.contains(source) || !regex_match(at, date) ||
         !p.at("fragment").is_null() ||
         (site ? !p.at("site").is_string() : !p.at("site").is_null()) ||
         (source == "user_turn" && chat == turn.sid) ||
