@@ -2104,8 +2104,11 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     // that another task can repeat. A site's own tool is there for that task too.
     if (name.starts_with("pages__linked__") || asksForPerson(turn.sid))
       turn.siteTrace.reset();
-    else if (siteTool(name))
-      turn.siteTrace->tool(name);
+    else if (siteTool(name)) {
+      // One Skink wrote isn't the site's, and its own list names it.
+      if (call.value("/_meta/skink/savedTool"_json_pointer, json()).is_null())
+        turn.siteTrace->tool(name);
+    }
     else {
       if (name == "pages__webpane_open" && args.contains("url") && args.at("url").is_string())
         turn.siteTrace->asked.push_back(args.at("url"));

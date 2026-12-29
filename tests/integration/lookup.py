@@ -4590,6 +4590,16 @@ def _():
         assert "Timetable is at /timetable" in shown and "branch_hours" not in shown, shown[-1500:]
 
 
+@check("a tool Skink made isn't learned as one of the site's own")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True, open_page={"host": "library.example"},
+                 then="When does it close tomorrow?", again="And the Oak one?", answers="allow")
+    for online in (False, True):
+        r = run([*ROUTE, *ROUTE, save_tool(), GOOD, call("webpane_open", url="https://library.example/rooms"), {"tool": MADE, "args": {"branch": "Oak"}}, READ_IT, FOUND, ANSWER], online=online, **learn)
+        assert r["asked"] == [MADE], r["asked"]
+        assert "/rooms" in str(r["guides"]) and "branch_hours" not in str(r["guides"]), r["guides"]
+
+
 @check("a tool Skink made that's forgotten or changed while its question is open doesn't run")
 def _():
     learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True, open_page={"host": "library.example"},
