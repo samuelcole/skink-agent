@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <set>
 #include <thread>
 #include <vector>
 using namespace std;
@@ -224,7 +225,49 @@ static void sharedFile() {
   require(guides.forget(shop) && !filesystem::exists(path));
 }
 
+// Everything goes at once, damaged files too, and a visit under way is void.
+static void cleared() {
+  Store store;
+  const auto &guides = store.guides;
+  for (const string &site : {shop, wiki})
+    require(guides.keepSearch(site, "/search", "q"));
+  const auto folder = guides.file(shop).parent_path();
+  for (const char *name : {"https-odd.example.json", "https-shop.example.tools", "https-shop.example.json.tmp"})
+    ofstream(folder / name) << "damaged";
+  const string before = guides.generation();
+  guides.clear();
+  require(guides.list("").at("total") == 0 && !guides.generation().empty() && guides.generation() != before);
+  // Only the marker and the lock stay. With the lock gone, another Skink could
+  // make a new one and hold it at the same time.
+  set<string> left;
+  for (const auto &entry : filesystem::directory_iterator(folder))
+    left.insert(entry.path().filename().string());
+  const set<string> stays{".generation", "lock"};
+  require(left == stays);
+  require(guides.keepSearch(shop, "/search", "q"));
+  // One that can't be deleted is an error, never "done". The rest still go, and
+  // what was under way is still void.
+  const auto stuck = folder / "https-stuck.example.json";
+  filesystem::create_directories(stuck / "inside");
+  const string second = guides.generation();
+  bool failed = false;
+  try {
+    guides.clear();
+  } catch (const exception &) {
+    failed = true;
+  }
+  require(failed && guides.generation() != second && !filesystem::exists(guides.file(shop)));
+  filesystem::remove_all(stuck);
+  // Nothing to clear, and nothing being learned: nothing is written.
+  Store unused;
+  filesystem::remove_all(unused.root);
+  unused.guides.open(unused.root.string(), {}, false);
+  unused.guides.clear();
+  require(!filesystem::exists(unused.root));
+}
+
 int main() {
+  cleared();
   sharedFile();
   told();
   kept();

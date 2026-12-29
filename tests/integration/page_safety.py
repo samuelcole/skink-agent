@@ -552,11 +552,15 @@ def settings_manage_site_searches():
                 a.ask("Look.", ("webpane_read", {}))
                 assert server.answered and a.meanwhile["result"] == expected
             assert a.rpc(control, **listing)["result"] == empty
-            assert a.rpc("skink/site-guides", action="search", site=ORIGIN,
-                         path="/search", key="q")["result"] == {"kept": True}
+            for clear in (True, False):
+                assert a.rpc("skink/site-guides", action="search", site=ORIGIN,
+                             path="/search", key="q")["result"] == {"kept": True}
+                if clear:
+                    assert a.rpc(control, action="site_search_clear")["result"] == {}
+                    assert a.rpc(control, **listing)["result"] == empty
 
         with agent(root, server, mode="acp", memory=False) as a:
-            for params in (listing, removal):
+            for params in (listing, removal, dict(action="site_search_clear")):
                 assert "error" in a.rpc(control, **params)
 
         # Even with learning off, no provider and no memory service.
@@ -565,6 +569,7 @@ def settings_manage_site_searches():
             assert a.rpc(control, **removal)["result"] == {"removed": True}
             assert a.rpc(control, **listing)["result"] == empty
             assert a.rpc(control, **removal)["result"] == {"removed": False}
+            assert a.rpc(control, action="site_search_clear")["result"] == {}
             notes = root / "site-guides"
             assert not list(notes.glob("*.json"))
             # An unavailable directory must not look like a successful empty list.

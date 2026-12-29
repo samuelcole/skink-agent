@@ -374,9 +374,12 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   // they answer here: before the memory checks below, with memory off, and
   // with no memory service installed. Still only from the Gecko launcher's
   // own private control, as every _skink/memory action is.
-  if (action == "site_search_list" || action == "site_search_remove") {
+  if (action == "site_search_list" || action == "site_search_remove" || action == "site_search_clear") {
     require(browserClient);
-    if (action == "site_search_list")
+    if (action == "site_search_clear") {
+      siteGuides.clear();
+      result(id, json::object());
+    } else if (action == "site_search_list")
       result(id, siteGuides.list(p.value("after", "")));
     else
       result(id, {{"removed", siteGuides.forget(p.at("origin"))}});

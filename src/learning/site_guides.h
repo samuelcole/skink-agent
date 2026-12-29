@@ -82,6 +82,9 @@ public:
   std::string generation() const;
   // Drop all the site's notes together.
   bool forget(const std::string &origin) const;
+  // Drop every site's, damaged ones too, for when the person clears their
+  // browsing data.
+  void clear() const;
   // With keep off, it says what it would do and saves nothing.
   // Only for a turn that finished. The caller screens each candidate before
   // storage, without holding the store lock.

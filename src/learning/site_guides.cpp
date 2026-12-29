@@ -391,6 +391,28 @@ bool SiteGuides::forget(const string &origin) const {
   return removed;
 }
 
+void SiteGuides::clear() const {
+  lock_guard<mutex> guard(changing);
+  if (folder.empty() || (!learns && !filesystem::exists(folder)))
+    return;
+  withFileLock(folder, [&] {
+    // First, so that nothing learned meanwhile comes back.
+    if (learns || filesystem::exists(folder / ".generation"))
+      saveStore(folder / ".generation", TaskLog::mintIdentifier());
+    vector<filesystem::path> files;
+    for (const auto &entry : filesystem::directory_iterator(folder))
+      // Not the lock held here: another Skink could then make and hold a new one.
+      if (const auto name = entry.path().filename(); name != ".generation" && name != "lock")
+        files.push_back(entry.path());
+    error_code failed;
+    for (const auto &path : files)
+      if (error_code error; !filesystem::remove(path, error) && error)
+        failed = error;
+    if (failed)
+      throw filesystem::filesystem_error("Cannot clear site notes", folder, failed);
+  });
+}
+
 string SiteGuides::shown(const string &origin, bool steps) const {
   string said;
   for (const auto &search : searches(origin))
