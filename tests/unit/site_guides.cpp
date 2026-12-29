@@ -96,14 +96,22 @@ static void forgotten() {
   ofstream(store.guides.file(shop).string() + ".tmp") << "shop.example";
   require(store.guides.forget(shop) && !store.guides.forget(shop));
   require(!store.guides.forget("../../x"));
+  // While Skink isn't learning, forgetting a site it never saw writes nothing.
+  Store unused;
+  filesystem::remove_all(unused.root);
+  unused.guides.open(unused.root.string(), {}, false);
+  require(!unused.guides.forget(shop) && !filesystem::exists(unused.root));
   int files = 0;
   for (const auto &entry : filesystem::recursive_directory_iterator(store.root))
     if (entry.is_regular_file()) {
       ifstream input(entry.path());
       const string text{istreambuf_iterator<char>(input), {}};
       require((entry.path().string() + text).find("shop.example") == string::npos);
-      if (entry.path().filename() != "lock")
+      if (entry.path().filename() == ".generation") {
+        require(text.size() == 36 && text == store.guides.generation());
+      } else if (entry.path().filename() != "lock") {
         ++files;
+      }
     }
   require(files == 1 && !store.guides.searches(wiki).empty());
 }
@@ -197,7 +205,27 @@ static void listed() {
           resumed.at("sites")[0].at("origin") == sorted[50]);
 }
 
+// Search edits and expiry must leave the site's other notes alone.
+static void sharedFile() {
+  Store store;
+  auto &guides = store.guides;
+  const auto path = guides.file(shop);
+  filesystem::create_directories(path.parent_path());
+  const json guide = {{"version", 1}, {"sections", {{{"id", "hours"}, {"url", "/hours"}, {"title", "Hours"}}}},
+                      {"workflows", json::array()}};
+  ofstream(path) << json{{"site", shop}, {"version", 1}, {"searches", json::array()}, {"guide", guide}};
+  require(guides.keepSearch(shop, "/search", "q"));
+  require(json::parse(ifstream(path)).value("guide", json()) == guide);
+  for (int i = 0; i < 3; ++i)
+    guides.checkSearch(shop + "/search?q=book", "");
+  require(guides.searches(shop).empty() && filesystem::exists(path));
+  require(json::parse(ifstream(path)).at("guide") == guide);
+  require(guides.list("").at("total") == 1);
+  require(guides.forget(shop) && !filesystem::exists(path));
+}
+
 int main() {
+  sharedFile();
   told();
   kept();
   refused();

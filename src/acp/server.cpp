@@ -96,7 +96,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           continue;
         } catch (const exception &) { // another process has the list
           if (!id.is_null())
-            errorReply(id, -32603);
+            errorReply(id, -32603, {{"reason", "items_unreadable"}});
           continue;
         }
       }
@@ -134,6 +134,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           stop(turn->second);
         else if (busy && named == sid)
           stopped = true; // work that belongs to no turn
+        learnStopped = true; // or its task has just ended
         if (!id.is_null())
           result(id);
         continue;
@@ -473,6 +474,18 @@ void Session::serve(Provider *provider, const string &modelName) {
             p.value("_meta", json::object()).value("skinkReply", false);
         catalogSession = key;
         const bool typed = userTyped && remembers(*target);
+        // The browser says this on every message. A missing or odd value
+        // never lets a private window use or teach a guide.
+        turn.siteTrace.reset();
+        turn.useSteps = siteLearningOn() && !severalTasks && browserClient && !browserApprovals &&
+                        memoryEnabled &&
+                        p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
+        if (turn.useSteps && userTyped && !handedBack && !turn.retry && !looks)
+          try {
+            turn.siteTrace.emplace().generation = siteGuides.generation();
+          } catch (...) {
+            turn.siteTrace.reset(); // unreadable notes mustn't stop a prompt
+          }
         turn.quickControl.clear();
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
@@ -485,6 +498,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.queued = turn.line && !turn.line->has(turn.place);
         turn.active = true;
         takePlace(turn);
+        learnStopped = false;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
         // decision reads it immediately after, with no window where the turn
@@ -636,7 +650,7 @@ void Session::start(const string &source, const string &root, bool gecko) {
   storeRoot = root;
   permissions.open(root);
   preferences.open(root);
-  siteGuides.open(root);
+  siteGuides.open(root, [this] { return memoryEnabled && !memoryStopped; }, siteLearningOn());
   items.open(root);
   drafts.open(root);
   suggestions.open(root);

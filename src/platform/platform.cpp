@@ -276,7 +276,8 @@ void renameFile(const std::filesystem::path &from, const std::filesystem::path &
 // Unlike saveStore, this appends rather than replacing, so it can't use the
 // same create-new-then-rename trick: the file is opened (and created, with
 // owner-only permissions, if missing) and written to directly.
-void appendStore(const std::filesystem::path &path, const std::string &data) {
+void appendStore(const std::filesystem::path &path, const std::string &data,
+                 bool create) {
   std::filesystem::create_directories(path.parent_path());
 #ifdef _WIN32
   PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -286,8 +287,8 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
   HANDLE file =
       CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_DATA,
-                 FILE_SHARE_READ, &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                 nullptr);
+                 FILE_SHARE_READ, &attrs, create ? OPEN_ALWAYS : OPEN_EXISTING,
+                 FILE_ATTRIBUTE_NORMAL, nullptr);
   LocalFree(descriptor);
   if (file == INVALID_HANDLE_VALUE)
     throw std::runtime_error("Cannot open task log");
@@ -332,7 +333,7 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   // O_RDWR, not O_WRONLY: the newline guard below reads the file's last
   // byte back (pread fails with EBADF on a write-only descriptor).
   int fd = open(path.c_str(),
-               O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+               O_RDWR | (create ? O_CREAT : 0) | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0)
     throw std::runtime_error("Cannot open task log");
   // A prior append that died mid-write can leave the file not ending in a

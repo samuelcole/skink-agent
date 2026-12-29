@@ -193,9 +193,11 @@ string_view Session::replayTaskLocked(const string &key) {
   // earlier one, and "" isn't a toolCallId either. eventField's
   // fallback stays only for the cosmetic fields below (title, kind).
   const json *lastClose = nullptr;
+  if (unsavedCloses.count(key))
+    lastClose = events.data() + events.size();
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
-    if (type == "page_closed")
+    if (type == "page_closed" && (!lastClose || lastClose < &e))
       lastClose = &e;
     if (type == "tool_status") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
@@ -442,6 +444,7 @@ json Session::handBackMeta(const string &tool, const string &site,
 // A step left at the end of the last turn can be taken up after a restart too.
 void Session::restoreLeft(const string &key) {
   auto &chat = live.at(key);
+  lock_guard<mutex> stream(taskStream);
   bool looked = false; // a look leaves what was left as it was
   for (const auto &e : chat.task.readEvents()) {
     const auto type = eventField<string>(e, "type", "");
@@ -477,6 +480,8 @@ void Session::restoreLeft(const string &key) {
       chat.leftOffered = true;
     }
   }
+  if (unsavedCloses.count(key))
+    ++chat.closes;
 }
 
 string_view Session::replayTask(const string &key) {

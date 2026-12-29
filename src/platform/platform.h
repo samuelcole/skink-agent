@@ -35,7 +35,9 @@ void prepareStore(const std::filesystem::path &tmp, const std::string &data);
 
 // Appends one line to a file, creating it with owner-only permissions (like
 // saveStore) if it doesn't exist yet. Creates the parent directory too.
-void appendStore(const std::filesystem::path &path, const std::string &line);
+// Without create, a file that isn't there is an error.
+void appendStore(const std::filesystem::path &path, const std::string &line,
+                 bool create = true);
 
 // Runs critical() while holding an exclusive, cross-process file lock on
 // "lock" inside directory, releasing it before returning (or on throw).
@@ -44,6 +46,12 @@ void appendStore(const std::filesystem::path &path, const std::string &line);
 // Returns false, with nothing done, if it doesn't wait and the lock is taken.
 bool withFileLock(const std::filesystem::path &directory,
                   const std::function<void()> &critical, bool waits = true);
+// The same for work that can be skipped: false, without running critical(), if
+// something else holds the lock.
+inline bool tryFileLock(const std::filesystem::path &directory,
+                        const std::function<void()> &critical) {
+  return withFileLock(directory, critical, false);
+}
 
 // Free system memory and whether the OS reports it as under pressure. Reads
 // the real platform state, unless SKINK_TEST_MEMORY_STATE names a file
