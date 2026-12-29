@@ -380,7 +380,7 @@ bool SiteGuides::forget(const string &origin) const {
   return removed;
 }
 
-string SiteGuides::shown(const string &origin, bool steps) const {
+string SiteGuides::shown(const string &origin, bool steps, bool mayTool) const {
   string said;
   for (const auto &search : searches(origin))
     said += "\n- A search can be opened at \"" + search.at("path").get<string>() + "?" + search.at("key").get<string>() +
@@ -389,7 +389,7 @@ string SiteGuides::shown(const string &origin, bool steps) const {
   if (steps)
     said += stepHints(origin);
   // Named here too, so that the AI knows of them before the site is open.
-  if (steps)
+  if (steps && mayTool)
     if (const auto made = siteToolIndex(tools(origin), {}); !made.empty())
       said += "\n" + framedText(made);
   if (said.empty())

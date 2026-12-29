@@ -12,15 +12,20 @@ struct SiteTrace {
     std::string origin, what; // "open", "click", "type" or "press"
     std::string path, query, title; // of a page that was opened
     std::string role, name, under, key;
-    size_t after = 0; // number of completed steps when the page was read
+    size_t after = 0; // number of completed steps when the page opened or was read
     std::string observed; // unmodified address for the in-memory disclosure check only
   };
   std::string generation; // captured before the first page action
   std::vector<Entry> steps;
   std::vector<Entry> reads; // origin, path and title
   // Compared in memory, never saved: the addresses the model asked for, before
-  // any redirect, and what this turn typed.
-  std::vector<std::string> asked, typed;
+  // any redirect, and what this turn typed, on which site and by which step.
+  std::vector<std::string> asked;
+  struct Typed {
+    std::string origin, text;
+    size_t after = 0;
+  };
+  std::vector<Typed> typed;
   // The kinds of page step whose last try didn't work. While there are any, the
   // task didn't end well, whatever the answer says.
   std::set<std::string> failed;

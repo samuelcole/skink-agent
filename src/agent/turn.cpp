@@ -1708,7 +1708,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       named = siteGuides.named(asked, turn.useSteps);
     if (const string site = named;
         !site.empty())
-      if (const string known = siteGuides.shown(site, turn.useSteps); !known.empty()) {
+      if (const string known = siteGuides.shown(site, turn.useSteps, mayUseSavedTools(turn, site)); !known.empty()) {
         user.content += known;
         offerGuide(turn, known);
         turn.guidedSite = site;

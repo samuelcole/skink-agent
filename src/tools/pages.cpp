@@ -1311,7 +1311,7 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   string notes = publisherNotes(turn, site);
   if (site != turn.guidedSite) {
     turn.guidedSite = site;
-    notes += siteGuides.shown(site, steps);
+    notes += siteGuides.shown(site, steps, mayUseSavedTools(turn, site));
   }
   return notes;
 }

@@ -64,14 +64,20 @@ static json sentTool(const string &origin, const json &tool) {
   return sent;
 }
 
+// Whether the window can run them, and this chat's level there lets Skink act.
+bool Session::mayUseSavedTools(const Turn &turn, const string &origin) const try {
+  return turn.savedToolsRun && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
+} catch (...) {
+  return false; // settings that can't be read might have said no
+}
+
 // Beside the site's own, with the same kind of name. The site's own wins. Only
 // where the window can run them, and the person lets Skink act.
 void Session::addSavedTools(Turn &turn, const json &reply, const vector<string> &sites, json &list) {
   turn.savedToolsRun = turn.useSteps && memoryEnabled &&
       reply.value("/_meta/skink/savedTools"_json_pointer, json()) == true;
   const string origin = "https://" + turn.listedAddress;
-  if (!turn.savedToolsRun || turn.listedAddress.empty() || !publicSite(origin) ||
-      actingLevel(turn, origin) < ActingLevel::WithOk)
+  if (turn.listedAddress.empty() || !publicSite(origin) || !mayUseSavedTools(turn, origin))
     return;
   size_t bytes = 0;
   for (const auto &tool : siteGuides.tools(origin)) {
@@ -92,7 +98,7 @@ void Session::addSavedTools(Turn &turn, const json &reply, const vector<string> 
 bool Session::savedToolStands(const Turn &turn, const json &saved) const try {
   const string origin = saved.at("origin");
   const auto kept = siteGuides.tools(origin);
-  return memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk &&
+  return mayUseSavedTools(turn, origin) &&
          any_of(kept.begin(), kept.end(), [&](const json &tool) {
            return tool.value("failures", 0) < kMostToolFailures && sentTool(origin, tool) == saved;
          });
@@ -214,8 +220,7 @@ void Session::learnSites(Turn &turn, Provider &provider) {
   // Only for the site that's open: that's whose tools are known.
   const string open = turn.listedAddress.empty() ? "" : "https://" + turn.listedAddress;
   const string start = siteToolStart(turn.listedAddress);
-  const bool mayTool = turn.savedToolsRun && start.size() + 8 <= kLongestToolName &&
-                       actingLevel(turn, open) >= ActingLevel::WithOk;
+  const bool mayTool = start.size() + 8 <= kLongestToolName && mayUseSavedTools(turn, open);
   const auto learned = siteGuides.learn(trace, terms, check, chat.recalledTexts, false, mayTool);
   // At most one question after a turn.
   const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
@@ -226,7 +231,7 @@ void Session::learnSites(Turn &turn, Provider &provider) {
     system.role = "system";
     system.content = instructions(turn);
     question.role = note.role = "user";
-    question.content = find_if(chat.history.rbegin(), chat.history.rend(), [](const auto &m) { return m.role == "user"; })->content;
+    question.content = turn.asked; // as they wrote it, without the notes and memories beside it
     done.role = "assistant";
     done.content = "Done.";
     note.content = site->request;

@@ -397,6 +397,7 @@ private:
   std::string publisherNotes(Turn &turn, const std::string &site);
   void offerGuide(Turn &turn, const std::string &notes);
   // Adds the tools Skink wrote for the open site to the site's own.
+  bool mayUseSavedTools(const Turn &turn, const std::string &origin) const;
   bool savedToolStands(const Turn &turn, const json &saved) const;
   void addSavedTools(Turn &turn, const json &reply, const std::vector<std::string> &sites, json &list);
   std::string readGuide(Turn &turn, const json &args);

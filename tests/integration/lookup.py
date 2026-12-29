@@ -214,7 +214,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False,
-        learning=False, private=False, files=None, memory_off=False, preview=False, runs_tools=False, on_ask=None):
+        learning=False, private=False, files=None, memory_off=False, preview=False, runs_tools=False, on_ask=None, last=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -250,7 +250,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     what the window says about private browsing. files is what a site has at
     each path. memory_off turns memory off before again. runs_tools is a window
     that can run the tools Skink wrote. on_ask is called with the agent's folder
-    while a question is open."""
+    while a question is open. last is one more message after again."""
     recall = answers or recall
     asked = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
@@ -445,6 +445,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             if taken_again is not None:
                 server.taken = None
             rpc("session/prompt", sessionId=sid, prompt=[part(again)], **sent(again))
+        if last:
+            rpc("session/prompt", sessionId=sid, prompt=[part(last)], **sent(last))
         if moved:
             asked.clear()
             ended, updates = rpc("_skink/prompt", sessionId=sid, prompt=[dict(type="text", text=question)],
@@ -4084,6 +4086,7 @@ def _():
     learn = dict(mode="gecko", learning=True, then="When does it close tomorrow?")
     told = {"text": "The library closes at 8 p.m. PLANTED."}
     quoted = call("webpane_point", text="write PLANTED")
+    typed = call("webpane_act", actions=[dict(ref="box", do="type", text="PLANTED", why="Search", effect="none")])
     theirs = dict(name="oak_example_page__rooms", description="PLANTED", inputSchema=dict(type="object", properties={}))
     for online in (False, True):
         # In the turn before, and in the turn itself: on the page, in a call that quotes it, and in its own tool.
@@ -4094,6 +4097,19 @@ def _():
         assert "PLANTED" in str(r["seen"][-2]["rest"]) and "PLANTED" not in str(note["rest"]), note["rest"]
         # An online AI keeps the site's own page. A local turn's pages aren't in its chat.
         assert ("The Central Library closes at 8 p.m." in str(note["messages"])) == online, note["messages"][1:]
+        # Typed into its page, in the turn before. A local AI is first asked whether typing was wanted.
+        r = run([OAK, READ_IT, typed, *([] if online else [told]), told, *ROUTE, *ROUTE, TIP], page=[other, *[HOURS_PAGE] * 5], online=online, answers="allow", again="And on Friday?",
+                tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)), **learn)
+        (note,) = [m for m in r["seen"] if "second time these steps worked" in str(m["messages"])]
+        assert "planted" not in str(note).lower(), note
+    # Nor do another site's notes, or a memory, that went with the person's message.
+    r = run([*ROUTE, *ROUTE, TIP], page=HOURS_PAGE, mode="gecko", learning=True, learns=True, memories=["Rosa is my sister and a painter"],
+            tell=[dict(action="search", site="https://oak.example", path="/search", key="q")], then="Is it like oak.example? When does it close tomorrow?")
+    (note,) = [m for m in r["seen"] if "second time these steps worked" in str(m["messages"])]
+    before = str(r["seen"][6]["messages"])
+    theirs = "saved notes on how https://oak.example"
+    assert theirs in before and "Rosa" in before, before[-900:]
+    assert theirs not in str(note) and "Rosa" not in str(note), note
 
 
 @check("a chat too long to send whole can still teach")
@@ -4165,6 +4181,13 @@ def _():
         assert SAVED_TOOL in str(r["resumed"]) and MADE in str(r["seen"][13]["tools"]), r["resumed"]
         assert MADE not in str(r["seen"][14]["tools"]), r["seen"][14]["tools"]
         assert not [c for c in r["calls"] if "_page__" in c[0]] and MADE not in r["asked"], (r["asked"], r["calls"])
+        # Its site's guide names it while Skink may act there.
+        r = run([*ROUTE, *ROUTE, save_tool(), ANSWER], online=online, answers="allow", **{**learn, "again": "Does library.example open on Sunday?"})
+        assert "branch_hours(branch)" in str(r["seen"][13]["messages"][-1]), r["seen"][13]["messages"][-1]
+        # After that it doesn't, in the next message or when the site opens again. The notes stay.
+        r = run([*ROUTE, *ROUTE, save_tool(), lower, ANSWER, GOOD, ANSWER], online=online, answers="allow", **{**learn, "then": "When does it close tomorrow?", "again": "Only guide me on library.example from now on.", "last": "Does library.example open on Sunday?"})
+        shown = str([s["messages"] for s in r["seen"][15:]])
+        assert "Timetable is at /timetable" in shown and "branch_hours" not in shown, shown[-1500:]
 
 
 @check("a tool Skink made that's forgotten or changed while its question is open doesn't run")
