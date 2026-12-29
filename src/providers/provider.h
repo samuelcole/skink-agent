@@ -19,10 +19,11 @@ struct Generation {
   // Ends this step instead of the provider's own flag, for work that outlives
   // the turn it came from.
   const std::atomic_bool *stop = nullptr;
-  // Chat Completions counts thinking toward the reply. Some requests used
-  // all 1,024 tokens before producing a word. Allow another 1,024 for the
-  // answer without raising ordinary chat to the memory judge's 4,096.
-  int maxTokens = 2048;
+  // The longest reply requested through Chat Completions, thinking included.
+  // Some models spent all 1,024 tokens thinking. Give ordinary requests as
+  // much room as the memory judge, which sets its own limit separately.
+  static constexpr int kGatewayReplyTokens = 4096;
+  int maxTokens = kGatewayReplyTokens;
 };
 
 // The provider rejected the input before producing any output. Distinct
