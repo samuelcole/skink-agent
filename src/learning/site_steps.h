@@ -24,6 +24,7 @@ struct SiteTrace {
   std::vector<Entry> reads; // origin, path and title
   // Compared in memory, never saved: the addresses the model asked for, before
   // any redirect, and what this turn typed, on which site and by which step.
+  std::vector<std::string> wrote; // the person's own messages in this chat, whole
   std::vector<std::string> asked;
   struct Typed {
     std::string origin, text;

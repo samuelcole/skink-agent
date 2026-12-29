@@ -859,6 +859,24 @@ static void lastCheck() {
   }
 }
 
+// A page the person names in this chat is theirs, though a memory names it too.
+// One that only the memory names, or one below it, isn't.
+static void namedAgain() {
+  for (const auto &[wrote, learns] : vector<pair<string, bool>>{
+           {"Open shop.example/roster/violet again", true}, {"Open shop.example/roster", false}, {"Open the roster", false}}) {
+    Store store;
+    SiteTrace visit;
+    visit.wrote = {wrote};
+    visit.open(shop + "/", "Home");
+    visit.open(shop + "/roster/violet", "Roster");
+    visit.read(shop + "/roster/violet", "Roster");
+    PersonalTerms terms;
+    terms.hear(wrote); // as every message is
+    store.guides.learn(visit, terms, anything, {"They asked: open shop.example/roster/violet"});
+    require(store.guides.read(shop).is_null() != learns);
+  }
+}
+
 // A password, a card number or a code, if one ever was typed, isn't in what's
 // saved, wherever the site then shows it.
 static void secrets() {
@@ -1060,6 +1078,7 @@ int main(int argc, char **argv) {
   if (on("published")) publishedWords();
   if (on("said")) saidWords();
   if (on("last")) lastCheck();
+  if (on("named")) namedAgain();
   if (on("secrets")) secrets();
   if (on("locked")) locked();
   if (on("unchanged")) unchangedPage();

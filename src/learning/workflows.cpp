@@ -196,11 +196,11 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
   // A visit that followed a remembered address teaches nothing, even if the
   // site sent it somewhere else: where it led can say as much as the address.
   if (any_of(trace.asked.begin(), trace.asked.end(),
-             [&](const string &url) { return namesRecalledPage(url, recalled); }))
+             [&](const string &url) { return namesRecalledPage(url, recalled, trace.wrote); }))
     return learned;
   for (const auto *list : {&trace.steps, &trace.reads})
     if (any_of(list->begin(), list->end(), [&](const SiteTrace::Entry &entry) {
-          return !entry.observed.empty() && namesRecalledPage(entry.observed, recalled);
+          return !entry.observed.empty() && namesRecalledPage(entry.observed, recalled, trace.wrote);
         }))
       return learned;
   const auto &own = terms.said;
@@ -234,7 +234,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
             if (!entry.query.empty())
               addresses.push_back(origin + entry.path + "?" + entry.query);
           }
-      if (disclosesMemory(addresses, recalled, {}))
+      if (disclosesMemory(addresses, recalled, trace.wrote))
         continue;
     }
     const auto taught = induce(trace, origin, terms, own, read(origin));
@@ -284,7 +284,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
     // recreate notes another window removed in the meantime.
     // Compare the actual string values, before JSON escaping changes
     // quotes, newlines and backslashes in remembered words.
-    if (trace.generation != generation() || disclosesMemory(incoming, recalled, {}) ||
+    if (trace.generation != generation() || disclosesMemory(incoming, recalled, trace.wrote) ||
         !mayKeep || !mayKeep(origin + "\n" + incoming.dump()))
       continue;
     changeGuide(origin, [&](json &guide) {

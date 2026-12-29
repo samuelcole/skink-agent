@@ -4538,6 +4538,20 @@ def _():
     assert not r["guides"], r["guides"]
 
 
+@check("asking again for the same page teaches, though a memory has the first question")
+def _():
+    first = "When does https://library.example/hours say it closes?"
+    script = [call("webpane_open", url="https://library.example/hours"), READ_IT, FOUND, ANSWER]
+    how = dict(mode="gecko", page=HOURS_PAGE, learning=True, recall="allow")
+    for online in (False, True):
+        for memory in (first, "The person asked: " + first):
+            r = run(script, question=first, memories=[memory], online=online, **how)
+            assert "/hours" in str(r["guides"]), (online, memory, r["guides"])
+        # Not when only the memory has the address.
+        r = run(script, question="When does the library close?", memories=[first], online=online, **how)
+        assert not r["guides"], (online, r["guides"])
+
+
 @check("a password, a card number or a code never reaches what's learned, and a private window learns nothing")
 def _():
     how = dict(mode="gecko", page=HOURS_PAGE, learning=True, answers="allow", tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))

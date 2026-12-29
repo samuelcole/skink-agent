@@ -141,6 +141,7 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
   {
     lock_guard<mutex> guard(userWordsGuard);
     out.terms = userWords[turn.sid].terms;
+    out.trace.wrote = userWords[turn.sid].messages;
   }
   out.recalled = chat.recalledTexts;
   out.system = instructions(turn);
