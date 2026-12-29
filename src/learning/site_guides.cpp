@@ -5,6 +5,7 @@
 #include <fstream>
 #include <regex>
 #include <set>
+#include <thread>
 #include <vector>
 using namespace std;
 using json = nlohmann::json;
@@ -204,6 +205,17 @@ void SiteGuides::save(const string &origin, const json &searches, const json &gu
   saveStore(file(origin), data);
 }
 
+bool SiteGuides::learning(const function<void()> &change) const {
+  for (int tries = 0; tries < 10; ++tries) {
+    if (tries)
+      this_thread::sleep_for(chrono::milliseconds(20));
+    unique_lock<mutex> guard(changing, try_to_lock);
+    if (guard && tryFileLock(folder, change))
+      return true;
+  }
+  return false;
+}
+
 void SiteGuides::changeGuide(const string &origin, const function<void(json &)> &change, bool keep) const {
   if (folder.empty() || !publicSite(origin))
     return;
@@ -212,8 +224,7 @@ void SiteGuides::changeGuide(const string &origin, const function<void(json &)> 
     change(guide);
     return;
   }
-  lock_guard<mutex> guard(changing);
-  withFileLock(folder, [&] {
+  learning([&] {
     // Memory may have been turned off while waiting for another window.
     if (mayWriteSteps && !mayWriteSteps())
       return;

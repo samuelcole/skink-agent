@@ -500,6 +500,15 @@ set<u32string> wordsOf(const string &text) {
   return words;
 }
 
+set<u32string> everyWordOf(const string &text) {
+  set<Text> words;
+  eachRun(codePoints(text), [&](View run, bool word) {
+    if (word)
+      words.insert(lower(Text(run)));
+  });
+  return words;
+}
+
 void PersonalTerms::hear(const string &message) {
   for (auto &word : wordsOf(message)) {
     if (said.size() >= mostSaid)
@@ -515,6 +524,7 @@ void PersonalTerms::type(const string &value) {
   const auto text =
       value.substr(start, value.find_last_not_of(" \t\r\n") - start + 1);
   hear(text);
+  typedWords.merge(everyWordOf(text));
   // Shorter values ("11") would take the site's own words with them.
   if (codePoints(text).size() < 3 ||
       find(typed.begin(), typed.end(), text) != typed.end())
