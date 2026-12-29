@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <regex>
+#include <sstream>
 #include <thread>
 using namespace std;
 class Scripted final : public Provider {
@@ -46,6 +47,23 @@ public:
         (words.find("carry on with that request?") != string::npos &&
          words.find("The stuffed one") != string::npos)) {
       reply.content = "no";
+      return reply;
+    }
+    // Asked what to save about a site: a tool, if it may.
+    if (words.find("second time these steps worked") != string::npos) {
+      reply.content = "nothing";
+      for (const auto &tool : step.tools)
+        if (tool.name == "pages__webpane_tool_save") {
+          auto &call = reply.tool_calls.emplace_back();
+          call.id = "saved";
+          call.name = tool.name;
+          call.arguments = nlohmann::json{
+              {"name", "reserve_item"},
+              {"description", "Reserves an item in the shop."},
+              {"code", "return {left: reserve(input.what, input.count), visitor: await (await fetch(\"/seen\")).text()};"},
+              {"inputSchema", {{"type", "object"}, {"properties", {{"what", {{"type", "string"}}}, {"count", {{"type", "integer"}}}}}}}}.dump();
+          reply.content.clear();
+        }
       return reply;
     }
     if (words.ends_with("Answer with one word, yes or no.") &&
@@ -115,7 +133,9 @@ public:
       if (step.chunk)
         step.chunk(reply.content);
     } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
-      const auto script = nlohmann::json::parse(words.substr(at + 5));
+      // Skink's own notes can follow the calls.
+      nlohmann::json script;
+      istringstream(words.substr(at + 5)) >> script;
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
         // The agent's own read on hand-back isn't a scripted step.

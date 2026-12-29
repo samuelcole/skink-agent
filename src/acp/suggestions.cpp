@@ -35,7 +35,7 @@ void Session::suggestionRequest(const json &id, const json &p) {
       auto fields = suggestions.fields(target);
       auto item = items.add(fields);
       try {
-        suggestions.remove(target);
+        suggestions.pick(target);
       } catch (...) {
         items.remove(item.at("identifier"));
         throw;
