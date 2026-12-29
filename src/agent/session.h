@@ -884,7 +884,8 @@ private:
                                 const std::string &method, json params);
   void registerRecall(Turn &turn, const std::vector<std::string> &contents,
                       const json &receipts = json::array());
-  json mcp(Turn &turn, std::string method, json params);
+  json mcp(Turn &turn, std::string method, json params, long timeoutSeconds = 0);
+  bool checkMovedOn(Turn &turn);
   json tools(Turn &turn);
   std::string refreshTools(Turn &turn);
   // Returns the resolved outcome ("allowed", "denied", "expired" or

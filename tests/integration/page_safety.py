@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from memory_runtime import make_runtime
 
@@ -59,6 +60,8 @@ class Pages(BaseHTTPRequestHandler):
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_act", "webpane_point", "webpane_close", "web_search",
                 "browser_choose",                 "linked__find", SITE_TOOL)])
+            if getattr(self.server, "observe", None) and self.server.calls:
+                result["_meta"] = dict(skink=dict(openPage=self.server.observe()))
         elif request["method"] == "tools/call":
             name = request["params"]["name"]
             if name == "webpane_targets":  # what the window says is on the page
@@ -125,7 +128,7 @@ class Agent:
     def send(self, **msg):
         print(json.dumps(dict(jsonrpc="2.0", **msg)), file=self.proc.stdin, flush=True)
 
-    def ask(self, words, *calls, typed=True, retry=False):
+    def ask(self, words, *calls, typed=True, retry=False, ended="end_turn"):
         """One turn that makes exactly these calls. Returns what reached the pages server."""
         self.server.calls.clear()
         # Each action says why and what it does. That's for the person, so the page isn't sent it.
@@ -137,7 +140,7 @@ class Agent:
                            annotations=dict(audience=["assistant"])))
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=prompt,
                          _meta=dict(skinkTyped=typed, skinkRetry=retry))
-        assert reply["result"]["stopReason"] == "end_turn", reply
+        assert reply["result"]["stopReason"] == ended, reply
         return list(self.server.calls)
 
     def open(self, sid=None):
@@ -309,6 +312,75 @@ def memory_stays_away_from_pages():
             with agent(root, server, mode, memory=False) as a:
                 a.open(sid)
                 assert a.ask("Go on.", ("web_search", dict(query=MEMORY))) == [], mode
+
+
+def check_wait(case):
+    opening = ("webpane_open", dict(url=ORIGIN + "/"))
+    read = ("webpane_read", {})
+    checking = dict(host="shop.example", path="/", title=CHECK["title"])
+    title = "Not found" if case == "error" else "Shoes"
+    after = dict(checking, path="/next", title=title)
+    with store([]) as (root, server), agent(root, server, memory=False) as a:
+        a.open()
+        observed = []
+
+        def observe():
+            now = time.monotonic()
+            observed.append((now, list(server.calls)))
+            if case == "query":
+                return after
+            if case == "stop" and len(observed) == 2:
+                a.send(method="session/cancel", params=dict(sessionId=a.sid))
+            if len(observed) == 1 or case in ("stop", "persistent"):
+                return checking
+            if case == "second":
+                return after if len(observed) == 2 else dict(checking, title="Verify you are human")
+            if case == "passes" and now - observed[0][0] < 3:
+                return checking
+            if case == "error" and len(observed) == 3:
+                return None  # breaks a pair of matching reports
+            return after
+
+        server.observe = observe
+        first = dict(CHECK, url=ORIGIN + "/?__cf_chl_rt_tk=x", title=title) if case == "query" else CHECK
+        server.replies = {"webpane_open": (json.dumps(first), True),
+                          "webpane_read": (f"URL: {ORIGIN}/next\nTitle: {title}\n\n{title}", False)}
+        if case == "action":
+            # The first press may have worked. Even if the check clears, don't
+            # continue to a read and a possible second press in the same turn.
+            click = ("webpane_act", dict(actions=[dict(do="click", ref="e1")]))
+            server.replies["webpane_act"] = (json.dumps(CHECK), True)
+            calls = a.ask("Choose shoes.", click, read, click)
+            assert calls == [click] and "person" in a.answer, (calls, a.answer)
+            return
+        start = time.monotonic()
+        calls = a.ask("Find shoes. TELL", opening, read, ended="cancelled" if case == "stop" else "end_turn")
+        elapsed = time.monotonic() - start
+        if case in ("passes", "error"):
+            assert calls == [opening, read], (calls, a.answer)
+            samples = [t for t, seen in observed if seen == [opening]]
+            assert samples[-1] - samples[0] >= (3.45 if case == "passes" else 1.95), samples
+            assert title in a.tools[-1][1] and "person" not in a.answer, (a.tools, a.answer)
+            if case == "error":
+                assert "Not found" in a.answer and "found results" not in a.answer.lower(), a.answer
+        else:
+            assert calls == [opening], calls
+            if case == "stop":
+                assert len(observed) == 2 and elapsed - (observed[-1][0] - start) < 1, elapsed
+            else:
+                assert "person" in a.answer, a.answer
+                assert elapsed < 2 if case == "query" else 9 <= elapsed < 13, elapsed
+        if case in ("passes", "error", "query"):
+            # The 403 is still a failed open. Only its description changes.
+            assert a.tools[0][0] == "failed", a.tools
+            live = a.steps
+            assert "result" in a.rpc("session/close", sessionId=a.sid)
+            a.open(a.sid)
+            for steps in (live, a.steps):
+                # A plain failed open has no added field, as in older logs.
+                changed = case != "query"
+                assert ("The page changed" in steps) == changed, steps
+                assert ("Couldn't open that page" in steps) != changed, steps
 
 
 def a_bot_check_goes_to_the_person():
@@ -528,6 +600,14 @@ def settings_manage_site_searches():
 
 
 failures = 0
+for case in ("passes", "persistent", "stop", "error", "second", "query", "action"):
+    try:
+        check_wait(case)
+        print("ok check_wait", case)
+    except AssertionError as error:
+        failures += 1
+        print("FAILED check_wait", case, str(error)[:600])
+
 for check in (closing_a_page, settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:

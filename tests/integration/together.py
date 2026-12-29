@@ -66,6 +66,7 @@ class Server(ThreadingHTTPServer):
         self.refusals = {}  # task: [Retry-After, ...] still to be given
         self.mute = {}  # task: set once the AI may say whether to keep its words
         self.opens = False  # whether the browser can open pages
+        self.checks = {}  # task: [check observed, page moved on]
         self.listing = {}  # task: [set once its tools are asked for, set to answer]
         self.slow = {}  # task: seconds it takes to say so
         self.vague = {}  # task: how many times more it gives no answer to that
@@ -197,9 +198,17 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.opens:
                 result["tools"].append({"name": "webpane_open", "description": "open", "inputSchema": {
                     "type": "object", "properties": {"url": {"type": "string"}}}})
+            if task in self.server.checks and any(t == task for t, _ in self.server.used):
+                seen, clear = self.server.checks[task]
+                title = "Hours" if clear.is_set() else "Just a moment..."
+                result["_meta"] = dict(skink=dict(openPage=dict(host="library.example", path="/hours", title=title)))
+                seen.set()
         elif request["method"] == "tools/call":
             self.server.used.append((task, request["params"]["arguments"]))
             result = {"content": [{"type": "text", "text": "page-of-" + task}]}
+            if task in self.server.checks:
+                page = dict(url="https://library.example/hours", title="Just a moment...", status=403)
+                result = dict(isError=True, content=[dict(type="text", text=json.dumps(page))])
         body = json.dumps({"jsonrpc": "2.0", "id": request.get("id"), "result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -994,6 +1003,27 @@ def too_many_requests():
         start = time.monotonic()
         assert client.reply(client.prompt("say", "bob"))["error"]["data"]["reason"] == "limit_reached"
         assert time.monotonic() - start < 3
+
+
+def a_page_check_holds_no_place():
+    with tempfile.TemporaryDirectory() as folder:
+        log = Path(folder) / "thinking"
+        with agent(["ann", "bob"], native=True, env={"SKINK_TEST_THINKING": str(log)}) as (client, server):
+            server.opens = True
+            seen, clear = server.checks["ann"] = threading.Event(), threading.Event()
+            a = client.prompt("open https://library.example/hours and say", "ann", skinkTyped=True)
+            assert seen.wait(5), (client.said("ann"), server.used)
+            b = client.prompt("wait-please", "bob")
+            # Bob must actually start thinking before Ann's check can clear.
+            until(lambda: log.exists() and "began" in log.read_text(), "bob thinks during the check", 5)
+            clear.set()
+            client.reaches("ann", "queued")
+            assert client.listed() == {"ann": "queued", "bob": "running"}
+            client.stop("bob")
+            client.ended(b, "cancelled")
+            client.ended(a)
+            assert client.said("ann") == "Found it.", client.said("ann")  # fixture's reply after a tool
+            assert server.used == [("ann", {"url": "https://library.example/hours"})], server.used
 
 
 def one_ai_for_all():
@@ -2048,6 +2078,7 @@ for name, check in [
     ("deleting loses no answer", deleting_loses_no_answer),
     ("a failed delete loses no answer", a_failed_delete_loses_no_answer),
     ("too many requests", too_many_requests),
+    ("a page check holds no place", a_page_check_holds_no_place),
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
     ("looking things up", looking_things_up),
