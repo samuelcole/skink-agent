@@ -438,22 +438,23 @@ def closing_a_page_after_a_failed_delete():
 
 def stopping_while_another_process_has_the_list():
     """An answer is saved, which first undoes a deletion, but another process
-    has the list and doesn't give it back. Another task, already with its AI,
-    still stops. One that hasn't read the list yet would wait for it."""
+    has the list and doesn't give it back. Another task, already with an AI of
+    its own, still stops. One that hasn't read the list yet would wait for it."""
     import fcntl
     with tempfile.TemporaryDirectory(prefix="skink-gate-") as folder:
-        gate, saving, thinking = (Path(folder, name) for name in ("gate", "saving", "thinking"))
-        env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving),
-               "SKINK_TEST_THINKING": str(thinking)}
-        with agent(["ann", "bob", "cat"], native=True, env=env) as (client, _):
+        gate, saving = Path(folder, "gate"), Path(folder, "saving")
+        env = {"SKINK_TEST_GATE": str(gate), "SKINK_TEST_REMOVAL_CRASH": "full", "SKINK_TEST_UNDO_PAUSE": str(saving)}
+        with agent(["ann", "bob", "cat"], native=True, env=env) as (client, server):
             client.ended(client.prompt("say", "bob"))
             gone = with_a_page(client, "bob")["id"]
-            a, c = client.prompt("gate-please", "ann"), client.prompt("wait-please", "cat")
+            # Before there is a deletion to find: the first to find it is paused.
+            c = on(client, server, "cat", "one", "hold")
+            until(lambda: "cat" in server.asked, "cat's AI to be at work")
+            a = client.prompt("gate-please", "ann")
             until(lambda: Path(f"{gate}.reached").exists(), "ann's AI to be at work")
             assert "error" in client.reply(client.begin("skink/items", action="remove", id=gone))
             gate.touch()
             until(lambda: Path(f"{saving}.reached").exists(), "her answer to find the deletion")
-            until(thinking.exists, "cat's AI to be at work")
             with open(Path(client.store, "items/lock"), "r+") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 saving.touch()
