@@ -391,6 +391,23 @@ bool SiteGuides::forget(const string &origin) const {
   return removed;
 }
 
+void SiteGuides::clear() const {
+  lock_guard<mutex> guard(changing);
+  if (folder.empty() || (!learns && !filesystem::exists(folder)))
+    return;
+  withFileLock(folder, [&] {
+    // First, so that nothing learned meanwhile comes back.
+    if (learns || filesystem::exists(folder / ".generation"))
+      saveStore(folder / ".generation", TaskLog::mintIdentifier());
+    vector<filesystem::path> files;
+    for (const auto &entry : filesystem::directory_iterator(folder))
+      if (!entry.path().filename().string().starts_with("."))
+        files.push_back(entry.path());
+    for (const auto &path : files)
+      filesystem::remove(path);
+  });
+}
+
 string SiteGuides::shown(const string &origin, bool steps) const {
   string said;
   for (const auto &search : searches(origin))

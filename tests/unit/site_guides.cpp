@@ -224,7 +224,31 @@ static void sharedFile() {
   require(guides.forget(shop) && !filesystem::exists(path));
 }
 
+// Everything goes at once, damaged files too, and a visit under way is void.
+static void cleared() {
+  Store store;
+  const auto &guides = store.guides;
+  for (const string &site : {shop, wiki})
+    require(guides.keepSearch(site, "/search", "q"));
+  const auto folder = guides.file(shop).parent_path();
+  for (const char *name : {"https-odd.example.json", "https-shop.example.tools", "https-shop.example.json.tmp"})
+    ofstream(folder / name) << "damaged";
+  const string before = guides.generation();
+  guides.clear();
+  require(guides.list("").at("total") == 0 && !guides.generation().empty() && guides.generation() != before);
+  for (const auto &entry : filesystem::directory_iterator(folder))
+    require(entry.path().filename().string().starts_with("."));
+  require(guides.keepSearch(shop, "/search", "q"));
+  // Nothing to clear, and nothing being learned: nothing is written.
+  Store unused;
+  filesystem::remove_all(unused.root);
+  unused.guides.open(unused.root.string(), {}, false);
+  unused.guides.clear();
+  require(!filesystem::exists(unused.root));
+}
+
 int main() {
+  cleared();
   sharedFile();
   told();
   kept();
