@@ -67,7 +67,7 @@ std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
 class TaskLog {
   using json = nlohmann::json;
   std::filesystem::path path;
-  std::string textBuffer;
+  std::vector<json> textBuffer; // ordinary runs and separate handoff chunks
   int sequence = 0;
   std::unique_ptr<std::mutex> guard = std::make_unique<std::mutex>();
   // Every closed receipt's controlId, built with one scan at open() (and

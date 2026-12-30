@@ -843,6 +843,27 @@ def what_was_done_survives_a_full_disk():
         assert len(c.asked) == len(c.window.calls) == 1 and c.said[-1][1].startswith("Denied. Do not retry."), c.said
 
 
+def a_handoff_survives_a_full_disk():
+    for reason in ("bot_check", "sign_in"):
+        with chat(OWN) as c:
+            log = c.root / "tasks" / (c.sid + ".jsonl")
+            try:
+                if reason == "bot_check":
+                    check = json.dumps(dict(url=ORIGIN + "/", title="Just a moment..."))
+                    c.window.results = [dict(isError=True, content=[dict(type="text", text=check)])]
+                    c.window.during = lambda: log.chmod(0o400)
+                    c.do(("webpane_read", {}))
+                    assert "person" in c.reply, c.reply
+                else:
+                    c.window.targets["pw"] = dict(PLAIN, role="textbox", name="Password", secret=True)
+                    c.window.looking = lambda: log.chmod(0o400)
+                    c.act(dict(ref="pw", do="type", text="made-up", **WHY))
+                    assert "yours to fill in" in c.reply, c.reply
+                assert [mark for mark, _ in c.handoffs] == [dict(reason=reason)], c.handoffs
+            finally:
+                log.chmod(0o600)
+
+
 def a_small_model_is_told_to_act():
     """Told only to read and answer, it read the buttons' page and pressed none."""
     def prompt(c):
@@ -2431,7 +2452,7 @@ for check in closing if "closing" in sys.argv[2:] else (replying_instead_of_allo
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_handoff_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     # A hang ends the run without flushing, so the name goes out first.
     print("running", check.__name__, flush=True)
     faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)

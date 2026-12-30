@@ -1929,6 +1929,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const auto &left = attempt.left;
     turn.movedOn = false;
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
+    turn.botCheckHandoff = false;
     turn.replied = false;
     turn.askedFirst.clear();
     turn.undoneSteps.clear();

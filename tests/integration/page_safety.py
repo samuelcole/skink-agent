@@ -448,7 +448,19 @@ def a_handoff_survives_restart_in_its_own_task():
             server.replies = {"webpane_open": (json.dumps(CHECK), True)}
             a.ask("Open it.", ("webpane_open", dict(url=ORIGIN + "/")))
             sid, words = a.sid, a.answer
+            # Reuse a live turn object in another task, without a close or load.
+            a.open()
+            a.ask("Open it.", ("webpane_open", dict(url=ORIGIN + "/")))
+            assert a.handoffs
+            server.replies = {"webpane_read": (json.dumps(dict(url=ORIGIN + "/", title="Shoes")), False)}
+            a.ask("Done.", ("webpane_read", {}))
+            assert a.answer == "OK" and not a.handoffs, a.handoffs
+            a.ask("Hello.")
+            assert not a.handoffs, a.handoffs
+            other = a.sid
         with agent(root, server, memory=False) as a:
+            a.open(other)
+            assert not a.handoffs
             a.open()
             assert not a.handoffs
             a.open(sid)
