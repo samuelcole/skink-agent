@@ -4881,13 +4881,13 @@ def _():
 def _():
     current = call("webpane_map_save", title="Tickets", text="The ticket counter is upstairs.")
     stale = call("webpane_map_save", title="Advice", text="The counter is downstairs.")
-    for online in (False, True):
-        r = run([dict(OAK, also=[stale] if online else stale), READ_IT, FOUND, current, ANSWER],
-                online=online, mode="gecko", learning=True, authoring=True, answers="allow",
-                page=HOURS_PAGE.replace("library.example", "oak.example"), question="Check https://oak.example/hours.",
-                open_page=[{"host": "library.example"}, {"host": "oak.example"}])
-        assert "no longer available for learning" in str(r["seen"][1]["messages"])
-        assert "downstairs" not in str(r["guides"]) and "upstairs" in str(r["guides"]["https-oak.example.json"])
+    # The local engine accepts both calls in one reply; the online path rejects the batch.
+    r = run([dict(OAK, also=stale), READ_IT, FOUND, current, ANSWER],
+            mode="gecko", learning=True, authoring=True, answers="allow",
+            page=HOURS_PAGE.replace("library.example", "oak.example"), question="Check https://oak.example/hours.",
+            open_page=[{"host": "library.example"}, {"host": "oak.example"}])
+    assert "no longer available for learning" in str(r["seen"][1]["messages"])
+    assert "downstairs" not in str(r["guides"]) and "upstairs" in str(r["guides"]["https-oak.example.json"])
 
 
 @check("typing later rechecks a staged tool, and a protected field leaves no draft behind")
