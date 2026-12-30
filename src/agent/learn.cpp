@@ -400,22 +400,23 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
       const auto reply = provider.generate({"memory-behind", asked, tools, {}, false, &learnStopped});
       if (!allowed() || chrono::steady_clock::now() >= deadline)
         break;
-      if (reply.tool_calls.empty() || (reply.tool_calls.size() == 1 && reply.tool_calls[0].name == kSaveTopic)) {
-        if (reply.tool_calls.empty()) {
-          said = reply.content;
-        } else {
-          const auto sent = json::parse(reply.tool_calls[0].arguments, nullptr, false);
-          if (!sent.is_object() || sent.size() != 2 || !sent.value("title", json()).is_string() ||
-              !sent.value("text", json()).is_string() || sent.at("title").get<string>().find_first_of("\r\n") != string::npos) {
-            failed = "topic-format";
-            break;
-          }
-          said = "Topic: " + sent.at("title").get<string>() + "\n" + sent.at("text").get<string>();
-        }
-        if (said.empty()) {
+      if (reply.tool_calls.empty()) {
+        // Only an explicit save can write. Prose, including a refusal or an
+        // account of what the AI would have saved, settles the workflow.
+        if (reply.content.empty())
           failed = "empty-reply";
+        else
+          said = "nothing";
+        break;
+      }
+      if (reply.tool_calls.size() == 1 && reply.tool_calls[0].name == kSaveTopic) {
+        const auto sent = json::parse(reply.tool_calls[0].arguments, nullptr, false);
+        if (!sent.is_object() || sent.size() != 2 || !sent.value("title", json()).is_string() ||
+            !sent.value("text", json()).is_string() || sent.at("title").get<string>().find_first_of("\r\n") != string::npos) {
+          failed = "topic-format";
           break;
         }
+        said = "Topic: " + sent.at("title").get<string>() + "\n" + sent.at("text").get<string>();
         // Check without settling the workflow. Don't echo rejected text or
         // identify a word: the model might not have seen the private source.
         if (tries == 2 && siteGuides.takeTopic(site->origin, site->repeated, said, lesson.terms, safe,
