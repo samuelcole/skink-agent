@@ -75,10 +75,20 @@ set_tests_properties(memory-fit PROPERTIES TIMEOUT 900)
 agent_test(startup startup MODEL)
 agent_test(tasks tasks MODEL TARGET tasks-agent)
 
+add_test(NAME together COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/together.py" "$<TARGET_FILE:skink-agent>"
+  "$<TARGET_FILE:tasks-agent>")
+set_tests_properties(together PROPERTIES TIMEOUT 900)
+
 add_test(NAME items COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/items.py" "$<TARGET_FILE:tasks-agent>"
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(items PROPERTIES TIMEOUT 120)
+if(UNIX)
+  add_test(NAME list-lock COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/list_lock.py" "$<TARGET_FILE:tasks-agent>")
+  set_tests_properties(list-lock PROPERTIES TIMEOUT 60)
+endif()
 
 add_test(NAME drafts COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/drafts.py" "$<TARGET_FILE:tasks-agent>"

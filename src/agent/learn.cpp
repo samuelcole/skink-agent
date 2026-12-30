@@ -20,6 +20,54 @@ bool siteLearningOn() { return environmentVariable("SKINK_SITE_LEARNING") == "1"
 // without the setting above.
 bool siteAuthoringOn() { return siteLearningOn() && environmentVariable("SKINK_SITE_AUTHORING") == "1"; }
 
+// A hand run belongs to a document, not to a chat or a model turn. Pass
+// only its observed controls to the same learner; never request authoring.
+json Session::siteEpisode(const json &params) {
+  if (params.at("action") == "start") {
+    require(params.size() == 1);
+    return {{"generation", siteGuides.generation()}};
+  }
+  require(params.size() == 4 && params.at("action") == "learn");
+  const string origin = params.at("origin");
+  const auto &steps = params.at("steps");
+  require(publicSite(origin) && steps.is_array() && steps.size() >= 2 && steps.size() <= 32);
+  SiteTrace trace;
+  trace.browsed = true;
+  trace.generation = params.at("generation").get<string>();
+  const auto &first = steps.front();
+  require(first.size() == 2 && first.at("do") == "open");
+  const string path = first.at("path");
+  require(path.starts_with('/') && path.size() <= 128 && path.find("//") == string::npos &&
+          path.find_first_not_of("/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-") == string::npos);
+  trace.open(origin + path, "");
+  bool clicked = false;
+  for (size_t i = 1; i < steps.size(); ++i) {
+    const auto &step = steps.at(i);
+    require(step.size() == 3); // no text, even on a type step
+    const string what = step.at("do"), role = step.at("role"), name = step.at("name");
+    require((what == "click" && (role == "button" || role == "link")) ||
+            (what == "type" && (role == "searchbox" || role == "textbox")));
+    require(!name.empty() && name.size() <= 320 && name.find_first_of("0123456789@\r\n") == string::npos);
+    trace.act(origin, what, role, name);
+    clicked |= what == "click";
+  }
+  require(clicked);
+  // No chat id: exclude personal words and recalls from every open chat.
+  PersonalTerms terms;
+  vector<string> recalled;
+  {
+    lock_guard<mutex> guard(userWordsGuard);
+    for (const auto &[id, words] : userWords) {
+      terms.said.insert(words.terms.said.begin(), words.terms.said.end());
+      terms.typed.insert(terms.typed.end(), words.terms.typed.begin(), words.terms.typed.end());
+    }
+    for (const auto &[id, chat] : live)
+      recalled.insert(recalled.end(), chat.recalledTexts.begin(), chat.recalledTexts.end());
+  }
+  siteGuides.learn(trace, terms, [this](const string &) { return memoryEnabled && !memoryStopped; }, recalled);
+  return json::object();
+}
+
 json guideTool() {
   const json words = {{"type", "string"}};
   return {
@@ -72,7 +120,10 @@ static json sentTool(const string &origin, const json &tool) {
 
 // Whether the window can run them, and this chat's level there lets Skink act.
 bool Session::mayUseSavedTools(const Turn &turn, const string &origin) const try {
-  return siteAuthoringOn() && turn.savedToolsRun && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
+  // Checked when listing and again after permission. Once another task has
+  // intervened, finishing it cannot revive an earlier offer or yes.
+  return turn.savedToolsRun && (!severalTasks || !turn.learnStopped) &&
+         siteAuthoringOn() && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
 } catch (...) {
   return false; // settings that can't be read might have said no
 }
@@ -272,7 +323,8 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
 // Stop or quitting ends it. It's that turn's own provider, so the account is the
 // chat's too. Nothing it says is run or shown: it can only become a topic or a
 // tool.
-void Session::learnSites(const Lesson &lesson, Provider &provider) {
+void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
+  auto &learnStopped = turn.learnStopped;
   const auto mayKeep = [&](const string &) { return memoryEnabled.load(); };
   const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
   // At most one question after a turn.
@@ -298,8 +350,21 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   vector<common_chat_tool> tools;
   if (offers)
     tools.push_back(lesson.save);
+  struct Place {
+    Line *line;
+    uint64_t ticket;
+    ~Place() {
+      if (ticket)
+        line->leave(ticket);
+    }
+  } place{turn.line, turn.line ? turn.line->joinIfIdle(learnStopped) : 0};
+  if (place.line && !place.ticket)
+    return;
+  // The gateway stops the request on sign-out. Also discard a reply that
+  // reached us just as the window withdrew this account.
+  const auto allowed = [&] { return !learnStopped && memoryEnabled && !*provider.left; };
   const auto safe = [&](const string &words) {
-    return !learnStopped && memoryEnabled && !disclosesMemory(json::parse(words), lesson.recalled, {});
+    return allowed() && !disclosesMemory(json::parse(words), lesson.recalled, {});
   };
   mutex guard;
   condition_variable answered;
@@ -313,7 +378,7 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   json tool;
   try {
     // A refused tool can be put right once, from what the refusal says.
-    for (int tries = 2; tries && !learnStopped; --tries) {
+    for (int tries = 2; tries && allowed(); --tries) {
       // Background work: a chat's own message goes first.
       const auto reply = provider.generate({"memory-behind", asked, tools, {}, !offers, &learnStopped});
       if (reply.tool_calls.empty()) {
@@ -352,7 +417,7 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   }
   answered.notify_all();
   limit.wait();
-  if (learnStopped || (said.empty() && tool.is_null()))
+  if (!allowed() || (said.empty() && tool.is_null()))
     return;
   if (!tool.is_null()) {
     if (!siteGuides.keepTool(site->origin, tool, lesson.terms, safe, lesson.trace.generation, lesson.recalled).empty())

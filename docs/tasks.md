@@ -19,26 +19,32 @@ An item with a chat is returned with that chat's `status` (as in `session/list`)
 
 Archiving deletes nothing. An archived item takes the items under it off the list without changing their state, so putting it back (`"state": "open"`) restores them as they were.
 
-Some failures carry a `reason`. `items_unreadable` means the file exists but is damaged, unreadable or from a newer build: it is never treated as an empty list and never written over. `other_provider` means a removal covers a chat whose store can't be opened here, or that a provider this build doesn't know started. Nothing is removed.
+Some failures carry a `reason`. `items_unreadable` means the list is damaged, unreadable, from a newer build or still locked by another process. Skink never treats it as empty or writes over it. A list, draft or suggestion request that can't get the lock after a short wait fails. It won't run later: try again when the other copy is finished. If a removal needs recovery at startup and the list stays locked for three seconds, the agent reports that the store is in use. `other_provider` means a removal covers a chat whose store can't be opened here, or that a provider this build doesn't know started. Nothing is removed.
 
 A chat stays in the store of the provider that started it, which its `sessionId` names. After a change of provider it can still be loaded and removed. A `session/prompt` in one is refused with the reason `other_provider` unless it carries `_meta.skinkShare: true`, which a client sends only once the person has agreed to share that conversation with the new provider. Its new turns are kept in the same store.
 
 For Try again the browser can send `_meta.skinkRetry: true` on `session/prompt`. This grants no permission. If the last turn failed on the same question and already opened the requested address, Skink skips the automatic open. The task log keeps that fact across failed retries, not a copy of the address. On a retry, `_meta.skinkHasPage` says whether the task has a page, even one in the background, without reporting its location or contents. The model cannot reopen that address over an existing page. If the page was closed, the model can ask to open it. Sending the same words without the flag is a new request.
 
+If the previous try failed without answering or doing anything, Try again sends the question to the AI once. The new `turn_start` carries `retry: true`. Its `user_message_chunk` carries `_meta.skink.retry: true` both live and on replay, so the window can replace the previous question and failure note. Even a partial reply or a tool call keeps the attempts separate. Without the mark, clients should keep both messages. Older clients can ignore the mark.
+
 `typed: true` on an item says that the person typed its `text`. The browser no longer knows that after a restart, and only words a person typed are saved to memory. Only the browser can say it, only as it adds the item, and only `true` is kept. An item without it, such as one from before or an accepted suggestion, counts as not typed. The browser's own edits leave it as it is; an edit by any other program takes it away. In the same way, a `turn_start` in the task log has `typed: true` if the browser sent the message with `_meta.skinkTyped: true`, and its `user_message_chunk` then carries `_meta.skink.typed: true`, live and in a replay.
 
 A full disk while saving an item or draft gives `error.data.reason: "no_space"`. Other write failures don't.
 
+If the last turn failed because a known sign-in ended, the item also has `stopReason`, for example `{"reason":"sign_in_changed","provider":"ChatGPT"}`. The optional `signIn` field on `turn_end` stores only these [fixed labels](protocol.md#several-tasks-at-once), including `key_refused` for a direct refusal. A new turn (including a retry) supersedes it. Older logs need no change.
+
 Only an ACP client can call `skink/items`. No page tool or model output reaches it. Of the list, a model is only ever given completed tasks, as below.
 
 ## Completed tasks, for the model
+
+When a turn checks or searches completed tasks, Stop can interrupt its wait for another process's list lock. After three seconds without the lock, the archive tools may be missing for that turn or a search may fail. A model search releases the lock between conversations. Reading a single log can still take time, and a direct list search by the person still scans under one lock. These limits concern waiting for a lock, not the time spent reading or writing files.
 
 In the new UI, the model the person chose, local or online, can look in the tasks they completed (`src/tools/archive.cpp`), so it can use what they already worked through. Task logs were first kept from every model; this is the one, deliberate exception. The tools are offered only once there's a completed task, never to an ACP client or the old UI, and they only read.
 
 - `tasks__search` `{query}`: at most five archived tasks, those holding the most of the query's words first, then the last finished, each with its name, its date and, if the words were said in it, some of what was said. An empty query, or one that finds nothing, gives the last finished, by name and date only. The chat's own task is left out.
 - `tasks__read` `{task}`: the conversation of one that the last search in this turn found, by its number, with the passages pointed at then. It's cut to 12 KB for the local model and about 30 KB for an online one, around what the question is about.
 
-**Tasks done with another AI.** The model on this computer reads every completed task, since nothing leaves. An online one reads freely only those whose every message went to it, which the task log's `turn_start` says in `provider`. Two sign-ins at one gateway count as two, when the application gives each an `account` beside its `api`, `model` and `key`.
+**Tasks done with another AI.** The model on this computer reads every completed task, since nothing leaves. An online one reads freely only those whose every message went to it, which the task log's `turn_start` says in `provider`. A turn that had to wait for its AI starts without one, and a `sent` event names it once the AI gets the words. So what was stopped while it waited counts as known to none. Two sign-ins at one gateway count as two, when the application gives each an `account` beside its `api`, `model` and `key`.
 
 A chat that began elsewhere, or whose log doesn't say, isn't one of them. If only such a task fits, it's told that something does: no name, date or words. It can then search again with `others`, and the person is asked, with a `session/request_permission` titled `tasks__search`. A yes is for that answer only, and covers every search in it: each one gives the tasks that fit, never the last finished instead.
 
@@ -72,6 +78,8 @@ Only an ACP client can call it. The words are never sent to a model, and never w
 - No params: `{suggestions}`, the newest three. Each has an `identifier`, a `source`, `created_at`, `text` or `url`, and sometimes a `reason`.
 - `{"action": "accept", id}`: `{item}`. It's an ordinary item from then on.
 - `{"action": "dismiss", id}`: gone for good. The idea isn't offered again.
+
+An accepted item keeps the suggestion's identifier. Once the item is saved, accepting it succeeds even if writing the pick fails. A later suggestions read hides the suggestion and tries to finish the pick, even for an archived item. Asking to accept it again fails rather than starting it twice. If the agent exits before replying, the item stays on the list but doesn't start on its own. Removing the item before the pick can be saved loses the link, so the suggestion can reappear. Older versions gave the item a different identifier; an interrupted pick from one of those versions can't be recognized this way.
 
 Both also go on record in that file, under `decided`: the `source`, the `outcome` (`picked` or `cleared`), when (`at`), and, if they're safe to keep, its words (`text` or `url`). It's for whatever proposes suggestions to learn from:
 

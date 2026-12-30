@@ -1,6 +1,8 @@
 # Site guides (on trial)
 
-When the window's `webpane_open` takes `search`, a question that names no site can lead to one the user told Skink about: "What should I make next?" can search their favorite woodworking plan site for something a friend wants. The local model decides in a few short questions (`src/memory/favorites.cpp`). Only memories of what the user typed count, the words are never a whole memory, and the user is asked before anything is opened. Online models never do this.
+When the window's `webpane_open` takes `search`, a site the user names can be searched with the site's own search.
+
+With `SKINK_SITE_SUGGESTIONS=1` too, a question that names no site can lead to one the user told Skink about: "What should I make next?" can search their favorite woodworking plan site for something a friend wants. The local model decides in a few short questions (`src/memory/favorites.cpp`). Only memories of what the user typed count, the words are never a whole memory, and the user is asked before anything is opened. Online models never do this.
 
 Skink can remember where a site's own search is, so it can open the results directly. This is off unless the launcher sets `SKINK_SITE_GUIDES=1`. Off, nothing is learned, shown or changed, but a site can still be forgotten.
 
@@ -11,10 +13,13 @@ Only an ACP client can call `skink/site-guides`, never a page or a model:
 
 ## Settings
 
-In `gecko` mode, Settings has two `_skink/memory` actions for these files. They work during a turn and with learning off, without a provider or memory service. Neither is a page or model tool.
+In `gecko` mode, Settings has three `_skink/memory` actions for these files. They work during a turn and with learning off, without a provider or memory service. None is a page or model tool.
 
-- `{"action":"site_search_list"}` returns `sites` (up to 50 objects with just `origin`, sorted by origin), `total` (all sites with valid notes) and `more`. Pass the last origin as `after` for the next page.
+- `{"action":"site_search_list"}` returns `sites` (up to 50, sorted by origin), `total` (all sites with valid notes) and `more`. Each site has `origin`, `search` (whether a search address is saved) and, if the AI wrote notes, `title` (the first note's). Pass the last origin as `after` for the next page.
 - `{"action":"site_search_remove","origin":"https://shop.example"}` deletes that site's file and returns `removed` (false if already absent). This does not rewrite earlier chats.
+- `{"action":"site_search_clear"}` deletes every site's file, damaged ones too, and returns `{}`. What a task under way would have learned is dropped as well. The window sends it when the person clears their browsing data.
+
+Forgetting a memory does not change these files. A memory's words that Skink used in a task are kept out of what that task teaches, but a name saved earlier, because the person said it, stays until the site's file is removed.
 
 A site's name, search path or box name can itself contain a word the person typed.
 
@@ -26,7 +31,11 @@ If the person only named the site, a search or a page from its guide opens as it
 
 ## Learning how a site works
 
-`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+`SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. This works with one task or several (`severalTasks` in [the protocol](protocol.md)). With several tasks, `SKINK_SITE_AUTHORING=1` allows notes and saved tools only for a task running alone. If another task starts, even briefly, the agent drops the offer on its next check and refuses an outstanding yes. The window must also check before running the tool, since another task can start while the call is on its way. Learning works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
+
+With both `SKINK_SITE_LEARNING=1` and `SKINK_SITE_EPISODES=1`, the new browser window can also send `skink/site-episode` over its own connection. The window checks for an ordinary window and working memory before observing. `start` returns the generation to send back with `learn`, so forgetting a site invalidates unfinished runs. A run has one public HTTPS origin and up to 32 steps: a path without a query, then clicks and typing identified by role and name. A typed value is never accepted, even as an optional field. The same learner marks these steps as done by hand. They start no model turn and give no permission to act.
+
+With `SKINK_BROWSING_MEMORY=1` as well, `skink/site-episode` accepts `observe` with an origin, generation and `observation` containing `chatId`, `at` and `text`. A site-only stay adds `kind: "stay"`, uses local time with offset and must say `Visited <host>.` for that origin. A stay may add `title` only from the front page, up to 120 characters on one line. The agent sends `skink/stay` and, when present, `skink/frontTitle` with the browsing observation to memory. It does not put visits in the guide. A single day's stay isn't recalled. When a matching site is recalled, both local and online AIs are asked to use the site the person names first, otherwise a site they use that fits, and to read the live page. This grants no permission to use the site.
 
 What's learned, in the same file for each site:
 
@@ -36,6 +45,10 @@ What's learned, in the same file for each site:
 - A word they said also stays in a later part of an address if the site itself publishes it, in its `/llms.txt` or in the page's own menus. That holds only for a word already in the address. The window sends the menus' text as `_meta.skink.navigation` beside the result of opening or reading a page. It's compared in memory during that turn, and never saved, logged, shown to the AI or sent on. The window must leave out menus in the page's header, where a site can greet the person by name, and send none from a private window.
 - A site's own tool that ran is one of the steps, by name only. Tools alone teach nothing, since they aren't steps that another task can repeat.
 - A turn that failed, was stopped or refused, ended on a page step that didn't work, used a linked service, met a bot check, was taken over, or opened an address that only a memory named teaches nothing. One the person also wrote in this chat is theirs. Nor does a site that only a memory named.
+
+With several tasks, Skink skips the question if another task was running when this one started, another message arrived, or the AI is busy. It gives up if anyone needs the AI during the question. The steps are already saved, and a later visit can try again.
+
+The question uses the same AI and account as the answer. With several tasks, the window remembers which accounts it gave the agent even after a turn ends. When it sends `_skink/leave`, the agent stops that account's question and discards a late reply. Leaving another account doesn't stop it. This can't recall words already sent. A client that doesn't send `_skink/leave` can still miss a sign-out just after a chat's answer.
 
 With `SKINK_SITE_AUTHORING=1` as well, the AI may also write a note. It does nothing alone. The second time the same steps work, the same AI is asked once, after the task has ended, for what the steps don't show. Nothing is added to the finished task. It has 10 seconds, and a new message, Stop or quitting ends it, with nothing saved but the steps. It sees the person's message, the steps that worked and what that site's own pages returned in that turn, taken before Skink adds anything to a result. It doesn't see its other calls, its answer, any page's tools, Skink's notes or the site's `/llms.txt`. The note is written in English, and is refused if it holds a word the person said, unless the site's steps showed it in a task where nobody did. It can't call a tool then. Its words can only become a topic of the guide, after the same checks.
 

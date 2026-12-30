@@ -97,6 +97,22 @@ static void kept() {
   guides.forget(shop);
   require(guides.tools(shop).empty() && !filesystem::exists(path));
   require(!guides.keepTool(shop, tool, terms, yes, started).empty() && guides.tools(shop).empty());
+  // A task that began before anything was ever forgotten, so with no marker.
+  {
+    const auto fresh = root / "fresh";
+    SiteGuides first;
+    first.open(fresh.string());
+    const auto none = first.generation();
+    require(none.empty());
+    first.clear();
+    require(!first.keepTool(shop, tool, terms, yes, none).empty() && first.tools(shop).empty());
+  }
+  // The same when everything is cleared at once.
+  const auto before = guides.generation();
+  require(guides.keepTool(shop, tool, terms, yes, before).empty() && guides.tools(shop).size() == 1);
+  guides.clear();
+  require(guides.tools(shop).empty() && !filesystem::exists(path));
+  require(!guides.keepTool(shop, tool, terms, yes, before).empty() && guides.tools(shop).empty());
   filesystem::remove_all(root);
 }
 

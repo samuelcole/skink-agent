@@ -45,8 +45,8 @@ class SiteGuides {
   bool learns = true;
   json record(const std::string &origin) const;
   void save(const std::string &origin, const json &searches, const json &guide) const;
-  // Run change() under both locks, for learning only: the next message and
-  // quitting wait for it. So it tries for a moment, then gives up.
+  // Learning waits for this agent's writers, then retries the folder lock
+  // only briefly. The next message and quitting wait for it.
   bool learning(const std::function<void()> &change) const;
   void changeGuide(const std::string &origin, const std::function<void(json &)> &change,
                    bool keep = true) const;
@@ -75,13 +75,16 @@ public:
   // Whether this is a page the site's guide names, exactly as it names it.
   bool names(const std::string &url) const;
   // Sites with notes, sorted by origin, 50 after the one named ("" for the
-  // first page): {sites:[{origin}], total, more}. Skip damaged or misfiled notes.
+  // first page): {sites:[{origin, search, title?}], total, more}. Skip damaged or misfiled notes.
   json list(const std::string &after) const;
   // Forget invalidates in-flight visits across windows, without keeping
   // a list of sites the person removed.
   std::string generation() const;
   // Drop all the site's notes together.
   bool forget(const std::string &origin) const;
+  // Drop every site's, damaged ones too, for when the person clears their
+  // browsing data.
+  void clear() const;
   // With keep off, it says what it would do and saves nothing.
   // Only for a turn that finished. The caller screens each candidate before
   // storage, without holding the store lock.
