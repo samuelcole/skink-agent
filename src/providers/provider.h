@@ -19,8 +19,11 @@ struct Generation {
   // Ends this step instead of the provider's own flag, for work that outlives
   // the turn it came from.
   const std::atomic_bool *stop = nullptr;
-  // The longest reply asked of an online model, its thinking included.
-  int maxTokens = 1024;
+  // The longest reply requested through Chat Completions, thinking included.
+  // Some models spent all 1,024 tokens thinking. Give ordinary requests as
+  // much room as the memory judge, which sets its own limit separately.
+  static constexpr int kGatewayReplyTokens = 4096;
+  int maxTokens = kGatewayReplyTokens;
   // Told true when the server has too much to do and the step waits to ask it
   // again, and false when it does. Without this, such a step fails at once.
   const std::function<void(bool)> *held = nullptr;
@@ -53,6 +56,7 @@ public:
   // Which sign-in it's used with, if the application says. Two at one server
   // share its id, but not what they were told.
   std::string account;
+  std::string company; // Optional display label, never part of routing.
   std::string who() const { return account.empty() ? id : id + "/" + account; }
   // Set once the person has left that account. Everything that was made for it
   // shares this, and none of it asks anything again: see Session::leaveAccount().

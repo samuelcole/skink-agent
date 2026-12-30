@@ -287,7 +287,8 @@ bool Session::doMemoryWork() {
   } place{localLine};
   const auto judged = [](const MemoryWork &work) {
     return work.id.is_null() ||
-           MemoryService::asksModel(work.call.value("name", ""));
+           (work.judge && MemoryService::asksModel(work.call.at("name"),
+                                                  work.call.at("arguments")));
   };
   // The person's own changes keep their order: see memoryRequest().
   const auto canPass = [&](const MemoryWork &work) {
@@ -442,9 +443,12 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   // they answer here: before the memory checks below, with memory off, and
   // with no memory service installed. Still only from the Gecko launcher's
   // own private control, as every _skink/memory action is.
-  if (action == "site_search_list" || action == "site_search_remove") {
+  if (action == "site_search_list" || action == "site_search_remove" || action == "site_search_clear") {
     require(browserClient);
-    if (action == "site_search_list")
+    if (action == "site_search_clear") {
+      siteGuides.clear();
+      result(id, json::object());
+    } else if (action == "site_search_list")
       result(id, siteGuides.list(p.value("after", "")));
     else
       result(id, {{"removed", siteGuides.forget(p.at("origin"))}});
@@ -510,9 +514,9 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(action == "call");
   const string tool = p.at("name");
-  // The memory_ ones are the person's own list of what Skink remembers. Only
-  // memory_edit asks the model anything: whether the new words tell a password.
-  // It saves them without an answer too. None goes ahead of an earlier save,
+  // The person's list only asks the model to check edits and reasons for
+  // forgetting. Without an answer the service saves an edit unchecked and
+  // forgets without keeping a reason. None goes ahead of an earlier save,
   // which could undo them. Only when the computer is short of memory do they
   // go first, as every request does: such a save can wait a long time.
   static const set<string> allowed{
@@ -521,7 +525,27 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       "site_tool_put", "site_tool_delete", "memory_list", "memory_edit",
       "memory_forget", "memory_restore"};
   require(allowed.contains(tool));
+  require(p.contains("arguments") && p.at("arguments").is_object());
   MemoryWork work{provider, "", nullptr, id, p};
+  if (tool == "memory_edit" || tool == "memory_forget") {
+    // Bind on the dispatch thread, before queuing and before any sign-out.
+    // No route means no check, not a fallback to the startup AI.
+    work.judge.reset();
+    work.call.erase("route");
+    if (MemoryService::asksModel(tool, p.at("arguments")) && p.contains("route")) {
+      try {
+        const auto &route = p.at("route");
+        if (route == "local") {
+          work.judge = localTools ? provider : routedLocal();
+        } else if (onlineMemory) {
+          work.judge = configuredGateway(storeRoot, memoryStopped, route);
+          joinAccount(*work.judge);
+        }
+      } catch (...) {
+        work.judge.reset();
+      }
+    }
+  }
   // A page tool can need the site's saved guide while generation is waiting
   // for that very tool, so these go before everything else, in their own
   // order. They never sample the model.
@@ -567,18 +591,18 @@ void Session::answerMemoryCall(MemoryService &service, const MemoryWork &work) {
 
 json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const auto &p = work.call;
-  auto &provider = *work.judge;
   const string tool = p.at("name");
   // Without the model, the memory service decides by crude rules and still
   // reports success. Refuse first, so the client can send the call again.
-  require(!*provider.left || !MemoryService::asksModel(tool));
-  if (tool == "retain" || tool == "delete")
-    provider.prepare(memoryStopped);
+  if (tool == "retain" || tool == "delete") {
+    require(!*work.judge->left);
+    work.judge->prepare(memoryStopped);
+  }
   auto meta = p.value("_meta", json::object());
   json stored;
   if (tool == "map_put") {
     const auto current =
-        service.call(provider, memoryStopped, "map_get",
+        service.call(*work.judge, memoryStopped, "map_get",
                      {{"origin", p.at("arguments").at("origin")}});
     if (current.is_object() && current.contains("map") &&
         current.at("map").is_object())
@@ -588,9 +612,16 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const bool changes = tool == "retain" || tool == "delete" ||
                        tool == "memory_edit" || tool == "memory_forget" ||
                        tool == "memory_restore";
+  const bool local = work.judge && work.judge->id == "native";
+  MemoryService::Judge judge{!local, [&]() -> Provider & {
+    require(work.judge && !*work.judge->left);
+    if (local && !localTools)
+      loadAlternate(*work.judge);
+    return *work.judge;
+  }};
   try {
     const auto answer =
-        service.call(provider, memoryStopped, tool, arguments, meta);
+        service.call(judge, memoryStopped, tool, arguments, meta);
     if (changes && changedSomething(tool, answer))
       changedMemories(work.order);
     return answer;
@@ -885,8 +916,11 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
                                    "import", "conversation"};
   for (auto &item : result.at("memories")) {
     // A full prompt doesn't end the guard's scan of the returned hits.
-    const bool forgotten = item.value("forgotten", false);
-    if (!forgotten && records.size() == 5)
+    // The request itself can repeat the fact it marked. An unmatched
+    // request, though, may be the only sign the person asked.
+    const bool withheld = item.value("forgotten", false) ||
+                          item.value("matched_forget", false);
+    if (!withheld && records.size() == 5)
       continue;
     const auto &p = item.at("provenance");
     string source = p.at("source"), chat = p.at("chat_id"), at = p.at("at"),
@@ -898,7 +932,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
         (source == "user_turn" && chat == turn.sid) ||
         item.value("score", 1.0) < 0.25 || content.empty() ||
         characters(content) > 1000 ||
-        (!forgotten && total + characters(content) > 4000))
+        (!withheld && total + characters(content) > 4000))
       continue;
     json provenance = {{"source", source},
                        {"at", at},
@@ -916,9 +950,9 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
       provenance["conversation"] = {
           {"id", ref.at("id")}, {"title", ref.at("title")}, {"lines", lines}};
     }
-    // A marked hit still belongs to the disclosure guard, not to the
-    // prompt, reminder or receipts. It spends none of their shared budget.
-    if (!forgotten) {
+    // Both still belong to the disclosure guard, not to the prompt,
+    // reminder or receipts. Neither spends any of their shared budget.
+    if (!withheld) {
       records.emplace_back(
           at, json{{"content", content}, {"provenance", provenance}});
       total += characters(content);
@@ -1378,7 +1412,7 @@ void Session::forgetJudge(const string &who) {
     lock_guard guard(memoryGuard);
     newestJudges.erase(who);
     const auto lost = [&](auto &work) {
-      if (!*work.judge->left || work.judge->who() != who || !work.id.is_null())
+      if (!work.id.is_null() || !*work.judge->left || work.judge->who() != who)
         return false;
       giveUp(work);
       return true;

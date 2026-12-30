@@ -31,6 +31,9 @@
 // Site guides are on trial. Off, nothing is learned, shown or changed, though a
 // site can still be forgotten.
 bool siteGuidesOn();
+// Also on trial, by itself: thinking of a site the person told Skink about when
+// a question names none. A site they name can be searched without it.
+bool siteSuggestionsOn();
 bool siteAuthoringOn();
 bool siteLearningOn();
 inline constexpr std::size_t kLongestToolName = 64; // online models take no longer one
@@ -125,7 +128,7 @@ private:
     // The account it uses, as Provider::who(), and whether the person left that
     // while it ran. Only the dispatch thread uses who. left is under approval.
     std::string who;
-    bool left = false;
+    std::optional<std::string> left; // Why this account was left.
     // It goes on with a step that was left, so closing the page stops it.
     // Under taskStream.
     bool resuming = false;
@@ -222,6 +225,9 @@ private:
     // Something was done on the page and it hasn't been looked at since. And
     // the press after which it looked the same as before, until it doesn't.
     bool unseenStep = false, didStep = false, triedStep = false;
+    // The window looked for something with a site's own search. Nothing was
+    // pressed or typed for it, but it was done.
+    bool siteSearched = false;
     std::string changedNothing, laterSiteResult;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
     std::string lastToolName;
@@ -380,8 +386,10 @@ private:
   std::string storeRoot;
   // The AI on this computer, for a client whose own is online. Whoever has a
   // place in localLine loads it.
-  std::unique_ptr<Provider> alternateLocal;
-  bool alternateLoaded = false;
+  std::shared_ptr<Provider> alternateLocal;
+  std::once_flag localStarted;
+  std::shared_ptr<Provider> routedLocal();
+  void loadAlternate(Provider &provider);
   // Set once in start(), never mutated after, so it needs no lock to read.
   bool backgroundLoadActive = false;
   // Pairs with modelStatus: whichever of initialize or the startup load's
@@ -464,7 +472,7 @@ private:
   // thread uses it.
   std::map<std::string, std::shared_ptr<std::atomic_bool>> accounts;
   void joinAccount(Provider &provider);
-  void leaveAccount(const std::string &who);
+  void leaveAccount(const std::string &who, const std::string &reason);
   void forgetJudge(const std::string &who);
   void leaveUnjudged(MemoryWork &&work);
   // A message won't be remembered: its AI gave no answer about it three times,
@@ -877,7 +885,8 @@ private:
                                 const std::string &method, json params);
   void registerRecall(Turn &turn, const std::vector<std::string> &contents,
                       const json &receipts = json::array());
-  json mcp(Turn &turn, std::string method, json params);
+  json mcp(Turn &turn, std::string method, json params, long timeoutSeconds = 0);
+  bool checkMovedOn(Turn &turn);
   json tools(Turn &turn);
   std::string refreshTools(Turn &turn);
   // Returns the resolved outcome ("allowed", "denied", "expired" or
@@ -896,6 +905,7 @@ private:
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
+  bool onlyTheSearch(Turn &turn, const std::string &answer);
   std::string afterUnchangedPress(Turn &turn, const std::string &answer);
   void leavePage(Turn &turn, const std::string &name, const json &args,
                  const std::string &site, const std::string &shown,

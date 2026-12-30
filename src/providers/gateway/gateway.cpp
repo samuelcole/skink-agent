@@ -101,5 +101,7 @@ unique_ptr<Provider> configuredGateway(const string &root,
   auto made = make_unique<Gateway>(root, stop, api, model, key,
                                    hash_sha256_hex(api.data(), api.size()));
   made->account = account;
+  if (config.contains("provider") && config.at("provider").is_string())
+    made->company = config.at("provider");
   return made;
 }

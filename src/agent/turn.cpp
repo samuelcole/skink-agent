@@ -916,6 +916,31 @@ bool Session::saysItIsDone(Turn &turn, const string &answer) {
                      "\nDoes the answer say that this was done?",
                  true) == "yes";
 }
+// Whether a search on a site was all they wanted done, and all the answer says
+// was done. When it can't tell, or can't read all of either, no: then the
+// answer is still corrected.
+bool Session::onlyTheSearch(Turn &turn, const string &answer) {
+  const string asked = siteText(turn.asked, 600), said = siteText(answer, 2000);
+  if (asked != siteText(turn.asked, turn.asked.size()) ||
+      said != siteText(answer, answer.size()))
+    return false;
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "The user said: " + json(asked).dump() +
+                     "\nThe assistant has searched the site for them and can "
+                     "tell them what it found. Did they also ask it to do "
+                     "something on the site, like ordering, saving or sending, "
+                     "anything besides that search?",
+                 true) == "no" &&
+         yesOrNo(turn, *turn.judge,
+                 "The user said: " + json(asked).dump() +
+                     "\nThe assistant searched the site and did nothing else. "
+                     "The assistant answered: " + json(said).dump() +
+                     "\nDoes the answer claim that the assistant did anything "
+                     "besides searching and telling them what it found, like "
+                     "ordering, reserving, saving or sending something?",
+                 true) == "no";
+}
 // A press can leave the page unchanged and still leave a question to answer.
 // Keep only sentences the local model can separate from the press, on one
 // deadline for the whole answer. Never show an unjudged suffix.
@@ -1447,7 +1472,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         const bool failedOpenRequest =
             turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
-        chat.task.turnEnd(stopReason, tool, failedOpenRequest);
+        chat.task.turnEnd(stopReason, tool, failedOpenRequest, provider.company,
+                          stopReason == "signed_out" ? turn.left.value_or(stopReason)
+                                                     : stopReason);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -1546,10 +1573,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (severalTasks && typed && memoryEnabled)
       startSaying(turn, judge, visible);
     joinLine(turn);
-    if (turn.alternate && !alternateLoaded) {
-      provider.start();
-      alternateLoaded = true;
-    }
+    if (turn.alternate)
+      loadAlternate(provider);
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
       next = chat.history;
@@ -1725,8 +1750,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     Favorite favored;
     // Their own question, with nothing left over and no page or site in it.
-    if (typed && memoryEnabled && turn.localTurn && browserClient &&
-        !browserApprovals && !undone.is_object() && !turn.looks && !turn.retry &&
+    if (siteSuggestionsOn() && typed && memoryEnabled && turn.localTurn &&
+        browserClient && !browserApprovals && !undone.is_object() && !turn.looks && !turn.retry &&
         turn.openPageHost.empty() && addressesIn(visible).empty())
       try {
         favored = favorite(turn, provider, visible);
@@ -1912,6 +1937,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.misfitTold.clear();
     turn.onlyAsking.reset();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
+    turn.siteSearched = false;
     // Pressed for an earlier message and never looked at: this answer isn't
     // about that.
     if (!chat.pressedSince.empty()) {
@@ -2301,7 +2327,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.wantsDone && !looked && canPress && !streaming) {
                   lookFirst("look-first");
                 } else if (turn.wantsDone && says &&
-                           saysItIsDone(turn, got.content)) {
+                           saysItIsDone(turn, got.content) &&
+                           !(turn.siteSearched && onlyTheSearch(turn, got.content))) {
                   const string truth = kActionNotDone;
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen
@@ -2959,7 +2986,7 @@ void Session::joinAccount(Provider &provider) {
 }
 // The person signed out of an account, or its sign-in was replaced or refused.
 // Only what uses it ends: its tasks, and what it hadn't been asked about yet.
-void Session::leaveAccount(const string &who) {
+void Session::leaveAccount(const string &who, const string &reason) {
   const auto known = accounts.find(who);
   if (known == accounts.end())
     return;
@@ -2969,7 +2996,7 @@ void Session::leaveAccount(const string &who) {
         lock_guard lock(approval);
         if (turn.stopped)
           continue; // the person's own Stop came first
-        turn.left = true;
+        turn.left = reason;
       }
       stop(turn);
     }
