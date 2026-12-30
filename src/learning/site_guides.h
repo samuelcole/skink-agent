@@ -96,6 +96,9 @@ public:
                                  const std::vector<std::string> &recalled = {},
                                  bool keep = true, bool mayTool = false) const;
   std::string topicRequest(const std::string &origin, const std::string &workflow) const;
+  void finishWriting(const std::string &origin, const std::string &workflow,
+                     const std::string &started, const std::string &newTool,
+                     bool settle) const;
   std::string takeTopic(const std::string &origin, const std::string &workflow,
                         const std::string &reply, const PersonalTerms &terms,
                         const Check &mayKeep, const std::string &started = {},

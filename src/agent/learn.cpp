@@ -308,7 +308,7 @@ static SiteGuides::ToolCheck toolDraft(const SiteGuides &guides, const string &o
 void Session::addSiteSaves(Turn &turn, const vector<string> &sites, json &list) {
   const string origin = "https://" + turn.listedAddress;
   turn.siteSaveNames.clear();
-  if (!turn.siteTrace || (severalTasks && turn.learnStopped) || turn.pageTaken ||
+  if (!turn.siteTrace || !turn.chat->mayContinue || (severalTasks && turn.learnStopped) || turn.pageTaken ||
       !siteAuthoringOn() || !memoryEnabled || !publicSite(origin))
     return;
   auto topic = saveTopic();
@@ -326,7 +326,7 @@ void Session::addSiteSaves(Turn &turn, const vector<string> &sites, json &list) 
 }
 
 string Session::stageSiteSave(Turn &turn, const string &name, const string &origin, const json &args) {
-  if (!turn.siteTrace || (severalTasks && turn.learnStopped) || turn.stopped ||
+  if (!turn.siteTrace || !turn.chat->mayContinue || (severalTasks && turn.learnStopped) || turn.stopped ||
       !memoryEnabled || !siteAuthoringOn() || origin != "https://" + turn.shownAddress || turn.shownAddress != turn.listedAddress ||
       turn.pageTaken || pageUsed(turn) || asksForPerson(turn.sid))
     return "Not saved. This site is no longer available for learning.";
@@ -385,7 +385,7 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
     out.trace.wrote = userWords[turn.sid].messages;
     out.recalled = chat.recalledTexts;
   }
-  if (!severalTasks || !turn.learnStopped) {
+  if (chat.mayContinue && (!severalTasks || !turn.learnStopped)) {
     out.drafts = std::move(turn.siteDrafts);
     erase_if(out.drafts, [&](const auto &draft) {
       return !draft.tool.is_null() && !mayUseSavedTools(turn, draft.origin);
@@ -418,31 +418,31 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
 void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   auto &learnStopped = turn.learnStopped;
   const auto mayKeep = [&](const string &) { return memoryEnabled.load(); };
-  auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
+  const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
+  const auto mayKeepDraft = [&] { return memoryEnabled && siteAuthoringOn() && !*provider.left; };
   const auto keepDraft = [&](const string &words) {
-    return memoryEnabled && siteAuthoringOn() && !*provider.left &&
-           !disclosesMemory(json::parse(words), lesson.recalled, {});
+    return mayKeepDraft() && !disclosesMemory(json::parse(words), lesson.recalled, {});
   };
-  for (auto &site : learned) {
-    bool saved = false;
+  bool savedDraft = false;
+  for (const auto &site : learned) {
+    string newTool;
     for (const auto &draft : lesson.drafts) {
-      if (draft.origin != site.origin || !memoryEnabled || !siteAuthoringOn() || *provider.left)
+      if (draft.origin != site.origin || !mayKeepDraft())
         continue;
       if (draft.tool.is_null()) {
         if (siteGuides.takeTopic(site.origin, "", draft.topic, lesson.terms, keepDraft,
                                 lesson.trace.generation, lesson.recalled).empty())
-          saved = true;
+          savedDraft = true;
       } else if (siteGuides.keepTool(site.origin, draft.tool, lesson.terms, keepDraft,
-                                    lesson.trace.generation, lesson.recalled).empty()) {
-        saved = true;
+                                    lesson.trace.generation, lesson.recalled, &newTool).empty()) {
+        savedDraft = true;
       }
     }
-    if (saved) {
-      siteGuides.takeTopic(site.origin, site.repeated.empty() ? site.workflow : site.repeated,
-                          "nothing", lesson.terms, keepDraft, lesson.trace.generation, lesson.recalled);
-      site.request.clear();
-    }
+    if (!newTool.empty() && mayKeepDraft())
+      siteGuides.finishWriting(site.origin, site.workflow, lesson.trace.generation, newTool, false);
   }
+  if (savedDraft)
+    return; // not on this task; a later success may ask
   // At most one question after a turn.
   const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
   if (site == learned.end() || lesson.conversation.empty() || !siteAuthoringOn() || learnStopped || !memoryEnabled)

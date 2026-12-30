@@ -426,6 +426,23 @@ string normalizedTopicTitle(const string &line) {
   return title;
 }
 
+void SiteGuides::finishWriting(const string &origin, const string &workflow, const string &started,
+                              const string &newTool, bool settle) const {
+  if (workflow.empty())
+    return;
+  changeGuide(origin, [&](json &guide) {
+    if (started != generation())
+      return;
+    if (auto *found = workflowIn(guide, workflow)) {
+      auto &extra = (*found)["x-skink"];
+      if (!newTool.empty() && (!settle || !extra.value("distilled", false)))
+        extra["tool"] = newTool;
+      if (settle)
+        extra["distilled"] = true;
+    }
+  });
+}
+
 string SiteGuides::takeTopic(const string &origin, const string &workflow, const string &reply,
                              const PersonalTerms &terms, const Check &mayKeep, const string &started,
                              const vector<string> &recalled, bool checkOnly, const string &newTool) const {
@@ -437,16 +454,7 @@ string SiteGuides::takeTopic(const string &origin, const string &workflow, const
   if (title.empty() || low == U"nothing") {
     if (checkOnly)
       return "nothing";
-    changeGuide(origin, [&](json &guide) {
-      if (started != generation())
-        return;
-      if (auto *found = workflowIn(guide, workflow)) {
-        auto &extra = (*found)["x-skink"];
-        if (!newTool.empty() && !extra.value("distilled", false))
-          extra["tool"] = newTool;
-        extra["distilled"] = true;
-      }
-    });
+    finishWriting(origin, workflow, started, newTool, true);
     return "nothing";
   }
   const string text = end == string::npos ? "" : oneLine(said.substr(end));

@@ -4840,9 +4840,15 @@ def _():
         assert [c for c in r["calls"] if "_page__" in c[0]] == [("library_example_page__branch_hours", {"branch": "Oak"})]
         assert not saves.intersection(name for name, _ in r["calls"])
         assert HOURS_TOOL["code"] not in str([r["seen"][15]["messages"], r["resumed"], r["replay"]])
-        # A note on the first visit also settles this workflow for a repeat visit.
-        r = run([*ROUTE[:-1], note, ANSWER, *ROUTE], online=online, **{**learn, "again": None})
-        assert len(r["seen"]) == 13 and "every branch on one page" in str(r["guides"])
+        flow = r["guides"]["https-library.example.json"]["workflows"][0]
+        assert flow["x-skink"]["tool"] == "branch_hours" and flow["title"] in r["seen"][15]["about"][MADE]
+        # Saving skips the hidden question for this task only. A later success
+        # can still add something, and its prompt lists what was already saved.
+        r = run([*ROUTE[:-1], note, save_tool(), ANSWER, *ROUTE, {"text": "nothing"}],
+                online=online, **{**learn, "again": None})
+        assert len(r["seen"]) == 15 and "every branch on one page" in str(r["guides"])
+        writer = r["seen"][-1]["messages"][-1]["content"]
+        assert all(text in writer for text in ("second time these steps worked", "Timetable", "branch_hours")), writer
 
 
 @check("failed and stopped tasks drop drafts they already queued")
