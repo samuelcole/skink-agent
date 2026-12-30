@@ -888,8 +888,11 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
                                    "import", "conversation"};
   for (auto &item : result.at("memories")) {
     // A full prompt doesn't end the guard's scan of the returned hits.
-    const bool forgotten = item.value("forgotten", false);
-    if (!forgotten && records.size() == 5)
+    // The request itself can repeat the fact it marked. An unmatched
+    // request, though, may be the only sign the person asked.
+    const bool withheld = item.value("forgotten", false) ||
+                          item.value("matched_forget", false);
+    if (!withheld && records.size() == 5)
       continue;
     const auto &p = item.at("provenance");
     string source = p.at("source"), chat = p.at("chat_id"), at = p.at("at"),
@@ -901,7 +904,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
         (source == "user_turn" && chat == turn.sid) ||
         item.value("score", 1.0) < 0.25 || content.empty() ||
         characters(content) > 1000 ||
-        (!forgotten && total + characters(content) > 4000))
+        (!withheld && total + characters(content) > 4000))
       continue;
     json provenance = {{"source", source},
                        {"at", at},
@@ -919,9 +922,9 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
       provenance["conversation"] = {
           {"id", ref.at("id")}, {"title", ref.at("title")}, {"lines", lines}};
     }
-    // A marked hit still belongs to the disclosure guard, not to the
-    // prompt, reminder or receipts. It spends none of their shared budget.
-    if (!forgotten) {
+    // Both still belong to the disclosure guard, not to the prompt,
+    // reminder or receipts. Neither spends any of their shared budget.
+    if (!withheld) {
       records.emplace_back(
           at, json{{"content", content}, {"provenance", provenance}});
       total += characters(content);
