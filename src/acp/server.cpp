@@ -176,6 +176,8 @@ void Session::serve(Provider *provider, const string &modelName) {
                        {"mcpCapabilities", {{"http", true}}}}}};
         if (severalTasks)
           body["_meta"]["skink"]["severalTasks"] = true;
+        if (severalTasks && browserClient)
+          body["_meta"]["skink"]["stopReason"] = true;
         if (backgroundLoadActive) {
           // See modelStatusGuard: read-the-state and send-this-reply are
           // one step, ordered against the startup load's own completion.
@@ -198,11 +200,11 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
       } else if (m == "_skink/leave") {
         // From the window, never a page. It carries no key and grants nothing.
-        require(browserClient && p.size() == 2);
+        require(browserClient && p.size() == (p.contains("reason") ? 3 : 2));
         const string api = p.at("api"), account = p.at("account");
         require(!account.empty());
         leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
-                     "/" + account);
+                     "/" + account, p.value("reason", "signed_out"));
         result(id);
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
@@ -477,7 +479,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           }
         }
         turn.who = target->who();
-        turn.left = false;
+        turn.left.reset();
         turn.localTurn = target->id == "native";
         if (!turn.localTurn) {
           lock_guard guard(memoryGuard);

@@ -111,6 +111,9 @@ class Handler(BaseHTTPRequestHandler):
                 server.keys.append([task, self.headers["Authorization"].removeprefix("Bearer ")])
             refuse = server.refusals.get(task)
             retry = refuse.pop(0) if refuse else None
+        if retry == "key":
+            self.send_error(401)
+            return
         if retry and retry.startswith("bridge "):
             # As the window's own service for ChatGPT says it.
             frame = json.dumps({"error": "ChatGPT unavailable", "status": 429, "retryAfter": int(retry.split()[1])})
@@ -217,21 +220,22 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Agent:
-    def __init__(self, server, store, native=False, together=True, env=None):
+    def __init__(self, server, store, native=False, together=True, env=None, provider=None):
         self.server, self.store, self.native = server, str(store), native
         command = [scripted, "gecko", "local", self.store] if native else [online, "gecko", "--gateway", self.store]
         self.proc = subprocess.Popen(command, stdin=-1, stdout=-1, text=True, encoding="utf-8",
                                      env={**os.environ, **(env or {})})
         if not native:
-            print(json.dumps({"api": server.base + "/v1", "model": "stand-in", "key": KEY, "account": "first"}), file=self.proc.stdin, flush=True)
+            print(json.dumps({"api": server.base + "/v1", "model": "stand-in", "key": KEY, "account": "first",
+                              **({"provider": provider} if provider else {})}), file=self.proc.stdin, flush=True)
         assert self.proc.stdout.readline() == "skink-agent 0.2.0\n"
         self.serial, self.writing, self.silent = 0, threading.Lock(), set()
         self.seen = []  # every message, in order
         self.may = {}  # session: whether its words may go now, None to say nothing
         self.sessions = {}
         threading.Thread(target=self.read, daemon=True).start()
-        self.ask("initialize", protocolVersion=1,
-                 **({"_meta": {"skink": {"severalTasks": True}}} if together else {}))
+        options = {"_meta": {"skink": {"severalTasks": True}}} if together else {}
+        self.initial = self.ask("initialize", protocolVersion=1, **options)
 
     def read(self):
         for line in self.proc.stdout:
@@ -1549,6 +1553,75 @@ def signed_out(client, id_):
     assert error.get("data", {}).get("reason") == "signed_out", client.reply(id_)
 
 
+def saved_sign_in_stop():
+    def item(client):
+        return client.ask("skink/items")["items"][0]
+
+    with agent(["ann"], provider="Otari") as (client, server):
+        client.new("ann")
+        sid = client.sessions["ann"]
+        entry = client.ask("skink/items", action="add", text="ann")["item"]
+        client.ask("skink/items", action="update", id=entry["identifier"], sessionId=sid)
+        server.refusals["ann"] = ["key"]
+        reply = client.reply(client.prompt("say", "ann"))
+        assert reply["error"]["data"]["reason"] == "key_refused", reply
+        assert item(client).get("stopReason") == dict(reason="key_refused", provider="Otari"), item(client)
+        assert client.initial["_meta"]["skink"]["stopReason"] is True
+        route = dict(api=server.base + "/other/v1", model="stand-in", account="private-account",
+                     key="private-key", provider="ChatGPT")
+        for index, reason in enumerate(("signed_out", "key_refused", "sign_in_changed")):
+            server.asked.clear()
+            request = client.begin("_skink/prompt", sessionId=sid, route=route,
+                                   prompt=[dict(type="text", text="hold task-ann")],
+                                   _meta=dict(skinkRetry=index == 1))
+            until(lambda: "ann" in server.asked, "a fresh request")
+            assert "stopReason" not in item(client)
+            client.ask("_skink/leave", api=route["api"], account=route["account"], reason=reason)
+            signed_out(client, request)
+            expected = dict(reason=reason, provider="ChatGPT")
+            assert item(client)["stopReason"] == expected
+            log = Path(client.store, "tasks", sid + ".jsonl")
+            event = json.loads(log.read_text().splitlines()[-1])
+            assert set(event) == {"type", "seq", "at", "stopReason", "signIn"}, event
+            assert event["signIn"] == expected, event
+        client.proc.stdin.close()
+        assert client.proc.wait(timeout=10) == 0
+        again = Agent(server, client.store)
+        try:
+            assert item(again)["stopReason"] == expected
+            # An older log has only the original string. A malformed field
+            # must not let arbitrary names through on read, either.
+            original = log.read_text()
+            lines = original.splitlines()
+            for saved in (None, dict(reason="signed_out", provider="private-account")):
+                event.pop("signIn", None)
+                if saved:
+                    event["signIn"] = saved
+                lines[-1] = json.dumps(event)
+                log.write_text("\n".join(lines) + "\n")
+                old = item(again)
+                assert old["status"] == "failed" and "stopReason" not in old, old
+            log.write_text(original)
+            again.sessions["ann"] = sid
+            again.ask("session/load", sessionId=sid, cwd=again.store, mcpServers=[])
+            again.ended(again.prompt("say", "ann"))
+            assert "stopReason" not in item(again)
+            # Older windows and unknown labels never supply displayable names.
+            for provider in (None, "private-account"):
+                if provider is None:
+                    route.pop("provider")
+                else:
+                    route["provider"] = provider
+                server.refusals["ann"] = ["key"]
+                again.refused("_skink/prompt", sessionId=sid, route=route,
+                              prompt=[dict(type="text", text="say task-ann")])
+                assert "stopReason" not in item(again)
+                assert "signIn" not in json.loads(log.read_text().splitlines()[-1])
+        finally:
+            again.proc.stdin.close()
+            assert again.proc.wait(timeout=10) == 0
+
+
 def leaving_ends_only_that_accounts_tasks():
     """One task waits for its AI's first word, one for the person and one for a
     place in line. All three end at once, and say why. Another account's go on."""
@@ -2097,6 +2170,7 @@ for name, check in [
     ("what the time ran out for is not lost", what_the_time_ran_out_for_is_not_lost),
     ("each is asked about with its own key", each_is_asked_about_with_its_own_key),
     ("a replaced model is asked nothing more", a_replaced_model_is_asked_nothing_more),
+    ("saved sign-in stop", saved_sign_in_stop),
     ("leaving ends only that account's tasks", leaving_ends_only_that_accounts_tasks),
     ("leaving an unused account does nothing", leaving_an_unused_account_does_nothing),
     ("a stop before leaving stays a stop", a_stop_before_leaving_stays_a_stop),

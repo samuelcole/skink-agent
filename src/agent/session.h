@@ -128,7 +128,7 @@ private:
     // The account it uses, as Provider::who(), and whether the person left that
     // while it ran. Only the dispatch thread uses who. left is under approval.
     std::string who;
-    bool left = false;
+    std::optional<std::string> left; // Why this account was left.
     // It goes on with a step that was left, so closing the page stops it.
     // Under taskStream.
     bool resuming = false;
@@ -469,7 +469,7 @@ private:
   // thread uses it.
   std::map<std::string, std::shared_ptr<std::atomic_bool>> accounts;
   void joinAccount(Provider &provider);
-  void leaveAccount(const std::string &who);
+  void leaveAccount(const std::string &who, const std::string &reason);
   void forgetJudge(const std::string &who);
   void leaveUnjudged(MemoryWork &&work);
   // A message won't be remembered: its AI gave no answer about it three times,

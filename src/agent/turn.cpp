@@ -1472,7 +1472,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         const bool failedOpenRequest =
             turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
-        chat.task.turnEnd(stopReason, tool, failedOpenRequest);
+        chat.task.turnEnd(stopReason, tool, failedOpenRequest, provider.company,
+                          stopReason == "signed_out" ? turn.left.value_or(stopReason)
+                                                     : stopReason);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -2986,7 +2988,7 @@ void Session::joinAccount(Provider &provider) {
 }
 // The person signed out of an account, or its sign-in was replaced or refused.
 // Only what uses it ends: its tasks, and what it hadn't been asked about yet.
-void Session::leaveAccount(const string &who) {
+void Session::leaveAccount(const string &who, const string &reason) {
   const auto known = accounts.find(who);
   if (known == accounts.end())
     return;
@@ -2996,7 +2998,7 @@ void Session::leaveAccount(const string &who) {
         lock_guard lock(approval);
         if (turn.stopped)
           continue; // the person's own Stop came first
-        turn.left = true;
+        turn.left = reason;
       }
       stop(turn);
     }
