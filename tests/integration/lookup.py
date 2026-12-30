@@ -4842,6 +4842,13 @@ def _():
         assert HOURS_TOOL["code"] not in str([r["seen"][15]["messages"], r["resumed"], r["replay"]])
         flow = r["guides"]["https-library.example.json"]["workflows"][0]
         assert flow["x-skink"]["tool"] == "branch_hours" and flow["title"] in r["seen"][15]["about"][MADE]
+        # Nor can one that only reads, which nobody would be asked about, though
+        # the AI asks for it at once. It's for the next message.
+        r = run([*ROUTE, *ROUTE[:-1], save_tool(readsOnly=True), use, ANSWER, use, ANSWER], online=online, **learn)
+        assert "Queued to save" in str(r["seen"][12]["messages"]) and tool_saved(r)
+        assert MADE not in str([s["tools"] for s in r["seen"][:14]]) and MADE in r["seen"][14]["tools"], r["asked"]
+        assert "timetable" not in str(r["seen"][13]["messages"][-1]).lower() and not r["questions"], r["seen"][13]["messages"][-1]
+        assert len([c for c in r["calls"] if "_page__" in c[0]]) == 1, r["calls"]
         # Saving skips the hidden question for this task only. A later success
         # can still add something, and its prompt lists what was already saved.
         r = run([*ROUTE[:-1], note, save_tool(), ANSWER, *ROUTE, {"text": "nothing"}],
