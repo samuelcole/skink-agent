@@ -2637,15 +2637,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           // either already includes this chunk or hasn't yet and still
           // receives it live, never both or neither.
           unique_lock stream(taskStream);
-          chat.task.text(text);
+          const string reason = turn.botCheckHandoff ? "bot_check" : "";
+          chat.task.text(text, reason);
           turn.said += text;
           // Test-only: widens this exact window on demand so a test
           // can land a peek deterministically between the log write above
           // and the live send below, while still holding taskStream - a
           // peek must block for the whole section, never interleave.
           testGate("SKINK_TEST_GATE_TEXT");
-          update(turn.sid, "agent_message_chunk",
-                 {{"content", {{"type", "text"}, {"text", text}}}});
+          update(turn.sid, "agent_message_chunk", textUpdate(text, reason));
 #ifdef SKINK_TESTING
           // The first chunk can be the entire answer. Give compat.py a
           // chance to stop this turn before it commits, but not the next.
@@ -2700,20 +2700,21 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           turn.terminalReply.empty() &&
                           (hadNotice || turn.undoneShown.empty()) &&
                           !chat.leftNotice.empty();
-      string shown = notice ? chat.leftNotice.text()
-                            : notDoneYet(turn.undoneShown);
-      if (!turn.yours.empty())
-        shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
-      if (!shown.empty() && !chat.denied &&
-          (notice || !chat.leftUndone.is_object())) {
-        shown = literalControls(shown);
-        auto &said = next.back().content;
-        said += (said.empty() ? "" : "\n\n") + shown;
-        const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;
-        lock_guard<mutex> stream(taskStream);
-        chat.task.text(note);
-        update(turn.sid, "agent_message_chunk",
-               {{"content", {{"type", "text"}, {"text", note}}}});
+      if (!chat.denied && (notice || !chat.leftUndone.is_object())) {
+        const auto addNote = [&](string shown, const string &reason) {
+          if (shown.empty())
+            return;
+          shown = literalControls(shown);
+          auto &said = next.back().content;
+          said += (said.empty() ? "" : "\n\n") + shown;
+          const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;
+          lock_guard<mutex> stream(taskStream);
+          chat.task.text(note, reason);
+          update(turn.sid, "agent_message_chunk", textUpdate(note, reason));
+        };
+        addNote(notice ? chat.leftNotice.text() : notDoneYet(turn.undoneShown), "");
+        if (!turn.yours.empty())
+          addNote(yoursToFill(turn.yours), "sign_in");
       }
       // Said by the agent, whichever AI it is: a small one blamed pages that
       // "did not load". Without a step to name it's empty, and only lets the

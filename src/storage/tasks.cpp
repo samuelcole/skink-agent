@@ -294,7 +294,13 @@ void TaskLog::appendAll(vector<json> events) {
   appendStore(path, lines, false); // a new one would have no header
 }
 
-void TaskLog::text(const string &chunk) {
+void TaskLog::text(const string &chunk, const string &needsEyes) {
+  if (!needsEyes.empty()) {
+    // Keep just these words replaceable on replay, not the answer beside them.
+    flushText();
+    append({{"type", "text"}, {"text", chunk}, {"needsEyes", needsEyes}});
+    return;
+  }
   lock_guard lock(*guard);
   textBuffer += chunk;
 }

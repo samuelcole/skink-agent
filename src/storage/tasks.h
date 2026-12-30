@@ -116,7 +116,7 @@ public:
   // For a turn that had to wait, and so started without saying its provider.
   void sentTo(const std::string &provider);
   void disclosure(bool recalled);
-  void text(const std::string &chunk);
+  void text(const std::string &chunk, const std::string &needsEyes = {});
   void flushText();
   // The person closed the task's last page. Words still being written stay
   // where they are: if this can't be saved, they aren't lost with it.

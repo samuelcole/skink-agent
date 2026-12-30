@@ -75,6 +75,7 @@ class Chat:
     serial, reply, answers, lines_of, see = 0, "", (), None, None
 
     def rpc(self, method, **params):
+        self.handoffs = []
         if not hasattr(self, "worded"):
             self.worded = []
         self.serial += 1
@@ -108,6 +109,8 @@ class Chat:
                 self.worded.append(word)
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.reply += update["content"]["text"]
+                if mark := update.get("_meta", {}).get("skink", {}).get("needsEyes"):
+                    self.handoffs.append((mark, update["content"]["text"]))
             if update.get("sessionUpdate") == "tool_call_update" and "content" in update:
                 self.said.append((update["status"], update["content"][0]["content"]["text"]))
                 self.updates.append(update)
@@ -1356,8 +1359,13 @@ def what_skink_knows_is_said_as_it_is():
         c.do(("webpane_act", dict(actions=[typing("e2"), typing("pw")])), ("webpane_act", dict(actions=[typing("e2")])))
         assert c.reply == "OK\n\nSkink never types passwords, codes or card numbers, so “Password” is yours to fill in.", c.reply
         assert [a["actions"][0]["ref"] for n, a, _ in c.window.calls if n == "webpane_act"] == ["e2"], c.window.calls
+        expected = [(dict(reason="sign_in"), c.reply.removeprefix("OK"))]
+        assert c.handoffs == expected, c.handoffs
+        assert "result" in c.rpc("session/close", sessionId=c.sid)
+        c.open(c.sid)
+        assert c.handoffs == expected, c.handoffs
         c.do(("webpane_read", {}))
-        assert c.reply == "OK", c.reply
+        assert c.reply == "OK" and not c.handoffs, c.reply
 
 
 def what_is_typed_is_what_is_shown():

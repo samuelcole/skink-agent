@@ -38,6 +38,8 @@ A `session/load` that is not that same-process, currently-busy case can still fi
 
 An ordinary `session/load` reply can include `_meta.skinkLastAnswerProvider`: `local`, `codex` or `online` (a gateway). It describes the provider recorded with the last answer's replayed text, not the provider that started the task or the one that will answer next. It skips shortcut receipts and failure notes. It is absent when the latest answer lacks a known provider, matches a fixed Skink reply, or belongs to a turn with tool activity: the log doesn't always distinguish an AI's text from Skink's own reply. It exposes no provider address, account or model name and changes no routing or sharing rules.
 
+When Skink asks the person to pass a bot check or fill a protected field, the `agent_message_chunk` containing just that request (including any leading paragraph break) carries `update._meta.skink.needsEyes` with `{"reason":"bot_check"}` or `{"reason":"sign_in"}`. The words are ordinary text. A window may replace them with a way to see the page only if it can still identify the exact document that prompted the request in this session and turn. Otherwise show the words, including after a restart without that page. Discard the cue on navigation, hand-back or a new turn. It never grants permission.
+
 ## Session history and compatibility methods
 
 Only the local provider accepts assistant-only text resources under `skink-memory://recall/` for the current turn. It also supports `_goose/unstable/providers/complete` for memory requests without chat history or tools.
