@@ -1736,6 +1736,7 @@ def quit_during_note():
         for _ in range(2):
             client.ended(client.prompt("visit", "ann", skinkTyped=True, privateBrowsing=False))
         assert server.gate("asked for note").wait(5), "no question after the answer"
+        assert not server.gate("disconnected").wait(32), "writer stopped before quit"
         client.proc.stdin.close()
         assert server.gate("disconnected").wait(4), "quit left the question running"
         assert client.proc.wait(timeout=5) == 0
@@ -1755,7 +1756,7 @@ def sign_out_during_note():
         assert server.gate("asked for note").wait(5), "no question after the answer"
         disconnected = server.gate("disconnected")
         leave(client, server, "other")
-        assert not disconnected.wait(1), "leaving another account ended the question"
+        assert not disconnected.wait(32), "writer stopped before leaving its own account"
         leave(client, server, "one")
         assert disconnected.wait(4), "sign-out left the question running"
         client.ended(client.prompt("say", "cat"))

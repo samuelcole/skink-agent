@@ -215,7 +215,7 @@ int main() {
   require(!parsed({{"secret", "x"}, {"source", "publisher"}}, why).contains("secret"));
   require(parsed({{"source", "publisher"}}, why).at("source") == "learned");
 
-  // Whole typed values and email in description, code and schema, not the tool name.
+  // Check the name too, and schema keys and values before JSON escaping.
   PersonalTerms terms;
   terms.type("Quillfeather");
   for (const json &bad : {json{{"code", "return find('Quillfeather')"}}, json{{"description", "Finds quillfeather."}},
@@ -225,7 +225,15 @@ int main() {
     require(parsed(bad, why, terms).is_null() && !why.empty());
     require(!has(why, "uillfeather") && !has(why, "ana@"));
   }
-  require(!parsed({{"name", "quillfeather"}}, why, terms).is_null());
+  for (const string value : {"Red \"Quill\"", "Back\\slash", "First\nSecond"}) {
+    terms.type(value);
+    for (const json &schema : {json{{"type", "object"}, {"default", value}},
+                               json{{"type", "object"}, {"properties", {{value, json::object()}}}}}) {
+      require(!parsed({{"inputSchema", schema}}, why).is_null());
+      require(parsed({{"inputSchema", schema}}, why, terms).is_null());
+    }
+  }
+  require(parsed({{"name", "quillfeather"}}, why, terms).is_null());
   terms.type("sea");
   require(!parsed({{"code", "return search(input)"}}, why, terms).is_null());
   require(parsed({{"code", "return 'SEA'"}}, why, terms).is_null());

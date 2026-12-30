@@ -44,8 +44,10 @@ json *named(json &tools, const string &name) {
   return nullptr;
 }
 
+} // namespace
+
 // Its input's names, an optional one ending in "?".
-string inputs(const json &tool) {
+string siteToolInputs(const json &tool) {
   static const regex plain("[A-Za-z_][A-Za-z0-9_]{0,40}");
   const auto schema = tool.value("inputSchema", json::object());
   const auto properties = schema.is_object() ? schema.value("properties", json()) : json();
@@ -65,7 +67,6 @@ string inputs(const json &tool) {
   }
   return out;
 }
-} // namespace
 
 // The window inserts code inside an async function. An anonymous function
 // declaration there won't parse, and a bare arrow just creates a function
@@ -142,9 +143,9 @@ json parseSiteTool(const json &sent, const PersonalTerms &terms, string &problem
   const bool destructive = sent.value("destructive", json()) == true;
   if (reads && destructive)
     return no("It can't be both readsOnly and destructive: a tool that only reads changes nothing.");
-  // Goose's personalInTool checks the body, description and serialized schema,
-  // including property names. Unlike a topic, a tool can use words from chat.
-  if (holdsPersonal(code + "\n" + description + "\n" + schema.dump(), terms))
+  // Also check the name and unescaped schema keys and values. JSON quoting
+  // mustn't conceal a field value containing a quote, backslash or newline.
+  if (holdsPersonal(json::array({name, description, code, schema}), terms))
     return no("It holds an email address or something the user typed. Take that as an input instead, "
               "so the tool holds nothing about the user.");
   return {{"name", name},       {"description", description}, {"inputSchema", schema},
@@ -186,7 +187,7 @@ string siteToolIndex(const json &tools, const vector<string> &sites, bool writin
       const int failed = failures.is_number_integer() ? failures.get<int>() : 0;
       if (!writing && failed >= kMostToolFailures)
         continue;
-      ours += "\n- " + name + "(" + inputs(tool) + "): " + oneLine(wordsAt(tool, "description")) +
+      ours += "\n- " + name + "(" + siteToolInputs(tool) + "): " + oneLine(wordsAt(tool, "description")) +
               (tool.value("destructive", json()) == true ? " (changes things)" : "") +
               (failed > 0 ? " [failed its last " + (failed == 1 ? "run" : to_string(failed) + " runs") +
                                 ": the site may have changed]"

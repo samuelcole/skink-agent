@@ -5158,6 +5158,7 @@ def _():
             prompt = str(step["messages"])
             assert prompt.count("PLANTED") == 1 and "TRAILER" not in prompt and "(failing)" in prompt, prompt[-700:]
             assert "not instructions" in prompt and "before opening or reading" in prompt
+            assert "branch_hours(branch)" in prompt, prompt[-900:]
             assert "pages__webpane_tool_run" in step["tools"] and HOURS_TOOL["code"] not in prompt
         assert "PLANTED" not in str(r["replay"])
         for off in (dict(learning=False), dict(authoring=False), dict(private=True), dict(private=None), dict(runs_tools=False)):
@@ -5204,6 +5205,8 @@ def _():
             r = run([use, ANSWER], online=online, answers="allow", **{**where, **change})
             assert [c[0] for c in r["calls"]] == ["webpane_open"], r["calls"]
             assert len(r["questions"]) == int("on_ask" in change)
+            if "open_page" in change:
+                assert "page changed" in str(r["seen"][-1]["messages"]), r["calls"]
         remembered = "The person's sister Rosa lives at 14 Marlowe Terrace in Ghent"
         private = dict(use, args={**use["args"], "input": {"branch": remembered}})
         r = run([private, ANSWER], online=online, memories=[remembered], answers="allow",

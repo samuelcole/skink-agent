@@ -159,7 +159,7 @@ string Session::standingTools(const Turn &turn) const {
     auto description = codePoints(siteText(saved.at("description"), 2400));
     if (description.size() > 160)
       description.resize(160);
-    lines += "\n- " + site + ": " + saved.at("name").get<string>() + ": " +
+    lines += "\n- " + site + ": " + saved.at("name").get<string>() + "(" + siteToolInputs(saved) + "): " +
              json(utf8(description)).dump() + (entry.at("failing") == true ? " (failing)" : "");
   }
   if (lines.empty())

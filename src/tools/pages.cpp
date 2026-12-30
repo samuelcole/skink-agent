@@ -1512,8 +1512,10 @@ string Session::runIndexedTool(Turn &turn, const json &args) {
     if (turn.shownAddress != host || turn.listedAddress != host) {
       string opened;
       execute(turn, "pages__webpane_open", {{"url", origin + "/"}}, {}, nullptr, &opened);
-      if (opened != origin || turn.listedAddress != host || turn.pageTaken || turn.chat->denied ||
-          !turn.terminalReply.empty() || turn.stopped || !savedToolStands(turn, saved))
+      if (!opened.empty() && (opened != origin || turn.listedAddress != host))
+        return "The page changed. The saved tool did not run.";
+      if (opened.empty() || turn.pageTaken || turn.chat->denied || !turn.terminalReply.empty() ||
+          turn.stopped || !savedToolStands(turn, saved))
         return unavailable;
     }
     return execute(turn, name, input, {}, saved);
@@ -2399,7 +2401,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     return (turn.localTurn ? context : text + playback) + lost;
   if (openedOrigin && ran && !failed && !left && name == "pages__webpane_open")
     *openedOrigin = siteOrigin(openedPage(text));
-  string known = failed || !turn.terminalReply.empty()
+  // An internal open doesn't return its page notes to the model.
+  string known = openedOrigin || failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
   offerGuide(turn, known);
