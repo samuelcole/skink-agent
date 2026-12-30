@@ -1238,7 +1238,18 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
   joinLine(turn);
   sendsWords(turn);
   const function<void(bool)> held = [&](bool waits) { showQueued(turn, waits); };
-  const auto allowed = withoutSavedTools(turn, given);
+  auto allowed = withoutSavedTools(turn, given);
+  // Providers see the whole retained conversation on each request. Insert
+  // standing context once in that copy, never in persisted chat history.
+  if (ranges::any_of(tools, [](const auto &tool) { return tool.name == kRunTool; })) {
+    if (!allowed)
+      allowed = given;
+    for (auto it = allowed->rbegin(); it != allowed->rend(); ++it)
+      if (it->role == "user") {
+        it->content.insert(0, standingTools(turn));
+        break;
+      }
+  }
   const auto &messages = allowed ? *allowed : given;
   for (;;) {
     require(!turn.stopped);
@@ -1500,6 +1511,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     stopSaying(turn); // stopped or failed: not remembered, if not saved yet
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
     turn.toolNotes.clear();
+    turn.indexedSites = false;
+    turn.siteIndex.clear();
     turn.siteTrace.reset();
     turn.siteDrafts.clear();
     turn.writingContext.clear();

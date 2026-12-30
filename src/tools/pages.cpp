@@ -684,6 +684,8 @@ struct Session::Page : Tool {
     if (const auto origin = def.find("authoringSite"); origin != def.end() &&
         (get_name() == kSaveTopic || (get_name() == kSaveTool && session.browserClient && !session.browserApprovals)))
       return session.stageSiteSave(turn, get_name(), *origin, args);
+    if (get_name() == kRunTool && session.browserClient && !session.browserApprovals)
+      return session.runIndexedTool(turn, args);
     if (archiveTool(get_name()))
       return session.readArchive(turn, get_name(), args);
     if (observations() && args.contains(effectKey)) {
@@ -1489,8 +1491,38 @@ static string linkRef(const string &outline, const string &url) {
   return regex_match(ref, form) ? ref : "";
 }
 
+// The directory is not a second execution path. Resolve the offered revision,
+// open its site normally, then dispatch through the existing saved page tool.
+string Session::runIndexedTool(Turn &turn, const json &args) {
+  constexpr auto unavailable = "That saved tool isn't available. Nothing ran.";
+  if (turn.stopped || turn.pageTaken || turn.chat->denied || turn.queuedReceipt() ||
+      !args.is_object() || args.size() != 3 || !args.value("input", json()).is_object())
+    return unavailable;
+  for (const auto &entry : turn.siteIndex) {
+    const auto &saved = entry.at("saved");
+    const string origin = saved.at("origin"), host = origin.substr(8);
+    if (args.value("site", json()) != origin || args.value("name", json()) != saved.at("name"))
+      continue;
+    if (!savedToolStands(turn, saved))
+      return unavailable;
+    const string name = siteToolStart(host) + saved.at("name").get<string>();
+    const auto &input = args.at("input");
+    if (const auto why = refusal(turn, name, input); !why.empty())
+      return why;
+    if (turn.shownAddress != host || turn.listedAddress != host) {
+      string opened;
+      execute(turn, "pages__webpane_open", {{"url", origin + "/"}}, {}, nullptr, &opened);
+      if (opened != origin || turn.listedAddress != host || turn.pageTaken || turn.chat->denied ||
+          !turn.terminalReply.empty() || turn.stopped || !savedToolStands(turn, saved))
+        return unavailable;
+    }
+    return execute(turn, name, input, {}, saved);
+  }
+  return unavailable;
+}
+
 string Session::execute(Turn &turn, const string &requested, const json &given,
-                        const string &expectedEffect) {
+                        const string &expectedEffect, const json &indexed, string *openedOrigin) {
   string name = requested, link;
   require(!turn.stopped && !turn.looks && given.is_object());
   constexpr auto keptMessage =
@@ -1585,7 +1617,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   // that's still the page the model was shown and the tool belongs to it.
   const string stepSite =
       !siteTool(name) ? site
-      : turn.listedHost == turn.shownHost &&
+      : (!indexed.is_null() || turn.listedHost == turn.shownHost) &&
               siteToolFrom(name, turn.listedHost)
           ? turn.listedHost
           : "";
@@ -1720,6 +1752,9 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                           it->value("inputSchema", json()), savedTool(*it)};
       };
       const json now = in(turn.catalog);
+      if (!indexed.is_null())
+        return !now.is_null() && now.at(2) == indexed && indexed.at("origin") == "https://" + turn.listedAddress
+                   ? "" : "The saved tool changed or is no longer available.";
       // Two sites can give a tool the same name and words. It's used only on
       // the host that was open when the model was asked.
       return now.is_null() || now != in(turn.shown) ||
@@ -2362,6 +2397,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   }
   if (const string lost = refreshTools(turn); !lost.empty())
     return (turn.localTurn ? context : text + playback) + lost;
+  if (openedOrigin && ran && !failed && !left && name == "pages__webpane_open")
+    *openedOrigin = siteOrigin(openedPage(text));
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);

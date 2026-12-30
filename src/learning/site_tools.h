@@ -14,6 +14,7 @@
 
 inline constexpr const char *kSaveTopic = "pages__webpane_map_save";
 inline constexpr const char *kSaveTool = "pages__webpane_tool_save";
+inline constexpr const char *kRunTool = "pages__webpane_tool_run";
 constexpr size_t kMostSavedTools = 12;
 // One that failed this often running isn't offered until it's mended.
 constexpr int kMostToolFailures = 3;
