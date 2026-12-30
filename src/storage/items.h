@@ -26,6 +26,7 @@ struct Removal {
   std::map<std::string, ChatStore *> chats;
 
   void commit(const std::filesystem::path &list, const std::string &data) const;
+  void publish(const std::filesystem::path &list, const std::string &data) const;
 };
 
 // The person's to-do list, in STORE/items/items.json, in the order they
@@ -39,7 +40,17 @@ class Items {
 
 public:
   void open(const std::string &root);
-  void recoverPending() const;
+  // Callers can have a lock that the list's own comes before, so this never
+  // waits for that one. Whoever has the list recovers first, or is the removal.
+  // Throws Held if another process still has the list after that long.
+  // The clock's own unit: the most milliseconds there are don't fit in it.
+  void recoverPending(std::chrono::steady_clock::duration longest =
+                          std::chrono::steady_clock::duration::max()) const;
+  static constexpr std::chrono::milliseconds kLongestWait{3000};
+  struct Held : std::runtime_error {
+    Held() : runtime_error("Another process has the list") {}
+  };
+  bool removalPending() const;
   // Recovery and the reads that depend on it share the writers' lock.
   void locked(const std::function<void()> &operation) const;
   // True once the list has been written, not merely opened.

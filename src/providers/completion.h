@@ -12,15 +12,22 @@ struct EmptyReply : std::runtime_error {
 struct Refused : std::runtime_error {
   enum class Reason { model, key, limit, credit };
   const Reason reason;
-  explicit Refused(Reason reason)
-      : runtime_error("The service refused the request"), reason(reason) {}
+  const long retryAfter;
+  explicit Refused(Reason reason, long retryAfter = 0)
+      : runtime_error("The service refused the request"), reason(reason),
+        retryAfter(retryAfter) {}
+};
+// The person left the account this connection was for, so it's never used again.
+struct SignedOut : std::runtime_error {
+  SignedOut() : runtime_error("The account was left") {}
 };
 common_chat_msg chatCompletion(const Generation &step,
                                const std::atomic_bool &stopped,
                                const std::string &url, const std::string &model,
                                const std::string &key, Inference *local,
                                bool background = false,
-                               std::atomic_bool *omitTemperature = nullptr);
+                               std::atomic_bool *omitTemperature = nullptr,
+                               const std::atomic_bool *left = nullptr);
 
 inline constexpr const char *kNothingToAdd = "Nothing to add.";
 inline constexpr const char *kNoAnswerReply =

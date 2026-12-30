@@ -351,8 +351,16 @@ json SiteGuides::list(const string &after) const {
   origins.erase(unique(origins.begin(), origins.end()), origins.end());
   json sites = json::array();
   auto at = upper_bound(origins.begin(), origins.end(), after);
-  for (; at != origins.end() && sites.size() < kMostListed; ++at)
-    sites.push_back({{"origin", *at}});
+  for (; at != origins.end() && sites.size() < kMostListed; ++at) {
+    json site = {{"origin", *at}, {"search", !searches(*at).empty()}};
+    // Never a title made from an address: only one that was written as words.
+    const auto guide = read(*at);
+    const auto topics = guide.is_null() ? json::array() : guide.value("/x-skink/guide/topics"_json_pointer, json::array());
+    if (topics.is_array() && !topics.empty() && topics[0].is_object())
+      if (const auto title = topics[0].value("title", json()); title.is_string() && title.get_ref<const string &>().size() <= 80)
+        site["title"] = title;
+    sites.push_back(std::move(site));
+  }
   return {{"sites", sites}, {"total", origins.size()}, {"more", at != origins.end()}};
 }
 

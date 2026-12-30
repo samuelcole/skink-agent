@@ -29,12 +29,19 @@ void Session::itemRequest(const json &id, const json &p) {
     const auto &action = p.at("action");
     if (action == "remove") {
       require(p.size() == 2);
-      require(!busy);
-      // Join the previous turn before locking the list it may still read.
-      settle();
+      require(!occupied(""));
       if (preview)
         discardPreview();
-      items.locked([&] { removeItem(id, p.at("id")); });
+      // A turn is joined before the list it may still read is locked. One can
+      // end while this waits for the lock, so then it's let go of again.
+      for (bool ended = true; ended;) {
+        settle();
+        items.locked([&] {
+          ended = endedIn(items.branch(p.at("id")));
+          if (!ended)
+            removeItem(id, p.at("id"));
+        });
+      }
       return;
     }
     require(action == "add" || action == "update");
@@ -204,12 +211,29 @@ void Session::describeItem(json &item) {
   item["status"] = status;
   if (!identifier.empty())
     item["taskIdentifier"] = identifier;
-  if (status != "running" && status != "waiting")
+  if (status != "running" && status != "waiting" && status != "queued")
     try {
-      item["result"] = TaskLog::lastAnswer(storeRoot, key);
+      auto [answer, signIn] = TaskLog::lastResult(storeRoot, key);
+      item["result"] = std::move(answer);
+      if (status == "failed" && !signIn.is_null())
+        item["stopReason"] = std::move(signIn);
     } catch (...) {
       // One log that can't be read never costs the rest of the list.
     }
+}
+
+// Whether a turn of these has ended and isn't joined yet. Throws if one is
+// still at work.
+bool Session::endedIn(const json &branch) const {
+  bool ended = false;
+  for (const auto &item : branch) {
+    const auto turn = turns.find(item.value("sessionId", ""));
+    if (turn == turns.end() || !turn->second.worker.joinable())
+      continue;
+    require(!turn->second.active);
+    ended = true;
+  }
+  return ended;
 }
 
 void Session::removeItem(const json &id, const string &target) {
@@ -219,6 +243,7 @@ void Session::removeItem(const json &id, const string &target) {
     string key = item.value("sessionId", "");
     if (key.empty() || !chatExists(key))
       continue;
+    require(!occupied(key));
     // Checked before anything goes: deleting the rest and reporting success
     // would leave a transcript behind.
     try {

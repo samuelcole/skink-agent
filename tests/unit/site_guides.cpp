@@ -221,7 +221,12 @@ static void sharedFile() {
     guides.checkSearch(shop + "/search?q=book", "");
   require(guides.searches(shop).empty() && filesystem::exists(path));
   require(json::parse(ifstream(path)).at("guide") == guide);
-  require(guides.list("").at("total") == 1);
+  require(guides.list("").at("sites") == json::parse(R"([{"origin": "https://shop.example", "search": false}])"));
+  json noted = guide;
+  noted["x-skink"] = json::parse(R"({"guide": {"source": "learned", "topics": [{"name": "hours", "title": "Finding opening hours", "text": "They're on one page."}]}})");
+  ofstream(path) << json{{"site", shop}, {"version", 1}, {"searches", json::array()}, {"guide", noted}};
+  require(guides.keepSearch(shop, "/search", "q"));
+  require(guides.list("").at("sites") == json::parse(R"([{"origin": "https://shop.example", "search": true, "title": "Finding opening hours"}])"));
   require(guides.forget(shop) && !filesystem::exists(path));
 }
 

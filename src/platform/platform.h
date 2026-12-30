@@ -43,12 +43,15 @@ void appendStore(const std::filesystem::path &path, const std::string &line,
 // "lock" inside directory, releasing it before returning (or on throw).
 // Unlike lockStore (held for the process's whole lifetime), this is safe to
 // call more than once from the same long-running process.
-void withFileLock(const std::filesystem::path &directory,
-                  const std::function<void()> &critical);
+// Returns false, with nothing done, if it doesn't wait and the lock is taken.
+bool withFileLock(const std::filesystem::path &directory,
+                  const std::function<void()> &critical, bool waits = true);
 // The same for work that can be skipped: false, without running critical(), if
 // something else holds the lock.
-bool tryFileLock(const std::filesystem::path &directory,
-                 const std::function<void()> &critical);
+inline bool tryFileLock(const std::filesystem::path &directory,
+                        const std::function<void()> &critical) {
+  return withFileLock(directory, critical, false);
+}
 
 // Free system memory and whether the OS reports it as under pressure. Reads
 // the real platform state, unless SKINK_TEST_MEMORY_STATE names a file

@@ -223,6 +223,7 @@ def recalled(content, day, source="user_turn"):
 party = recalled("Julie is going to the party.", 1)
 marked = dict(party, forgotten=True)
 forget = recalled("The user asked to forget Julie.", 9)
+matched = dict(forget, matched_forget=True)
 claim = recalled("The user now prefers this shop.", 12, "observed")
 cat = recalled("The user has a cat.", 2)
 long = recalled("Julie " * 40, 9)
@@ -239,7 +240,13 @@ cases = (
     ([forget, claim, party], False, False), ([forget], False, False),
     ([cat, forget], True, False), ([party, long], True, False),
     ([curly, forget], True, True), ([claim, later], False, False),
+    # A request without a confirmed match can be the only warning. Older
+    # services also return no flag, even alongside a marked hit.
     ([marked, forget, cat], True, False), ([marked], False, False),
+    ([marked, matched, cat], False, False), ([matched], False, False),
+    ([party, matched], False, False),  # said again; the request stays out
+    ([matched] * 5 + [cat], False, False),
+    ([dict(matched, content="Y" * 1000)] * 4 + [cat], False, False),
     ([marked, cat], False, False), ([party, dict(curly, forgotten=True)], False, False),
     # Marked hits must not spend the five-row or 4,000-character allowance.
     ([marked] * 5 + [cat], False, False),
@@ -249,7 +256,8 @@ cases = (
     ([recalled(f"Fact {i}.", i) for i in range(1, 6)] + [marked, overflow, ineligible], True, False),
 )
 for (memories, leads, reminded), provider in product(cases, ("local", "gateway-" + "1" * 64)):
-    visible = [party] if memories is during_clear else [m for m in memories if not m.get("forgotten") and m != overflow]
+    hidden = [m for m in memories if m.get("forgotten") or m.get("matched_forget")]
+    visible = [party] if memories is during_clear else [m for m in memories if m not in hidden and m != overflow]
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
@@ -281,7 +289,6 @@ for (memories, leads, reminded), provider in product(cases, ("local", "gateway-"
                 assert "Is Julie going? SHOW" in sent, (provider, sent)
                 if memories is during_clear:
                     assert party["content"] in sent and claim["content"] not in sent, (provider, sent)
-                hidden = [m for m in memories if m.get("forgotten")]
                 if hidden:
                     lookup = rpc(control, action="call", name="recall", arguments=dict(query="Julie"))
                     for m in hidden:

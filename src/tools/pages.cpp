@@ -179,7 +179,7 @@ string siteText(const string &text, size_t limit) {
     --cut;
   return stripped.substr(0, cut) + "…";
 }
-json Session::mcp(Turn &turn, string method, json params) {
+json Session::mcp(Turn &turn, string method, json params, long timeoutSeconds) {
   const auto &[pageUrl, pageAuth] = turn.chat->endpoint;
   string key = "page-" + to_string(++serial);
   try {
@@ -188,7 +188,7 @@ json Session::mcp(Turn &turn, string method, json params) {
                                        {"id", key},
                                        {"method", method},
                                        {"params", params}},
-                                      &turn.stopped));
+                                      &turn.stopped, {}, {.timeoutSeconds = timeoutSeconds}));
     require(reply.at("id") == key);
     return std::move(reply.at("result")); // never copied: see shallow()
   } catch (const NotSent &) {
@@ -207,6 +207,48 @@ json Session::mcp(Turn &turn, string method, json params) {
     throw;
   }
 }
+// Only observe the browser's description of the selected document. Don't
+// refresh the model's tools or touch the page while the check is showing.
+bool Session::checkMovedOn(Turn &turn) {
+  // Only the browser is needed here. The next generation or judgment
+  // takes a new place, just as after a permission question.
+  leaveLine(turn);
+  using namespace chrono;
+  const auto end = steady_clock::now() + 10s;
+  optional<pair<string, string>> previous;
+  bool first = true;
+  while (!turn.stopped && steady_clock::now() < end) {
+    optional<pair<string, string>> current;
+    bool check = false;
+    try {
+      const auto reply = mcp(turn, "tools/list", json::object(), 1);
+      const auto &page = reply.at("/_meta/skink/openPage"_json_pointer);
+      const auto &host = page.at("host").get_ref<const string &>();
+      const auto &path = page.at("path").get_ref<const string &>();
+      const auto &title = page.at("title").get_ref<const string &>();
+      if (!host.empty() && path.starts_with('/')) {
+        const string address = "https://" + host + path;
+        check = isBotCheck(address, title);
+        if (!check && !title.empty())
+          current.emplace(address, title);
+      }
+    } catch (...) {
+      // No observation. Never count two reports across a gap as a pair.
+    }
+    // A check visible only in the query isn't visible through tools/list.
+    if (first && !check)
+      return false;
+    first = false;
+    if (current && current == previous)
+      return !turn.stopped && steady_clock::now() < end;
+    previous = std::move(current);
+    unique_lock lock(approval);
+    changed.wait_until(lock, min(end, steady_clock::now() + 500ms),
+                       [&] { return turn.stopped.load(); });
+  }
+  return false;
+}
+
 bool Session::siteTool(const string &name) { return isSiteTool(name); }
 json Session::tools(Turn &turn) {
   json list = json::array();
@@ -420,6 +462,9 @@ string Session::approve(Turn &turn, json tool) {
       }
     }
   }
+  // Another task can use the AI meanwhile. What's allowed is done at once, and
+  // only the next question to the AI waits for a place again.
+  leaveLine(turn);
   changed.wait_for(lock, permissionTimeout(),
                    [&] { return turn.stopped || turn.decision.has_value(); });
   // Test-only: widens the real gap between wait_for giving up just above
@@ -1104,19 +1149,21 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     logPageAction(turn, key, stepLine(step, StepEnd::Unknown), true);
     json r;
     bool sent = true;
+    json about = {{"origin", page->origin},
+                  {"document", page->document},
+                  // Only for a step that had a question of its own. A yes to a
+                  // list never covers one that turns out to need that.
+                  {"approved", alone},
+                  {"expect", step.target}};
+    // The window can finish a step the person agreed to even if they switch
+    // tasks. This never upgrades a list's approval.
+    if (severalTasks)
+      about["finishAfterSwitch"] = alone || listAsked;
     try {
-      r = mcp(
-        turn, "tools/call",
-        {{"name", "webpane_act"},
-         {"arguments", {{"actions", json::array({step.request()})}}},
-         {"_meta",
-          {{"skink",
-            {{"origin", page->origin},
-             {"document", page->document},
-             // Only for a step that had a question of its own. A yes to a
-             // list never covers one that turns out to need that.
-             {"approved", alone},
-             {"expect", step.target}}}}}});
+      r = mcp(turn, "tools/call",
+              {{"name", "webpane_act"},
+               {"arguments", {{"actions", json::array({step.request()})}}},
+               {"_meta", {{"skink", about}}}});
       require(r.is_object());
     } catch (const NotSent &) {
       sent = false;
@@ -1303,6 +1350,9 @@ Session::PageResult Session::setSiteLevel(Turn &turn, const json &call,
 }
 constexpr size_t kLongestSiteSearch = 200;
 bool siteGuidesOn() { return environmentVariable("SKINK_SITE_GUIDES") == "1"; }
+bool siteSuggestionsOn() {
+  return environmentVariable("SKINK_SITE_SUGGESTIONS") == "1";
+}
 string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   const bool steps = turn.useSteps && memoryEnabled;
   if ((!siteGuidesOn() && !steps) || tool != "pages__webpane_open")
@@ -1419,6 +1469,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   string text;
   bool kept = false;
+  bool readAfterCheck = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1486,9 +1537,18 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
         if (!*check) {
           noteBotCheck(turn.sid, false);
         } else {
+          const bool alreadyWaiting = asksForPerson(turn.sid);
           noteBotCheck(turn.sid, true);
-          // Only the person may pass it, so the turn ends here, and so does
-          // any follow-up the client would send without them.
+          // Keep acting tools refused until a normal tool result confirms
+          // the new page. A second check on that read goes to the person.
+          // A press may already have worked. Don't let the model retry it
+          // on the strength of a changed title, even after a fresh read.
+          if (name != "pages__webpane_act" && !alreadyWaiting && !chat.denied &&
+              !turn.pageTaken && turn.terminalReply.empty() && checkMovedOn(turn)) {
+            readAfterCheck = true;
+            return;
+          }
+          // Only the person may pass it.
           chat.denied = true;
           turn.terminalReply = botCheckReply;
         }
@@ -1842,7 +1902,8 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   if (failed || left || sentBack)
     turn.answerAt.reset();
-  done["status"] = failed ? "failed" : "completed";
+  const char *outcome = failed ? "failed" : "completed";
+  done["status"] = outcome;
   done["content"] = json::array(
       {{{"type", "content"}, {"content", {{"type", "text"}, {"text", text}}}}});
   if (!permissionOutcome.empty())
@@ -1851,15 +1912,16 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     done["_meta"]["skink"]["steps"] = turn.stepLines;
   if (!capturedPassage.is_null())
     done["_meta"]["skink"]["passage"] = capturedPassage;
-  describe(done, kept ? "kept" : left ? "left" : failed ? "failed" : "completed");
+  // Keep the HTTP failure on record without saying the page never opened.
+  const bool pageChanged = readAfterCheck && failed && name == "pages__webpane_open";
+  describe(done, kept ? "kept" : left ? "left" : pageChanged ? "changed" : outcome);
   if (left) // not a failure, though its status says so: the window shows it
     done["_meta"]["skink"]["left"] = true;
   {
     lock_guard<mutex> stream(taskStream);
     try {
       if (chat.task.isOpen())
-        chat.task.toolStatus(key, failed ? "failed" : "completed", capturedPassage,
-                             left, kept);
+        chat.task.toolStatus(key, outcome, capturedPassage, left, kept, pageChanged);
     } catch (...) {
       // It's done, whether or not that could be saved.
     }
@@ -1870,6 +1932,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   if (queued && !(turn.toolsLost && turn.terminalReply.empty() &&
                   browserApprovals && siteTool(name)))
     return text;
+  if (readAfterCheck) {
+    // The original open (often a 403) no longer describes what's shown.
+    // A different title doesn't tell us whether the new page loaded well.
+    return "The page changed. Read it with pages__webpane_read to see "
+           "what it shows now.";
+  }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
   if (asksForPerson(turn.sid)) {
@@ -2139,12 +2207,23 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       snapshot && (says("The outline is too long to show at once") ||
                    says("of your last outline. The page may have changed") ||
                    says("[This outline is incomplete: "));
-  if (!failed && turn.wantsDone && !turn.didStep && snapshot && !partial)
+  if (!failed && turn.wantsDone && !turn.didStep && !turn.siteSearched &&
+      snapshot && !partial)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "
              "it, use it now with webpane_act and its ref. If nothing does, "
              "tell them it isn't on this page.]";
   if (!failed && name == "pages__webpane_open") {
+    // The window's own words, in a field no page can write. It says something
+    // else there when the page had no search it could use.
+    if (siteSearch && called && !left) {
+      const json opened = json::parse(text, nullptr, false);
+      if (opened.is_object() && opened.contains("note") &&
+          opened.at("note").is_string() &&
+          opened.at("note").get<string>().starts_with(
+              "This is where the site's own search led."))
+        turn.siteSearched = true;
+    }
     turn.chat->look = {}; // another page now
     turn.chat->inParts = false;
     turn.chat->pressedSince.clear();
