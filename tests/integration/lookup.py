@@ -4680,17 +4680,16 @@ def _():
     assert r["reasons"] == ["site-authoring: deadline"], r["reasons"]
 
 
-@check("online writing has one deadline across both attempts and drops a late reply")
+@check("an idle online writer can finish a correction after thirty seconds")
 def _():
     learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, online=True, diagnostics=True,
                  then="When does it close tomorrow?", runs_tools=True, open_page={"host": "library.example"})
-    # After the local limit but before the online limit. A second attempt does
-    # not get another thirty seconds, even if the provider ignores cancellation.
+    # Both attempts together outlast the old deadline, without holding up either task.
     wrong = dict(save_tool(name="Bad Name"), replyAfterMs=12000)
     r = run([*ROUTE, *ROUTE, wrong, dict(TIP, replyAfterMs=19500)], wait=33, **learn)
     assert max(r["took"]) < 8 and len(r["seen"]) == 14, (r["took"], len(r["seen"]))
-    assert r["reasons"] == ["site-authoring: tool-format", "site-authoring: deadline"], r["reasons"]
-    assert not r["tools"] and "topics" not in str(r["guides"]) and "Timetable" not in str(r["replay"])
+    assert r["reasons"] == ["site-authoring: tool-format"], r["reasons"]
+    assert not r["tools"] and "Timetable" in str(r["guides"]) and "Timetable" not in str(r["replay"])
 
 
 @check("the writer sees only the page context its AI was already sent")
