@@ -222,7 +222,9 @@ class Handler(BaseHTTPRequestHandler):
                 server.gate("disconnected").set()
                 return
             server.gate("answer note").wait(LIMIT)
-            event({"content": "Topic: Branches\nThe timetable lists every branch."}, "stop")
+            call = {"name": "pages__webpane_map_save", "arguments": json.dumps({
+                "title": "Branches", "text": "The timetable lists every branch."})}
+            event({"tool_calls": [{"index": 0, "id": "topic", "type": "function", "function": call}]}, "tool_calls")
         elif what == "branches" and last["role"] == "user" and server.offers[-1]:
             call = {"name": "pages__library_example_page__branches", "arguments": "{}"}
             event({"tool_calls": [{"index": 0, "id": "saved", "type": "function", "function": call}]}, "tool_calls")

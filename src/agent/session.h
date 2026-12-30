@@ -660,7 +660,7 @@ private:
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
            const agent_cpp::ResponseCallback &chunk = {},
-           bool speakOnly = false);
+           bool speakOnly = false, bool mayAnswer = true);
   void anticipate(Provider &, const json &);
   void discardPreview();
   static bool siteTool(const std::string &name);

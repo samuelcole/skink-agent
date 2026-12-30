@@ -505,19 +505,20 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
       const auto reply = provider.generate({"memory-behind", asked, tools, {}, false, &learnStopped});
       if (!allowed() || chrono::steady_clock::now() >= deadline)
         break;
-      if (reply.tool_calls.empty() || (reply.tool_calls.size() == 1 && reply.tool_calls[0].name == kSaveTopic)) {
-        if (reply.tool_calls.empty()) {
-          said = reply.content;
-        } else {
-          const auto sent = json::parse(reply.tool_calls[0].arguments, nullptr, false);
-          said = topicReply(sent);
-          if (said.empty()) {
-            failed = "topic-format";
-            break;
-          }
-        }
-        if (said.empty()) {
+      if (reply.tool_calls.empty()) {
+        // Only an explicit save can write. Prose, including a refusal or an
+        // account of what the AI would have saved, settles the workflow.
+        if (reply.content.empty())
           failed = "empty-reply";
+        else
+          said = "nothing";
+        break;
+      }
+      if (reply.tool_calls.size() == 1 && reply.tool_calls[0].name == kSaveTopic) {
+        const auto sent = json::parse(reply.tool_calls[0].arguments, nullptr, false);
+        said = topicReply(sent);
+        if (said.empty()) {
+          failed = "topic-format";
           break;
         }
         // Check without settling the workflow. Don't echo rejected text or

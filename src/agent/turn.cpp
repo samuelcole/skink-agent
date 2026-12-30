@@ -1203,7 +1203,7 @@ void Session::pointAtAnswer(Attempt &attempt, Provider &provider,
   asked.push_back(note);
   try {
     auto reply = generate(turn, provider, asked,
-                          {page(turn, *it)->get_definition()});
+                          {page(turn, *it)->get_definition()}, {}, false, false);
     if (turn.stopped || reply.tool_calls.empty() ||
         reply.tool_calls.front().name != point)
       return;
@@ -1234,7 +1234,7 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
                                   const vector<common_chat_msg> &given,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
-                                  bool speakOnly) {
+                                  bool speakOnly, bool mayAnswer) {
   joinLine(turn);
   sendsWords(turn);
   const function<void(bool)> held = [&](bool waits) { showQueued(turn, waits); };
@@ -1246,7 +1246,7 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       // Continue exactly the request the AI saw (after trimming and filtering),
       // not a reconstruction from the store or a new selection of page text.
       const auto capture = [&](const auto &sent, const auto &reply) {
-        if (turn.siteTrace && turn.chat->mayContinue && siteAuthoringOn() &&
+        if (mayAnswer && turn.siteTrace && turn.chat->mayContinue && siteAuthoringOn() &&
             reply.tool_calls.empty() && !reply.content.empty()) {
           turn.writingContext = sent;
           turn.writingContext.push_back(reply);
