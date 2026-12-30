@@ -2382,6 +2382,7 @@ def a_close_waits_its_turn_for_another_store():
     """Held with the approval lock, which guards the list of open stores."""
     if not hasattr(os, "mkfifo"):
         return print("skipped on Windows: ", end="")
+    import fcntl
     with tempfile.TemporaryDirectory() as folder:
         gate = os.path.join(folder, "gate")
         os.mkfifo(gate)
@@ -2392,25 +2393,31 @@ def a_close_waits_its_turn_for_another_store():
             (c.root / "codex" / "chats.json").write_text(json.dumps({"codex-1": chats[c.sid]}), encoding="utf-8")
             (c.root / "tasks" / "codex-1.jsonl").write_bytes(task_log(c).read_bytes())
             item = task_item(c, "codex-1")
-            order, let_go = [], threading.Event()
+            order = []
             def see(msg):
                 if msg.get("method") == "session/request_permission":
                     c.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
-                    c.send(id=998, method="skink/items", params=dict(item, closedPage=True))
-                    def later():
-                        time.sleep(0.7)
-                        let_go.set()
-                        with open(gate, "w") as held:
-                            held.write("go")
-                    threading.Thread(target=later).start()
+                    # Opening the FIFO waits for the worker to take approval again.
+                    # Keep it there until the close has taken the item list lock.
+                    with open(gate, "w") as held, (c.root / "items/lock").open() as lock:
+                        c.send(id=998, method="skink/items", params=dict(item, closedPage=True))
+                        for _ in range(1000):
+                            try:
+                                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                break
+                            fcntl.flock(lock, fcntl.LOCK_UN)
+                            time.sleep(0.01)
+                        else:
+                            raise AssertionError("the close never held the item list lock")
+                        held.write("go")
                 if msg.get("id") == 998:
-                    order.append(("closed" if let_go.is_set() else "closed too early") if "result" in msg else str(msg))
+                    order.append("closed" if "result" in msg else str(msg))
                 if msg.get("method") == "_skink/task" and msg["params"]["task"]["status"] == "running" and c.asked:
                     order.append("answered")
             c.see = see
             c.do(("webpane_act", dict(actions=[NEXT])), answer="nothing")
-            # Once the lock is free, either of the two can have it first.
-            assert sorted(order[:2]) == ["answered", "closed"], order
+            assert order[:2] == ["answered", "closed"], order
 
 
 def going_further_reads_in_plain_words():
