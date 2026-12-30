@@ -90,6 +90,19 @@ json savedTool(const json &listed) {
   return listed.value("/_meta/skink/savedTool"_json_pointer, json());
 }
 
+bool onlyReads(const json &saved) {
+  return saved.value("readsOnly", json()) == true && saved.value("destructive", json()) == false;
+}
+
+// What the window gives a tool that only reads: see giveReading() in Skink
+// Gecko's SkinkOutline.sys.mjs.
+constexpr const char *kReadsOnly =
+    " A readsOnly tool runs without asking the user, so it runs away from the page and has only "
+    "this: await page.all(selector) gives a list of {tag, text, value, checked, href, attributes}, "
+    "await page.text() the page's text, page.url and page.title; await fetch(path) gets a page of "
+    "the same site, signed in, as {ok, status, url} with await text(), json() and all(selector). It "
+    "has no document, window or DOMParser. Set readsOnly whenever that is enough.";
+
 // Offered only for its one save after a turn. The code gets one input.
 static json saveTool(size_t longest) {
   const json words = {{"type", "string"}}, yes = {{"type", "boolean"}};
@@ -102,7 +115,7 @@ static json saveTool(size_t longest) {
        "digits and underscores, at most " + to_string(longest) + " characters. description: one "
        "plain sentence for the user, saying what it does. inputSchema: a JSON Schema object. "
        "readsOnly: true if it changes nothing. destructive: true if it can pay, post, send or "
-       "delete."},
+       "delete." + kReadsOnly},
       {"inputSchema",
        {{"type", "object"},
         {"required", {"name", "description", "code", "inputSchema"}},
@@ -151,8 +164,9 @@ void Session::addSavedTools(Turn &turn, const json &reply, const vector<string> 
   size_t bytes = 0;
   for (const auto &tool : saved) {
     const string name = siteToolStart(turn.listedAddress) + tool.at("name").get<string>();
-    string description = "Made by Skink on an earlier visit, not by the site. The user is "
-        "asked before each use, so don't ask first. " + tool.at("description").get<string>();
+    string description = "Made by Skink on an earlier visit, not by the site. " +
+        string(onlyReads(tool) ? "It only reads. " : "The user is asked before each use, so don't ask first. ") +
+        tool.at("description").get<string>();
     if (const auto link = workflows.find(tool.at("name")); link != workflows.end())
       description += " Use this instead of the steps in the saved workflow: " + link->second;
     bytes += description.size() + tool.at("inputSchema").dump().size();

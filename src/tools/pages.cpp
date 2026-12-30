@@ -1658,9 +1658,13 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       if (it == turn.catalog.end())
         return true;
       // Skink's own is asked about on every run, with the exact input, whatever
-      // the site's setting allows without asking.
+      // the site's setting allows without asking. Except one that only reads: the
+      // window holds it to that, whatever its code tries, and a window that can't
+      // refuses it. What it's given was checked for memories, as any call is.
       if (const auto saved = savedTool(*it); !saved.is_null()) {
         call["_meta"]["skink"]["savedTool"] = saved;
+        if (onlyReads(saved))
+          return false;
         return !ask();
       }
       const auto decision = permissions.decide(*it);

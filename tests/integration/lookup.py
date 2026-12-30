@@ -4842,6 +4842,13 @@ def _():
         assert HOURS_TOOL["code"] not in str([r["seen"][15]["messages"], r["resumed"], r["replay"]])
         flow = r["guides"]["https-library.example.json"]["workflows"][0]
         assert flow["x-skink"]["tool"] == "branch_hours" and flow["title"] in r["seen"][15]["about"][MADE]
+        # Nor can one that only reads, which nobody would be asked about, though
+        # the AI asks for it at once. It's for the next message.
+        r = run([*ROUTE, *ROUTE[:-1], save_tool(readsOnly=True), use, ANSWER, use, ANSWER], online=online, **learn)
+        assert "Queued to save" in str(r["seen"][12]["messages"]) and tool_saved(r)
+        assert MADE not in str([s["tools"] for s in r["seen"][:14]]) and MADE in r["seen"][14]["tools"], r["asked"]
+        assert "timetable" not in str(r["seen"][13]["messages"][-1]).lower() and not r["questions"], r["seen"][13]["messages"][-1]
+        assert len([c for c in r["calls"] if "_page__" in c[0]]) == 1, r["calls"]
         # Saving skips the hidden question for this task only. A later success
         # can still add something, and its prompt lists what was already saved.
         r = run([*ROUTE[:-1], note, save_tool(), ANSWER, *ROUTE, {"text": "nothing"}],
@@ -5035,6 +5042,33 @@ def _():
     # No means it doesn't run.
     r = run([*ROUTE, *ROUTE, save_tool(), use, ANSWER], answers="deny", **learn)
     assert not [c for c in r["calls"] if "_page__" in c[0]], r["calls"]
+
+
+@check("a saved tool that only reads runs without a question, and any other still asks")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example", "path": "/timetable"},
+                 then="When does it close tomorrow?", again="What about the Oak branch?")
+    use = {"tool": MADE, "args": {"branch": "Oak"}}
+    for online in (False, True):
+        for more, asks in (({"readsOnly": True}, 0), ({"readsOnly": False}, 1), ({"readsOnly": False, "destructive": True}, 1)):
+            r = run([*ROUTE, *ROUTE, save_tool(**more), use, ANSWER], answers="allow", online=online, **learn)
+            assert len(r["questions"]) == asks and r["calls"][-1][0] == MADE.removeprefix("pages__"), (more, r["questions"], r["calls"])
+            assert r["metas"][-1]["skink"]["savedTool"]["readsOnly"] == more["readsOnly"]
+            assert "page.all(selector)" in str(r["seen"][12]["about"]), r["seen"][12]["about"]
+            assert ("It only reads." in str(r["seen"][13]["about"])) == (not asks), r["seen"][13]["about"]
+    # One saved as both, by hand or by a damaged file, isn't offered.
+    both = dict(version=1, site="https://library.example", tools=[dict(HOURS_TOOL, readsOnly=True, destructive=True, revision="r1")])
+    r = run([*ROUTE, use, ANSWER], plant=both, answers="deny", **{**learn, "then": None, "again": None})
+    assert MADE not in str(r["seen"][0]) and MADE not in str(r["seen"][2]["tools"]), r["seen"][2]["tools"]
+    assert not [c for c in r["calls"] if "_page__" in c[0]], (r["questions"], r["calls"])
+    # In a chat that used a memory too, but the memory can't go into its input.
+    secret = "The kettle at home is blue and leaks."
+    for branch, runs in (("Oak", True), (secret, False)):
+        r = run([*ROUTE, *ROUTE, save_tool(readsOnly=True), {"tool": MADE, "args": {"branch": branch}}, ANSWER], answers="deny",
+                memories=[secret], **learn)
+        ran = [c for c in r["calls"] if "_page__" in c[0]]
+        assert secret in str(r["seen"]) and not r["questions"] and bool(ran) == runs, (branch, r["questions"], ran)
 
 
 @check("a saved tool stays out of the way of the site's own, a setting that says no, and a window that can't run it")
