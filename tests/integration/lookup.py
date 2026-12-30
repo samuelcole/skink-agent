@@ -4817,6 +4817,27 @@ def save_tool(**changes):
     return {"tool": "pages__webpane_tool_save", "args": {**HOURS_TOOL, **changes}}
 
 
+@check("the running task queues site notes and tools for a later visit")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                 runs_tools=True, open_page={"host": "library.example"}, answers="allow",
+                 then="When does it close tomorrow?", again="And on Friday?")
+    note = call("webpane_map_save", title="Timetable", text="The timetable has every branch on one page.")
+    use = {"tool": MADE, "args": {"branch": "Oak"}}
+    saves = {"pages__webpane_map_save", "pages__webpane_tool_save"}
+    for online in (False, True):
+        r = run(ROUTE, online=online, **{**learn, "then": None, "again": None})
+        assert saves <= set(r["seen"][-1]["tools"]), "no save tools in the running task"
+        r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), ANSWER, use, ANSWER], online=online, **learn)
+        assert saves <= set(r["seen"][11]["tools"]), "no save tools in the running task"
+        assert MADE not in str([s["tools"] for s in r["seen"][:14]]), "staged tool offered in the same task"
+        assert tool_saved(r) and "every branch on one page" in str(r["guides"]), (r["tools"], r["guides"])
+        assert not any("second time these steps worked" in s["messages"][-1]["content"] for s in r["seen"])
+        assert MADE in r["seen"][14]["tools"] and len(r["questions"]) == 1, r["asked"]
+        assert r["calls"][-1] == ("library_example_page__branch_hours", {"branch": "Oak"})
+        assert not saves.intersection(name for name, _ in r["calls"])
+
+
 @check("the hidden writer continues the actual conversation and can save a topic without editing chat history")
 def _():
     topic = call("webpane_map_save", title="Timetable", text="The timetable has every branch on one page.")
