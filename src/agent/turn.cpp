@@ -1573,10 +1573,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (severalTasks && typed && memoryEnabled)
       startSaying(turn, judge, visible);
     joinLine(turn);
-    if (turn.alternate && !alternateLoaded) {
-      provider.start();
-      alternateLoaded = true;
-    }
+    if (turn.alternate)
+      loadAlternate(provider);
     vector<common_chat_msg> next;
     if (chat.lastProvider == provider.id) {
       next = chat.history;

@@ -45,6 +45,20 @@ void Session::startWork(function<void()> work) {
     throw;
   }
 }
+// Only the dispatch thread creates the provider. Either a turn or a
+// memory check can be first to load it, after taking its place in line.
+shared_ptr<Provider> Session::routedLocal() {
+  if (!alternateLocal)
+    alternateLocal = localProvider(
+        storeRoot + "/../models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
+        storeRoot, stopped);
+  return alternateLocal;
+}
+
+void Session::loadAlternate(Provider &provider) {
+  call_once(localStarted, [&] { provider.start(); });
+}
+
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
   if (provider)
@@ -465,14 +479,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           const auto &route = p.at("route");
           if (route == "local") {
             require(!localTools);
-            // run() loads the model, which takes seconds: other tasks' answers
-            // and Stop are read here meanwhile.
-            if (!alternateLocal)
-              alternateLocal = localProvider(
-                  storeRoot + "/../models/"
-                              "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
-                  storeRoot, stopped);
-            target = {shared_ptr<void>(), alternateLocal.get()};
+            target = routedLocal();
           } else {
             target = configuredGateway(storeRoot, stopped, route);
             joinAccount(*target);

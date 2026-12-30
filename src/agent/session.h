@@ -385,8 +385,10 @@ private:
   std::string storeRoot;
   // The AI on this computer, for a client whose own is online. Whoever has a
   // place in localLine loads it.
-  std::unique_ptr<Provider> alternateLocal;
-  bool alternateLoaded = false;
+  std::shared_ptr<Provider> alternateLocal;
+  std::once_flag localStarted;
+  std::shared_ptr<Provider> routedLocal();
+  void loadAlternate(Provider &provider);
   // Set once in start(), never mutated after, so it needs no lock to read.
   bool backgroundLoadActive = false;
   // Pairs with modelStatus: whichever of initialize or the startup load's

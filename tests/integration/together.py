@@ -1126,6 +1126,14 @@ def call(req):
         return send(id=req["id"], result=dict(isError=True, structuredContent=dict(reason="unreadable")))
     if p["name"] == "memory_edit":
         log(["asking about an edit"])
+    if p["name"] == "memory_forget" and p["arguments"].get("reason"):
+        log(["forgotten"])
+        asked = f"judge {req['id']}"
+        answers[asked] = queue.Queue()
+        send(id=asked, method="sampling/createMessage", params=dict(messages=[
+            dict(role="user", content=dict(type="text", text="Keep this? " + p["arguments"]["reason"]))]))
+        kept = "result" in answers[asked].get()
+        return send(id=req["id"], result={"structuredContent": dict(forgotten=True, reason_kept=kept)})
     if p["name"] in ("retain", "memory_edit"):
         asked = f"judge {req['id']}"
         answers[asked] = queue.Queue()
@@ -2042,7 +2050,7 @@ def changes_keep_their_order():
     before it, or that would undo it. An edit is judged by the only AI too."""
     with remembering(slow=3, native=True) as (client, server):
         def ask(name, **arguments):
-            return client.begin("_skink/memory", action="call", name=name, arguments=arguments)
+            return client.begin("_skink/memory", action="call", name=name, arguments=arguments, route="local")
 
         done = lambda: [entry[1] for entry in client.log()]
         client.ended(client.prompt("say", "dan", skinkTyped=True))
@@ -2062,13 +2070,24 @@ def changes_keep_their_order():
         # With no save before it, an edit still waits for its place.
         b = client.prompt("wait-please", "bob")
         until(lambda: client.began() == 2, "bob thinks")
+        # An online check doesn't wait for the local AI. A local edit does.
+        online = dict(api=server.base + "/other/v1", model="stand-in", key="key-one", account="one")
+        def forget():
+            return client.begin("_skink/memory", action="call", name="memory_forget", route=online,
+                                arguments=dict(id="m1", reason="say task-note"))
+        assert client.reply(forget())["result"] == dict(forgotten=True, reason_kept=True)
+        assert server.keys == [["note", "key-one"]]
         edit = ask("memory_edit", id="m2", content="y")
+        queued = forget()
         client.reply(ask("recall", query="x"))
         time.sleep(0.5)
         assert done().count("asking about an edit") == 1, done()
+        leave(client, server, "one")
         client.stop("bob")
         client.ended(b, "cancelled")
         assert "result" in client.reply(edit)
+        assert client.reply(queued)["result"] == dict(forgotten=True, reason_kept=False)
+        assert server.keys == [["note", "key-one"]]
 
 
 def words_keep_their_time():
@@ -2086,6 +2105,7 @@ def words_keep_their_time():
         until(lambda: len(client.saved()) == 3, "the request to forget")
         old = {"source": "user_turn", "chat_id": "list", "at": "2020-01-01T00:00:00.000Z", "site": None, "fragment": None}
         client.ask("_skink/memory", action="call", name="memory_edit", arguments=dict(id="m1", content="x"),
+                   route=dict(api=server.base + "/v1", model="stand-in", key=KEY, account="first"),
                    _meta={"skink/provenance": old})
         # Stopped with nothing newer saved: not remembered, as with one task.
         d = client.prompt("hold", "dan", skinkTyped=True)

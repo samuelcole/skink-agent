@@ -287,7 +287,8 @@ bool Session::doMemoryWork() {
   } place{localLine};
   const auto judged = [](const MemoryWork &work) {
     return work.id.is_null() ||
-           MemoryService::asksModel(work.call.value("name", ""));
+           (work.judge && MemoryService::asksModel(work.call.at("name"),
+                                                  work.call.at("arguments")));
   };
   // The person's own changes keep their order: see memoryRequest().
   const auto canPass = [&](const MemoryWork &work) {
@@ -513,9 +514,9 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   require(action == "call");
   const string tool = p.at("name");
-  // The memory_ ones are the person's own list of what Skink remembers. Only
-  // memory_edit asks the model anything: whether the new words tell a password.
-  // It saves them without an answer too. None goes ahead of an earlier save,
+  // The person's list only asks the model to check edits and reasons for
+  // forgetting. Without an answer the service saves an edit unchecked and
+  // forgets without keeping a reason. None goes ahead of an earlier save,
   // which could undo them. Only when the computer is short of memory do they
   // go first, as every request does: such a save can wait a long time.
   static const set<string> allowed{
@@ -524,7 +525,27 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       "site_tool_put", "site_tool_delete", "memory_list", "memory_edit",
       "memory_forget", "memory_restore"};
   require(allowed.contains(tool));
+  require(p.contains("arguments") && p.at("arguments").is_object());
   MemoryWork work{provider, "", nullptr, id, p};
+  if (tool == "memory_edit" || tool == "memory_forget") {
+    // Bind on the dispatch thread, before queuing and before any sign-out.
+    // No route means no check, not a fallback to the startup AI.
+    work.judge.reset();
+    work.call.erase("route");
+    if (MemoryService::asksModel(tool, p.at("arguments")) && p.contains("route")) {
+      try {
+        const auto &route = p.at("route");
+        if (route == "local") {
+          work.judge = localTools ? provider : routedLocal();
+        } else if (onlineMemory) {
+          work.judge = configuredGateway(storeRoot, memoryStopped, route);
+          joinAccount(*work.judge);
+        }
+      } catch (...) {
+        work.judge.reset();
+      }
+    }
+  }
   // A page tool can need the site's saved guide while generation is waiting
   // for that very tool, so these go before everything else, in their own
   // order. They never sample the model.
@@ -570,18 +591,18 @@ void Session::answerMemoryCall(MemoryService &service, const MemoryWork &work) {
 
 json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const auto &p = work.call;
-  auto &provider = *work.judge;
   const string tool = p.at("name");
   // Without the model, the memory service decides by crude rules and still
   // reports success. Refuse first, so the client can send the call again.
-  require(!*provider.left || !MemoryService::asksModel(tool));
-  if (tool == "retain" || tool == "delete")
-    provider.prepare(memoryStopped);
+  if (tool == "retain" || tool == "delete") {
+    require(!*work.judge->left);
+    work.judge->prepare(memoryStopped);
+  }
   auto meta = p.value("_meta", json::object());
   json stored;
   if (tool == "map_put") {
     const auto current =
-        service.call(provider, memoryStopped, "map_get",
+        service.call(*work.judge, memoryStopped, "map_get",
                      {{"origin", p.at("arguments").at("origin")}});
     if (current.is_object() && current.contains("map") &&
         current.at("map").is_object())
@@ -591,9 +612,16 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
   const bool changes = tool == "retain" || tool == "delete" ||
                        tool == "memory_edit" || tool == "memory_forget" ||
                        tool == "memory_restore";
+  const bool local = work.judge && work.judge->id == "native";
+  MemoryService::Judge judge{!local, [&]() -> Provider & {
+    require(work.judge && !*work.judge->left);
+    if (local && !localTools)
+      loadAlternate(*work.judge);
+    return *work.judge;
+  }};
   try {
     const auto answer =
-        service.call(provider, memoryStopped, tool, arguments, meta);
+        service.call(judge, memoryStopped, tool, arguments, meta);
     if (changes && changedSomething(tool, answer))
       changedMemories(work.order);
     return answer;
@@ -1384,7 +1412,7 @@ void Session::forgetJudge(const string &who) {
     lock_guard guard(memoryGuard);
     newestJudges.erase(who);
     const auto lost = [&](auto &work) {
-      if (!*work.judge->left || work.judge->who() != who || !work.id.is_null())
+      if (!work.id.is_null() || !*work.judge->left || work.judge->who() != who)
         return false;
       giveUp(work);
       return true;
