@@ -33,6 +33,7 @@ std::string normalizedTopicTitle(const std::string &line);
 struct LearnedSite {
   std::string origin, repeated;
   std::string request; // what to ask the AI once, if the steps were repeated
+  std::string workflow; // the steps from this visit, even on the first run
 };
 
 class SiteGuides {

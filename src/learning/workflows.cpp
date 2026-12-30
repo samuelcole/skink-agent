@@ -288,7 +288,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         return;
       if (guide.is_null())
         guide = {{"version", 1}, {"sections", json::array()}, {"workflows", json::array()}};
-      LearnedSite site{origin, ""};
+      LearnedSite site{origin, {}, {}, {}};
       set<string> shown; // pages whose words the same steps now had without anybody saying them
       for (auto &workflow : incoming["workflows"]) {
         auto &extra = workflow["x-skink"];
@@ -326,6 +326,8 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
         // that was missed isn't lost.
         if (extra.at("runs") >= 2 && !extra.value("distilled", false) && site.repeated.empty())
           site.repeated = workflow.at("id");
+        if (incoming.at("workflows").size() == 1)
+          site.workflow = workflow.at("id");
       }
       // How often each page has worked, and whether a person showed it.
       for (auto &section : incoming["sections"]) {
@@ -473,9 +475,8 @@ string SiteGuides::takeTopic(const string &origin, const string &workflow, const
     if (started != generation())
       return;
     auto *found = workflowIn(guide, workflow);
-    if (!found || found->value("/x-skink/distilled"_json_pointer, false))
+    if (!workflow.empty() && (!found || found->value("/x-skink/distilled"_json_pointer, false)))
       return;
-    (*found)["x-skink"]["distilled"] = true;
     auto &kept = guide["x-skink"]["guide"];
     if (!kept.is_object())
       kept = {{"source", "learned"}, {"topics", json::array()}};
@@ -491,6 +492,8 @@ string SiteGuides::takeTopic(const string &origin, const string &workflow, const
     }
     topics.push_back(topic);
     kept["topics"] = topics;
+    if (found)
+      (*found)["x-skink"]["distilled"] = true;
     why.clear();
   });
   return why;
