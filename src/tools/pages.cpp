@@ -250,6 +250,59 @@ bool Session::checkMovedOn(Turn &turn) {
 }
 
 bool Session::siteTool(const string &name) { return isSiteTool(name); }
+
+namespace {
+// Model-side only. Never shadow a declared argument, change the descriptor
+// used for permission, or pass an observation request to the site.
+constexpr auto effectKey = "skinkExpectedEffect";
+bool canPropose(const json &schema) {
+  if (!schema.is_object() || schema.value("type", json()) != "object")
+    return false;
+  // Only extend simple object schemas. A composition, reference or pattern
+  // can define a site argument without listing it under properties.
+  for (const auto &[key, value] : schema.items()) {
+    if (key == "properties") {
+      if (!value.is_object() || value.contains(effectKey))
+        return false;
+    } else if (key == "required") {
+      if (!value.is_array() || find(value.begin(), value.end(), effectKey) != value.end())
+        return false;
+    } else if (key != "type" && key != "description" && key != "title" &&
+               key != "$schema" && !(key == "additionalProperties" && value.is_boolean())) {
+      return false;
+    }
+  }
+  return true;
+}
+json withObservation(json schema) {
+  if (canPropose(schema))
+    schema["properties"][effectKey] = {
+        {"type", "string"},
+        {"description", "Optional browser observation: mediaStart for playback starting, or an existing snapshot ref such as e7 for a target becoming visible. Omit for lookups. Not permission or proof."}};
+  return schema;
+}
+} // namespace
+
+bool Session::offersObservation(const json &definition) const {
+  const auto &name = definition.at("name").get_ref<const string &>();
+  // Saved tools run outside the browser's page-tool observer.
+  return browserClient && siteTool(name) && !name.starts_with("pages__linked__") &&
+         savedTool(definition).is_null() && canPropose(definition.at("inputSchema"));
+}
+
+bool Session::sameArguments(const Turn &turn, const string &name, json past, json next) const {
+  // Only our own proposal is absent from the dispatched arguments. A site
+  // may have a real field of the same name, or the gateway may reuse IDs.
+  if ((past.contains(effectKey) || next.contains(effectKey)) &&
+      any_of(turn.shown.begin(), turn.shown.end(), [&](const json &def) {
+        return def.at("name") == name && offersObservation(def);
+      })) {
+    if (past.is_object()) past.erase(effectKey);
+    if (next.is_object()) next.erase(effectKey);
+  }
+  return past == next;
+}
+
 json Session::tools(Turn &turn) {
   json list = json::array();
   turn.ownSearch = false;
@@ -319,7 +372,7 @@ json Session::tools(Turn &turn) {
       return false;
     const size_t bytes = name.size() + siteWords.size() +
                          t.value("description", "").size() +
-                         schema->dump().size();
+                         withObservation(*schema).dump().size();
     if (siteTools == kMostSiteTools ||
         bytes > kMostSiteToolBytes - siteToolBytes)
       return false;
@@ -609,7 +662,12 @@ struct Session::Page : Tool {
     const bool marked = session.searches(turn) && siteTool(get_name()) && savedTool(def).is_null();
     return {get_name(),
             (marked ? siteWords : "") + def.value("description", ""),
-            def.at("inputSchema").dump()};
+            (observations() ? withObservation(def.at("inputSchema"))
+                            : def.at("inputSchema")).dump()};
+  }
+
+  bool observations() const {
+    return session.offersObservation(def);
   }
 
   string execute(const json &args) override {
@@ -623,6 +681,19 @@ struct Session::Page : Tool {
     } end{session, turn};
     if (archiveTool(get_name()))
       return session.readArchive(turn, get_name(), args);
+    if (observations() && args.contains(effectKey)) {
+      json site = args;
+      const auto proposal = site.at(effectKey);
+      site.erase(effectKey);
+      static const regex ref("e[0-9]{1,10}");
+      string expected = "unknown";
+      if (proposal.is_string()) {
+        const auto &value = proposal.get_ref<const string &>();
+        if (value == "mediaStart" || (value.size() <= 11 && regex_match(value, ref)))
+          expected = value;
+      }
+      return session.execute(turn, get_name(), site, expected);
+    }
     return session.execute(turn, get_name(), args);
   }
 };
@@ -1411,7 +1482,8 @@ static string linkRef(const string &outline, const string &url) {
   return regex_match(ref, form) ? ref : "";
 }
 
-string Session::execute(Turn &turn, const string &requested, const json &given) {
+string Session::execute(Turn &turn, const string &requested, const json &given,
+                        const string &expectedEffect) {
   string name = requested, link;
   require(!turn.stopped && !turn.looks && given.is_object());
   constexpr auto keptMessage =
@@ -1529,7 +1601,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
     }
     update(turn.sid, "tool_call", call);
   }
-  string text;
+  string text, playback;
   bool kept = false;
   bool readAfterCheck = false, openedCheck = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
@@ -1793,6 +1865,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
                                       step->at("name") == "pages__webpane_act"))
               *step = unnamed(*step);
         json asked = {{"name", name.substr(7)}, {"arguments", args}};
+        if (!expectedEffect.empty())
+          asked["_meta"]["skink"]["expectedEffect"] = expectedEffect;
         // The window opens a local address only if the person typed it.
         if (name == "pages__webpane_open" && args.contains("url") &&
             args.at("url").is_string() &&
@@ -1821,6 +1895,31 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
         }
       }
       failed = r.value("isError", false);
+      // A site's text or structuredContent cannot attest to a browser
+      // observation. Missing evidence (including an older host) is unknown.
+      if (!failed && browserClient && siteTool(name) && !name.starts_with("pages__linked__")) {
+        const auto meta = r.find("_meta");
+        const json skink = meta != r.end() && meta->is_object()
+                               ? meta->value("skink", json()) : json();
+        if (!expectedEffect.empty()) {
+          const auto wanted = expectedEffect == "mediaStart" ? "mediaStarted" : expectedEffect;
+          if (wanted == "unknown" || !skink.is_object() ||
+              skink.value("observedEffect", json()) != wanted) {
+            turn.siteFailed = true;
+            turn.terminalReply = kUnconfirmed;
+          }
+        }
+        // This one fact comes from the browser, never the site result. It
+        // describes a transition, not its cause or whether sound was audible.
+        if (skink.contains("playbackStarted")) {
+          const auto &started = skink.at("playbackStarted");
+          playback = !started.is_boolean()
+              ? "\n[Skink could not check whether audio or video playback started.]"
+              : started.get<bool>()
+                    ? "\n[Skink observed audio or video playback starting.]"
+                    : "\n[Skink did not observe audio or video playback starting.]";
+        }
+      }
       // Only the tool's own fault counts, which the window says. A page that
       // moved on, or was in use, says nothing about the tool.
       if (!saved.is_null()) {
@@ -2027,8 +2126,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
-  } else if (turn.localTurn && siteTool(name) && !turn.replied &&
-             turn.terminalReply.empty() && (ran || chat.denied)) {
+  } else if ((turn.localTurn || !expectedEffect.empty()) && siteTool(name) &&
+             !turn.replied && turn.terminalReply.empty() && (ran || chat.denied)) {
     // The tool may have acted. Do not let a later call or the model
     // contradict a refusal or a failure, even on a truncated turn.
     if (ran)
@@ -2210,7 +2309,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
     if (turn.siteFailed)
       context = turn.terminalReply;
     else if (ran && !failed && (siteTool(name) || name.starts_with("pages__linked__")))
-      context = siteContext(name, text);
+      context = siteContext(name, text, playback);
     else
       context = toolContext(failed ? "" : name, text, turn.excerptQuestion);
     if (looked && !failed) {
@@ -2257,7 +2356,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
     }
   }
   if (const string lost = refreshTools(turn); !lost.empty())
-    return (turn.localTurn ? context : text) + lost;
+    return (turn.localTurn ? context : text + playback) + lost;
   string known = failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
@@ -2337,7 +2436,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
   if (!turn.localTurn) {
     if (name == "pages__webpane_open" && !known.empty() && typedInstead.empty())
       turn.guideSuffixes.push_back(known);
-    return text + known;
+    return text + playback + known;
   }
   // The page's own tools arrive with it. Told to read the page, the model read
   // an order form instead of using the form's own lookup. Told only to use its

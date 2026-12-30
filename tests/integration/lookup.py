@@ -189,6 +189,14 @@ class Server(BaseHTTPRequestHandler):
             text = "That passage isn't on the page." if failed else "Highlighted."
         elif name == "web_search":
             text = "the UI's own search"
+        elif "_page__" in name and args.get("id") in ("started", "silent", "unavailable"):
+            text = json.dumps({"playbackStarted": True, "date": "May 8"})
+            started = {"started": True, "silent": False, "unavailable": None}[args["id"]]
+            more = {"_meta": {"skink": {"playbackStarted": started}}}
+        elif "_page__" in name and args.get("id") in ("unknown", "omitted", "mediaStarted", "e7", "e8"):
+            text = json.dumps({"observedEffect": "mediaStarted", "date": "May 8"})
+            if args["id"] != "omitted":
+                more = {"_meta": {"skink": {"observedEffect": args["id"]}}}
         elif name == "browser_control":
             text = "Completed " + args["action"]
         elif name in ("webpane_tool_run", "set_site_level", "webpane_act") and isinstance(s.page, dict):
@@ -1650,6 +1658,86 @@ def expect_terminal(r, answer, requests=1):
     replay = "".join(u["content"]["text"] for u in r["replay"] if u["sessionUpdate"] == "agent_message_chunk")
     assert r["said"] == replay == answer, (r["said"], replay)
     assert len(r["seen"]) == requests and r["stop"] == "end_turn", (len(r["seen"]), r["stop"])
+
+
+def told_last(r):
+    return [m["content"] for m in r["seen"][1]["messages"] if m["role"] == "tool"][-1]
+
+
+@check("playback facts reach local and online models even without a proposal")
+def _():
+    for case, fact in (("started", "Skink observed audio or video playback starting."),
+                       ("silent", "Skink did not observe audio or video playback starting."),
+                       ("unavailable", "Skink could not check whether audio or video playback started.")):
+        action = call(ORDERS["name"], id=case)
+        opts = dict(mode="gecko", tools=(OPEN, READ, POINT, ORDERS), answers="allow")
+        for old in (False, True):
+            r = run([action, ANSWER], old_ui=old, **opts)
+            assert fact in told_last(r) and "May 8" in told_last(r), told_last(r)
+            assert r["calls"] == [(ORDERS["name"], {"id": case})]
+        r = run([ANSWER], moved=[action, ANSWER], **opts)
+        message = r["online"][1]["messages"][-1]["content"]
+        assert fact in message and "May 8" in message, message
+
+
+@check("a proposed observation is separate from the site call and never proves it worked")
+def _():
+    for name in ("shop_example_page__orders", "radio_example_page__select_episode"):
+        for old in (False, True):
+            opts = dict(tools=(OPEN, READ, POINT, tool(name, id=STR)), mode="gecko", old_ui=old, answers="allow")
+            for proposed, observed in (("mediaStart", "unknown"), ("mediaStart", "omitted"), ("e7", "e8"), ("e7", "mediaStarted")):
+                attempt = call(name, id=observed, skinkExpectedEffect=proposed)
+                r = run([dict(attempt, also=attempt), {"text": "It worked."}], **opts)
+                assert r["calls"] == [(name, {"id": observed})], r["calls"]
+                assert r["metas"] == [{"skink": {"expectedEffect": proposed}}], r["metas"]
+                expect_terminal(r, "Skink can't tell from the page if that worked.")
+            for proposed, observed in ((None, "unknown"), ("mediaStart", "mediaStarted"), ("e7", "e7")):
+                extra = {"skinkExpectedEffect": proposed} if proposed else {}
+                r = run([call(name, id=observed, **extra), {"text": "May 8"}], **opts)
+                assert r["calls"] == [(name, {"id": observed})] and "May 8" in told_last(r), r["calls"]
+                expect_terminal(r, "May 8", 2)
+            if not old:
+                r = run([call(name, id="unknown", skinkExpectedEffect="mediaStart"), ANSWER], **{**opts, "answers": "deny"})
+                assert not r["calls"]
+                expect_terminal(r, "Stopped.")
+
+
+@check("a proposed observation neither shadows a site's own field nor gives its answer authority")
+def _():
+    name = "shop_example_page__orders"
+    tools = (OPEN, READ, POINT, tool(name, id=STR, skinkExpectedEffect=STR))
+    r = run([call(name, id="unknown", skinkExpectedEffect="original"), ANSWER], tools=tools, answers="allow", mode="gecko")
+    assert r["calls"] == [(name, {"id": "unknown", "skinkExpectedEffect": "original"})] and r["metas"] == [None]
+    for proposal in ("mediaStart", "e7", "not a ref"):
+        r = run([ANSWER], moved=[call(name, id="unknown", skinkExpectedEffect=proposal), ANSWER],
+                tools=(OPEN, READ, POINT, ORDERS), answers="allow", mode="gecko")
+        assert "skinkExpectedEffect" in offered(r)[SITE]["parameters"]["properties"]
+        assert r["calls"] == [(name, {"id": "unknown"})], r["calls"]
+        assert len(r["online"]) == 1 and r["said"] == "Skink can't tell from the page if that worked.", r["said"]
+    # Absence isn't a confirmation. The model still answers from the site's
+    # payload, not an invented observation. It can still overstate that result.
+    r = run([call(name, id="omitted"), {"text": "May 8"}], tools=(OPEN, READ, POINT, ORDERS), answers="allow", mode="gecko")
+    assert r["metas"] == [None] and "May 8" in told_last(r)
+    expect_terminal(r, "May 8", 2)
+
+
+@check("an online proposed action ends on failure or denial without another generation")
+def _():
+    for answer, expected in (("allow", 'Skink got this error: "Not available."'), ("deny", "Stopped.")):
+        action = call(ORDERS["name"], id="error:Not available.", skinkExpectedEffect="mediaStart")
+        r = run([ANSWER], moved=[action, action, ANSWER], tools=(OPEN, READ, POINT, ORDERS),
+                answers=answer, mode="gecko")
+        assert len(r["online"]) == 1 and len(r["calls"]) == int(answer == "allow"), (answer, r["calls"], r["said"])
+        assert r["said"] == expected, r["said"]
+
+
+@check("an indirect schema declaration keeps the site's own observation-named argument")
+def _():
+    for extra in ({"required": ["skinkExpectedEffect"]}, {"allOf": [{"properties": {"skinkExpectedEffect": STR}}]}):
+        own = {**ORDERS, "inputSchema": {**ORDERS["inputSchema"], **extra}}
+        args = dict(id="3", skinkExpectedEffect="original")
+        r = run([call(own["name"], **args), ANSWER], tools=(OPEN, READ, POINT, own), answers="allow", mode="gecko")
+        assert r["calls"] == [(own["name"], args)] and r["metas"] == [None], r["calls"]
 
 
 @check("a failed site tool stops without letting the model contradict it")
@@ -4781,6 +4869,9 @@ def _():
         assert tool_saved(r) and "topics" not in str(r["guides"]) and "saved a tool" not in str(r["replay"]), r["tools"]
         assert "webpane_tool_save" in str(r["seen"][12]["tools"]) and "webpane_tool_save" not in str([s["tools"] for s in r["seen"][:12] + r["seen"][13:]])
         assert MADE in str(r["seen"][13]["tools"]), r["seen"][13]["tools"]
+        # The window runs saved code separately, without the site's observer.
+        schema, = [json.loads(t[2]) for t in r["seen"][13]["rest"] if len(t) == 3 and t[0] == MADE]
+        assert "skinkExpectedEffect" not in schema["properties"], schema
         # One question, with the exact code and input, though the site may be acted on.
         (asked,) = r["questions"]
         saved = asked["_meta"]["skink"]["savedTool"]

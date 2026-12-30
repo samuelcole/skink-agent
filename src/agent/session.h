@@ -653,6 +653,8 @@ private:
   void anticipate(Provider &, const json &);
   void discardPreview();
   static bool siteTool(const std::string &name);
+  bool offersObservation(const json &definition) const;
+  bool sameArguments(const Turn &, const std::string &name, json past, json next) const;
   ChatStore store;
   // The provider this process runs, and the stores of chats that others
   // started, opened when one is first needed. A chat stays in the store of
@@ -932,7 +934,8 @@ private:
                              const std::string &done = "");
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
-  std::string execute(Turn &turn, const std::string &name, const json &args);
+  std::string execute(Turn &turn, const std::string &name, const json &args,
+                      const std::string &expectedEffect = {});
   // Clicking and typing, and how far to go on a site. Used where the agent
   // does the asking; the old window and other clients keep their own gate.
   struct PageResult {

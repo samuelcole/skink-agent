@@ -382,6 +382,39 @@ def opens_an_address(server, store):
     server.paths.clear()
 
 
+def repeated_site_call(server, store):
+    # On a shortened completion the same action can come back with only
+    # a different model-side observation. It must not run again.
+    server.room, server.seen, server.bridge = 4, [], None
+    base = f"http://127.0.0.1:{server.server_port}"
+    pages = {"name": "pages", "url": base + "/mcp",
+             "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
+    with agent(base + "/short", store) as p:
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+        def ask(text):
+            server.seen.clear()
+            return rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}, allow=True)[0]
+        assert "result" in ask("first")
+        server.call_id = "same"
+        server.steps = [("", TOOL, {}), ("", TOOL, {"skinkExpectedEffect": "mediaStart"})]
+        before = server.calls
+        repeated = ask("before silence")
+        assert len(server.seen) == 3 and not server.steps, (len(server.seen), server.steps, repeated)
+        assert "error" in repeated and server.calls == before + 1, (repeated, server.calls - before)
+
+        # Some gateways number calls afresh on each reply. Different site
+        # arguments still identify a distinct step after history shortening.
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+        server.room = 6
+        assert "result" in ask("first") and "result" in ask("second")
+        server.steps = [("", TOOL, {"query": "one"}), ("", TOOL, {"query": "two"})]
+        before = server.calls
+        distinct = ask("before silence")
+        assert not server.steps and any(len(m) > server.room for m in server.seen)
+        assert server.calls == before + 2, (distinct, server.calls - before)
+        del server.steps, server.call_id, server.room
+
+
 def long_task(server, store):
     server.room = 4  # system, previous question and answer, newest question
     server.seen = []
@@ -765,6 +798,8 @@ with (
             idle(server, store)
             sys.exit(0)
         exercise(server, store)
+        with tempfile.TemporaryDirectory() as other:
+            repeated_site_call(server, other)
         server.new_ui = False  # a plain ACP client
         shared_permissions(server, store)
         with tempfile.TemporaryDirectory() as other:

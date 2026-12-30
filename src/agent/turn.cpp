@@ -1271,7 +1271,8 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
           for (const auto &past : current->tool_calls)
             for (const auto &call : reply.tool_calls)
               if (past.id == call.id && past.name == call.name)
-                require(json::parse(past.arguments) != json::parse(call.arguments));
+                require(!sameArguments(turn, call.name, json::parse(past.arguments),
+                                       json::parse(call.arguments)));
       }
       return reply;
     } catch (const ContextTooLong &) {
