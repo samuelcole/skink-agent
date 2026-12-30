@@ -2383,6 +2383,12 @@ def a_close_waits_its_turn_for_another_store():
     if not hasattr(os, "mkfifo"):
         return print("skipped on Windows: ", end="")
     import fcntl
+    import select
+
+    def expect_no_reply(c, timeout):
+        ready, _, _ = select.select([c.proc.stdout], [], [], timeout)
+        assert not ready, "the agent replied while approval was held"
+
     with tempfile.TemporaryDirectory() as folder:
         gate = os.path.join(folder, "gate")
         os.mkfifo(gate)
@@ -2407,9 +2413,12 @@ def a_close_waits_its_turn_for_another_store():
                             except BlockingIOError:
                                 break
                             fcntl.flock(lock, fcntl.LOCK_UN)
-                            time.sleep(0.01)
+                            expect_no_reply(c, 0.01)
                         else:
                             raise AssertionError("the close never held the item list lock")
+                        # A close that skips approval can still be reading the list
+                        # when we see its lock. Give it a chance to reply too early.
+                        expect_no_reply(c, 0.5)
                         held.write("go")
                 if msg.get("id") == 998:
                     order.append("closed" if "result" in msg else str(msg))
