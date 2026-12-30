@@ -295,10 +295,20 @@ def recalled_site_link():
         server.targets = lambda refs: dict(page, targets=[target if ref == 'e8' else None for ref in refs])
         with agent(root, server, learning=True, episodes=True, browsing=True) as a:
             a.open()
+            def effect():
+                step, = a.questions[0]['_meta']['skink']['ask']['steps']
+                return step['agent']['effect']
+
+            # The model can't label a press as an agent-verified link.
+            for label in ('open_link', 'unsure'):
+                a.ask('Find me something to wear.', snapshot, ('webpane_act', dict(
+                    actions=[dict(do='click', ref='e8', effect=label)])))
+                assert len(a.questions) == 1 and effect() == 'unsure', a.questions
             calls = a.ask('Find me something to wear.', snapshot, opening)
             # The agent may take another look after the press.
             assert calls[0] == snapshot and [name for name, _ in calls if name != 'webpane_snapshot'] == ['webpane_act'], (calls, a.tools)
             assert len(a.questions) == 1 and 'Blue coat' in str(a.questions), a.questions
+            assert effect() == 'open_link', a.questions
             action, = calls[1][1]['actions']
             assert action['ref'] == 'e8' and action['do'] == 'click', action
             assert all(status == 'completed' for status, _ in a.tools), a.tools
@@ -325,6 +335,21 @@ def recalled_site_link():
                 fields[key] = changed
                 assert a.ask('Another one.', snapshot, opening) == [snapshot] and not a.questions
                 fields[key] = original
+
+            # Asking once per press also applies at Do it for me. You drive
+            # still forbids it, even if the person would say yes.
+            permissions = root / 'permissions'
+            permissions.mkdir(exist_ok=True)
+            for level in (1, 4):
+                acting = dict(ceiling=level, origins={ORIGIN: dict(ceiling=level, useAsDefault=True)})
+                (permissions / 'grants.json').write_text(json.dumps(dict(
+                    version=1, revision=level, access=[], tools={}, acting=acting)))
+                calls = a.ask('Another one.', snapshot, opening)
+                if level == 1:
+                    assert calls == [snapshot] and not a.questions, (calls, a.questions)
+                else:
+                    assert len(a.questions) == 1 and effect() == 'open_link', a.questions
+                    assert [name for name, _ in calls if name != 'webpane_snapshot'] == ['webpane_act']
 
             def move():
                 page['document'] = 'doc-2'

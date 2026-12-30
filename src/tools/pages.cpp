@@ -870,10 +870,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   }
   // The outline is untrusted. Only the task's live document can establish
   // this match. Normal click checks bind the yes to that document and target.
-  if (!link.empty() && (page->origin != siteOrigin(link) || steps.size() != 1 ||
-                        steps.front().role != "link" ||
-                        steps.front().target.value("goes", json()) != link))
-    return unmade(disclosureRefusal + visitHint(turn.shown));
+  if (!link.empty()) {
+    if (page->origin != siteOrigin(link) || steps.size() != 1 ||
+        steps.front().role != "link" || steps.front().target.value("goes", json()) != link)
+      return unmade(disclosureRefusal + visitHint(turn.shown));
+    // Not a model effect: parseSteps treats that spelling as unsure. Like
+    // unsure, this always asks alone, even at Do it for me.
+    steps.front().effect = "open_link";
+  }
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
