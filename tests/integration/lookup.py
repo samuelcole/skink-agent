@@ -4749,6 +4749,9 @@ def _():
         assert tool_saved(r) and "topics" not in str(r["guides"]) and "saved a tool" not in str(r["replay"]), r["tools"]
         assert "webpane_tool_save" in str(r["seen"][12]["tools"]) and "webpane_tool_save" not in str([s["tools"] for s in r["seen"][:12] + r["seen"][13:]])
         assert MADE in str(r["seen"][13]["tools"]), r["seen"][13]["tools"]
+        # The window runs saved code separately, without the site's observer.
+        schema, = [json.loads(t[2]) for t in r["seen"][13]["rest"] if len(t) == 3 and t[0] == MADE]
+        assert "skinkExpectedEffect" not in schema["properties"], schema
         # One question, with the exact code and input, though the site may be acted on.
         (asked,) = r["questions"]
         saved = asked["_meta"]["skink"]["savedTool"]

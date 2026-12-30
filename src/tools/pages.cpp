@@ -285,8 +285,9 @@ json withObservation(json schema) {
 
 bool Session::offersObservation(const json &definition) const {
   const auto &name = definition.at("name").get_ref<const string &>();
+  // Saved tools run outside the browser's page-tool observer.
   return browserClient && siteTool(name) && !name.starts_with("pages__linked__") &&
-         canPropose(definition.at("inputSchema"));
+         savedTool(definition).is_null() && canPropose(definition.at("inputSchema"));
 }
 
 bool Session::sameArguments(const Turn &turn, const string &name, json past, json next) const {
