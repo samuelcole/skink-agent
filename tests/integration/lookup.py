@@ -4657,6 +4657,17 @@ def save_tool(**changes):
     return {"tool": "pages__webpane_tool_save", "args": {**HOURS_TOOL, **changes}}
 
 
+@check("a repeated read must offer something beyond reading the page again")
+def _():
+    read = [GOOD, READ_IT, FOUND, ANSWER]
+    for offers in (True, False):
+        r = run([*read, *read, {"text": "nothing"}], then="When does it close tomorrow?", mode="gecko",
+                page=HOURS_PAGE, learning=True, authoring=True, runs_tools=offers, open_page={"host": "library.example"})
+        note = r["seen"][-1]["messages"][-1]["content"]
+        assert "an ordinary read" in note and "usually worth" not in note, note[:300]
+        assert not r["tools"] and "topics" not in str(r["guides"])
+
+
 @check("a whole function isn't the body of a saved tool; the AI may correct it once")
 def _():
     learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
