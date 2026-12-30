@@ -1609,6 +1609,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.readPages.clear();
     turn.keptOpen = false;
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
+    turn.visitSites.clear();
+    turn.linkOutline.clear();
     turn.leftNote.clear();
     turn.searchText.clear();
     turn.takingUp = nullptr;

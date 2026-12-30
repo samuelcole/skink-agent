@@ -1009,6 +1009,8 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
       records.emplace_back(
           at, json{{"content", content}, {"provenance", provenance}});
       total += characters(content);
+      if (source == "observed" && meta.contains("skink/browsing"))
+        turn.visitSites.insert(p.at("site").get<string>());
     }
     if (site)
       contents.push_back(p.at("site"));

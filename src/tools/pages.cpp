@@ -792,8 +792,24 @@ void Session::logPageAction(Turn &turn, const string &key, const string &line,
   }
 }
 
+static bool offersSiteSearch(const json &shown) {
+  return ranges::any_of(shown, [](const json &tool) {
+    return tool.at("name") == "pages__webpane_open" &&
+           tool.value("inputSchema", json::object()).value("properties", json::object()).contains("search");
+  });
+}
+
+static string visitHint(const json &shown) {
+  string hint = " The address includes information from memory. Don't send private details. ";
+  hint += offersSiteSearch(shown)
+              ? "To search this site, use webpane_open with its home address and search. "
+              : "To search this site, use its search box. ";
+  return hint + "To follow a visible link, use webpane_snapshot and click its ref with webpane_act.";
+}
+
 Session::PageResult Session::actOnPage(Turn &turn, const json &call,
-                                       const json &args, string &permission) {
+                                       const json &args, string &permission,
+                                       const string &link) {
   constexpr const char *nothing = " Nothing was done.";
   PageResult out;
   const auto unmade = [&](const string &why) {
@@ -852,6 +868,12 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     out.leftNotice = skippedSteps(steps, 0);
     return unmade(wrong);
   }
+  // The outline is untrusted. Only the task's live document can establish
+  // this match. Normal click checks bind the yes to that document and target.
+  if (!link.empty() && (page->origin != siteOrigin(link) || steps.size() != 1 ||
+                        steps.front().role != "link" ||
+                        steps.front().target.value("goes", json()) != link))
+    return unmade(disclosureRefusal + visitHint(turn.shown));
   const auto leaveToThem = [&](const PageStep &step) {
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
@@ -1368,7 +1390,25 @@ string Session::siteNotes(Turn &turn, const string &tool, const string &text) {
   }
   return notes;
 }
-string Session::execute(Turn &turn, const string &name, const json &given) {
+
+// A unique ref is only a candidate. Never use page text as permission or
+// send the model's proposed address to the page to find out if it matches.
+static string linkRef(const string &outline, const string &url) {
+  const string marker = " -> " + url + " [ref=";
+  const auto pos = outline.find(marker);
+  if (pos == string::npos || pos != outline.rfind(marker))
+    return {};
+  const auto start = pos + marker.size();
+  const auto end = outline.find(']', start);
+  if (end == string::npos || end - start > 12)
+    return {};
+  const string ref = outline.substr(start, end - start);
+  static const regex form("e[0-9]{1,11}");
+  return regex_match(ref, form) ? ref : "";
+}
+
+string Session::execute(Turn &turn, const string &requested, const json &given) {
+  string name = requested, link;
   require(!turn.stopped && !turn.looks && given.is_object());
   constexpr auto keptMessage =
       "The person chose to keep the page open. Do not ask again this turn.";
@@ -1408,14 +1448,10 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     fromGuide = guided && address == wanted;
     guidedSearch = search && fromGuide;
     args["url"] = address;
-    turn.typedOpened.push_back(address);
     // Words for the site's own search. The window finds its box on this page and
     // opens the results, without typing on it. A page they typed themselves is
     // opened as it is, and so is any page when the window doesn't offer this.
-    const bool offered = any_of(turn.shown.begin(), turn.shown.end(), [&](const json &tool) {
-      return tool.at("name") == name &&
-             tool.value("inputSchema", json::object()).value("properties", json::object()).contains("search");
-    });
+    const bool offered = offersSiteSearch(turn.shown);
     const auto same = [&](const string &typed) {
       return withRootPath(fullAddress(typed)) == withRootPath(address);
     };
@@ -1428,6 +1464,28 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           address.find_first_of("/?#", address.find("://") + 3) < address.size() - 1)))
       args.erase("search");
     siteSearch = args.contains("search");
+    // Resolve a refused bare address before logging it. A link is a press,
+    // never an exception to the disclosure check on opening an address.
+    const string origin = siteOrigin(address);
+    if (!turn.linkOutline.empty() && !task.denied && !turn.pageTaken &&
+        !guidedSearch && given.size() == 1 && given.at("url") == address &&
+        turn.visitSites.contains(origin) && address.starts_with(origin + "/") &&
+        ranges::any_of(turn.shown, [](const json &t) {
+          return t.at("name") == "pages__webpane_act";
+        }) &&
+        refusal(turn, name, args) == disclosureRefusal &&
+        !disclosesMemory(address.substr(origin.size()), task.recalledTexts, {})) {
+      if (const string ref = linkRef(turn.linkOutline, address); !ref.empty()) {
+        name = "pages__webpane_act";
+        link = address;
+        fromGuide = false;
+        const json click = {{"do", "click"}, {"ref", ref},
+                            {"why", "Open this link."}, {"effect", "unsure"}};
+        args = {{"actions", json::array({click})}};
+      }
+    }
+    if (link.empty())
+      turn.typedOpened.push_back(address);
   }
   string key = "tool-" + TaskLog::mintIdentifier();
   json call = {{"toolCallId", key},
@@ -1595,9 +1653,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
       text = "Too much to search for. Give only the few words to look for.";
     } else if (const string why = chat.denied ? "" : refusal(turn, name, args);
                !why.empty()) {
-      // Nor is this one made, and no hint should suggest a way around it.
       sentBack = true;
       text = why;
+      if (why == disclosureRefusal && name == "pages__webpane_open" &&
+          args.size() == 1 && args.contains("url") && args.at("url").is_string() &&
+          turn.visitSites.contains(siteOrigin(args.at("url"))))
+        text += visitHint(turn.shown);
       turn.siteTrace.reset();
       if (turn.localTurn && siteTool(name) && why == disclosureRefusal) {
         turn.siteFailed = true;
@@ -1622,7 +1683,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
                (name == "pages__webpane_act" ||
                 name == "pages__set_site_level")) {
       const auto result = name == "pages__webpane_act"
-                              ? actOnPage(turn, call, args, permissionOutcome)
+                              ? actOnPage(turn, call, args, permissionOutcome, link)
                               : setSiteLevel(turn, call, args,
                                              permissionOutcome);
       text = result.text;
@@ -2234,7 +2295,12 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   // comes as a list of its parts, the same before and after a press that
   // worked, and one part doesn't show the others. Nor does the page's text show
   // its buttons.
+  if (snapshot || name == "pages__webpane_act" || name == "pages__webpane_open" ||
+      name == "pages__webpane_close")
+    turn.linkOutline.clear();
   if (snapshot && !failed && turn.terminalReply.empty()) {
+    if (!turn.visitSites.empty())
+      turn.linkOutline = text;
     // Each look numbers its refs anew.
     static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
     const string plain = partial ? "" : regex_replace(text, refs, "");
