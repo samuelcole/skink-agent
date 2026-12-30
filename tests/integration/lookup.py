@@ -4996,6 +4996,11 @@ def _():
     for online in (False, True):
         r = run([*ROUTE, *ROUTE, save_tool(), GOOD, call("webpane_open", url="https://library.example/rooms"), {"tool": MADE, "args": {"branch": "Oak"}}, READ_IT, FOUND, ANSWER], online=online, **learn)
         assert r["asked"] == [MADE], r["asked"]
+        # Only the link on the workflow that created it, never a publisher
+        # tool step on the new route or any other part of the guide.
+        flows = r["guides"]["https-library.example.json"]["workflows"]
+        links = [flow["x-skink"].pop("tool") for flow in flows if "tool" in flow["x-skink"]]
+        assert links == ["branch_hours"], links
         assert "/rooms" in str(r["guides"]) and "branch_hours" not in str(r["guides"]), r["guides"]
 
 
