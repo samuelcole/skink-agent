@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from memory_runtime import make_runtime
 
@@ -45,6 +46,51 @@ def until(check, what, seconds=LIMIT):
             return found
         time.sleep(0.01)
     raise AssertionError("never happened: " + what)
+
+
+def until_site_file(path, matches, what, seconds=LIMIT):
+    refused = None
+
+    def ready():
+        nonlocal refused
+        refused = None
+        try:
+            text = path.read_text()
+        except FileNotFoundError:
+            return False
+        except PermissionError as error:
+            # Windows can refuse a read while the agent replaces the file.
+            refused = error
+            return False
+        return matches(text)
+
+    try:
+        return until(ready, what, seconds)
+    except AssertionError as error:
+        if refused is not None:
+            raise AssertionError(f"{error}; permission denied reading {path}") from refused
+        raise
+
+
+def site_file_read_refusals():
+    guide = Path("site-guides/https-library.example.json")
+    refused = PermissionError(13, "Permission denied", str(guide))
+    with (patch.object(Path, "read_text", side_effect=[refused, "old", "saved"]) as read,
+          patch.object(time, "monotonic", side_effect=[0, 0, .01, .02]),
+          patch.object(time, "sleep")):
+        assert until_site_file(guide, lambda text: text == "saved", "guide saved", seconds=.03)
+        assert read.call_count == 3
+    with (patch.object(Path, "read_text", side_effect=refused) as read,
+          patch.object(time, "monotonic", side_effect=[0, 0, .01, .02, .03]),
+          patch.object(time, "sleep")):
+        try:
+            until_site_file(guide, lambda text: True, "guide saved", seconds=.03)
+        except AssertionError as error:
+            assert "guide saved" in str(error) and str(guide) in str(error), error
+            assert error.__cause__ is refused, error
+            assert read.call_count == 3
+        else:
+            raise AssertionError("a lasting read refusal did not fail")
 
 
 def piece(task, n):
@@ -1236,8 +1282,8 @@ def learning_together():
         for prompt in prompts:
             client.ended(prompt)
         guide = Path(client.store, "site-guides/https-library.example.json")
-        until(lambda: guide.exists() and {"/hours", "/events"} <= {
-            s["url"] for s in json.loads(guide.read_text())["guide"]["sections"]}, "both routes saved")
+        until_site_file(guide, lambda text: {"/hours", "/events"} <= {
+            s["url"] for s in json.loads(text)["guide"]["sections"]}, "both routes saved")
 
 
 def saved_tools_only_when_idle():
@@ -1293,8 +1339,8 @@ def notes_only_when_idle():
         busy = client.prompt("hold", "bob")
         until(lambda: "bob" in server.asked, "other task running")
         visit()
-        until(lambda: guide.exists() and any(w["x-skink"]["runs"] == 2 for w in
-              json.loads(guide.read_text())["guide"]["workflows"]), "steps learned twice")
+        until_site_file(guide, lambda text: any(w["x-skink"]["runs"] == 2 for w in
+                        json.loads(text)["guide"]["workflows"]), "steps learned twice")
         asked = server.gate("asked for note")
         assert not asked.is_set()
         server.gate("bob").set()
@@ -1325,7 +1371,7 @@ def notes_only_when_idle():
         server.gate("answer note").set()
         visit()
         assert asked.wait(5), "interrupted question never retried"
-        until(lambda: "Branches" in guide.read_text(), "note saved")
+        until_site_file(guide, lambda text: "Branches" in text, "note saved")
 
 
 def looking_things_up():
@@ -2334,6 +2380,7 @@ for name, check in [
     ("a page check holds no place", a_page_check_holds_no_place),
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
+    ("site file read refusals", site_file_read_refusals),
     ("learning together", learning_together),
     ("saved tools only when idle", saved_tools_only_when_idle),
     ("notes only when idle", notes_only_when_idle),
