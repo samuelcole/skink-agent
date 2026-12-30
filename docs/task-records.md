@@ -2,7 +2,7 @@
 
 `STORE/tasks/<sessionId>.jsonl` is the agent's own durable record of a task as it happens, written by every provider (local, gateway and Codex alike): a header line (`identifier`, an RFC 9562 UUIDv7, minted once; `created_at`; `provenance`), then one JSON object per event (`turn_start`, `text`, `tool_call`, `tool_status`, `permission_open`, `permission_close`, `turn_end`), each with its own `seq` and `at`.
 
-Streamed text is coalesced into one `text` event per run of chunks, never one event per chunk. A `turn_start` carries the turn's `question`; one with no visible question (an assistant-only nudge) logs it empty, and a shortcut or offline-control receipt (see [Local browser controls and history](protocol.md#local-browser-controls-and-history)) logs the real words but is marked `"echo": false` - in both cases, replay sends no `user_message_chunk` for it, matching what live already never did.
+Streamed text is coalesced into one `text` event per run of chunks. A request for the person to take over has its own `text` event with `needsEyes` set to `bot_check` or `sign_in`. Replay keeps the words but drops the mark after a later `turn_start`, `hand_back` or `page_closed`. A `turn_start` carries the turn's `question`; one with no visible question (an assistant-only nudge) logs it empty, and a shortcut or offline-control receipt (see [Local browser controls and history](protocol.md#local-browser-controls-and-history)) logs the real words but is marked `"echo": false` - in both cases, replay sends no `user_message_chunk` for it, matching what live already never did.
 
 A receipt's `turn_start`, `text` and `turn_end` are one single `appendStore` call, not three, so a reader never sees it half-logged; that one call is still not crash-atomic against the OS (a write can still be torn mid-line), but replay tolerates a torn receipt regardless, because its `echo: false` already means no `user_message_chunk` would go out for it either way - only a receipt actually counted as logged (its `turn_end`'s own `stopReason` is `end_turn`, not whatever `closeInterruptedTurn` closes a torn one with) is ever treated as already answered.
 
@@ -26,7 +26,7 @@ A turn that asked its AI 60 times and was still getting somewhere on a page ends
 
 After a crash, loading the task restores the question, failure note and page actions to `chats.json` before closing the log.
 
-The `priorTurns` count recorded at `turn_start` prevents a duplicate if the transcript was already saved. Older logs without this count still replay but don't change the transcript. A `disclosure` record keeps only whether the chat has used recall, never the recalled text. Recovery of a new turn with a missing or unreadable flag keeps the disclosure requirement.
+The `priorTurns` count recorded at `turn_start` prevents a duplicate if the transcript was already saved. Older logs without this count still replay but don't change the transcript. A [retry](tasks.md#archiving-and-retrying) keeps both attempts in the log and transcript. The agent uses the retry's `priorTurns` to omit the preceding failed pair from the AI's history, including after a restart or a change of AI. It never infers a retry from repeated text. A `disclosure` record keeps only whether the chat has used recall, never the recalled text. Recovery of a new turn with a missing or unreadable flag keeps the disclosure requirement.
 
 ## Actions in progress
 
