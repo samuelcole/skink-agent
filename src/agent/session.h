@@ -314,6 +314,12 @@ private:
     std::atomic_bool learnStopped{false}; // optional question and, with several tasks, saved tools
     bool useSteps = false;              // learned guides, and the site's own, may be used
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
+    struct SiteDraft {
+      std::string origin, topic;
+      json tool;
+    };
+    std::vector<SiteDraft> siteDrafts;
+    std::vector<std::string> siteSaveNames; // publisher names, including tools not offered
     std::vector<common_chat_msg> writingContext; // exact final generation, never persisted
     std::string textSite;               // the last site whose own llms.txt was looked for
     bool savedToolsRun = false;         // the window can run tools Skink wrote
@@ -563,12 +569,15 @@ private:
   bool savedToolStands(const Turn &turn, const json &saved) const;
   void addSavedTools(Turn &turn, const json &reply, const std::vector<std::string> &sites, json &list);
   std::string readGuide(Turn &turn, const json &args);
+  void addSiteSaves(Turn &turn, const std::vector<std::string> &sites, json &list);
+  std::string stageSiteSave(Turn &turn, const std::string &name, const std::string &origin, const json &args);
   // What a finished turn teaches. It's all copied out before the task ends, so
   // that learning touches nothing of a chat that may be used again meanwhile.
   struct Lesson {
     SiteTrace trace;
     PersonalTerms terms;
     std::vector<std::string> recalled;
+    std::vector<Turn::SiteDraft> drafts;
     std::vector<common_chat_msg> conversation;
     common_chat_tool topic;
     // Set when the AI may also write a tool for the site that was open.

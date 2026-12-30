@@ -2,6 +2,7 @@
 #include "agent/session.h"
 #include "bot_check.h"
 #include "disclosure.h"
+#include "learning/site_tools.h"
 #include "net/http.h"
 #include "platform/text.h"
 #include "llama-unicode.h"
@@ -393,7 +394,7 @@ json Session::tools(Turn &turn) {
         name == "pages__webpane_snapshot" || name == "pages__webpane_act" ||
         name == "pages__set_site_level" || name == "pages__webpane_point" ||
         name == "pages__webpane_close" || name == "pages__web_search" ||
-        name == "pages__webpane_tool_save" ||
+        (name == kSaveTool && (!browserClient || browserApprovals)) ||
         name == "pages__webpane_tool_list" ||
         // Saved code that can do anything on the page. Where the agent does the
         // asking, it isn't offered until it goes by the site's level too.
@@ -417,6 +418,7 @@ json Session::tools(Turn &turn) {
     turn.ownSearch = true;
   }
   addSavedTools(turn, reply, sites, list);
+  addSiteSaves(turn, sites, list);
   if (offersArchive(turn))
     for (auto &t : archiveTools(!turn.localTurn))
       list.push_back(std::move(t));
@@ -679,6 +681,9 @@ struct Session::Page : Tool {
           session.stop(turn);
       }
     } end{session, turn};
+    if (const auto origin = def.find("authoringSite"); origin != def.end() &&
+        (get_name() == kSaveTopic || (get_name() == kSaveTool && session.browserClient && !session.browserApprovals)))
+      return session.stageSiteSave(turn, get_name(), *origin, args);
     if (archiveTool(get_name()))
       return session.readArchive(turn, get_name(), args);
     if (observations() && args.contains(effectKey)) {

@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "learning/site_tools.h"
 #include "providers/completion.h"
 #include "tools/archive.h"
 #include "tools/lookup.h"
@@ -1500,6 +1501,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
     turn.toolNotes.clear();
     turn.siteTrace.reset();
+    turn.siteDrafts.clear();
     turn.writingContext.clear();
     bool logged = true;
     {
@@ -2838,6 +2840,30 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     } else {
       next.at(userIndex).content = turn.looks ? said : question;
+      // Authoring is local bookkeeping, not a receipt to send in the next chat turn.
+      if (browserClient && !browserApprovals && turn.useSteps && siteAuthoringOn()) {
+        set<string> drafts;
+        auto kept = next.begin() + userIndex + 1;
+        for (auto it = kept; it != next.end(); ++it) {
+          if (it->role == "assistant" && !it->tool_calls.empty()) {
+            drafts.clear();
+            erase_if(it->tool_calls, [&](const auto &call) {
+              if (call.name != kSaveTool && call.name != kSaveTopic)
+                return false;
+              drafts.insert(call.id);
+              return true;
+            });
+            if (it->tool_calls.empty() && it->content.empty())
+              continue;
+          } else if (it->role == "tool" && drafts.contains(it->tool_call_id)) {
+            continue;
+          }
+          if (kept != it)
+            *kept = std::move(*it);
+          ++kept;
+        }
+        next.erase(kept, next.end());
+      }
       // Online chats keep tool results. A guide belongs to this turn only:
       // the person may forget it before the next one. Keep the page itself.
       for (size_t i = userIndex + 1; i < next.size(); ++i) {

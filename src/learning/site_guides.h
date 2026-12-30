@@ -33,6 +33,7 @@ std::string normalizedTopicTitle(const std::string &line);
 struct LearnedSite {
   std::string origin, repeated;
   std::string request; // what to ask the AI once, if the steps were repeated
+  std::string workflow; // the steps from this visit, even on the first run
 };
 
 class SiteGuides {
@@ -95,6 +96,9 @@ public:
                                  const std::vector<std::string> &recalled = {},
                                  bool keep = true, bool mayTool = false) const;
   std::string topicRequest(const std::string &origin, const std::string &workflow) const;
+  void finishWriting(const std::string &origin, const std::string &workflow,
+                     const std::string &started, const std::string &newTool,
+                     bool settle) const;
   std::string takeTopic(const std::string &origin, const std::string &workflow,
                         const std::string &reply, const PersonalTerms &terms,
                         const Check &mayKeep, const std::string &started = {},

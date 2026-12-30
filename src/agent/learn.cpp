@@ -300,6 +300,81 @@ static json saveTopic() {
                            {"properties", {{"title", words}, {"text", words}}}}}};
 }
 
+// Both writers use the same argument and tool checks. The model never supplies the site.
+static string topicReply(const json &sent) {
+  if (!sent.is_object() || sent.size() != 2 || !sent.value("title", json()).is_string() ||
+      !sent.value("text", json()).is_string() || sent.at("title").get<string>().find_first_of("\r\n") != string::npos)
+    return {};
+  return "Topic: " + sent.at("title").get<string>() + "\n" + sent.at("text").get<string>();
+}
+
+static SiteGuides::ToolCheck toolDraft(const SiteGuides &guides, const string &origin,
+                                       const json &sent, size_t longest, const vector<string> &sites,
+                                       const PersonalTerms &terms, const vector<string> &recalled) {
+  const string name = sent.is_object() && sent.value("name", json()).is_string() ? sent.at("name") : json("");
+  if (name.size() > longest)
+    return {"Its name is too long.", "tool-name"};
+  if (siteHasTool(sites, name))
+    return {"The site has a tool with that name.", "tool-name"};
+  return guides.checkTool(origin, sent, terms, recalled);
+}
+
+void Session::addSiteSaves(Turn &turn, const vector<string> &sites, json &list) {
+  const string origin = "https://" + turn.listedAddress;
+  turn.siteSaveNames.clear();
+  if (!turn.siteTrace || !turn.chat->mayContinue || (severalTasks && turn.learnStopped) || turn.pageTaken ||
+      !siteAuthoringOn() || !memoryEnabled || !publicSite(origin))
+    return;
+  auto topic = saveTopic();
+  topic["authoringSite"] = origin;
+  list.push_back(std::move(topic));
+  const string prefix = siteToolStart(turn.listedAddress);
+  if (prefix.size() + 8 > kLongestToolName || !mayUseSavedTools(turn, origin))
+    return;
+  for (const auto &name : sites)
+    if (name.starts_with(prefix))
+      turn.siteSaveNames.push_back(name.substr(prefix.size()));
+  auto tool = saveTool(min<size_t>(48, kLongestToolName - prefix.size()));
+  tool["authoringSite"] = origin;
+  list.push_back(std::move(tool));
+}
+
+string Session::stageSiteSave(Turn &turn, const string &name, const string &origin, const json &args) {
+  if (!turn.siteTrace || !turn.chat->mayContinue || (severalTasks && turn.learnStopped) || turn.stopped ||
+      !memoryEnabled || !siteAuthoringOn() || origin != "https://" + turn.shownAddress || turn.shownAddress != turn.listedAddress ||
+      turn.pageTaken || pageUsed(turn) || asksForPerson(turn.sid))
+    return "Not saved. This site is no longer available for learning.";
+  if (turn.siteDrafts.size() >= kMostSavedTools)
+    return "Not saved. This task has too many drafts already.";
+  PersonalTerms terms;
+  vector<string> recalled;
+  {
+    lock_guard lock(userWordsGuard);
+    terms = userWords[turn.sid].terms;
+    recalled = turn.chat->recalledTexts;
+  }
+  const auto safe = [&](const string &words) { return !disclosesMemory(json::parse(words), recalled, {}); };
+  Turn::SiteDraft draft{origin, {}, {}};
+  if (name == kSaveTopic) {
+    draft.topic = topicReply(args);
+    if (draft.topic.empty() || !siteGuides.takeTopic(origin, "", draft.topic, terms, safe,
+                                                   turn.siteTrace->generation, recalled, true).empty())
+      return "Not saved. Use a short title and general site guidance without personal details.";
+  } else {
+    if (!mayUseSavedTools(turn, origin) || !args.is_object() || args.contains("origin") || args.contains("site"))
+      return "Not saved. Skink can only write a tool for the site open here.";
+    const auto longest = kLongestToolName - siteToolStart(turn.listedAddress).size();
+    const auto check = toolDraft(siteGuides, origin, args, longest, turn.siteSaveNames, terms, recalled);
+    if (string_view(check.reason) == "tool-private" || (check.problem.empty() && !safe(args.dump())))
+      return "Not saved. Take personal details as input instead.";
+    if (!check.problem.empty())
+      return "Not saved. " + check.problem;
+    draft.tool = args;
+  }
+  turn.siteDrafts.push_back(std::move(draft));
+  return "Queued to save if this task finishes successfully. It can't be used in this task.";
+}
+
 // Only a turn that finished teaches, with its answer already saved.
 optional<Session::Lesson> Session::lesson(Turn &turn) {
   if (!turn.siteTrace)
@@ -322,8 +397,14 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
     lock_guard<mutex> guard(userWordsGuard);
     out.terms = userWords[turn.sid].terms;
     out.trace.wrote = userWords[turn.sid].messages;
+    out.recalled = chat.recalledTexts;
   }
-  out.recalled = chat.recalledTexts;
+  if (chat.mayContinue && (!severalTasks || !turn.learnStopped)) {
+    out.drafts = std::move(turn.siteDrafts);
+    erase_if(out.drafts, [&](const auto &draft) {
+      return !draft.tool.is_null() && !mayUseSavedTools(turn, draft.origin);
+    });
+  }
   // A tool is only for the site that's open: that's whose tools are known.
   const string open = turn.listedAddress.empty() ? "" : "https://" + turn.listedAddress;
   const string start = siteToolStart(turn.listedAddress);
@@ -352,6 +433,30 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   auto &learnStopped = turn.learnStopped;
   const auto mayKeep = [&](const string &) { return memoryEnabled.load(); };
   const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
+  const auto mayKeepDraft = [&] { return memoryEnabled && siteAuthoringOn() && !*provider.left; };
+  const auto keepDraft = [&](const string &words) {
+    return mayKeepDraft() && !disclosesMemory(json::parse(words), lesson.recalled, {});
+  };
+  bool savedDraft = false;
+  for (const auto &site : learned) {
+    string newTool;
+    for (const auto &draft : lesson.drafts) {
+      if (draft.origin != site.origin || !mayKeepDraft())
+        continue;
+      if (draft.tool.is_null()) {
+        if (siteGuides.takeTopic(site.origin, "", draft.topic, lesson.terms, keepDraft,
+                                lesson.trace.generation, lesson.recalled).empty())
+          savedDraft = true;
+      } else if (siteGuides.keepTool(site.origin, draft.tool, lesson.terms, keepDraft,
+                                    lesson.trace.generation, lesson.recalled, &newTool).empty()) {
+        savedDraft = true;
+      }
+    }
+    if (!newTool.empty() && mayKeepDraft())
+      siteGuides.finishWriting(site.origin, site.workflow, lesson.trace.generation, newTool, false);
+  }
+  if (savedDraft)
+    return; // not on this task; a later success may ask
   // At most one question after a turn.
   const auto site = find_if(learned.begin(), learned.end(), [](const auto &one) { return !one.request.empty(); });
   if (site == learned.end() || lesson.conversation.empty() || !siteAuthoringOn() || learnStopped || !memoryEnabled)
@@ -425,12 +530,11 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
       }
       if (reply.tool_calls.size() == 1 && reply.tool_calls[0].name == kSaveTopic) {
         const auto sent = json::parse(reply.tool_calls[0].arguments, nullptr, false);
-        if (!sent.is_object() || sent.size() != 2 || !sent.value("title", json()).is_string() ||
-            !sent.value("text", json()).is_string() || sent.at("title").get<string>().find_first_of("\r\n") != string::npos) {
+        said = topicReply(sent);
+        if (said.empty()) {
           failed = "topic-format";
           break;
         }
-        said = "Topic: " + sent.at("title").get<string>() + "\n" + sent.at("text").get<string>();
         // Check without settling the workflow. Don't echo rejected text or
         // identify a word: the model might not have seen the private source.
         if (tries == 2 && siteGuides.takeTopic(site->origin, site->repeated, said, lesson.terms, safe,
@@ -454,14 +558,8 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
         failed = "tool-format";
         break;
       }
-      SiteGuides::ToolCheck check;
-      const string name = sent.is_object() && sent.value("name", json()).is_string() ? sent.at("name") : json("");
-      if (name.size() > lesson.longest)
-        check = {"Its name is too long.", "tool-name"};
-      else if (siteHasTool(lesson.sites, name))
-        check = {"The site has a tool with that name.", "tool-name"};
-      else
-        check = siteGuides.checkTool(site->origin, sent, lesson.terms, lesson.recalled);
+      const auto check = toolDraft(siteGuides, site->origin, sent, lesson.longest, lesson.sites,
+                                   lesson.terms, lesson.recalled);
       if (check.problem.empty()) {
         tool = sent;
         break;

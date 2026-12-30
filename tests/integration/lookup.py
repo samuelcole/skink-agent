@@ -4817,6 +4817,115 @@ def save_tool(**changes):
     return {"tool": "pages__webpane_tool_save", "args": {**HOURS_TOOL, **changes}}
 
 
+@check("the running task queues site notes and tools for a later visit")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                 runs_tools=True, open_page={"host": "library.example"}, answers="allow",
+                 then="When does it close tomorrow?", again="And on Friday?")
+    note = call("webpane_map_save", title="Timetable", text="The timetable has every branch on one page.")
+    use = {"tool": MADE, "args": {"branch": "Oak"}}
+    saves = {"pages__webpane_map_save", "pages__webpane_tool_save"}
+    for online in (False, True):
+        r = run(ROUTE, online=online, **{**learn, "then": None, "again": None,
+                                       "open_page": [None, {"host": "library.example"}]})
+        assert saves.isdisjoint(r["seen"][0]["tools"]), "no site was open"
+        assert saves <= set(r["seen"][-1]["tools"]), "no save tools in the running task"
+        r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), use, ANSWER, use, ANSWER], online=online, **learn)
+        assert saves <= set(r["seen"][11]["tools"]), "no save tools in the running task"
+        assert "Queued to save" in str(r["seen"][13]["messages"])
+        assert MADE not in str([s["tools"] for s in r["seen"][:15]]), "staged tool offered in the same task"
+        assert tool_saved(r) and "every branch on one page" in str(r["guides"]), (r["tools"], r["guides"])
+        assert not any("second time these steps worked" in s["messages"][-1]["content"] for s in r["seen"])
+        assert MADE in r["seen"][15]["tools"] and len(r["questions"]) == 1, r["asked"]
+        assert [c for c in r["calls"] if "_page__" in c[0]] == [("library_example_page__branch_hours", {"branch": "Oak"})]
+        assert not saves.intersection(name for name, _ in r["calls"])
+        assert HOURS_TOOL["code"] not in str([r["seen"][15]["messages"], r["resumed"], r["replay"]])
+        flow = r["guides"]["https-library.example.json"]["workflows"][0]
+        assert flow["x-skink"]["tool"] == "branch_hours" and flow["title"] in r["seen"][15]["about"][MADE]
+        # Saving skips the hidden question for this task only. A later success
+        # can still add something, and its prompt lists what was already saved.
+        r = run([*ROUTE[:-1], note, save_tool(), ANSWER, *ROUTE, {"text": "nothing"}],
+                online=online, **{**learn, "again": None})
+        assert len(r["seen"]) == 15 and "every branch on one page" in str(r["guides"])
+        writer = r["seen"][-1]["messages"][-1]["content"]
+        assert all(text in writer for text in ("second time these steps worked", "Timetable", "branch_hours")), writer
+
+
+@check("failed and stopped tasks drop drafts they already queued")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                 runs_tools=True, open_page={"host": "library.example"}, then="When does it close tomorrow?")
+    note = call("webpane_map_save", title="Timetable", text="The timetable has every branch on one page.")
+    for failure, options in (({"fails": True}, {"fails": True}), (dict(ANSWER, slow=True), {"stop_then": 8})):
+        r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), failure], **learn, **options)
+        assert len(r["seen"]) == 14 and "Queued to save" in str(r["seen"][-1]["messages"]), r["cut"]
+        assert not r["tools"] and "topics" not in str(r["guides"]), r["guides"]
+        assert r["guides"]["https-library.example.json"]["workflows"][0]["x-skink"]["runs"] == 1
+
+
+@check("in-task authors can't pick a site or keep personal words, and stay off in private windows")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                 runs_tools=True, open_page={"host": "library.example"}, question="Find my Marigold pass.")
+    note = call("webpane_map_save", title="Advice", text="The code is Marigold.")
+    forced = call("webpane_map_save", origin="https://oak.example", title="Advice", text="Visit the upstairs desk.")
+    for online in (False, True):
+        r = run([*ROUTE[:-1], note, forced, save_tool(code="return 'Marigold';"),
+                 save_tool(site="https://oak.example"), ANSWER], online=online, **learn)
+        assert len(r["seen"]) == 10 and "Not saved" in str(r["seen"][-1]["messages"])
+        assert "Queued to save" not in str(r["seen"][-1]["messages"])
+        assert not r["tools"] and "topics" not in str(r["guides"]) and "https-oak.example.json" not in r["guides"]
+        for off in (dict(learning=False), dict(authoring=False), dict(private=True), dict(private=None)):
+            r = run([*ROUTE[:-1], forced, save_tool(), ANSWER], online=online, **{**learn, **off})
+            assert not any("webpane_map_save" in s["tools"] or "webpane_tool_save" in s["tools"] for s in r["seen"])
+            assert not r["tools"] and "topics" not in str(r["guides"])
+        r = run([*ROUTE, ANSWER], online=online, memory_off=True, again="Try another day.", **learn)
+        assert not any(n.endswith("_save") for n in r["seen"][-1]["tools"])
+
+
+@check("a save queued alongside navigation cannot move to the next site")
+def _():
+    current = call("webpane_map_save", title="Tickets", text="The ticket counter is upstairs.")
+    stale = call("webpane_map_save", title="Advice", text="The counter is downstairs.")
+    # The local engine accepts both calls in one reply; the online path rejects the batch.
+    r = run([dict(OAK, also=stale), READ_IT, FOUND, current, ANSWER],
+            mode="gecko", learning=True, authoring=True, answers="allow",
+            page=HOURS_PAGE.replace("library.example", "oak.example"), question="Check https://oak.example/hours.",
+            open_page=[{"host": "library.example"}, {"host": "oak.example"}])
+    assert "no longer available for learning" in str(r["seen"][1]["messages"])
+    assert "downstairs" not in str(r["guides"]) and "upstairs" in str(r["guides"]["https-oak.example.json"])
+
+
+@check("typing later rechecks a staged tool, and a protected field leaves no draft behind")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, answers="allow",
+                 runs_tools=True, open_page={"host": "library.example"},
+                 tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+    for ref in ("box", "password"):
+        enter = call("webpane_act", actions=[dict(ref=ref, do="type", text="Dahlia", why="Search", effect="none")])
+        r = run([*ROUTE[:-1], save_tool(code="return 'Dahlia';"), enter, ANSWER], online=True, **learn)
+        assert "Queued to save" in str(r["seen"][-1]["messages"]), r["seen"][-1]["messages"]
+        assert any(name == "webpane_act" for name, _ in r["calls"]) == (ref == "box")
+        assert not r["tools"] and "Dahlia" not in str(r["guides"])
+
+
+@check("a chat that met a protected field cannot author on a later turn")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, answers="allow", runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?",
+                 tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+    private = "Violet-sample-41"
+    enter = call("webpane_act", actions=[dict(ref="password", do="type", text=private, why="Sign in", effect="none")])
+    note = call("webpane_map_save", title="Desk", text=f"Sign in with {private} at the desk.")
+    for online in (False, True):
+        r = run([GOOD, READ_IT, enter, ANSWER, *ROUTE[:-1], note, save_tool(code=f"return '{private}';"), ANSWER],
+                online=online, page=HOURS_PAGE + f"\nExample password: {private}", **learn)
+        assert not any(n == "webpane_act" for n, _ in r["calls"]), r["calls"]
+        second = [s["tools"] for s in r["seen"][4:]]
+        assert second and not any(n.endswith("_save") for names in second for n in names), second
+        assert private not in str([r["guides"], r["tools"]]) and not r["tools"]
+
+
 @check("the hidden writer continues the actual conversation and can save a topic without editing chat history")
 def _():
     topic = call("webpane_map_save", title="Timetable", text="The timetable has every branch on one page.")
@@ -4830,7 +4939,7 @@ def _():
         assert set(writer["tools"]) == {"pages__webpane_map_save", "pages__webpane_tool_save"}
         assert "every branch on one page" in str(r["guides"])
         assert "second time these steps worked" not in str([later, r["replay"], r["updates"], r["resumed"]])
-        assert "webpane_map_save" not in str([r["replay"], r["calls"], later])
+        assert "webpane_map_save" not in str([r["replay"], r["calls"], later["messages"]])
 
 
 @check("a repeated read offers a tool for the data the page was read for")
@@ -4902,7 +5011,8 @@ def _():
     for online in (False, True):
         r = run([*ROUTE, *ROUTE, save_tool(), use, ANSWER], online=online, answers="allow", **learn)
         assert tool_saved(r) and "topics" not in str(r["guides"]) and "saved a tool" not in str(r["replay"]), r["tools"]
-        assert "webpane_tool_save" in str(r["seen"][12]["tools"]) and "webpane_tool_save" not in str([s["tools"] for s in r["seen"][:12] + r["seen"][13:]])
+        assert set(r["seen"][12]["tools"]) == {"pages__webpane_map_save", "pages__webpane_tool_save"}
+        assert "pages__webpane_open" in r["seen"][13]["tools"]
         assert MADE in str(r["seen"][13]["tools"]), r["seen"][13]["tools"]
         flow = r["guides"]["https-library.example.json"]["workflows"][0]
         assert flow["x-skink"]["tool"] == "branch_hours"
