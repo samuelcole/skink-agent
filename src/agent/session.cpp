@@ -63,6 +63,53 @@ string_view providerKind(string_view who) {
 }
 } // namespace
 
+// A retry can replace just the preceding failed question and its synthetic
+// note. Only bookkeeping may intervene: even a partial answer, a permission
+// prompt or a tool that failed is part of the conversation. The turn count
+// ties the event to its saved pair without searching history for equal words.
+bool Session::replacesFailure(const vector<json> &events, size_t end,
+                              const string &question, size_t prior) {
+  if (!prior || question.empty())
+    return false;
+  while (end && events[end - 1].at("type") == "page_closed")
+    --end;
+  if (!end)
+    return false;
+  const auto &last = events[--end];
+  if (last.at("type") != "turn_end" || last.contains("tool") ||
+      last.contains("openedRequest"))
+    return false;
+  const auto reason = eventField<string>(last, "stopReason", "");
+  if (reason != "failed" && reason != "key_refused" && reason != "model_refused" &&
+      reason != "limit_reached" && reason != "signed_out" && reason != "memory" &&
+      reason != "model_missing" && reason != "context_too_long")
+    return false;
+  while (end) {
+    const auto &event = events[--end];
+    const auto &type = event.at("type");
+    if (type == "sent" || type == "disclosure")
+      continue;
+    return type == "turn_start" && !event.contains("controlId") &&
+           !event.contains("handedBack") && !event.contains("looked") &&
+           eventField<string>(event, "question", "") == question &&
+           event.contains("priorTurns") && event.at("priorTurns").is_number_unsigned() &&
+           event.at("priorTurns") == prior - 1;
+  }
+  return false;
+}
+
+optional<size_t> Session::retriedTurn(const vector<json> &events, size_t i) {
+  const auto &start = events[i];
+  if (start.at("type") != "turn_start" || !eventField<bool>(start, "retry", false) ||
+      !start.contains("priorTurns") || !start.at("priorTurns").is_number_unsigned() ||
+      start.contains("controlId") || start.contains("handedBack") || start.contains("looked"))
+    return nullopt;
+  const auto prior = start.at("priorTurns").get<size_t>();
+  if (!replacesFailure(events, i, eventField<string>(start, "question", ""), prior))
+    return nullopt;
+  return prior - 1;
+}
+
 string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "cancelled")
     return "cancelled";
@@ -307,7 +354,8 @@ string_view Session::replayTaskLocked(const string &key) {
         answer.clear();
       if (asked)
         sayQuestion(key, eventField<bool>(e, "handedBack", false) ? "" : *question,
-                    eventField<bool>(e, "typed", false));
+                    eventField<bool>(e, "typed", false),
+                    retriedTurn(events, &e - events.data()).has_value());
     } else if (type == "sent") {
       turnKind = providerKind(eventField<string>(e, "provider", ""));
     } else if (type == "text") {
@@ -777,6 +825,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   }
 
   vector<common_chat_msg> restored;
+  set<size_t> superseded;
   bool recalled = false;
   vector<string> guard, recalledTexts;
   vector<vector<string>> typedBefore;
@@ -789,7 +838,15 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       offline = &p.at("_meta").at("skinkOffline");
       storeFor(key).importControls(key, *offline);
     }
-    for (auto &turn : storeFor(key).turns(key, cwd)) {
+    auto saved = storeFor(key).turns(key, cwd);
+    const auto events = task.readEvents();
+    for (size_t i = 0; i < events.size(); ++i) {
+      if (auto index = retriedTurn(events, i); index && *index < saved.size() &&
+          saved[*index].at("user") == events[i].at("question"))
+        superseded.insert(*index);
+    }
+    for (size_t i = 0; i < saved.size(); ++i) {
+      auto &turn = saved[i];
       // Replay receipts in the UI without teaching the model to imitate them.
       if (turn.contains("controlId"))
         continue;
@@ -802,6 +859,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       said.hear(turn.at("user"));
       typedBefore.push_back(addressesIn(turn.at("user").get<string>()));
       notePlaces(turn.at("user").get<string>(), placesBefore);
+      if (superseded.contains(i))
+        continue;
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -812,7 +871,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   }
   // A reload is the same chat: what the person agreed to in it still holds.
   LiveChat bound{std::move(fresh), std::move(restored), false, recalled,
-                 std::move(guard), cwd, provider.id, std::move(task)};
+                 std::move(guard), cwd, provider.id, std::move(task), std::move(superseded)};
   if (const auto open = live.find(key); open != live.end()) {
     bound.levels = std::move(open->second.levels);
     bound.raisesDenied = std::move(open->second.raisesDenied);

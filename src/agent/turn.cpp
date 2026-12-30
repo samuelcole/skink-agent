@@ -1374,10 +1374,12 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
 
 // A message as the client shows it. `typed` lets a browser that has been
 // closed since know that these were the person's own words.
-void Session::sayQuestion(const string &key, const string &text, bool typed) {
+void Session::sayQuestion(const string &key, const string &text, bool typed, bool retry) {
   json chunk = {{"content", {{"type", "text"}, {"text", text}}}};
   if (typed)
-    chunk["_meta"] = {{"skink", {{"typed", true}}}};
+    chunk["_meta"]["skink"]["typed"] = true;
+  if (retry)
+    chunk["_meta"]["skink"]["retry"] = true;
   update(key, "user_message_chunk", std::move(chunk));
 }
 
@@ -1522,9 +1524,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   try {
     const auto requested = openRequest(visible);
     turn.requestedAddress = withRootPath(requested.url);
+    const auto previous = turn.retry ? chat.task.readEvents() : vector<json>{};
     if (turn.retry && !requested.url.empty())
-      turn.openedRequest = openedBeforeFailure(
-          TaskLog::readEventsFor(storeRoot, turn.sid), visible);
+      turn.openedRequest = openedBeforeFailure(previous, visible);
     // Record the task's own turn_start first, and also stream it live as a
     // standard user_message_chunk: a client that didn't send this prompt
     // (watching the same task from elsewhere) learns what was asked the
@@ -1537,9 +1539,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // failure), rather than run a turn with no record of it ever having
     // started.
     size_t priorTurns;
+    bool replaces;
     {
       lock_guard lock(approval);
-      priorTurns = storeFor(turn.sid).turns(turn.sid, chat.cwd).size();
+      const auto saved = storeFor(turn.sid).turns(turn.sid, chat.cwd);
+      priorTurns = saved.size();
+      replaces = turn.retry && replacesFailure(previous, previous.size(), visible, priorTurns) &&
+                 saved.back().at("user") == visible && chat.history.size() >= 2;
     }
     {
       lock_guard<mutex> stream(taskStream);
@@ -1551,10 +1557,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       turn.unlogged = turn.queued ? provider.who() : "";
       turn.asksToSend = turn.queued && !turn.localTurn;
       chat.task.turnStart(visible, handedBack, turn.looks,
-                          turn.queued ? "" : provider.who(), marked, priorTurns);
+                          turn.queued ? "" : provider.who(), marked, priorTurns, replaces);
+      // record() appended exactly this user/note pair. Drop it from the
+      // working context even if this attempt also fails. Keep both records.
+      if (replaces) {
+        chat.superseded.insert(priorTurns - 1);
+        chat.history.resize(chat.history.size() - 2);
+      }
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
-        sayQuestion(turn.sid, handedBack ? "" : visible, marked);
+        sayQuestion(turn.sid, handedBack ? "" : visible, marked, replaces);
     }
     try {
       lock_guard<mutex> approvalLock(approval);
@@ -1582,8 +1594,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // Cross destinations with the same visible turns a restart replays.
       // Never forward tool payloads, model-only nudges or recall resources.
       lock_guard lock(approval);
-      for (const auto &saved : storeFor(turn.sid).turns(turn.sid, chat.cwd)) {
-        if (saved.contains("controlId"))
+      const auto turns = storeFor(turn.sid).turns(turn.sid, chat.cwd);
+      for (size_t i = 0; i < turns.size(); ++i) {
+        const auto &saved = turns[i];
+        if (saved.contains("controlId") || chat.superseded.contains(i))
           continue;
         for (auto role : {"user", "assistant"}) {
           common_chat_msg item;

@@ -310,11 +310,14 @@ void TaskLog::flushText() {
 }
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
-                        const string &provider, bool typed, optional<size_t> priorTurns) {
+                        const string &provider, bool typed, optional<size_t> priorTurns,
+                        bool retry) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
   if (priorTurns)
     event["priorTurns"] = *priorTurns;
+  if (retry)
+    event["retry"] = true;
   if (handedBack)
     event["handedBack"] = true;
   if (!provider.empty())

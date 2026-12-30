@@ -631,7 +631,11 @@ private:
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(Turn &turn, const std::string &visible,
                        const std::string &stopReason, bool userTyped);
-  void sayQuestion(const std::string &key, const std::string &text, bool typed);
+  void sayQuestion(const std::string &key, const std::string &text, bool typed,
+                   bool retry = false);
+  static bool replacesFailure(const std::vector<json> &events, size_t end,
+                              const std::string &question, size_t prior);
+  static std::optional<size_t> retriedTurn(const std::vector<json> &events, size_t i);
   std::optional<Preview> preview;
   // The chat last prompted: a preview is only made for that one.
   std::string catalogSession;
@@ -680,6 +684,8 @@ private:
     // that loads this session, mid-turn or after a restart. Never consulted
     // for model history.
     TaskLog task;
+    // Physical indices in chats.json, which keeps every attempt for recovery.
+    std::set<size_t> superseded;
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
