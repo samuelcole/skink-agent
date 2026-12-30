@@ -1467,7 +1467,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
   }
   string text;
   bool kept = false;
-  bool readAfterCheck = false;
+  bool readAfterCheck = false, openedCheck = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1550,6 +1550,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
           chat.denied = true;
           turn.terminalReply = botCheckReply;
           turn.botCheckHandoff = true;
+          openedCheck = name == "pages__webpane_open" && !turn.stopped;
         }
       }
     };
@@ -1913,8 +1914,7 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     done["_meta"]["skink"]["passage"] = capturedPassage;
   // Keep the HTTP failure on record without saying the page never opened.
   const bool pageChanged = readAfterCheck && failed && name == "pages__webpane_open";
-  const bool check = name == "pages__webpane_open" && turn.botCheckHandoff && !turn.stopped;
-  const auto stepStatus = pageChanged ? "changed" : check ? "completed" : outcome;
+  const auto stepStatus = pageChanged ? "changed" : openedCheck ? "completed" : outcome;
   describe(done, kept ? "kept" : left ? "left" : stepStatus);
   if (left) // not a failure, though its status says so: the window shows it
     done["_meta"]["skink"]["left"] = true;

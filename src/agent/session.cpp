@@ -244,8 +244,7 @@ string_view Session::replayTaskLocked(const string &key) {
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
   map<string, json> stepLines; // toolCallId -> what became of its steps
-  set<string> keptOpen, changedPages, checkPages;
-  string lastFailedCall;
+  set<string> keptOpen, changedPages;
   set<string> leftSteps; // not taken: the person was using the page
   map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
@@ -267,22 +266,12 @@ string_view Session::replayTaskLocked(const string &key) {
       lastReset = &e;
     if (type == "page_closed" && (!lastClose || lastClose < &e))
       lastClose = &e;
-    // The terminal handoff names the check on the last tool in this turn.
-    // Don't carry it back across another call (including a read) or turn.
-    if (type == "turn_start" || type == "turn_end" || type == "tool_call" ||
-        type == "tool_status")
-      lastFailedCall.clear();
-    if (type == "text" && !lastFailedCall.empty() &&
-        eventField<string>(e, "needsEyes", "") == "bot_check")
-      checkPages.insert(lastFailedCall);
     if (type == "tool_status") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
       auto status = requiredField<string>(e, "status");
       if (!toolCallId || toolCallId->empty() || !status)
         continue; // never overwrites an earlier good status.
       latestStatus[*toolCallId] = *status;
-      if (*status == "failed")
-        lastFailedCall = *toolCallId;
       if (*status == "completed" && eventField<bool>(e, "keptOpen", false))
         keptOpen.insert(*toolCallId);
       else
@@ -439,9 +428,8 @@ string_view Session::replayTaskLocked(const string &key) {
       const bool left = leftSteps.contains(id);
       const bool kept = title == "pages__webpane_close" && keptOpen.contains(id);
       const bool moved = title == "pages__webpane_open" && changedPages.contains(id);
-      const bool check = title == "pages__webpane_open" && checkPages.contains(id);
-      const auto stepStatus = moved ? "changed" : check ? "completed" : status;
-      const auto step = stepText(title, site, kept ? "kept" : left ? "left" : stepStatus);
+      const auto step = stepText(title, site, kept ? "kept" : left ? "left"
+                                               : moved ? "changed" : status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
       if (left)
