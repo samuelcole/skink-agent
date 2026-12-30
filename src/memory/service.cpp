@@ -228,6 +228,14 @@ json MemoryService::sample(Provider &judge, const json &params,
           {"content", {{"type", "text"}, {"text", reply.content}}}};
 }
 
+bool MemoryService::asksModel(const string &tool, const json &args) {
+  if (tool == "memory_forget" && args.contains("reason")) {
+    const auto reason = codePoints(args.at("reason").get_ref<const string &>());
+    return !ranges::all_of(reason, isSpace);
+  }
+  return tool == "retain" || tool == "delete" || tool == "memory_edit";
+}
+
 json MemoryService::request(const string &method, json params,
                             chrono::milliseconds timeout,
                             const atomic_bool &stop, const Judge *judge,
@@ -314,13 +322,9 @@ json MemoryService::call(const Judge &judge, const atomic_bool &stop,
                          const string &tool, json args, json meta,
                          bool inTurn) {
   // A plain forget needs neither a model nor the newer service arguments.
-  if (tool == "memory_forget" && args.contains("reason")) {
-    const auto reason = codePoints(args.at("reason").get_ref<const string &>());
-    if (ranges::all_of(reason, isSpace))
-      args.erase("reason");
-  }
-  const bool asks = tool == "retain" || tool == "delete" || tool == "memory_edit" ||
-                    (tool == "memory_forget" && args.contains("reason"));
+  const bool asks = asksModel(tool, args);
+  if (tool == "memory_forget" && !asks)
+    args.erase("reason");
   // Memories from before passwords were looked for can hold one. The service
   // keeps those from an online model, to answer with or to judge with.
   if (judge.online && (tool == "recall" || asks))

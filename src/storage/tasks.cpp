@@ -172,8 +172,18 @@ vector<json> TaskLog::readEventsFor(const string &root,
   return events;
 }
 
-string TaskLog::lastAnswer(const string &root, const string &session) {
+// Never copy route data or an arbitrary object from disk into the list.
+static json signInStop(const string &reason, const string &company) {
+  if ((company == "ChatGPT" || company == "Otari") &&
+      (reason == "signed_out" || reason == "key_refused" ||
+       reason == "sign_in_changed"))
+    return {{"reason", reason}, {"provider", company}};
+  return nullptr;
+}
+
+pair<string, json> TaskLog::lastResult(const string &root, const string &session) {
   string answer;
+  json signIn;
   // Skink's own line isn't the result, unless there's no other.
   string line;
   for (const auto &event : readEventsFor(root, session)) {
@@ -181,12 +191,17 @@ string TaskLog::lastAnswer(const string &root, const string &session) {
     if (type == "turn_start") {
       answer.clear();
       line.clear();
+      signIn = nullptr;
+    } else if (type == "turn_end") {
+      const auto saved = eventField<json>(event, "signIn", nullptr);
+      signIn = signInStop(eventField<string>(saved, "reason", ""),
+                          eventField<string>(saved, "provider", ""));
     } else if (type == "text")
       answer += eventField<string>(event, "text", "");
     else if (type == "hand_back")
       line = eventField<string>(event, "text", "");
   }
-  return utf8SafeTruncate(answer.empty() ? line : answer, 500);
+  return {utf8SafeTruncate(answer.empty() ? line : answer, 500), signIn};
 }
 
 void TaskLog::create(const string &root, const string &session,
@@ -311,6 +326,11 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
   append(std::move(event));
 }
 
+void TaskLog::sentTo(const string &provider) {
+  flushText();
+  append({{"type", "sent"}, {"provider", provider}});
+}
+
 void TaskLog::disclosure(bool recalled) {
   flushText();
   append({{"type", "disclosure"}, {"recalled", recalled}});
@@ -333,7 +353,8 @@ void TaskLog::toolCall(const string &toolCallId, const string &title,
 }
 
 void TaskLog::toolStatus(const string &toolCallId, const string &status,
-                         const json &passage, bool left, bool keptOpen) {
+                         const json &passage, bool left, bool keptOpen,
+                         bool pageChanged) {
   flushText();
   json event = {
       {"type", "tool_status"}, {"toolCallId", toolCallId}, {"status", status}};
@@ -343,6 +364,8 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status,
     event["left"] = true;
   if (keptOpen)
     event["keptOpen"] = true;
+  if (pageChanged)
+    event["pageChanged"] = true;
   append(std::move(event));
 }
 
@@ -397,13 +420,16 @@ void TaskLog::permissionClose(const string &requestId,
 }
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
-                      bool openedRequest) {
+                      bool openedRequest, const string &company,
+                      const string &reason) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
     event["tool"] = tool;
   if (openedRequest)
     event["openedRequest"] = true;
+  if (auto signIn = signInStop(reason, company); !signIn.is_null())
+    event["signIn"] = std::move(signIn);
   append(std::move(event));
 }
 

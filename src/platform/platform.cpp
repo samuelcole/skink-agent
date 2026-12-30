@@ -385,8 +385,8 @@ void appendStore(const std::filesystem::path &path, const std::string &data,
 #endif
 }
 
-static bool fileLock(const std::filesystem::path &directory,
-                     const std::function<void()> &critical, bool wait) {
+bool withFileLock(const std::filesystem::path &directory,
+                  const std::function<void()> &critical, bool waits) {
   // The first save may run out of space before there is a file to write.
   std::error_code error;
   std::filesystem::create_directories(directory, error);
@@ -405,10 +405,12 @@ static bool fileLock(const std::filesystem::path &directory,
     throw std::runtime_error("Cannot lock preferences");
   }
   OVERLAPPED ov{};
-  if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | (wait ? 0 : LOCKFILE_FAIL_IMMEDIATELY), 0, MAXDWORD, MAXDWORD, &ov)) {
-    const bool held = !wait && GetLastError() == ERROR_LOCK_VIOLATION;
+  if (!LockFileEx(file,
+                  LOCKFILE_EXCLUSIVE_LOCK | (waits ? 0 : LOCKFILE_FAIL_IMMEDIATELY),
+                  0, MAXDWORD, MAXDWORD, &ov)) {
+    const bool taken = GetLastError() == ERROR_LOCK_VIOLATION;
     CloseHandle(file);
-    if (held)
+    if (!waits && taken)
       return false;
     throw std::runtime_error("Cannot lock preferences");
   }
@@ -426,11 +428,11 @@ static bool fileLock(const std::filesystem::path &directory,
       open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0 && errno == ENOSPC)
     throw NoSpace();
-  if (fd < 0 || flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0) {
-    const bool held = fd >= 0 && !wait && errno == EWOULDBLOCK;
+  if (fd < 0 || flock(fd, waits ? LOCK_EX : LOCK_EX | LOCK_NB) != 0) {
+    const bool taken = fd >= 0 && errno == EWOULDBLOCK;
     if (fd >= 0)
       close(fd);
-    if (held)
+    if (!waits && taken)
       return false;
     throw std::runtime_error("Cannot lock preferences");
   }
@@ -445,16 +447,6 @@ static bool fileLock(const std::filesystem::path &directory,
   close(fd);
 #endif
   return true;
-}
-
-void withFileLock(const std::filesystem::path &directory,
-                  const std::function<void()> &critical) {
-  fileLock(directory, critical, true);
-}
-
-bool tryFileLock(const std::filesystem::path &directory,
-                 const std::function<void()> &critical) {
-  return fileLock(directory, critical, false);
 }
 
 MemoryState memoryState() {

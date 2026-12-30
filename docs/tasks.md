@@ -29,6 +29,8 @@ For Try again the browser can send `_meta.skinkRetry: true` on `session/prompt`.
 
 A full disk while saving an item or draft gives `error.data.reason: "no_space"`. Other write failures don't.
 
+If the last turn failed because a known sign-in ended, the item also has `stopReason`, for example `{"reason":"sign_in_changed","provider":"ChatGPT"}`. The optional `signIn` field on `turn_end` stores only these [fixed labels](protocol.md#several-tasks-at-once), including `key_refused` for a direct refusal. A new turn (including a retry) supersedes it. Older logs need no change.
+
 Only an ACP client can call `skink/items`. No page tool or model output reaches it. Of the list, a model is only ever given completed tasks, as below.
 
 ## Completed tasks, for the model
@@ -38,7 +40,7 @@ In the new UI, the model the person chose, local or online, can look in the task
 - `tasks__search` `{query}`: at most five archived tasks, those holding the most of the query's words first, then the last finished, each with its name, its date and, if the words were said in it, some of what was said. An empty query, or one that finds nothing, gives the last finished, by name and date only. The chat's own task is left out.
 - `tasks__read` `{task}`: the conversation of one that the last search in this turn found, by its number, with the passages pointed at then. It's cut to 12 KB for the local model and about 30 KB for an online one, around what the question is about.
 
-**Tasks done with another AI.** The model on this computer reads every completed task, since nothing leaves. An online one reads freely only those whose every message went to it, which the task log's `turn_start` says in `provider`. Two sign-ins at one gateway count as two, when the application gives each an `account` beside its `api`, `model` and `key`.
+**Tasks done with another AI.** The model on this computer reads every completed task, since nothing leaves. An online one reads freely only those whose every message went to it, which the task log's `turn_start` says in `provider`. A turn that had to wait for its AI starts without one, and a `sent` event names it once the AI gets the words. So what was stopped while it waited counts as known to none. Two sign-ins at one gateway count as two, when the application gives each an `account` beside its `api`, `model` and `key`.
 
 A chat that began elsewhere, or whose log doesn't say, isn't one of them. If only such a task fits, it's told that something does: no name, date or words. It can then search again with `others`, and the person is asked, with a `session/request_permission` titled `tasks__search`. A yes is for that answer only, and covers every search in it: each one gives the tasks that fit, never the last finished instead.
 

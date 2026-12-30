@@ -261,10 +261,20 @@ json searchTasks(const json &items, const string &query, const string &root) {
 
 SaidTo saidTo(const string &provider, const string &root, const json &item) {
   bool said = false, unknown = false;
+  bool open = false; // the latest turn hasn't said where it went
   try {
-    for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId")))
-      if (eventField<string>(event, "type", "") == "turn_start") {
+    for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId"))) {
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "turn_start" || (type == "sent" && open)) {
         const auto to = eventField<string>(event, "provider", "");
+        if (type == "turn_start") {
+          unknown |= open; // the one before never did
+          open = to.empty();
+          said = true;
+          if (open)
+            continue;
+        }
+        open = false;
         // The same gateway under another account: signing in again can give the
         // same person a new one, so that isn't known to be another AI.
         const auto gateway = [](const string &who) {
@@ -273,8 +283,9 @@ SaidTo saidTo(const string &provider, const string &root, const json &item) {
         if (!to.empty() && gateway(to) != gateway(provider))
           return SaidTo::Another;
         unknown |= to != provider;
-        said = true;
       }
+    }
+    unknown |= open;
   } catch (...) {
     return SaidTo::Unknown;
   }
