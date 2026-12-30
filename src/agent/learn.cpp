@@ -320,8 +320,8 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
 
 // After the task has ended. The steps are saved at once, without asking
 // anything. With SKINK_SITE_AUTHORING, the second time the same AI is asked once
-// for what they don't show, or for a tool. It has ten seconds, and a new message,
-// Stop or quitting ends it. It's that turn's own provider, so the account is the
+// for what they don't show, or for a tool. A new message, Stop, signing out
+// or quitting ends it. It's that turn's own provider, so the account is the
 // chat's too. Nothing it says is run or shown: it can only become a topic or a
 // tool.
 void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
@@ -377,9 +377,11 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   mutex guard;
   condition_variable answered;
   bool over = false, timedOut = false;
+  // One budget for both attempts, based on the provider that finished the task.
+  const auto deadline = chrono::steady_clock::now() + chrono::seconds(provider.id == "native" ? 10 : 30);
   auto limit = async(launch::async, [&] {
     unique_lock<mutex> lock(guard);
-    if (!answered.wait_for(lock, chrono::seconds(10), [&] { return over; }))
+    if (!answered.wait_until(lock, deadline, [&] { return over; }))
       timedOut = !learnStopped.exchange(true);
   });
   string said;
@@ -390,6 +392,8 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
     for (int tries = 2; tries && allowed(); --tries) {
       // Background work: a chat's own message goes first.
       const auto reply = provider.generate({"memory-behind", asked, tools, {}, !offers, &learnStopped});
+      if (!allowed() || chrono::steady_clock::now() >= deadline)
+        break;
       if (reply.tool_calls.empty()) {
         said = reply.content;
         if (said.empty()) failed = "empty-reply";
@@ -436,6 +440,8 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   limit.wait();
   if (!allowed())
     return report(timedOut ? "deadline" : "cancelled");
+  if (chrono::steady_clock::now() >= deadline)
+    return report("deadline");
   if (failed)
     return report(failed);
   if (said.empty() && tool.is_null())

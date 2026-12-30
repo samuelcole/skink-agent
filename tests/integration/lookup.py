@@ -396,7 +396,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         raise AssertionError(m)
                     if authoring and method == "session/prompt":
                         took.append(time.monotonic() - began)
-                        time.sleep(wait)
+                        time.sleep(wait if len(took) > 1 else min(1, wait))
                     return m["result"], updates
             raise AssertionError("agent disconnected")
 
@@ -4547,8 +4547,22 @@ def _():
     # With nothing else to do, it stops by itself after ten seconds.
     r = run([*ROUTE, *ROUTE, dict(TIP, slow=True)], restart_after=True, wait=0, **learn)
     assert asked in str(r["cut"]) or len(r["seen"]) == 12, r["cut"]  # quitting ends it
-    r = run([*ROUTE, *ROUTE, dict(TIP, slow=True), {"text": "kept going"}], wait=12, **learn)
+    r = run([*ROUTE, *ROUTE, dict(TIP, slow=True), {"text": "kept going"}], wait=12, diagnostics=True, **learn)
     assert asked in str(r["cut"]) and "topics" not in str(r["guides"]), (r["cut"], r["guides"])
+    assert r["reasons"] == ["site-authoring: deadline"], r["reasons"]
+
+
+@check("online writing has one deadline across both attempts and drops a late reply")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, online=True, diagnostics=True,
+                 then="When does it close tomorrow?", runs_tools=True, open_page={"host": "library.example"})
+    # After the local limit but before the online limit. A second attempt does
+    # not get another thirty seconds, even if the provider ignores cancellation.
+    wrong = dict(save_tool(name="Bad Name"), replyAfterMs=12000)
+    r = run([*ROUTE, *ROUTE, wrong, dict(TIP, replyAfterMs=19500)], wait=33, **learn)
+    assert max(r["took"]) < 8 and len(r["seen"]) == 14, (r["took"], len(r["seen"]))
+    assert r["reasons"] == ["site-authoring: tool-format", "site-authoring: deadline"], r["reasons"]
+    assert not r["tools"] and "topics" not in str(r["guides"]) and "Timetable" not in str(r["replay"])
 
 
 @check("what Skink adds to a page's result doesn't reach the request for a note")
