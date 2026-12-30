@@ -388,18 +388,33 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   json tool;
   const char *failed = nullptr;
   try {
-    // A refused tool can be put right once, from what the refusal says.
-    for (int tries = 2; tries && allowed(); --tries) {
+    // A refused tool or a private note can be put right once, not both.
+    for (int tries = 2; tries && allowed() && chrono::steady_clock::now() < deadline; --tries) {
       // Background work: a chat's own message goes first.
-      const auto reply = provider.generate({"memory-behind", asked, tools, {}, !offers, &learnStopped});
+      const auto reply = provider.generate({"memory-behind", asked, tools, {}, tools.empty(), &learnStopped});
       if (!allowed() || chrono::steady_clock::now() >= deadline)
         break;
       if (reply.tool_calls.empty()) {
         said = reply.content;
-        if (said.empty()) failed = "empty-reply";
+        if (said.empty()) {
+          failed = "empty-reply";
+          break;
+        }
+        // Check without settling the workflow. Don't echo rejected text or
+        // identify a word: the model might not have seen the private source.
+        if (tries == 2 && siteGuides.takeTopic(site->origin, site->repeated, said, lesson.terms, safe,
+                                               lesson.trace.generation, lesson.recalled, true) == "not safe to keep") {
+          report("topic-private");
+          said.clear();
+          tools.clear();
+          asked.back().content += "\n\nSkink couldn't keep the note. Please reword it as general guidance "
+                                  "without words from the person's question or personal details. "
+                                  "Reply with a topic only, or nothing.";
+          continue;
+        }
         break;
       }
-      if (!offers || reply.tool_calls.size() != 1 || reply.tool_calls[0].name != kSaveTool) {
+      if (tools.empty() || reply.tool_calls.size() != 1 || reply.tool_calls[0].name != kSaveTool) {
         failed = "unexpected-call";
         break;
       }

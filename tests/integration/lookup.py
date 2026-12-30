@@ -4697,11 +4697,31 @@ def _():
     assert code in str(r["tools"]) and not r["reasons"]
 
 
+@check("a private topic gets one fresh wording, without quoting the refusal or offering tools")
+def _():
+    private = {"text": "Topic: Calendar\nThe counter resets tomorrow."}
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
+    for online in (False, True):
+        r = run([*ROUTE, *ROUTE, private, TIP], online=online, **learn)
+        assert len(r["seen"]) == 14 and "Timetable" in str(r["guides"]), r["reasons"]
+        first, second = r["seen"][-2:]
+        assert first["tools"] and not second["tools"]
+        assert second["messages"][:-1] == first["messages"][:-1]
+        added = second["messages"][-1]["content"].removeprefix(first["messages"][-1]["content"])
+        assert "reword" in added and "tomorrow" not in added and "counter" not in added
+        assert "counter" not in str(r["guides"]) and "counter" not in str(r["replay"])
+    for first in (private, save_tool(name="Bad Name")):
+        r = run([*ROUTE, *ROUTE, first, private, TIP], **learn)
+        assert len(r["seen"]) == 14 and "topics" not in str(r["guides"]) and not r["tools"]
+        assert r["reasons"][-1] == "site-authoring: topic-private"
+
+
 @check("authoring diagnostics explain refusals without recording the site, words or code")
 def _():
     learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
                  open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
-    for replies, reasons in [([{"text": "Topic: Calendar\nThe counter resets tomorrow."}], ["topic-private"]),
+    for replies, reasons in [([{"text": "Topic: Calendar\nThe counter resets tomorrow."}] * 2, ["topic-private"] * 2),
                              ([save_tool(code="return 'tomorrow';")] * 2, ["tool-private"] * 2),
                              ([{"text": "No second line"}], ["topic-format"]),
                              ([{"fails": True}], ["provider-error"])]:

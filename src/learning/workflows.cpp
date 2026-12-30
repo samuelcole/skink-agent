@@ -432,13 +432,15 @@ string normalizedTopicTitle(const string &line) {
 
 string SiteGuides::takeTopic(const string &origin, const string &workflow, const string &reply,
                              const PersonalTerms &terms, const Check &mayKeep, const string &started,
-                             const vector<string> &recalled) const {
+                             const vector<string> &recalled, bool checkOnly) const {
   const size_t from = reply.find_first_not_of(" \t\r\n");
   const string said = from == string::npos ? "" : reply.substr(from);
   const size_t end = said.find('\n');
   const auto title = normalizedTopicTitle(said.substr(0, end));
   const auto low = lower(codePoints(title));
   if (title.empty() || low == U"nothing") {
+    if (checkOnly)
+      return "nothing";
     changeGuide(origin, [&](json &guide) {
       if (started != generation())
         return;
@@ -466,6 +468,8 @@ string SiteGuides::takeTopic(const string &origin, const string &workflow, const
   safe["name"] = slug(safe.at("title").get<string>().substr(0, 40));
   if (!mayKeep || !mayKeep(added.dump()))
     return "not safe to keep";
+  if (checkOnly)
+    return {};
   string why = "the workflow is gone";
   changeGuide(origin, [&](json &guide) {
     if (started != generation())

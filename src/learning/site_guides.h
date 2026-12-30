@@ -98,7 +98,7 @@ public:
   std::string takeTopic(const std::string &origin, const std::string &workflow,
                         const std::string &reply, const PersonalTerms &terms,
                         const Check &mayKeep, const std::string &started = {},
-                        const std::vector<std::string> &recalled = {}) const;
+                        const std::vector<std::string> &recalled = {}, bool checkOnly = false) const;
   // One part of the guide, for a model that was shown only its name. Empty if
   // there's no such part.
   std::string topic(const std::string &origin, const std::string &name) const;
