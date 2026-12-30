@@ -42,6 +42,8 @@ nlohmann::json guideTool();
 // What the window needs to run a listed tool that Skink wrote, or null for any
 // other tool. Only the agent sets it, never a site.
 nlohmann::json savedTool(const nlohmann::json &listed);
+// Whether the window holds this one to reading, so it needs no question.
+bool onlyReads(const nlohmann::json &saved);
 
 class Session {
   using json = nlohmann::json;

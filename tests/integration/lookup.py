@@ -4927,6 +4927,29 @@ def _():
     assert not [c for c in r["calls"] if "_page__" in c[0]], r["calls"]
 
 
+@check("a saved tool that only reads runs without a question, and any other still asks")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example", "path": "/timetable"},
+                 then="When does it close tomorrow?", again="What about the Oak branch?")
+    use = {"tool": MADE, "args": {"branch": "Oak"}}
+    for online in (False, True):
+        for more, asks in (({"readsOnly": True}, 0), ({"readsOnly": False}, 1), ({"readsOnly": False, "destructive": True}, 1)):
+            r = run([*ROUTE, *ROUTE, save_tool(**more), use, ANSWER], answers="allow", online=online, **learn)
+            assert len(r["questions"]) == asks and r["calls"][-1][0] == MADE.removeprefix("pages__"), (more, r["questions"], r["calls"])
+            assert r["metas"][-1]["skink"]["savedTool"]["readsOnly"] == more["readsOnly"]
+            assert "page.all(selector)" in str(r["seen"][12]["about"]), r["seen"][12]["about"]
+            assert ("It only reads." in str(r["seen"][13]["about"])) == (not asks), r["seen"][13]["about"]
+    # One saved as both, by hand or by a damaged file, asks.
+    both = dict(version=1, site="https://library.example", tools=[dict(HOURS_TOOL, readsOnly=True, destructive=True, revision="r1")])
+    r = run([*ROUTE, use, ANSWER], plant=both, answers="deny", **{**learn, "then": None, "again": None})
+    assert not [c for c in r["calls"] if "_page__" in c[0]], (r["questions"], r["calls"])
+    # A memory was used in this chat, so what it asks the site for could tell of it.
+    r = run([*ROUTE, *ROUTE, save_tool(readsOnly=True), use, ANSWER], answers="deny", recall="allow",
+            memories=["The kettle at home is blue."], **learn)
+    assert len(r["questions"]) == 1 and not [c for c in r["calls"] if "_page__" in c[0]], (r["questions"], r["calls"])
+
+
 @check("a saved tool stays out of the way of the site's own, a setting that says no, and a window that can't run it")
 def _():
     learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, open_page={"host": "library.example"}, then="When does it close tomorrow?")
