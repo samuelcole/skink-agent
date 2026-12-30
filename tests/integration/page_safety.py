@@ -36,7 +36,7 @@ for line in sys.stdin:
     p = req.get("params", {})
     result = {}
     if req["method"] == "tools/list":
-        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
+        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate", "memory_clear_browsing"]]}
     elif req["method"] == "tools/call":
         with open(root / "calls", "a", encoding="utf-8") as out:
             out.write(json.dumps(p) + "\\n")
@@ -60,12 +60,16 @@ class Pages(BaseHTTPRequestHandler):
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_act", "webpane_point", "webpane_close", "web_search",
                 "browser_choose",                 "linked__find", SITE_TOOL)])
+            if 'webpane_snapshot' in self.server.replies:
+                result['tools'].append(dict(name='webpane_snapshot', inputSchema=dict(type='object')))
             if getattr(self.server, "observe", None) and self.server.calls:
                 result["_meta"] = dict(skink=dict(openPage=self.server.observe()))
         elif request["method"] == "tools/call":
             name = request["params"]["name"]
             if name == "webpane_targets":  # what the window says is on the page
                 refs = request["params"]["arguments"]["refs"]
+                if hasattr(self.server, "targets"):
+                    return self.answer(request, dict(content=[], structuredContent=self.server.targets(refs)))
                 return self.answer(request, dict(content=[], structuredContent=dict(
                     origin=ORIGIN, document="doc-1", targets=[dict(
                         role="textbox", name="Search", clickAlwaysAsks=False, enterAlwaysAsks=False,
@@ -115,7 +119,11 @@ class Agent:
             if msg.get("method") == "session/request_permission":
                 self.questions.append(msg["params"]["toolCall"])
             if msg.get("method") in ("session/request_permission", "_skink/recalled"):
-                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+                if msg["method"] == "session/request_permission" and hasattr(self.server, "decide"):
+                    choice = self.server.decide()
+                else:
+                    choice = "allow"
+                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=choice)))
             update = msg.get("params", {}).get("update", {})
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.answer += update["content"]["text"]
@@ -156,8 +164,11 @@ class Agent:
 
 
 @contextmanager
-def agent(root, server, mode="gecko", memory=True, model="local", guides=False):
+def agent(root, server, mode="gecko", memory=True, model="local", guides=False,
+          episodes=False, learning=False, browsing=False, several=False):
     env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(root / "runtime"),
+               SKINK_BROWSING_MEMORY="1" if browsing else "0",
+               SKINK_SITE_EPISODES="1" if episodes else "0", SKINK_SITE_LEARNING="1" if learning else "0",
                SKINK_SITE_GUIDES="1" if guides else "0")
     binary = sys.argv[2] if model == "--setup" else sys.argv[1]
     with subprocess.Popen([binary, mode, model, str(root)], encoding="utf-8", env=env,
@@ -167,7 +178,7 @@ def agent(root, server, mode="gecko", memory=True, model="local", guides=False):
                 assert proc.stdout.readline().startswith("skink-agent ")
             a = Agent(proc, server)
             a.root = root
-            a.rpc("initialize", protocolVersion=1)
+            a.rpc("initialize", protocolVersion=1, _meta=dict(skink=dict(severalTasks=several)))
             if memory and mode == "gecko":
                 assert "result" in a.rpc("_skink/memory", action="enable")
             yield a
@@ -269,6 +280,88 @@ def marked_beyond_prompt_limit():
                 assert "from your memory" in a.tools[0][1], a.tools
                 calls = [json.loads(line) for line in (root / "memory/calls").read_text().splitlines()]
                 assert [p["arguments"]["top_k"] for p in calls if p["name"] == "recall"] == [10]
+
+
+def recalled_site_link():
+    # A visit names the origin, not the new result. A direct URL must never
+    # get through as an open, even after a link with that address was seen.
+    url = ORIGIN + '/detail?item=1'
+    snapshot = ('webpane_snapshot', {})
+    opening = ('webpane_open', dict(url=url))
+    with store([]) as (root, server):
+        (root / 'memory/facts').write_text(json.dumps([dict(content='Searched Shop for jackets.', provenance=dict(
+            source='observed', site=ORIGIN, fragment=None, at='2026-01-12T13:00:00Z', chat_id='earlier'))]))
+        server.replies['webpane_snapshot'] = (f'- link "Blue coat" -> {url} [ref=e8]', False)
+        target = dict(role='link', name='Blue coat', goes=url, clickAlwaysAsks=False,
+                      enterAlwaysAsks=False, secret=False)
+        page = dict(origin=ORIGIN, document='doc-1')
+        server.targets = lambda refs: dict(page, targets=[target if ref == 'e8' else None for ref in refs])
+        with agent(root, server, learning=True, episodes=True, browsing=True) as a:
+            a.open()
+            def effect():
+                step, = a.questions[0]['_meta']['skink']['ask']['steps']
+                return step['agent']['effect']
+
+            # The model can't label a press as an agent-verified link.
+            for label in ('open_link', 'unsure'):
+                a.ask('Find me something to wear.', snapshot, ('webpane_act', dict(
+                    actions=[dict(do='click', ref='e8', effect=label)])))
+                assert len(a.questions) == 1 and effect() == 'unsure', a.questions
+            calls = a.ask('Find me something to wear.', snapshot, opening)
+            # The agent may take another look after the press.
+            assert calls[0] == snapshot and [name for name, _ in calls if name != 'webpane_snapshot'] == ['webpane_act'], (calls, a.tools)
+            assert len(a.questions) == 1 and 'Blue coat' in str(a.questions), a.questions
+            assert effect() == 'open_link', a.questions
+            action, = calls[1][1]['actions']
+            assert action['ref'] == 'e8' and action['do'] == 'click', action
+            assert all(status == 'completed' for status, _ in a.tools), a.tools
+            # A prior turn's snapshot does not license another click.
+            assert not a.ask('Another one.', opening)
+            hint = a.tools[-1][1]
+            assert 'webpane_snapshot' in hint and 'search' in hint and 'webpane_open' not in hint, hint
+            assert a.ask('Another one.', snapshot, ('webpane_open', dict(url=url + '&extra=1'))) == [snapshot]
+            assert not a.questions
+            original_outline = server.replies['webpane_snapshot']
+            server.replies['webpane_snapshot'] = (original_outline[0] + f'\n- link "Photo" -> {url} [ref=e9]', False)
+            assert a.ask('Another one.', snapshot, opening) == [snapshot] and not a.questions
+            # Even a real, uniquely matching link may contain remembered words.
+            private = url + '&q=Searched%20Shop%20for%20jackets.'
+            target['goes'] = private
+            server.replies['webpane_snapshot'] = (f'- link "Blue coat" -> {private} [ref=e8]', False)
+            assert a.ask('Another one.', snapshot, ('webpane_open', dict(url=private))) == [snapshot] and not a.questions
+            target['goes'] = url
+            server.replies['webpane_snapshot'] = original_outline
+            # The hint in the outline isn't authority, even for a correct address.
+            for fields, key, changed in ((target, 'goes', url + '&changed=1'),
+                                         (target, 'role', 'button'), (page, 'origin', 'https://other.example')):
+                original = fields[key]
+                fields[key] = changed
+                assert a.ask('Another one.', snapshot, opening) == [snapshot] and not a.questions
+                fields[key] = original
+
+            # Asking once per press also applies at Do it for me. You drive
+            # still forbids it, even if the person would say yes.
+            permissions = root / 'permissions'
+            permissions.mkdir(exist_ok=True)
+            for level in (1, 4):
+                acting = dict(ceiling=level, origins={ORIGIN: dict(ceiling=level, useAsDefault=True)})
+                (permissions / 'grants.json').write_text(json.dumps(dict(
+                    version=1, revision=level, access=[], tools={}, acting=acting)))
+                calls = a.ask('Another one.', snapshot, opening)
+                if level == 1:
+                    assert calls == [snapshot] and not a.questions, (calls, a.questions)
+                else:
+                    assert len(a.questions) == 1 and effect() == 'open_link', a.questions
+                    assert [name for name, _ in calls if name != 'webpane_snapshot'] == ['webpane_act']
+
+            def move():
+                page['document'] = 'doc-2'
+                return 'allow'
+
+            server.decide = move
+            assert a.ask('Another one.', snapshot, opening) == [snapshot] and len(a.questions) == 1
+            server.decide = lambda: 'deny'
+            assert a.ask('Another one.', snapshot, opening) == [snapshot] and len(a.questions) == 1
 
 
 def memory_stays_away_from_pages():
@@ -574,6 +667,55 @@ def closing_a_page():
                 assert label in a.steps, a.steps
 
 
+def learning_by_hand():
+    method = "skink/site-episode"
+    steps = [dict(do="open", path="/"), dict(do="type", role="searchbox", name="Search"),
+             dict(do="click", role="button", name="Search")]
+    with store() as (root, server):
+        for options in (dict(episodes=False), dict(learning=False), dict(memory=False), dict(mode="acp"),
+                        dict(several=True, browsing=True)):
+            with agent(root, server, **(dict(episodes=True, learning=True) | options)) as a:
+                # The enabled flag persists across agent restarts in this store.
+                if options.get("memory") is False:
+                    assert "result" in a.rpc("_skink/memory", action="disable")
+                assert "error" in a.rpc(method, action="start"), options
+        with agent(root, server, episodes=True, learning=True, browsing=True) as a:
+            response = a.rpc(method, action="start")
+            assert response.get("result") == {"generation": ""}, response
+            run = dict(action="learn", generation="", origin=ORIGIN, steps=steps)
+            for change in (dict(title="private"), dict(origin=ORIGIN + "/other"),
+                           dict(steps=[dict(do="open", path="/?q=private"), *steps[1:]]),
+                           dict(steps=[steps[0], dict(steps[1], text="private"), steps[2]]),
+                           dict(steps=steps[:1]), dict(steps=steps[:2]), dict(steps=steps * 12)):
+                assert "error" in a.rpc(method, **(run | change)), change
+            file = root / "site-guides/https-shop.example.json"
+            assert not file.exists()
+            assert "result" in a.rpc(method, **run)
+            workflow, = json.loads(file.read_text())["guide"]["workflows"]
+            assert workflow["x-skink"]["browsed"] and workflow["x-skink"]["runs"] == 1
+            assert "{text}" in json.dumps(workflow) and not server.calls
+            observation = dict(chatId="task-1", at="2026-12-28T12:00:00Z", text="Searched shop.example for fabric.")
+            visit = dict(action="observe", generation="", origin=ORIGIN, observation=observation)
+            for invalid in (dict(origin=ORIGIN + "/private"), dict(observation=dict(observation, text="")),
+                            dict(observation=dict(observation, value="secret")), dict(steps=steps)):
+                assert "error" in a.rpc(method, **(visit | invalid))
+            assert "result" in a.rpc("_skink/memory", action="connect")
+            assert "result" in a.rpc(method, **visit)
+            calls = (root / "memory/calls").read_text().splitlines()
+            saved, = [json.loads(line) for line in calls if json.loads(line)["name"] == "retain"]
+            assert saved["arguments"]["content"] == observation["text"]
+            assert saved["_meta"]["skink/browsing"] is True
+            assert saved["_meta"]["skink/provenance"] == dict(source="observed", site=ORIGIN,
+                chat_id="task-1", at=observation["at"], fragment=None)
+            assert "fabric" not in file.read_text() and not server.calls
+            assert "result" in a.rpc("skink/site-guides", action="forget", site=ORIGIN)
+            assert "error" in a.rpc(method, **visit)
+            a.rpc(method, **run)
+            assert not file.exists(), "an episode begun before Forget returned"
+            (file.parent / ".generation").write_text("damaged")
+            assert "error" in a.rpc(method, action="start")
+
+
 def settings_manage_site_searches():
     control = "_skink/memory"
     listing = dict(action="site_search_list")
@@ -646,7 +788,9 @@ for case in ("passes", "persistent", "stop", "error", "second", "query", "action
         failures += 1
         print("FAILED check_wait", case, str(error)[:600])
 
-for check in (closing_a_page, settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
+for check in (recalled_site_link, learning_by_hand, closing_a_page, settings_manage_site_searches,
+              search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages,
+              marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
               a_handoff_survives_restart_in_its_own_task, learned_sites_hold_nothing_personal):
     try:
         check()

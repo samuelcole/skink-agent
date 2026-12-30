@@ -72,6 +72,8 @@ One process does all of it, so a crash ends every running task. Each is still in
 
 ## Local browser controls and history
 
+For a single click in `session/request_permission`, `toolCall._meta.skink.ask.steps[0].agent.effect` can be `open_link`. Only the agent sets this, after matching an address to a live link of the same origin. It is not an input to `webpane_act`: that spelling from the model is treated as `unsure`. The window says “open” instead of “press” for this link, still shows `browser.alwaysAsks` warnings and still asks every time. Older windows show the uncertainty warning. See [Rules about pages](permissions.md#rules-about-pages).
+
 The native provider also accepts browser_control and browser_choose from the chat's pages server. The browser checks the active document and acting settings. WebMCP uses [site permissions](permissions.md). Online providers never get these two controls. They get a page's own tools only in the new UI (see [Looking things up](lookup.md)).
 
 For a completed local shortcut, the browser sends the visible text with a session/prompt metadata field `_meta.skinkControl` containing a reversible action name and `_meta.skinkControlId` containing a UUID shared with any retry. The agent records a receipt without inference or tool execution, but never echoes the shortcut's own words as a live question.
