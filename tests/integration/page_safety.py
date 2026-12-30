@@ -24,7 +24,7 @@ CHECK = dict(url="https://shop.example/", title="Just a moment...", status=403)
 
 # A stand-in for the memory service that records what it's told to keep.
 SERVICE = '''
-import json, sys
+import json, sys, time
 from pathlib import Path
 root = Path(sys.argv[sys.argv.index("--storage") + 1])
 facts = root / "facts"
@@ -40,6 +40,13 @@ for line in sys.stdin:
     elif req["method"] == "tools/call":
         with open(root / "calls", "a", encoding="utf-8") as out:
             out.write(json.dumps(p) + "\\n")
+        if p['name'] == 'retain' and p.get('_meta', {}).get('skink/browsing'):
+            for _ in range(500):
+                if not (root / 'hold').exists():
+                    break
+                time.sleep(.01)
+            facts.write_text(json.dumps([dict(content=p['arguments']['content'],
+                                             provenance=p['_meta']['skink/provenance'])]))
         args = p.get("arguments", {})
         if p["name"] == "map_put":
             maps[args["origin"]] = args["body"]
@@ -758,13 +765,62 @@ def closing_a_page():
                 assert label in a.steps, a.steps
 
 
+def visits_together():
+    method = 'skink/site-episode'
+    with store() as (root, server), agent(root, server, episodes=True, learning=True,
+                                       browsing=True, several=True) as a:
+        assert 'result' in a.rpc('_skink/memory', action='connect')
+        assert a.rpc(method, action='start').get('result') == {'generation': ''}
+        steps = [dict(do='open', path='/'), dict(do='type', role='searchbox', name='Search'),
+                 dict(do='click', role='button', name='Search')]
+        assert 'error' in a.rpc(method, action='learn', origin=ORIGIN, generation='', steps=steps)
+        visit = dict(action='observe', origin=ORIGIN, generation='', observation=dict(
+            chatId='first', at='2026-12-28T12:00:00Z', text='Searched shop.example for paper.'))
+        # Hold the service on the first visit, then clear before the second can run.
+        hold, log = root / 'memory/hold', root / 'memory/calls'
+        hold.touch()
+        a.send(id='first', method=method, params=visit)
+        for _ in range(300):
+            if log.exists() and 'paper' in log.read_text():
+                break
+            time.sleep(.01)
+        assert 'paper' in log.read_text()
+        a.send(id='queued', method=method, params=dict(visit, observation=dict(
+            visit['observation'], chatId='second', text='Searched shop.example for linen.')))
+        assert 'result' in a.rpc('_skink/memory', action='site_search_clear')
+        hold.unlink()
+        assert 'error' in a.rpc(method, **visit)
+        generation = a.rpc(method, action='start')['result']['generation']
+        assert 'result' in a.rpc(method, **dict(visit, generation=generation))
+        assert 'linen' not in log.read_text()
+        retained = [p for p in map(json.loads, log.read_text().splitlines()) if p['name'] == 'retain']
+        assert [p['_meta']['skink/provenance']['chat_id'] for p in retained] == ['first', 'first']
+
+        # A different chat's visit arrives after recall. Stop the running task,
+        # not the passive save; the next question can use the new observation.
+        a.open()
+        def during():
+            server.during = None
+            a.send(id='other', method=method, params=dict(visit, generation=generation,
+                   observation=dict(visit['observation'], chatId='other', text='Visited the millinery shop.')))
+            a.send(method='session/cancel', params=dict(sessionId=a.sid))
+        server.during = during
+        a.ask('Find a shop.', ('webpane_read', {}), ended='cancelled')
+        assert server.during is None
+        assert len([p for p in map(json.loads, log.read_text().splitlines()) if p['name'] == 'recall']) == 1
+        a.open()
+        a.rpc('session/prompt', sessionId=a.sid, prompt=[dict(type='text', text='Which shop? SHOW')],
+              _meta=dict(skinkTyped=True))
+        assert 'millinery' in a.answer, (log.read_text()[-400:], a.answer[-150:])
+
+
 def learning_by_hand():
     method = "skink/site-episode"
     steps = [dict(do="open", path="/"), dict(do="type", role="searchbox", name="Search"),
              dict(do="click", role="button", name="Search")]
     with store() as (root, server):
         for options in (dict(episodes=False), dict(learning=False), dict(memory=False), dict(mode="acp"),
-                        dict(several=True, browsing=True)):
+                        dict(several=True, browsing=False)):
             with agent(root, server, **(dict(episodes=True, learning=True) | options)) as a:
                 # The enabled flag persists across agent restarts in this store.
                 if options.get("memory") is False:
@@ -894,7 +950,7 @@ for case in ("passes", "persistent", "stop", "error", "second", "query", "action
         failures += 1
         print("FAILED check_wait", case, str(error)[:600])
 
-for check in (recalled_site_link, learning_by_hand, closing_a_page, settings_manage_site_searches,
+for check in (recalled_site_link, visits_together, learning_by_hand, closing_a_page, settings_manage_site_searches,
               search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages,
               marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
               a_handoff_survives_restart_in_its_own_task, learned_sites_hold_nothing_personal):

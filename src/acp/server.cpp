@@ -236,8 +236,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(provider);
         draftRequest(id, p);
       } else if (m == "skink/site-episode") {
-        require(provider && browserClient && !browserApprovals && !severalTasks && siteLearningOn() &&
+        require(provider && browserClient && !browserApprovals && siteLearningOn() &&
                 environmentVariable("SKINK_SITE_EPISODES") == "1" && memoryEnabled && !memoryStopped);
+        // Concurrent tasks can record visits, not teach workflows from hand input.
+        if (severalTasks)
+          require(environmentVariable("SKINK_BROWSING_MEMORY") == "1" &&
+                  (p.at("action") == "start" || p.at("action") == "observe"));
         if (p.at("action") == "observe")
           observeVisit(*provider, id, p);
         else
