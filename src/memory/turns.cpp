@@ -444,11 +444,16 @@ void Session::observeVisit(Provider &provider, const json &id, const json &p) {
   const string origin = p.at("origin");
   const auto &visit = p.at("observation");
   const bool stay = visit.contains("kind");
-  require(publicSite(origin) && visit.size() == (stay ? 4 : 3) &&
+  const bool titled = stay && visit.contains("title");
+  require(publicSite(origin) && visit.size() == (titled ? 5 : stay ? 4 : 3) &&
           p.at("generation") == siteGuides.generation());
   const string text = visit.at("text"), chat = visit.at("chatId"), at = visit.at("at");
   if (stay)
     require(visit.at("kind") == "stay" && text == "Visited " + origin.substr(8) + ".");
+  if (titled) {
+    const string title = visit.at("title");
+    require(!title.empty() && characters(title) <= 120 && title.find_first_of("\r\n") == string::npos);
+  }
   require(!text.empty() && characters(text) <= 1000 && !chat.empty() &&
           chat.size() <= 256 && !at.empty() && at.size() <= 40);
   unique_lock guard(memoryGuard);
@@ -556,7 +561,8 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
       "site_tool_put", "site_tool_delete", "memory_list", "memory_edit",
       "memory_forget", "memory_restore", "memory_clear_browsing"};
   const auto supplied = p.value("_meta", json::object());
-  require(allowed.contains(tool) && !supplied.contains("skink/browsing") && !supplied.contains("skink/stay"));
+  require(allowed.contains(tool) && !supplied.contains("skink/browsing") &&
+          !supplied.contains("skink/stay") && !supplied.contains("skink/frontTitle"));
   require(p.contains("arguments") && p.at("arguments").is_object());
   MemoryWork work{provider, "", nullptr, id, p};
   if (tool == "memory_edit" || tool == "memory_forget") {
@@ -637,6 +643,8 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
     json meta{{"skink/provenance", provenance}, {"skink/browsing", true}};
     if (visit.contains("kind"))
       meta["skink/stay"] = true;
+    if (visit.contains("title"))
+      meta["skink/frontTitle"] = visit.at("title");
     auto answer = service.call(*work.judge, memoryStopped, "retain", {{"content", visit.at("text")}}, meta);
     changedMemories(work.order);
     return answer;

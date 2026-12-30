@@ -582,7 +582,8 @@ def learning_by_hand():
             assert "fabric" not in file.read_text() and not server.calls
             stay = dict(observation, kind="stay", text="Visited shop.example.", at="2026-12-28T07:00:00-05:00")
             for bad in (dict(stay, kind="unknown"), dict(stay, text="Visited other.example."),
-                        dict(stay, path="/book")):
+                        dict(stay, path="/book"), dict(observation, title="no stay"),
+                        dict(stay, title=""), dict(stay, title="a\nb"), dict(stay, title="x" * 121)):
                 assert "error" in a.rpc(method, **dict(visit, observation=bad))
             assert "result" in a.rpc(method, **dict(visit, observation=stay))
             calls = (root / "memory/calls").read_text().splitlines()
@@ -590,6 +591,10 @@ def learning_by_hand():
             assert daily["_meta"]["skink/stay"] and daily["_meta"]["skink/browsing"]
             assert daily["_meta"]["skink/provenance"]["at"] == stay["at"]
             assert daily["arguments"]["content"] == stay["text"]
+            assert "skink/frontTitle" not in daily["_meta"]
+            assert "result" in a.rpc(method, **dict(visit, observation=dict(stay, title="Shop | Crafts")))
+            calls = (root / "memory/calls").read_text().splitlines()
+            assert json.loads(calls[-1])["_meta"]["skink/frontTitle"] == "Shop | Crafts"
             assert "result" in a.rpc("skink/site-guides", action="forget", site=ORIGIN)
             assert "error" in a.rpc(method, **visit)
             a.rpc(method, **run)
