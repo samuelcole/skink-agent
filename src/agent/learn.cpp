@@ -488,13 +488,17 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   mutex guard;
   condition_variable answered;
   bool over = false, timedOut = false;
-  // One budget for both attempts, based on the provider that finished the task.
-  const auto deadline = chrono::steady_clock::now() + chrono::seconds(provider.id == "native" ? 10 : 30);
-  auto limit = async(launch::async, [&] {
-    unique_lock<mutex> lock(guard);
-    if (!answered.wait_until(lock, deadline, [&] { return over; }))
-      timedOut = !learnStopped.exchange(true);
-  });
+  // Only local inference has a writing budget. Both kinds yield to new work.
+  auto deadline = chrono::steady_clock::time_point::max();
+  future<void> limit;
+  if (provider.id == "native") {
+    deadline = chrono::steady_clock::now() + chrono::seconds(10);
+    limit = async(launch::async, [&] {
+      unique_lock<mutex> lock(guard);
+      if (!answered.wait_until(lock, deadline, [&] { return over; }))
+        timedOut = !learnStopped.exchange(true);
+    });
+  }
   string said;
   json tool;
   const char *failed = nullptr;
@@ -567,7 +571,8 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
     over = true;
   }
   answered.notify_all();
-  limit.wait();
+  if (limit.valid())
+    limit.wait();
   if (!allowed())
     return report(timedOut ? "deadline" : "cancelled");
   if (chrono::steady_clock::now() >= deadline)
