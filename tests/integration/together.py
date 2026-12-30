@@ -66,6 +66,8 @@ class Server(ThreadingHTTPServer):
         self.refusals = {}  # task: [Retry-After, ...] still to be given
         self.mute = {}  # task: set once the AI may say whether to keep its words
         self.opens = False  # whether the browser can open pages
+        self.saved = False  # whether it can run a saved tool
+        self.offers = []
         self.checks = {}  # task: [check observed, page moved on]
         self.listing = {}  # task: [set once its tools are asked for, set to answer]
         self.slow = {}  # task: seconds it takes to say so
@@ -102,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
         # "<what to do> task-<name>", and maybe a note of Skink's below it
         what, _, task = words.split("\n\n[Skink's note")[0].rpartition(" task-")
         what = what.rsplit("\n", 1)[-1]
+        if what == "branches":
+            server.offers.append("pages__library_example_page__branches" in json.dumps(request.get("tools", [])))
         others = {t for t in server.tasks if t != task and "task-" + t in json.dumps(request)}
         if others:
             server.problems.append(f"{task}'s AI was told about {others}")
@@ -173,6 +177,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             server.gate("answer note").wait(LIMIT)
             event({"content": "Topic: Branches\nThe timetable lists every branch."}, "stop")
+        elif what == "branches" and last["role"] == "user" and server.offers[-1]:
+            call = {"name": "pages__library_example_page__branches", "arguments": "{}"}
+            event({"tool_calls": [{"index": 0, "id": "saved", "type": "function", "function": call}]}, "tool_calls")
         elif what == "visit":
             route = ["home", "catalogue", "hours" if task == "ann" else "events"]
             n = sum(t == task for t, _ in server.used) % 3
@@ -221,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
                 asked.set(), answer.wait(LIMIT)
             result = {"tools": [{"name": "test_page__search", "description": "search",
                                  "inputSchema": {"type": "object"}}]}
+            if self.server.saved:
+                result["_meta"] = dict(skink=dict(openPage=dict(host="library.example"), savedTools=True))
             if self.server.opens:
                 result["tools"].append({"name": "webpane_open", "description": "open", "inputSchema": {
                     "type": "object", "properties": {"url": {"type": "string"}}}})
@@ -1229,6 +1238,45 @@ def learning_together():
         guide = Path(client.store, "site-guides/https-library.example.json")
         until(lambda: guide.exists() and {"/hours", "/events"} <= {
             s["url"] for s in json.loads(guide.read_text())["guide"]["sections"]}, "both routes saved")
+
+
+def saved_tools_only_when_idle():
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.saved = True
+        folder = Path(client.store, "site-guides")
+        folder.mkdir(exist_ok=True)
+        tool = dict(name="branches", description="List the branches.", code="return window.branches;",
+                    inputSchema=dict(type="object", properties={}), readsOnly=True, destructive=False, revision="r1")
+        (folder / "https-library.example.tools").write_text(json.dumps(dict(version=1, site="https://library.example", tools=[tool])))
+        client.new("ann")
+        client.new("bob")
+
+        def ask():
+            server.offers.clear()
+            prompt = client.prompt("branches", "ann", skinkTyped=True, privateBrowsing=False)
+            until(lambda: server.offers, "a request with the page open")
+            return prompt
+
+        idle = ask()
+        assert server.offers[0], "saved tool missing on idle visit"
+        client.answer(client.question("ann"))
+        client.ended(idle)
+        assert server.used == [("ann", {})], server.used
+        server.used.clear()
+        busy = client.prompt("hold", "bob")
+        until(lambda: "bob" in server.asked, "other task running")
+        skipped = ask()
+        assert not server.offers[0], "saved tool offered alongside another task"
+        client.ended(skipped)
+        server.gate("bob").set()
+        client.ended(busy)
+        client.seen.clear()
+        interrupted = ask()
+        question = client.question("ann")
+        client.ended(client.prompt("say", "bob"))
+        client.answer(question)
+        client.ended(interrupted)
+        assert not server.used, "an old yes ran a saved tool after another task started"
 
 
 def notes_only_when_idle():
@@ -2287,6 +2335,7 @@ for name, check in [
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
     ("learning together", learning_together),
+    ("saved tools only when idle", saved_tools_only_when_idle),
     ("notes only when idle", notes_only_when_idle),
     ("sign out during note", sign_out_during_note),
     ("looking things up", looking_things_up),

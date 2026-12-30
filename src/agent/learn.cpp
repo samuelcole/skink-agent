@@ -72,7 +72,10 @@ static json sentTool(const string &origin, const json &tool) {
 
 // Whether the window can run them, and this chat's level there lets Skink act.
 bool Session::mayUseSavedTools(const Turn &turn, const string &origin) const try {
-  return siteAuthoringOn() && turn.savedToolsRun && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
+  // Checked when listing and again after permission. Once another task has
+  // intervened, finishing it cannot revive an earlier offer or yes.
+  return turn.savedToolsRun && (!severalTasks || !turn.learnStopped) &&
+         siteAuthoringOn() && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
 } catch (...) {
   return false; // settings that can't be read might have said no
 }
@@ -80,7 +83,7 @@ bool Session::mayUseSavedTools(const Turn &turn, const string &origin) const try
 // Beside the site's own, with the same kind of name. The site's own wins. Only
 // where the window can run them, and the person lets Skink act.
 void Session::addSavedTools(Turn &turn, const json &reply, const vector<string> &sites, json &list) {
-  turn.savedToolsRun = turn.useSteps && !severalTasks && siteAuthoringOn() && memoryEnabled &&
+  turn.savedToolsRun = turn.useSteps && siteAuthoringOn() && memoryEnabled &&
       reply.value("/_meta/skink/savedTools"_json_pointer, json()) == true;
   const string origin = "https://" + turn.listedAddress;
   if (turn.listedAddress.empty() || !publicSite(origin) || !mayUseSavedTools(turn, origin))
