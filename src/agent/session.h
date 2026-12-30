@@ -161,6 +161,7 @@ private:
     std::string listedHost;
     // The host and port exactly as listed: now, and at the model's last request.
     std::string listedAddress, shownAddress;
+    std::string initialAddress; // first catalog, before Skink navigates for this question
     bool localTurn = false;
     size_t priorTurns = 0, omittedTurns = 0;
     bool alternate = false; // its AI is alternateLocal
@@ -266,6 +267,7 @@ private:
     bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.
     std::vector<std::string> typedNow, typedOpened;
+    std::set<std::string> placesNow; // named in this message, not prior turns, memories or pages
     std::string asked; // the message being answered, as the person sees it
     // Repeated beside what a search led to. Empty if it's too long for that.
     std::string quotedQuestion;
@@ -325,6 +327,9 @@ private:
     bool savedToolsRun = false;         // the window can run tools Skink wrote
     // What this turn's AI was told of them: the site, and the words.
     std::vector<std::pair<std::string, std::string>> toolNotes;
+    // Bound to the exact saved definitions at the start of this question.
+    bool indexedSites = false;
+    std::vector<json> siteIndex;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
     std::set<std::string> visitSites; // observed origins shown this turn
@@ -565,6 +570,10 @@ private:
   // Adds the tools Skink wrote for the open site to the site's own.
   bool mayUseSavedTools(const Turn &turn, const std::string &origin) const;
   std::string savedToolNotes(Turn &turn, const std::string &site);
+  void indexSiteTools(Turn &turn);
+  std::string standingTools(const Turn &turn) const;
+  static bool expectedToolSite(const Turn &turn, const std::string &origin);
+  std::string runIndexedTool(Turn &turn, const json &args);
   std::optional<std::vector<common_chat_msg>> withoutSavedTools(const Turn &turn, const std::vector<common_chat_msg> &messages) const;
   bool savedToolStands(const Turn &turn, const json &saved) const;
   void addSavedTools(Turn &turn, const json &reply, const std::vector<std::string> &sites, json &list);
@@ -952,8 +961,13 @@ private:
                              const std::string &done = "");
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
+  struct ToolOpen {
+    std::string origin;
+    bool approved = false;
+  };
   std::string execute(Turn &turn, const std::string &name, const json &args,
-                      const std::string &expectedEffect = {});
+                      const std::string &expectedEffect = {}, const json &indexed = nullptr,
+                      ToolOpen *opening = nullptr, bool approvedOpen = false);
   // Clicking and typing, and how far to go on a site. Used where the agent
   // does the asking; the old window and other clients keep their own gate.
   struct PageResult {

@@ -214,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
             event({"content": "yes"}, "stop")
         elif what == "note":
             if server.gate("wait for disconnect").is_set():
-                self.connection.settimeout(40)  # beyond the online writing budget
+                self.connection.settimeout(40)  # beyond the wait before we send Stop
                 try:
                     assert not self.connection.recv(1)
                 except ConnectionError:
@@ -1368,21 +1368,17 @@ def notes_only_when_idle():
         new = client.prompt("say", "bob")
         assert client.reply(new, seconds=4)["result"]["stopReason"] == "end_turn"
         assert "Branches" not in guide.read_text()
-        # Stop in another chat and the online deadline each end the
-        # optional request itself, without a new message to help them.
+        # An idle online request can outlive thirty seconds, but Stop in
+        # another chat still ends it immediately, even without a new message.
         server.gate("wait for disconnect").set()
         disconnected = server.gate("disconnected")
-        for cancel in (True, False):
-            asked.clear()
-            disconnected.clear()
-            visit()
-            assert asked.wait(5), "interrupted question never retried"
-            if cancel:
-                client.stop("bob")
-                assert disconnected.wait(4), "Stop did not end the idle question"
-            else:
-                assert not disconnected.wait(28), "question stopped early"
-                assert disconnected.wait(6), "question outlived its limit"
+        asked.clear()
+        disconnected.clear()
+        visit()
+        assert asked.wait(5), "interrupted question never retried"
+        assert not disconnected.wait(32), "idle online question was cut short"
+        client.stop("bob")
+        assert disconnected.wait(4), "Stop did not end the idle question"
         server.gate("wait for disconnect").clear()
         asked.clear()
         server.gate("answer note").set()
@@ -1755,6 +1751,7 @@ def quit_during_note():
         for _ in range(2):
             client.ended(client.prompt("visit", "ann", skinkTyped=True, privateBrowsing=False))
         assert server.gate("asked for note").wait(5), "no question after the answer"
+        assert not server.gate("disconnected").wait(32), "writer stopped before quit"
         client.proc.stdin.close()
         assert server.gate("disconnected").wait(4), "quit left the question running"
         assert client.proc.wait(timeout=5) == 0
@@ -1774,7 +1771,7 @@ def sign_out_during_note():
         assert server.gate("asked for note").wait(5), "no question after the answer"
         disconnected = server.gate("disconnected")
         leave(client, server, "other")
-        assert not disconnected.wait(1), "leaving another account ended the question"
+        assert not disconnected.wait(32), "writer stopped before leaving its own account"
         leave(client, server, "one")
         assert disconnected.wait(4), "sign-out left the question running"
         client.ended(client.prompt("say", "cat"))

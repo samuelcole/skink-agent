@@ -111,6 +111,7 @@ public:
   // The tools Skink wrote for the site: see site_tools.h. Kept in a file of
   // their own beside its notes, and forgotten with them. Empty if there are
   // none, or the file is damaged.
+  std::vector<std::string> toolOrigins() const;
   json tools(const std::string &origin) const;
   // Saves one, or mends the one with its name. `started` is generation() from
   // before the turn. Returns why not, worded for the AI, or nothing.
