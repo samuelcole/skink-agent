@@ -81,6 +81,13 @@ class Fixture(BaseHTTPRequestHandler):
             prompt = "ok"
         if prompt == "drop connection":
             return
+        if prompt == "partial reply":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            event({"content": "Here is the first part."})
+            self.wfile.write(b'data: {"error":"disconnected"}\n\n')
+            return
         if prompt.startswith("billing "):
             _, status, header, code, nested = prompt.split()
             self.send_response(int(status))
@@ -591,12 +598,20 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                         assert copies == 1, (text, copies)
                         assert questions == [{"retry": True}], questions
                         recovered.add(text)
-                        assert "result" in ask(text, True)
+                        # Switch providers for the successful retry. Both flags survive.
+                        reply, _ = rpc(p, "_skink/prompt", dict(
+                            sessionId=sid, route=dict(api=base + "/other/v1", model="test-model",
+                                                      key=KEY, account="other"),
+                            prompt=[dict(type="text", text=text)],
+                            _meta=dict(skinkRetry=True, skinkTyped=True)))
+                        assert "result" in reply, reply
                         assert [m["content"] for m in requests[-1]["messages"]].count(text) == 1
-                        assert questions == [{"retry": True}], questions
+                        assert questions == [{"retry": True, "typed": True}], questions
+                        assert "result" in ask("switch back")
+                        assert [m["content"] for m in requests[-1]["messages"]].count(text) == 1
                         [log] = Path(store).rglob(f"tasks/{sid}.jsonl")
                         events = map(json.loads, log.read_text().splitlines())
-                        assert [e.get("retry") for e in events if e["type"] == "turn_start"] == [None, True, True]
+                        assert [e.get("retry") for e in events if e["type"] == "turn_start"] == [None, True, True, None]
                     sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
                     assert "error" in ask("status 403")
                     assert "error" in ask("status 403")  # old window or typed again
@@ -604,11 +619,24 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                     assert "retry" not in questions[0]
                     assert "result" in ask("different", True)
                     assert "retry" not in questions[0]
+                    old_sid = sid
+                    assert "error" in ask("partial reply")
+                    recovered.add("partial reply")
+                    assert "result" in ask("partial reply", True)
+                    assert "retry" not in questions[0]
+                    assert [m["content"] for m in requests[-1]["messages"]].count("partial reply") == 2
                 else:
                     opened_sid = sid
+                    # No retry fields: preserve two independently typed failures.
+                    sid = old_sid
+                    assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
+                    assert all("retry" not in q for q in questions)
+                    assert "result" in ask("next")
+                    assert [m["content"] for m in requests[-1]["messages"]].count("status 403") == 2
                     for text, sid in retry_cases.items():
                         assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
-                        assert [q.get("retry") for q in questions] == [None, True, True], questions
+                        assert [q.get("retry") for q in questions] == [None, True, True, None], questions
+                        assert questions[2]["typed"] is True
                         assert "result" in ask("next")
                         assert [m["content"] for m in requests[-1]["messages"]].count(text) == 1
                     sid = opened_sid

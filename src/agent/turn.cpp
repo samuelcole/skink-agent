@@ -1545,7 +1545,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       const auto saved = storeFor(turn.sid).turns(turn.sid, chat.cwd);
       priorTurns = saved.size();
       replaces = turn.retry && replacesFailure(previous, previous.size(), visible, priorTurns) &&
-                 saved.back().at("user") == visible && chat.history.size() >= 2;
+                 !saved.back().contains("controlId") && saved.back().at("user") == visible &&
+                 chat.history.size() >= 2 && chat.history.back().role == "assistant" &&
+                 chat.history[chat.history.size() - 2].role == "user" &&
+                 chat.history[chat.history.size() - 2].content == visible;
     }
     {
       lock_guard<mutex> stream(taskStream);

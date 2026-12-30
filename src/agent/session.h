@@ -681,8 +681,8 @@ private:
     std::vector<std::string> restoreGuard;
     std::string cwd, lastProvider;
     // The agent's own durable record of this task, replayed to any client
-    // that loads this session, mid-turn or after a restart. Never consulted
-    // for model history.
+    // that loads this session, mid-turn or after a restart. Retry markers
+    // select saved pairs to omit; log content is not copied to the model.
     TaskLog task;
     // Physical indices in chats.json, which keeps every attempt for recovery.
     std::set<size_t> superseded;

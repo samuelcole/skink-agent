@@ -63,6 +63,12 @@ string_view providerKind(string_view who) {
 }
 } // namespace
 
+static bool knownFailure(const string &reason) {
+  return reason == "failed" || reason == "memory" || reason == "model_missing" ||
+         reason == "model_refused" || reason == "context_too_long" ||
+         reason == "key_refused" || reason == "signed_out" || reason == "limit_reached";
+}
+
 // A retry can replace just the preceding failed question and its synthetic
 // note. Only bookkeeping may intervene: even a partial answer, a permission
 // prompt or a tool that failed is part of the conversation. The turn count
@@ -79,17 +85,14 @@ bool Session::replacesFailure(const vector<json> &events, size_t end,
   if (last.at("type") != "turn_end" || last.contains("tool") ||
       last.contains("openedRequest"))
     return false;
-  const auto reason = eventField<string>(last, "stopReason", "");
-  if (reason != "failed" && reason != "key_refused" && reason != "model_refused" &&
-      reason != "limit_reached" && reason != "signed_out" && reason != "memory" &&
-      reason != "model_missing" && reason != "context_too_long")
+  if (!knownFailure(eventField<string>(last, "stopReason", "")))
     return false;
   while (end) {
     const auto &event = events[--end];
     const auto &type = event.at("type");
     if (type == "sent" || type == "disclosure")
       continue;
-    return type == "turn_start" && !event.contains("controlId") &&
+    return type == "turn_start" && !event.contains("controlId") && !event.contains("echo") &&
            !event.contains("handedBack") && !event.contains("looked") &&
            eventField<string>(event, "question", "") == question &&
            event.contains("priorTurns") && event.at("priorTurns").is_number_unsigned() &&
@@ -102,7 +105,8 @@ optional<size_t> Session::retriedTurn(const vector<json> &events, size_t i) {
   const auto &start = events[i];
   if (start.at("type") != "turn_start" || !eventField<bool>(start, "retry", false) ||
       !start.contains("priorTurns") || !start.at("priorTurns").is_number_unsigned() ||
-      start.contains("controlId") || start.contains("handedBack") || start.contains("looked"))
+      start.contains("controlId") || start.contains("echo") ||
+      start.contains("handedBack") || start.contains("looked"))
     return nullopt;
   const auto prior = start.at("priorTurns").get<size_t>();
   if (!replacesFailure(events, i, eventField<string>(start, "question", ""), prior))
@@ -113,11 +117,7 @@ optional<size_t> Session::retriedTurn(const vector<json> &events, size_t i) {
 string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "cancelled")
     return "cancelled";
-  if (stopReason == "failed" || stopReason == "memory" ||
-      stopReason == "model_missing" || stopReason == "model_refused" ||
-      stopReason == "context_too_long" || stopReason == "key_refused" ||
-      stopReason == "signed_out" ||
-      stopReason == "limit_reached")
+  if (knownFailure(stopReason))
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens" ||
       stopReason == "max_turn_requests")
@@ -315,7 +315,8 @@ string_view Session::replayTaskLocked(const string &key) {
   optional<string> directions; // said since pointing failed
   map<string, string> toolNames;
   static const regex receiptId("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
-  for (auto &e : events) {
+  for (size_t i = 0; i < events.size(); ++i) {
+    auto &e = events[i];
     const string type = eventField<string>(e, "type", "");
     // Skink can write its own tool confirmation. If the call line is
     // damaged, surviving action, status, step or permission records still count.
@@ -355,7 +356,7 @@ string_view Session::replayTaskLocked(const string &key) {
       if (asked)
         sayQuestion(key, eventField<bool>(e, "handedBack", false) ? "" : *question,
                     eventField<bool>(e, "typed", false),
-                    retriedTurn(events, &e - events.data()).has_value());
+                    retriedTurn(events, i).has_value());
     } else if (type == "sent") {
       turnKind = providerKind(eventField<string>(e, "provider", ""));
     } else if (type == "text") {
@@ -842,6 +843,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     const auto events = task.readEvents();
     for (size_t i = 0; i < events.size(); ++i) {
       if (auto index = retriedTurn(events, i); index && *index < saved.size() &&
+          !saved[*index].contains("controlId") &&
           saved[*index].at("user") == events[i].at("question"))
         superseded.insert(*index);
     }

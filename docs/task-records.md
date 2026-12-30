@@ -26,7 +26,7 @@ A turn that asked its AI 60 times and was still getting somewhere on a page ends
 
 After a crash, loading the task restores the question, failure note and page actions to `chats.json` before closing the log.
 
-The `priorTurns` count recorded at `turn_start` prevents a duplicate if the transcript was already saved. Older logs without this count still replay but don't change the transcript. A `disclosure` record keeps only whether the chat has used recall, never the recalled text. Recovery of a new turn with a missing or unreadable flag keeps the disclosure requirement.
+The `priorTurns` count recorded at `turn_start` prevents a duplicate if the transcript was already saved. Older logs without this count still replay but don't change the transcript. A [retry](tasks.md#archiving-and-retrying) keeps both attempts in the log and transcript. The agent uses the retry's `priorTurns` to omit the preceding failed pair from the AI's history, including after a restart or a change of AI. It never infers a retry from repeated text. A `disclosure` record keeps only whether the chat has used recall, never the recalled text. Recovery of a new turn with a missing or unreadable flag keeps the disclosure requirement.
 
 ## Actions in progress
 
