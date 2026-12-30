@@ -253,7 +253,7 @@ void Session::removeItem(const json &id, const string &target) {
     }
   }
   removalPending = true;
-  items.removeLocked(target, &removal);
+  items.removeLocked(target, removal);
   removalPending = false;
   for (const auto &[key, home] : removal.chats) {
     live.erase(key);

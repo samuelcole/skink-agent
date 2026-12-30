@@ -108,7 +108,7 @@ string taskText(const json &item, const string &transcript,
 // The tasks that are off the list, other than the one this chat belongs to.
 json Session::completedTasks(const Turn &turn) const {
   json list;
-  items.locked([&] { list = items.list(true); });
+  items.readForTurn(turn.stopped, [&] { list = items.list(true); });
   json others = json::array();
   for (auto &item : list)
     if (item.value("sessionId", "") != turn.sid)
@@ -247,12 +247,12 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   // reads, never the wait for the person's answer.
   const auto with = [&](const json &item) {
     SaidTo who;
-    items.locked([&] { who = saidTo(turn.judge->who(), storeRoot, item); });
+    items.readForTurn(turn.stopped, [&] { who = saidTo(turn.judge->who(), storeRoot, item); });
     return who;
   };
   const auto search = [&](const json &tasks, const string &query) {
     json found;
-    items.locked([&] { found = searchTasks(tasks, query, storeRoot); });
+    found = searchTasks(tasks, query, storeRoot, items, turn.stopped);
     return found;
   };
   const auto hidden = [&](const json &item) {
@@ -362,7 +362,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
              "number from its results.";
     } else {
       string transcript;
-      items.locked([&] { transcript = taskTranscript(storeRoot, chosen); });
+      items.readForTurn(turn.stopped, [&] { transcript = taskTranscript(storeRoot, chosen); });
       if (hidden(chosen)) {
         text = "Another AI has worked on that task since. Search again.";
       } else if (transcript.empty()) {

@@ -1,4 +1,5 @@
 #include "search.h"
+#include "items.h"
 #include "agent/check.h"
 #include "platform/text.h"
 #include "tasks.h"
@@ -218,7 +219,8 @@ json findItems(const json &items, const string &query, const string &root) {
   return matches;
 }
 
-json searchTasks(const json &items, const string &query, const string &root) {
+json searchTasks(const json &items, const string &query, const string &root,
+                 const Items &list, const atomic_bool &stop) {
   const auto terms = termsOf(query.substr(0, 4096));
   vector<pair<size_t, json>> ranked;
   for (auto &item : lastFinishedFirst(items)) {
@@ -226,8 +228,14 @@ json searchTasks(const json &items, const string &query, const string &root) {
     for (auto key : {"text", "url"})
       strike(missing, wordsOf(codePoints(item.value(key, ""))));
     size_t most = 0;
-    if (!terms.empty())
-      for (const auto &[role, text] : transcript(root, item)) {
+    if (!terms.empty()) {
+      vector<Said> lines;
+      list.readForTurn(stop, [&] {
+        const auto current = list.branch(item.at("identifier")).front();
+        require(current.value("sessionId", "") == item.value("sessionId", ""));
+        lines = transcript(root, item);
+      });
+      for (const auto &[role, text] : lines) {
         const auto points = codePoints(text);
         const auto words = wordsOf(points);
         auto here = terms;
@@ -245,6 +253,7 @@ json searchTasks(const json &items, const string &query, const string &root) {
                        utf8(u32string_view(points).substr(
                            from, at->start - from + kSaidAfter));
       }
+    }
     const size_t held = terms.size() - missing.size();
     if (held || terms.empty())
       ranked.emplace_back(held, std::move(item));

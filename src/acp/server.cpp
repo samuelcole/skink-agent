@@ -92,7 +92,8 @@ void Session::serve(Provider *provider, const string &modelName) {
       // Stop saves nothing by itself, so it never waits for that.
       if (removalPending && msg.value("method", "") != "session/cancel") {
         try {
-          items.recoverPending(Items::kLongestWait);
+          if (items.removalPending())
+            items.locked([] {});
           removalPending = false;
         } catch (const NoSpace &) {
           if (!id.is_null())
@@ -666,7 +667,11 @@ void Session::start(const string &source, const string &root, bool gecko) {
   permissions.open(root);
   preferences.open(root);
   siteGuides.open(root, [this] { return memoryEnabled && !memoryStopped; }, siteLearningOn());
-  items.open(root);
+  try {
+    items.open(root);
+  } catch (const Items::Held &) {
+    throw StoreInUse();
+  }
   drafts.open(root);
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
@@ -680,7 +685,11 @@ void Session::start(const string &source, const string &root, bool gecko) {
   string model;
   if (provider) {
     homeId = provider->id;
-    store.open(provider->store.c_str(), items);
+    try {
+      store.open(provider->store.c_str(), items, Items::kLongestWait);
+    } catch (const Items::Held &) {
+      throw StoreInUse();
+    }
     openMemory(*provider);
     if (backgroundLoadActive) {
       // Local::start() always returns this fixed ID regardless of outcome.
