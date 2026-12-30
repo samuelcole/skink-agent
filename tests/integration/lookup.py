@@ -221,7 +221,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn",
-        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False):
+        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -297,6 +297,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
                          ("SKINK_SITE_GUIDES", learns), ("SKINK_SITE_LEARNING", learning),
                          ("SKINK_ONLINE_MEMORY", learning), ("SKINK_SITE_AUTHORING", authoring),
+                         ("SKINK_SITE_EPISODES", browsing), ("SKINK_BROWSING_MEMORY", browsing),
                          ("SKINK_SITE_SUGGESTIONS", suggests)):
             env.pop(name, None)
             if on:
@@ -4208,6 +4209,33 @@ def _():
     assert not opens(r) and not r["asked"], (r["asked"], r["calls"])
 
 
+@check("the same first-site instruction accompanies a recalled visit or stated preference, not a missed lookup")
+def _():
+    # A scripted provider proves what the AI sees, not that a model will follow it.
+    for online in (False, True):
+        for source, fact in (("observed", "Visited shop.example. Visited on 7 days."),
+                             ("observed", "Searched shop.example for lamp shades."),
+                             ("user_turn", "My favorite lighting store is shop.example.")):
+            ask = dict(mode="gecko", online=online, learning=True, browsing=True,
+                       question="Where can I get a new lamp?", memories=[fact], source=source)
+            for found in (True, False):
+                result = run([ANSWER], **ask, recalls=found)
+                prompt = json.dumps(result["seen"][0]["messages"])
+                assert (fact in prompt) == found, prompt
+                assert ("open it first" in prompt) == found, prompt
+                assert ("fitting remembered site first" in prompt) == found, prompt
+                assert not result["calls"], "recalling a site is not an instruction to open it"
+        # One Turn is reused across messages. Neither the local hint nor the
+        # online system message should propose a remembered site after disable.
+        result = run([ANSWER, ANSWER], mode="gecko", online=online, learning=True, browsing=True,
+                     memories=["Visited shop.example. Visited on 7 days."], source="observed",
+                     question="Where can I get a new lamp?", memory_off=True, again="Who invented paper?")
+        first, second = result["seen"]
+        for request, expected in ((first, True), (second, False)):
+            active = asked_with(request) + "".join(m["content"] for m in request["messages"] if m["role"] == "system")
+            assert ("fitting remembered site first" in active) == expected, (online, expected, active)
+
+
 MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, suggests=True, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
             memories=["The user takes the 8:10 train.", "The user's favorite woodworking plan site is planbarn.example.",
                       "Petra wants a yellow birdhouse with two doors.", "Mina wants tickets to a concert."])
@@ -4480,7 +4508,7 @@ def _():
     assert len(r["seen"]) == 12 and not r["guides"], r["guides"]
 
 
-@check("nothing is learned from a site, or used, while several tasks can be at work")
+@check("a task running alone can learn and use site tools with either task setting")
 def _():
     planted = dict(version=1, site="https://library.example", tools=[dict(HOURS_TOOL, readsOnly=True, destructive=False, revision="r1")])
     for several in (False, True):
@@ -4489,7 +4517,7 @@ def _():
                     files={"/llms.txt": "# Library\n> Every branch."}, runs_tools=True, open_page={"host": "library.example"}, plant=planted,
                     online=online, several=several)
             used = (len(r["seen"]) > 12, bool(r["guides"]), bool(r["files"]), "branch_hours" in str(r["seen"]))
-            assert used == (not several,) * 4, (several, online, used)
+            assert all(used), (several, online, used)
 
 
 @check("turning memory off doesn't wait for what is being learned")

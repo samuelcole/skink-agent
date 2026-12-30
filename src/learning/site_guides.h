@@ -45,8 +45,8 @@ class SiteGuides {
   bool learns = true;
   json record(const std::string &origin) const;
   void save(const std::string &origin, const json &searches, const json &guide) const;
-  // Run change() under both locks, for learning only: the next message and
-  // quitting wait for it. So it tries for a moment, then gives up.
+  // Learning waits for this agent's writers, then retries the folder lock
+  // only briefly. The next message and quitting wait for it.
   bool learning(const std::function<void()> &change) const;
   void changeGuide(const std::string &origin, const std::function<void(json &)> &change,
                    bool keep = true) const;

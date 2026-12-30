@@ -1,3 +1,4 @@
+#include "agent/line.h"
 #include "platform/platform.h"
 #include "providers/chat_payload.h"
 #include "providers/provider.h"
@@ -237,7 +238,27 @@ static void checkAccounts() {
     throw std::runtime_error("two accounts at one server are told apart wrongly");
 }
 
+static void checkIdlePlace() {
+  for (int places : {1, 4}) {
+    Line line(places);
+    std::atomic_bool stop{false}, other{false};
+    const auto note = line.joinIfIdle(stop);
+    if (!note || line.joinIfIdle(other))
+      throw std::runtime_error("only an idle AI can take a note");
+    const auto task = line.join(true);
+    if (!stop || other || line.has(task) != (places > 1))
+      throw std::runtime_error("a note must yield, but still counts until stopped");
+    line.leave(note);
+    if (!line.has(task) || line.joinIfIdle(other))
+      throw std::runtime_error("a note got ahead of a task");
+    line.leave(task);
+    if (!line.empty() || line.joinIfIdle(stop))
+      throw std::runtime_error("a stopped note took a place");
+  }
+}
+
 int main() {
+  checkIdlePlace();
   checkMovedOtari();
   checkAccounts();
   checkChangesWhileRead();

@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -34,7 +35,8 @@ public:
   bool everUsed() const;
   // Newest first, at most limit. Each has identifier, source, text or url,
   // reason if it has one, and created_at; never the internal key.
-  json list(std::size_t limit) const;
+  // The caller holds Items::locked for all reads and writes below.
+  json list(std::size_t limit, const std::set<std::string> &items) const;
   // Writes source's (key, text) seeds, in the order given, in one locked write.
   // Does nothing and returns false if the store has been written before.
   bool seed(const std::string &source,
@@ -44,6 +46,6 @@ public:
   json fields(const std::string &id) const;
   // Both take the suggestion off the list and record which it was, in the same
   // write. A picked idea may be offered again; a dismissed one never is.
-  void pick(const std::string &id);
+  void pick(const std::string &id) const;
   void dismiss(const std::string &id);
 };

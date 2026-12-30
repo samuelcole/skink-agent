@@ -13,7 +13,8 @@ class Line {
   const std::size_t places;
   mutable std::mutex guard;
   std::condition_variable moved;
-  std::uint64_t serial = 0;
+  std::uint64_t serial = 0, background = 0;
+  std::atomic_bool *yield = nullptr;
   std::deque<std::uint64_t> ahead, waiting;
   std::set<std::uint64_t> having;
   void advance() {
@@ -31,10 +32,22 @@ public:
   // the same way, and of nobody who has a place.
   std::uint64_t join(bool first = false) {
     std::lock_guard lock(guard);
+    if (yield)
+      *yield = true;
     const auto ticket = ++serial;
     (first ? ahead : waiting).push_back(ticket);
     advance();
     return ticket;
+  }
+  // Optional work never queues. Its owner keeps stop alive until leave(),
+  // and gives the place back only after the request has actually stopped.
+  std::uint64_t joinIfIdle(std::atomic_bool &stop) {
+    std::lock_guard lock(guard);
+    if (!having.empty() || stop)
+      return 0;
+    having.insert(++serial);
+    yield = &stop;
+    return background = serial;
   }
   bool has(std::uint64_t ticket) const {
     std::lock_guard lock(guard);
@@ -51,6 +64,8 @@ public:
   // Has or waits for a place: either way it's gone.
   void leave(std::uint64_t ticket) {
     std::lock_guard lock(guard);
+    if (ticket == background)
+      yield = nullptr;
     having.erase(ticket);
     std::erase(ahead, ticket);
     std::erase(waiting, ticket);

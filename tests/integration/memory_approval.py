@@ -233,7 +233,9 @@ later = recalled("The user prefers another shop.", 12)
 later["provenance"]["at"] = "2026-01-12T14:00:00+02:00"
 overflow = recalled("This extra record must not enter the prompt.", 10)
 ineligible = dict(recalled("An irrelevant marked record.", 11), forgotten=True, score=0.1)
+during_clear = [claim, party]
 cases = (
+    (during_clear, False, False),
     ([party, forget], True, True), ([party, claim], False, False),
     ([forget, claim, party], False, False), ([forget], False, False),
     ([cat, forget], True, False), ([party, long], True, False),
@@ -255,7 +257,7 @@ cases = (
 )
 for (memories, leads, reminded), provider in product(cases, ("local", "gateway-" + "1" * 64)):
     hidden = [m for m in memories if m.get("forgotten") or m.get("matched_forget")]
-    visible = [m for m in memories if m not in hidden and m != overflow]
+    visible = [party] if memories is during_clear else [m for m in memories if m not in hidden and m != overflow]
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
@@ -263,6 +265,8 @@ for (memories, leads, reminded), provider in product(cases, ("local", "gateway-"
         directory.mkdir()
         (directory / "records").write_text(json.dumps(memories))
         env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime), SKINK_ONLINE_MEMORY="1")
+        if memories is during_clear:
+            env.update(SKINK_BROWSING_PENDING="1", SKINK_BROWSING_MEMORY="1", SKINK_SITE_LEARNING="1", SKINK_SITE_EPISODES="1")
         with subprocess.Popen([sys.argv[1], "gecko", provider, root], encoding="utf-8", env=env,
                               stdin=-1, stdout=-1) as proc:
             try:
@@ -283,6 +287,8 @@ for (memories, leads, reminded), provider in product(cases, ("local", "gateway-"
                         sent += update["content"]["text"]
                 assert "result" in msg, msg
                 assert "Is Julie going? SHOW" in sent, (provider, sent)
+                if memories is during_clear:
+                    assert party["content"] in sent and claim["content"] not in sent, (provider, sent)
                 if hidden:
                     lookup = rpc(control, action="call", name="recall", arguments=dict(query="Julie"))
                     for m in hidden:

@@ -419,6 +419,10 @@ if os.name == "posix":
             assert agent.proc.wait(timeout=10) == 73
         with open(store / "items/lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            # A stalled recovery must not hang startup or open a partial store.
+            refused = subprocess.run([binary, "gecko", "local", str(store)], input="",
+                                     capture_output=True, text=True, timeout=6)
+            assert refused.returncode == 4 and refused.stdout.strip() == "skink-agent in use", refused
             began = time.monotonic()
             threading.Timer(1, fcntl.flock, (lock, fcntl.LOCK_UN)).start()
             with Agent(store) as agent:

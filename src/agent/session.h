@@ -228,6 +228,7 @@ private:
     bool unseenStep = false, didStep = false, triedStep = false;
     // The window looked for something with a site's own search. Nothing was
     // pressed or typed for it, but it was done.
+    bool recalledSite = false;
     bool siteSearched = false;
     std::string changedNothing, laterSiteResult;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
@@ -308,6 +309,7 @@ private:
     // What they said, this turn, to sharing tasks done with another AI.
     std::optional<bool> othersShared;
     bool othersUnanswered = false; // asked, and nobody said yes or no
+    std::atomic_bool learnStopped{false}; // optional question and, with several tasks, saved tools
     bool useSteps = false;              // learned guides, and the site's own, may be used
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
     std::string textSite;               // the last site whose own llms.txt was looked for
@@ -316,6 +318,8 @@ private:
     std::vector<std::pair<std::string, std::string>> toolNotes;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
+    std::set<std::string> visitSites; // observed origins shown this turn
+    std::string linkOutline; // ref hints only; the window checks the live link
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
   };
   std::map<std::string, Turn> turns;
@@ -401,6 +405,7 @@ private:
   void onModelLoadDone(const ModelLoadOutcome &outcome);
   bool browserClient = false;
   std::atomic_bool memoryEnabled{false};
+  std::atomic_bool clearingVisits{false};
   // The service, once it has started. memoryAccess is held only to copy, set
   // or drop it, never during a call. Taken before memoryGuard, never the
   // reverse.
@@ -569,10 +574,8 @@ private:
     std::vector<std::string> sites; // the names of the site's own tools
   };
   std::optional<Lesson> lesson(Turn &turn);
-  void learnSites(const Lesson &lesson, Provider &provider);
-  // Ends the question for a note: a new message, Stop or quitting. Cleared as
-  // each turn starts.
-  std::atomic_bool learnStopped{false};
+  void learnSites(Turn &turn, const Lesson &lesson, Provider &provider);
+  void stopLearning();
   // A site they told Skink of, and what to look for there: memory/favorites.cpp.
   struct Favorite {
     std::string url, search, context;
@@ -782,6 +785,8 @@ private:
   // Strips what's about the user from a site's saved map or tool.
   // stored is the site's current map, or null.
   PersonalTerms personalTerms(const json &meta);
+  json siteEpisode(const json &params);
+  void observeVisit(Provider &provider, const json &id, const json &params);
   json siteRecord(const std::string &tool, json arguments, json &meta,
                   const json &stored, PersonalTerms terms);
 
@@ -946,7 +951,7 @@ private:
   // permission is the person's answer, if they were asked. It's set at once, so
   // it's still known if the call then throws.
   PageResult actOnPage(Turn &turn, const json &call, const json &args,
-                       std::string &permission);
+                       std::string &permission, const std::string &link);
   PageResult setSiteLevel(Turn &turn, const json &call, const json &args,
                           std::string &permission);
   struct FrameRoute {

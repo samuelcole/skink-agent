@@ -188,6 +188,49 @@ def fill(a):
     a.complete("Still going with marrow", ("marrow",), state="open")
 
 
+def edit_during_search():
+    with store() as (root, server), agent(root, server) as a:
+        a.rpc('initialize', protocolVersion=1, _meta={'skink': {'severalTasks': True}})
+        # The oldest and newest hits disappear on opposite sides of the scan.
+        oldest = a.complete('old marrow', ('marrow',))
+        for n in range(8):
+            a.complete('marrow recipe', ('How long does marrow roast?',))
+            log = root / 'tasks' / (a.sid + '.jsonl')
+            lines = log.read_text().splitlines(keepends=True)
+            sample = next(line for line in lines if 'marrow roast' in line)
+            log.write_text(''.join(lines[:-1]) + sample * 8000 + lines[-1])
+        newest = a.complete('new marrow', ('marrow',))
+        edit = a.item(action='add', text='keep')['identifier']
+        a.open()
+        call = dict(name=SEARCH, arguments=dict(query='marrow'))
+        prompt = [dict(type='text', text='How long did the marrow take FROM BEFORE?'),
+                  dict(type='text', text=' CALL ' + json.dumps([call]), annotations=dict(audience=['assistant']))]
+        a.send(id='search', method='session/prompt', params=dict(sessionId=a.sid, prompt=prompt,
+                                                                _meta={'skinkTyped': True}))
+        changes = [dict(action='remove', id=i) for i in (oldest, newest)]
+        changes.extend(dict(action='update', id=edit, text=f'keep {n}') for n in range(8))
+        replies = 0
+        found = None
+        for line in a.proc.stdout:
+            msg = json.loads(line)
+            if msg.get('method') == '_skink/recalled':
+                a.send(id=msg['id'], result=dict(outcome=dict(outcome='selected', optionId='allow')))
+            update = msg.get('params', {}).get('update', {})
+            if update.get('sessionUpdate') == 'tool_call':
+                for index, change in enumerate(changes):
+                    a.send(id=f'edit-{index}', method='skink/items', params=change)
+            if str(msg.get('id')).startswith('edit-'):
+                assert 'result' in msg, msg
+                replies += 1
+            if update.get('sessionUpdate') == 'tool_call_update' and 'content' in update:
+                assert update['status'] == 'completed', update
+                assert replies == len(changes), 'search kept the lock through all the logs'
+                found = update['content'][0]['content']['text']
+            if msg.get('id') == 'search':
+                break
+        assert found and 'marrow recipe' in found and 'new marrow' not in found and 'old marrow' not in found, found
+
+
 def finds_and_reads_one():
     with store() as (root, server):
         with agent(root, server) as a:
@@ -755,7 +798,7 @@ def a_prompt(a):
     return a.answer
 
 
-for check in (finds_and_reads_one, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
+for check in (finds_and_reads_one, edit_during_search, what_it_read_stays_off_pages, a_page_cannot_ask_for_it,
               a_memory_cannot_ask_for_it, an_online_ai_asks_about_anothers_tasks, a_yes_is_for_one_task,
               each_is_judged_on_its_own_words, stopping_one_leaves_the_others_question, no_answer_is_not_a_no,
               another_ai_works_on_it_meanwhile, sharing_tasks_can_return_the_page,
