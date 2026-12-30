@@ -153,8 +153,8 @@ with tempfile.TemporaryDirectory() as root:
     assert {"source": "first_day", "key": "recipe"} not in saved["dismissed"], saved
 print("PASS (b) accepting a suggestion adds it to the list, once, across a restart")
 
-# (b2) If it can't be taken off the suggestions, it isn't added either, so
-# trying again never makes a second item.
+# (b2) The item is the commit point. Even if recording the pick fails,
+# the window may run the item once, not again on retry or after archiving.
 with tempfile.TemporaryDirectory() as root:
     store = Path(root) / "half"
     with Agent(store) as agent:
@@ -162,13 +162,19 @@ with tempfile.TemporaryDirectory() as root:
         # Where the new file would be written, so saving it fails.
         blocked = store / "items" / "suggestions.json.tmp"
         (blocked / "x").mkdir(parents=True)
+        item = agent.call("skink/suggestions", action="accept", id=first)["item"]
+        assert item["identifier"] == first and agent.items() == [item]
         agent.refuse("skink/suggestions", action="accept", id=first)
-        assert agent.call("skink/items")["items"] == []
+        assert RECIPE not in texts(agent.suggestions())
+        agent.call("skink/items", action="update", id=first, state="archived")
+    with Agent(store) as agent:
+        assert RECIPE not in texts(agent.suggestions())
         (blocked / "x").rmdir()
         blocked.rmdir()
-        agent.call("skink/suggestions", action="accept", id=first)
-        assert len(agent.call("skink/items")["items"]) == 1
-print("PASS (b2) an accept that fails half way adds nothing")
+        agent.refuse("skink/suggestions", action="accept", id=first)
+        assert not agent.items()
+        assert [i["identifier"] for i in agent.items(archived=True)] == [first]
+print("PASS (b2) a committed item isn't offered or run again")
 
 # (c) Dismissing one removes it, and it stays gone across a restart with the
 # rest untouched. The dismissal itself is written down.
@@ -323,7 +329,7 @@ with tempfile.TemporaryDirectory() as root:
         error = agent.refuse("skink/suggestions", action="accept", id=recipe["identifier"])
         assert error["code"] == -32603, error
         assert error["data"] == {"reason": "items_unreadable"}, error
-        assert RECIPE in texts(agent.suggestions())
+        assert agent.refuse("skink/suggestions")["data"] == {"reason": "items_unreadable"}
         assert items_file.read_text(encoding="utf-8") == "torn"
     items_file.unlink()
     with Agent(store) as agent:
@@ -382,12 +388,13 @@ with tempfile.TemporaryDirectory() as root:
         first = agent.suggestions()[0]["identifier"]
         blocked = store / "items" / "suggestions.json.tmp"
         (blocked / "x").mkdir(parents=True)
-        for action in ("accept", "dismiss"):
-            agent.refuse("skink/suggestions", action=action, id=first)
-            assert decided(store) == [], action
+        agent.refuse("skink/suggestions", action="dismiss", id=first)
+        assert decided(store) == []
+        agent.call("skink/suggestions", action="accept", id=first)
+        assert decided(store) == []
         (blocked / "x").rmdir()
         blocked.rmdir()
-        agent.call("skink/suggestions", action="accept", id=first)
+        assert RECIPE not in texts(agent.suggestions())
         assert [r["outcome"] for r in decided(store)] == ["picked"]
 print("PASS (h2) a decision that wasn't saved isn't on record")
 

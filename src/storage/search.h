@@ -1,6 +1,9 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include <string>
+#include <atomic>
+
+class Items;
 
 // The items, out of those given, that hold every word of the query in their
 // name or their chat, the last finished first. One whose own name doesn't
@@ -14,7 +17,8 @@ nlohmann::json findItems(const nlohmann::json &items, const std::string &query,
 // `said`, the words around a match, if its chat holds one. An empty query gives
 // the five finished last.
 nlohmann::json searchTasks(const nlohmann::json &items, const std::string &query,
-                           const std::string &root);
+                           const std::string &root, const Items &list,
+                           const std::atomic_bool &stop);
 // Who an item's chat was with: this provider alone, so it has seen all of it,
 // or another one for some of it. Unknown if the log doesn't say, or can't be
 // read.
