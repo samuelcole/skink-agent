@@ -1613,6 +1613,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
           // Only the person may pass it.
           chat.denied = true;
           turn.terminalReply = botCheckReply;
+          turn.botCheckHandoff = true;
         }
       }
     };
@@ -2170,7 +2171,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
   // Said by the agent, from what the browser reported: a model asked to open a
   // page has claimed it did when nothing opened.
   if (turn.onlyOpening && name == "pages__webpane_open" &&
-      turn.terminalReply != botCheckReply) {
+      !turn.botCheckHandoff) {
     turn.onlyOpening = false;
     common_chat_msg result;
     result.tool_name = name;

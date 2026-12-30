@@ -77,6 +77,17 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(503)
             self.end_headers()
             return
+        if prompt in recovered:
+            prompt = "ok"
+        if prompt == "drop connection":
+            return
+        if prompt == "partial reply":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            event({"content": "Here is the first part."})
+            self.wfile.write(b'data: {"error":"disconnected"}\n\n')
+            return
         if prompt.startswith("billing "):
             _, status, header, code, nested = prompt.split()
             self.send_response(int(status))
@@ -147,6 +158,8 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 offers = []
+questions = []
+recovered = set()
 
 
 def write(p, msg):
@@ -156,6 +169,7 @@ def write(p, msg):
 def rpc(p, method, params):
     write(p, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
     chunks = []
+    questions.clear()
     del offers[:]  # whether the reply can be gone on with, for each note about one
     for line in p.stdout:
         msg = json.loads(line)
@@ -163,6 +177,8 @@ def rpc(p, method, params):
             return msg, chunks
         if msg.get("method") == "session/update":
             update = msg["params"]["update"]
+            if update["sessionUpdate"] == "user_message_chunk":
+                questions.append(update.get("_meta", {}).get("skink", {}))
             if update["sessionUpdate"] == "agent_message_chunk":
                 # Keep the sessionId alongside the text: a chunk must land
                 # in the session it belongs to, not just land somewhere.
@@ -569,6 +585,74 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
                 assert p.stdout.readline() == "skink-agent 0.2.0\n"
                 chat = {"cwd": store, "mcpServers": [pages]}
+                if not restart:
+                    retry_cases = {}
+                    for text in ("billing 402 " + " ".join(["insufficient_funds"] * 3),
+                                 "bridge 401", "bridge 403", "drop connection"):
+                        sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
+                        retry_cases[text] = sid
+                        assert "error" in ask(text)
+                        assert "error" in ask(text, True)
+                        copies = [m["content"] for m in requests[-1]["messages"]].count(text)
+                        assert copies == 1, (text, copies)
+                        assert questions == [{"retry": True}], questions
+                        recovered.add(text)
+                        # Switch providers for the successful retry. Both flags survive.
+                        reply, _ = rpc(p, "_skink/prompt", dict(
+                            sessionId=sid, route=dict(api=base + "/other/v1", model="test-model",
+                                                      key=KEY, account="other"),
+                            prompt=[dict(type="text", text=text)],
+                            _meta=dict(skinkRetry=True, skinkTyped=True)))
+                        assert "result" in reply, reply
+                        assert [m["content"] for m in requests[-1]["messages"]].count(text) == 1
+                        assert questions == [{"retry": True, "typed": True}], questions
+                        assert "result" in ask("switch back")
+                        assert [m["content"] for m in requests[-1]["messages"]].count(text) == 1
+                        [log] = Path(store).rglob(f"tasks/{sid}.jsonl")
+                        events = map(json.loads, log.read_text().splitlines())
+                        assert [e.get("retry") for e in events if e["type"] == "turn_start"] == [None, True, True, None]
+                    sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
+                    assert "error" in ask("status 403")
+                    assert "error" in ask("status 403")  # old window or typed again
+                    assert [m["content"] for m in requests[-1]["messages"]].count("status 403") == 2
+                    assert "retry" not in questions[0]
+                    assert "result" in ask("different", True)
+                    assert "retry" not in questions[0]
+                    old_sid = sid
+                    assert "error" in ask("partial reply")
+                    recovered.add("partial reply")
+                    assert "result" in ask("partial reply", True)
+                    assert "retry" not in questions[0]
+                    assert [m["content"] for m in requests[-1]["messages"]].count("partial reply") == 2
+                    damaged = sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
+                    assert "error" in ask("succeed-then-fail")
+                    [log] = Path(store).rglob(f"tasks/{sid}.jsonl")
+                    lines = log.read_text().splitlines()
+                    assert any(json.loads(line)["type"] == "tool_call" for line in lines)
+                    # A torn tool record is unreadable, not proof nothing happened.
+                    log.write_text("".join((line[:10] if json.loads(line)["type"].startswith("tool_")
+                                            else line) + "\n" for line in lines))
+                else:
+                    opened_sid = sid
+                    sid = damaged
+                    assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
+                    recovered.add("succeed-then-fail")
+                    assert "result" in ask("succeed-then-fail", True)
+                    assert "retry" not in questions[0], questions
+                    assert [m["content"] for m in requests[-1]["messages"]].count("succeed-then-fail") == 2
+                    # No retry fields: preserve two independently typed failures.
+                    sid = old_sid
+                    assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
+                    assert all("retry" not in q for q in questions)
+                    assert "result" in ask("next")
+                    assert [m["content"] for m in requests[-1]["messages"]].count("status 403") == 2
+                    for text, sid in retry_cases.items():
+                        assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
+                        assert [q.get("retry") for q in questions] == [None, True, True, None], questions
+                        assert questions[2]["typed"] is True
+                        assert "result" in ask("next")
+                        assert [m["content"] for m in requests[-1]["messages"]].count(text) == 1
+                    sid = opened_sid
                 tool_calls.clear()
                 if not restart:
                     sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
@@ -591,6 +675,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 else:
                     assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
                     assert "result" in ask(question, True)
+                    assert "retry" not in questions[0]  # the previous try opened a page
                     assert not opens(), tool_calls
                     assert "error" in ask(question, True)  # last turn succeeded
                     assert len(opens()) == 1
