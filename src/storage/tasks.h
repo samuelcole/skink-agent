@@ -112,7 +112,8 @@ public:
   // typed: the browser said that the person typed the question.
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
-                 bool typed = false, std::optional<size_t> priorTurns = {});
+                 bool typed = false, std::optional<size_t> priorTurns = {},
+                 bool retry = false);
   // For a turn that had to wait, and so started without saying its provider.
   void sentTo(const std::string &provider);
   void disclosure(bool recalled);
