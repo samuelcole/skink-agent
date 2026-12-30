@@ -4225,6 +4225,15 @@ def _():
                 assert ("open it first" in prompt) == found, prompt
                 assert ("fitting remembered site first" in prompt) == found, prompt
                 assert not result["calls"], "recalling a site is not an instruction to open it"
+        # One Turn is reused across messages. Neither the local hint nor the
+        # online system message should propose a remembered site after disable.
+        result = run([ANSWER, ANSWER], mode="gecko", online=online, learning=True, browsing=True,
+                     memories=["Visited shop.example. Visited on 7 days."], source="observed",
+                     question="Where can I get a new lamp?", memory_off=True, again="Who invented paper?")
+        first, second = result["seen"]
+        for request, expected in ((first, True), (second, False)):
+            active = asked_with(request) + "".join(m["content"] for m in request["messages"] if m["role"] == "system")
+            assert ("fitting remembered site first" in active) == expected, (online, expected, active)
 
 
 MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, suggests=True, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),
