@@ -2230,7 +2230,12 @@ def _():
 def _():
     r = run([GOOD, call("webpane_read"), ANSWER, FOUND])
     assert r["calls"][-1] == ("webpane_point", {"text": "closes at 8 p.m."}), r["calls"]
-    assert r["seen"][-1]["tools"] == ["pages__webpane_point"], r["seen"][-1]["tools"]
+    reminder = r["seen"][-1]
+    assert reminder["tools"] == ["pages__webpane_point"], reminder["tools"]
+    # The scripted provider points even if it never received the instruction.
+    note = reminder["messages"][-1]
+    assert note["role"] == "user", note
+    assert all(part in note["content"] for part in ("pages__webpane_point", "exact passage", "page you read")), note
     assert r["said"] == ANSWER["text"], r["said"]
     r = run([GOOD, call("webpane_read"), ANSWER, {"text": "Look near the top."}])
     assert r["said"] == ANSWER["text"] and len(r["seen"]) == 4, r["said"]
