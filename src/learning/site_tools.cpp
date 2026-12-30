@@ -3,6 +3,7 @@
 #include "platform/text.h"
 #include "site_guides.h"
 #include "storage/tasks.h"
+#include "tools/disclosure.h"
 #include <algorithm>
 #include <fstream>
 #include <regex>
@@ -258,7 +259,8 @@ void SiteGuides::saveTools(const string &origin, const json &tools) const {
   saveStore(toolsFile(origin), json({{"version", 1}, {"site", origin}, {"tools", tools}}).dump());
 }
 
-SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &sent, const PersonalTerms &terms) const {
+SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &sent, const PersonalTerms &terms,
+                                            const vector<string> &recalled) const {
   if (folder.empty() || !publicSite(origin))
     return {"Tools can't be saved for this site.", "tool-site"};
   string why;
@@ -268,13 +270,17 @@ SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &se
   if (functionInsteadOfBody(tool.at("code").get_ref<const string &>()))
     return {"Give only the function body, not a function or an arrow. Use input directly and return JSON data.",
             "tool-body"};
+  // The title and description can be shown to another AI, even on an
+  // unrelated task. Don't quote the matched passage in the correction.
+  if (disclosesMemory(json::array({tool.at("name"), tool.at("description")}), recalled, {}))
+    return {"Use a name and description without remembered text.", "tool-private"};
   return {};
 }
 
 string SiteGuides::keepTool(const string &origin, const json &sent, const PersonalTerms &terms,
                             const Check &mayKeep, const string &started,
-                            string *newTool) const {
-  if (const auto check = checkTool(origin, sent, terms); !check.problem.empty())
+                            const vector<string> &recalled, string *newTool) const {
+  if (const auto check = checkTool(origin, sent, terms, recalled); !check.problem.empty())
     return check.problem;
   string why;
   auto tool = parseSiteTool(sent, terms, why);

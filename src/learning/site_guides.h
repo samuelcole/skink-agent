@@ -117,13 +117,14 @@ public:
   // before the turn. Returns why not, worded for the AI, or nothing.
   std::string keepTool(const std::string &origin, const json &sent, const PersonalTerms &terms,
                        const Check &mayKeep, const std::string &started = {},
-                       std::string *newTool = nullptr) const;
+                       const std::vector<std::string> &recalled = {}, std::string *newTool = nullptr) const;
   // The same checks, saving nothing: what the AI can put right before it's kept.
   struct ToolCheck {
     std::string problem; // for the AI; may include words from the chat
     const char *reason = "tool-format"; // fixed diagnostic, never the problem text
   };
-  ToolCheck checkTool(const std::string &origin, const json &sent, const PersonalTerms &terms) const;
+  ToolCheck checkTool(const std::string &origin, const json &sent, const PersonalTerms &terms,
+                      const std::vector<std::string> &recalled = {}) const;
   // Counts how a run went, unless the tool was mended meanwhile. Never throws.
   void toolRan(const std::string &origin, const std::string &name, const std::string &revision,
                bool worked) const;

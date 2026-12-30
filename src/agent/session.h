@@ -264,6 +264,7 @@ private:
     bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.
     std::vector<std::string> typedNow, typedOpened;
+    std::set<std::string> placesNow; // named in this message, not prior turns, memories or pages
     std::string asked; // the message being answered, as the person sees it
     // Repeated beside what a search led to. Empty if it's too long for that.
     std::string quotedQuestion;

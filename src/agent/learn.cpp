@@ -352,13 +352,13 @@ static string topicReply(const json &sent) {
 
 static SiteGuides::ToolCheck toolDraft(const SiteGuides &guides, const string &origin,
                                        const json &sent, size_t longest, const vector<string> &sites,
-                                       const PersonalTerms &terms) {
+                                       const PersonalTerms &terms, const vector<string> &recalled) {
   const string name = sent.is_object() && sent.value("name", json()).is_string() ? sent.at("name") : json("");
   if (name.size() > longest)
     return {"Its name is too long.", "tool-name"};
   if (siteHasTool(sites, name))
     return {"The site has a tool with that name.", "tool-name"};
-  return guides.checkTool(origin, sent, terms);
+  return guides.checkTool(origin, sent, terms, recalled);
 }
 
 void Session::addSiteSaves(Turn &turn, const vector<string> &sites, json &list) {
@@ -406,7 +406,7 @@ string Session::stageSiteSave(Turn &turn, const string &name, const string &orig
     if (!mayUseSavedTools(turn, origin) || !args.is_object() || args.contains("origin") || args.contains("site"))
       return "Not saved. Skink can only write a tool for the site open here.";
     const auto longest = kLongestToolName - siteToolStart(turn.listedAddress).size();
-    const auto check = toolDraft(siteGuides, origin, args, longest, turn.siteSaveNames, terms);
+    const auto check = toolDraft(siteGuides, origin, args, longest, turn.siteSaveNames, terms, recalled);
     if (!check.problem.empty())
       return "Not saved. " + check.problem;
     draft.tool = args;
@@ -489,7 +489,7 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
           savedDraft = true;
       } else if (siteGuides.keepTool(site.origin, draft.tool, lesson.terms,
                                     [&](const string &) { return mayKeepDraft() && !learnStopped; },
-                                    lesson.trace.generation, &newTool).empty()) {
+                                    lesson.trace.generation, lesson.recalled, &newTool).empty()) {
         savedDraft = true;
       }
     }
@@ -604,7 +604,7 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
         break;
       }
       const auto check = toolDraft(siteGuides, site->origin, sent, lesson.longest, lesson.sites,
-                                   lesson.terms);
+                                   lesson.terms, lesson.recalled);
       if (check.problem.empty()) {
         tool = sent;
         break;
@@ -641,7 +641,7 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
     if (!tool.is_null()) {
       if (!siteGuides.keepTool(site->origin, tool, lesson.terms,
                                [&](const string &) { return allowed() && siteAuthoringOn(); },
-                               lesson.trace.generation, &newTool).empty())
+                               lesson.trace.generation, lesson.recalled, &newTool).empty())
         return report("tool-not-kept");
       said = "nothing"; // settled: these steps are not asked about again
     }

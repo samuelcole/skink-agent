@@ -54,6 +54,10 @@ static void kept() {
   tool["name"] = "shop_year";
   tool["description"] = "Looks up a past year.";
   tool["code"] = "return fetch('/shop/' + input.year)";
+  // A draft may have passed before this text was recalled. Check again at commit.
+  require(guides.checkTool(shop, tool, terms).problem.empty());
+  require(!guides.keepTool(shop, tool, terms, yes, {}, {"Looks up a past year."}).empty());
+  require(guides.tools(shop).empty());
   require(guides.keepTool(shop, tool, terms, yes).empty());
   auto saved = guides.tools(shop);
   require(saved.size() == 1 && saved[0].at("name") == "shop_year" && !saved[0].at("revision").get<string>().empty());

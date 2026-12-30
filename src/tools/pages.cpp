@@ -1511,7 +1511,7 @@ string Session::runIndexedTool(Turn &turn, const json &args) {
       return why;
     if (turn.shownAddress != host || turn.listedAddress != host) {
       string opened;
-      execute(turn, "pages__webpane_open", {{"url", origin + "/"}}, {}, nullptr, &opened);
+      execute(turn, "pages__webpane_open", {{"url", origin + "/"}}, {}, saved, &opened);
       if (!opened.empty() && (opened != origin || turn.listedAddress != host))
         return "The page changed. The saved tool did not run.";
       if (opened.empty() || turn.pageTaken || turn.chat->denied || !turn.terminalReply.empty() ||
@@ -1559,6 +1559,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
+    if (openedOrigin && withRootPath(address) != indexed.at("origin").get<string>() + "/")
+      return "The address changed. The saved tool did not run.";
     if (turn.keepPage && withRootPath(address) == turn.requestedAddress)
       return "Skink already opened that address before this retry. The current "
              "page may have changed. It was left in place.";
@@ -1584,7 +1586,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     // Resolve a refused bare address before logging it. A link is a press,
     // never an exception to the disclosure check on opening an address.
     const string origin = siteOrigin(address);
-    if (!turn.linkOutline.empty() && !task.denied && !turn.pageTaken &&
+    if (!openedOrigin && !turn.linkOutline.empty() && !task.denied && !turn.pageTaken &&
         !guidedSearch && given.size() == 1 && given.at("url") == address &&
         turn.visitSites.contains(origin) && address.starts_with(origin + "/") &&
         ranges::any_of(turn.shown, [](const json &t) {
@@ -1656,6 +1658,20 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   string permissionOutcome;
   try {
     const auto denied = [&] {
+      if (openedOrigin) {
+        const string origin = indexed.at("origin");
+        // Only the current message counts. Recognize the bare domain for
+        // its www site too, as SiteGuides::named does. The open is not a
+        // saved-tool grant: that question belongs to the loaded document.
+        if (!placeTyped(turn.placesNow, origin) &&
+            !(origin.starts_with("https://www.") && placeTyped(turn.placesNow, "https://" + origin.substr(12)))) {
+          json opening = call;
+          opening["title"] = "the step “Open " + origin.substr(8) + " for the saved tool " +
+                             indexed.at("name").get<string>() + "”";
+          permissionOutcome = approve(turn, std::move(opening));
+          return permissionOutcome != "allowed" || !savedToolStands(turn, indexed);
+        }
+      }
       // The old UI guards what its own tools send. It never sees the agent's
       // search. The new one leaves asking to the agent, whoever searches.
       const bool disclosure =

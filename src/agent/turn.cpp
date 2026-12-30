@@ -2025,6 +2025,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turn.openedRequest)
       turn.typedOpened.push_back(requested.url);
     turn.chat->noteTyped(turn.typedNow);
+    turn.placesNow.clear();
+    if (userTyped && !handedBack)
+      notePlaces(visible, turn.placesNow);
     notePlaces(visible, turn.chat->typedPlaces);
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
