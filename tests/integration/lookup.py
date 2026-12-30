@@ -4903,6 +4903,23 @@ def _():
         assert not r["tools"] and "Dahlia" not in str(r["guides"])
 
 
+@check("a chat that met a protected field cannot author on a later turn")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, answers="allow", runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?",
+                 tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+    private = "Violet-sample-41"
+    enter = call("webpane_act", actions=[dict(ref="password", do="type", text=private, why="Sign in", effect="none")])
+    note = call("webpane_map_save", title="Desk", text=f"Sign in with {private} at the desk.")
+    for online in (False, True):
+        r = run([GOOD, READ_IT, enter, ANSWER, *ROUTE[:-1], note, save_tool(code=f"return '{private}';"), ANSWER],
+                online=online, page=HOURS_PAGE + f"\nExample password: {private}", **learn)
+        assert not any(n == "webpane_act" for n, _ in r["calls"]), r["calls"]
+        second = [s["tools"] for s in r["seen"][4:]]
+        assert second and not any(n.endswith("_save") for names in second for n in names), second
+        assert private not in str([r["guides"], r["tools"]]) and not r["tools"]
+
+
 @check("the hidden writer continues the actual conversation and can save a topic without editing chat history")
 def _():
     topic = call("webpane_map_save", title="Timetable", text="The timetable has every branch on one page.")
