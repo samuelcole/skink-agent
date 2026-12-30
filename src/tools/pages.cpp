@@ -1989,7 +1989,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
     lock_guard<mutex> stream(taskStream);
     try {
       if (chat.task.isOpen())
-        chat.task.toolStatus(key, outcome, capturedPassage, left, kept, pageChanged);
+        chat.task.toolStatus(key, outcome, capturedPassage, left, kept,
+                             pageChanged, openedCheck && !turn.stopped);
     } catch (...) {
       // It's done, whether or not that could be saved.
     }
