@@ -330,7 +330,7 @@ def restart(store):
         pass
 
 
-points = ["staging", "staged", "renaming", "before", "after", "cleanup", "full"]
+points = ["staging", "staged", "renaming", "before", "after", "cleanup", "full", "refused"]
 if os.name == "posix" and os.geteuid() != 0:
     points.append("denied")
 for point in points:
@@ -353,6 +353,13 @@ for point in points:
                 error = agent.refuse("skink/items", action="remove", id=top)
                 assert error["data"] == {"reason": "no_space"}
                 assert (store / "items/removing/list").exists()
+                agent.call("skink/items", action="remove", id=top)
+            elif point == "refused":
+                agent.refuse("skink/items", action="remove", id=top)
+                assert (store / "items/removing/list").exists()
+                # Nothing was done with this one, and the reason says so.
+                error = agent.refuse("skink/items", action="update", id=keep, page=None)
+                assert error.get("data") == {"reason": "items_unreadable"}, error
                 agent.call("skink/items", action="remove", id=top)
             elif point == "denied":
                 # The draft and both transcripts are already replaced when
@@ -394,6 +401,34 @@ for point in points:
                     assert not json.loads(chats.read_bytes())
                     assert sid not in json.loads(files[2].read_bytes())
 print("PASS removal survives failed writes, interrupted renames and concurrent recovery")
+
+
+# An agent that starts while another one is still finishing an interrupted
+# removal waits for it, however long that takes.
+if os.name == "posix":
+    import fcntl
+    import threading
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root)
+        with Agent(store, env=dict(os.environ, SKINK_TEST_REMOVAL_CRASH="staged")) as agent:
+            top = agent.item(action="add", text="kept")["identifier"]
+            try:
+                agent.reply("skink/items", action="remove", id=top)
+            except AssertionError:
+                pass
+            assert agent.proc.wait(timeout=10) == 73
+        with open(store / "items/lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            # A stalled recovery must not hang startup or open a partial store.
+            refused = subprocess.run([binary, "gecko", "local", str(store)], input="",
+                                     capture_output=True, text=True, timeout=6)
+            assert refused.returncode == 4 and refused.stdout.strip() == "skink-agent in use", refused
+            began = time.monotonic()
+            threading.Timer(1, fcntl.flock, (lock, fcntl.LOCK_UN)).start()
+            with Agent(store) as agent:
+                assert time.monotonic() - began > 0.9, "it didn't wait"
+                assert [item["identifier"] for item in agent.items()] == [top]
+    print("PASS a start waits for another agent's recovery")
 
 
 GATEWAY = "a" * 64

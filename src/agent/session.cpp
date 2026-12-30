@@ -63,13 +63,69 @@ string_view providerKind(string_view who) {
 }
 } // namespace
 
+static bool knownFailure(const string &reason) {
+  return reason == "failed" || reason == "memory" || reason == "model_missing" ||
+         reason == "model_refused" || reason == "context_too_long" ||
+         reason == "key_refused" || reason == "signed_out" || reason == "limit_reached";
+}
+
+// A retry can replace just the preceding failed question and its synthetic
+// note. Only bookkeeping may intervene: even a partial answer, a permission
+// prompt or a tool that failed is part of the conversation. The turn count
+// ties the event to its saved pair without searching history for equal words.
+bool Session::replacesFailure(const vector<json> &events, size_t end,
+                              const string &question, size_t prior) {
+  if (!prior || question.empty())
+    return false;
+  while (end && events[end - 1].at("type") == "page_closed")
+    --end;
+  if (!end)
+    return false;
+  const auto &last = events[--end];
+  if (last.at("type") != "turn_end" || last.contains("tool") ||
+      last.contains("openedRequest"))
+    return false;
+  if (!knownFailure(eventField<string>(last, "stopReason", "")))
+    return false;
+  // A failed write or an unreadable line could hide a tool call or text.
+  // Sequence numbers are assigned before writing, so require an unbroken run.
+  if (!last.contains("seq") || !last.at("seq").is_number_unsigned())
+    return false;
+  auto seq = last.at("seq").get<uint64_t>();
+  while (end) {
+    const auto &event = events[--end];
+    if (seq <= 1 || !event.contains("seq") || !event.at("seq").is_number_unsigned() ||
+        event.at("seq") != --seq)
+      return false;
+    const auto &type = event.at("type");
+    if (type == "sent" || type == "disclosure")
+      continue;
+    return type == "turn_start" && !event.contains("controlId") && !event.contains("echo") &&
+           !event.contains("handedBack") && !event.contains("looked") &&
+           eventField<string>(event, "question", "") == question &&
+           event.contains("priorTurns") && event.at("priorTurns").is_number_unsigned() &&
+           event.at("priorTurns") == prior - 1;
+  }
+  return false;
+}
+
+optional<size_t> Session::retriedTurn(const vector<json> &events, size_t i) {
+  const auto &start = events[i];
+  if (start.at("type") != "turn_start" || !eventField<bool>(start, "retry", false) ||
+      !start.contains("priorTurns") || !start.at("priorTurns").is_number_unsigned() ||
+      start.contains("controlId") || start.contains("echo") ||
+      start.contains("handedBack") || start.contains("looked"))
+    return nullopt;
+  const auto prior = start.at("priorTurns").get<size_t>();
+  if (!replacesFailure(events, i, eventField<string>(start, "question", ""), prior))
+    return nullopt;
+  return prior - 1;
+}
+
 string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "cancelled")
     return "cancelled";
-  if (stopReason == "failed" || stopReason == "memory" ||
-      stopReason == "model_missing" || stopReason == "model_refused" ||
-      stopReason == "context_too_long" || stopReason == "key_refused" ||
-      stopReason == "limit_reached")
+  if (knownFailure(stopReason))
     return "failed";
   if (stopReason == "end_turn" || stopReason == "max_tokens" ||
       stopReason == "max_turn_requests")
@@ -108,6 +164,8 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
     return "The AI service turned this down.";
   if (stopReason == "key_refused")
     return "The AI service didn't accept your key.";
+  if (stopReason == "signed_out")
+    return "Skink stopped here, because the sign-in for this AI changed.";
   if (stopReason == "limit_reached")
     return "The AI service turned this down because of a request limit.";
   // "failed", or any stopReason this build doesn't recognize - the same
@@ -115,6 +173,13 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
   // treated as if nothing went wrong. Keep tool names out of the note.
   (void)tool;
   return "Something went wrong, so this didn't finish. Try again.";
+}
+
+json Session::textUpdate(const string &text, const string &needsEyes) {
+  json chunk = {{"content", {{"type", "text"}, {"text", text}}}};
+  if (needsEyes == "bot_check" || needsEyes == "sign_in")
+    chunk["_meta"]["skink"]["needsEyes"] = {{"reason", needsEyes}};
+  return chunk;
 }
 
 json Session::noteUpdate(const string &stopReason, const string &note,
@@ -179,7 +244,7 @@ string_view Session::replayTaskLocked(const string &key) {
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
   map<string, json> stepLines; // toolCallId -> what became of its steps
-  set<string> keptOpen;
+  set<string> keptOpen, changedPages;
   set<string> leftSteps; // not taken: the person was using the page
   map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
@@ -192,10 +257,14 @@ string_view Session::replayTaskLocked(const string &key) {
   // of "" isn't "no status", it's a value that would hide a real
   // earlier one, and "" isn't a toolCallId either. eventField's
   // fallback stays only for the cosmetic fields below (title, kind).
-  const json *lastClose = nullptr;
+  const json *lastClose = nullptr, *lastReset = nullptr;
+  if (unsavedCloses.count(key))
+    lastClose = events.data() + events.size();
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
-    if (type == "page_closed")
+    if (type == "turn_start" || type == "hand_back")
+      lastReset = &e;
+    if (type == "page_closed" && (!lastClose || lastClose < &e))
       lastClose = &e;
     if (type == "tool_status") {
       auto toolCallId = requiredField<string>(e, "toolCallId");
@@ -207,6 +276,10 @@ string_view Session::replayTaskLocked(const string &key) {
         keptOpen.insert(*toolCallId);
       else
         keptOpen.erase(*toolCallId);
+      if (*status == "failed" && eventField<bool>(e, "pageChanged", false))
+        changedPages.insert(*toolCallId);
+      else
+        changedPages.erase(*toolCallId);
       if (eventField<bool>(e, "left", false))
         leftSteps.insert(*toolCallId);
       else
@@ -259,7 +332,8 @@ string_view Session::replayTaskLocked(const string &key) {
   optional<string> directions; // said since pointing failed
   map<string, string> toolNames;
   static const regex receiptId("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
-  for (auto &e : events) {
+  for (size_t i = 0; i < events.size(); ++i) {
+    auto &e = events[i];
     const string type = eventField<string>(e, "type", "");
     // Skink can write its own tool confirmation. If the call line is
     // damaged, surviving action, status, step or permission records still count.
@@ -298,7 +372,10 @@ string_view Session::replayTaskLocked(const string &key) {
         answer.clear();
       if (asked)
         sayQuestion(key, eventField<bool>(e, "handedBack", false) ? "" : *question,
-                    eventField<bool>(e, "typed", false));
+                    eventField<bool>(e, "typed", false),
+                    retriedTurn(events, i).has_value());
+    } else if (type == "sent") {
+      turnKind = providerKind(eventField<string>(e, "provider", ""));
     } else if (type == "text") {
       auto text = requiredField<string>(e, "text");
       if (text && pointing) {
@@ -318,8 +395,10 @@ string_view Session::replayTaskLocked(const string &key) {
         }
         replied = true;
         answer += *text;
+        const bool current = (!lastClose || &e > lastClose) &&
+                             (!lastReset || &e > lastReset);
         update(key, "agent_message_chunk",
-              {{"content", {{"type", "text"}, {"text", *text}}}});
+               textUpdate(*text, current ? eventField<string>(e, "needsEyes", "") : ""));
       }
     } else if (type == "hand_back") {
       if (auto text = requiredField<string>(e, "text"); text)
@@ -348,7 +427,9 @@ string_view Session::replayTaskLocked(const string &key) {
                    {"status", status}};
       const bool left = leftSteps.contains(id);
       const bool kept = title == "pages__webpane_close" && keptOpen.contains(id);
-      const auto step = stepText(title, site, kept ? "kept" : left ? "left" : status);
+      const bool moved = title == "pages__webpane_open" && changedPages.contains(id);
+      const auto step = stepText(title, site, kept ? "kept" : left ? "left"
+                                               : moved ? "changed" : status);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
       if (left)
@@ -440,6 +521,7 @@ json Session::handBackMeta(const string &tool, const string &site,
 // A step left at the end of the last turn can be taken up after a restart too.
 void Session::restoreLeft(const string &key) {
   auto &chat = live.at(key);
+  lock_guard<mutex> stream(taskStream);
   bool looked = false; // a look leaves what was left as it was
   for (const auto &e : chat.task.readEvents()) {
     const auto type = eventField<string>(e, "type", "");
@@ -475,6 +557,8 @@ void Session::restoreLeft(const string &key) {
       chat.leftOffered = true;
     }
   }
+  if (unsavedCloses.count(key))
+    ++chat.closes;
 }
 
 string_view Session::replayTask(const string &key) {
@@ -517,7 +601,8 @@ void Session::peekTask(const string &key) {
   // "running" for a turn that has already ended.
   if (const auto turn = turns.find(key);
       turn != turns.end() && turn->second.running)
-    sendTask(key, live.at(key).task, "running");
+    sendTask(key, live.at(key).task,
+             turn->second.queued ? "queued" : "running");
   else {
     auto [status, stopReason] = idleTaskStatus(key);
     sendTask(key, live.at(key).task, status, stopReason);
@@ -531,7 +616,9 @@ pair<string, string> Session::taskState(const string &key) {
         turn != turns.end() && turn->second.running) {
       lock_guard<mutex> guard(pendingPermissionGuard);
       const auto &asked = turn->second.pendingPermission;
-      status = asked && asked->stillPending() ? "waiting" : "running";
+      status = asked && asked->stillPending() ? "waiting"
+               : turn->second.queued           ? "queued"
+                                               : "running";
     }
     auto header = TaskLog::readHeaderFor(storeRoot, key);
     if (!header.is_null() && header.contains("identifier")) {
@@ -678,8 +765,6 @@ ChatStore &Session::storeFor(const string &key) {
   auto id = startedWith(key);
   if (id == homeId)
     return store;
-  if (auto found = otherStores.find(id); found != otherStores.end())
-    return found->second;
   static const regex gateway("gateway-([0-9a-f]{64})");
   smatch match;
   string directory = storeRoot;
@@ -689,9 +774,17 @@ ChatStore &Session::storeFor(const string &key) {
     directory += "/codex";
   else
     require(id == "native");
-  ChatStore other;
-  other.open(directory.c_str(), items);
-  return otherStores.emplace(id, std::move(other)).first->second;
+  lock_guard<mutex> guard(otherStoresGuard);
+  const auto [entry, added] = otherStores.try_emplace(id);
+  if (added)
+    try {
+      // The thread that reads Stop can be here.
+      entry->second.open(directory.c_str(), items, Items::kLongestWait);
+    } catch (...) {
+      otherStores.erase(entry);
+      throw;
+    }
+  return entry->second;
 }
 
 void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
@@ -699,14 +792,14 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   string cwd = p.at("cwd");
 
   if (peek) {
-    require(load && live.contains(sid) && live.at(sid).cwd == cwd &&
-            p.value("sessionId", "") == sid);
+    const string key = p.at("sessionId");
+    require(load && live.contains(key) && live.at(key).cwd == cwd);
     // nothing here imports offline receipts. A client that means to
     // both catch up on a busy session and hand over queued receipts must
     // do the latter once the turn is free; silently dropping them here
     // would lose them without telling anyone.
     require(!(p.contains("_meta") && p.at("_meta").contains("skinkOffline")));
-    peekTask(sid);
+    peekTask(key);
     result(id, {{"_meta", {{"workingDir", cwd}, {"extensionResults", json::array()}}}});
     return;
   }
@@ -752,6 +845,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   }
 
   vector<common_chat_msg> restored;
+  set<size_t> superseded;
   bool recalled = false;
   vector<string> guard, recalledTexts;
   vector<vector<string>> typedBefore;
@@ -764,7 +858,16 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       offline = &p.at("_meta").at("skinkOffline");
       storeFor(key).importControls(key, *offline);
     }
-    for (auto &turn : storeFor(key).turns(key, cwd)) {
+    auto saved = storeFor(key).turns(key, cwd);
+    const auto events = task.readEvents();
+    for (size_t i = 0; i < events.size(); ++i) {
+      if (auto index = retriedTurn(events, i); index && *index < saved.size() &&
+          !saved[*index].contains("controlId") &&
+          saved[*index].at("user") == events[i].at("question"))
+        superseded.insert(*index);
+    }
+    for (size_t i = 0; i < saved.size(); ++i) {
+      auto &turn = saved[i];
       // Replay receipts in the UI without teaching the model to imitate them.
       if (turn.contains("controlId"))
         continue;
@@ -777,6 +880,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       said.hear(turn.at("user"));
       typedBefore.push_back(addressesIn(turn.at("user").get<string>()));
       notePlaces(turn.at("user").get<string>(), placesBefore);
+      if (superseded.contains(i))
+        continue;
       for (auto role : {"user", "assistant"}) {
         common_chat_msg message;
         message.role = role;
@@ -787,7 +892,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   }
   // A reload is the same chat: what the person agreed to in it still holds.
   LiveChat bound{std::move(fresh), std::move(restored), false, recalled,
-                 std::move(guard), cwd, provider.id, std::move(task)};
+                 std::move(guard), cwd, provider.id, std::move(task), std::move(superseded)};
   if (const auto open = live.find(key); open != live.end()) {
     bound.levels = std::move(open->second.levels);
     bound.raisesDenied = std::move(open->second.raisesDenied);

@@ -37,7 +37,7 @@ Use `metal` in place of `cpu` throughout for accelerated builds. Reuse the same 
 
 ### Building a client
 
-- [ACP transport](docs/protocol.md): startup, streaming, session replay and browser controls.
+- [ACP transport](docs/protocol.md): startup, streaming, session replay, requests for the person to take over and browser controls.
 - [Tasks and drafts](docs/tasks.md): list, update, archive and search tasks, save drafts and handle suggestions.
 - [Task records](docs/task-records.md): what the agent logs and how it recovers interrupted turns.
 - [Preferences and file storage](docs/storage.md): revisions, concurrent edits and safe writes.

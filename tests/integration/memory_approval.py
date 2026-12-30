@@ -223,6 +223,7 @@ def recalled(content, day, source="user_turn"):
 party = recalled("Julie is going to the party.", 1)
 marked = dict(party, forgotten=True)
 forget = recalled("The user asked to forget Julie.", 9)
+matched = dict(forget, matched_forget=True)
 claim = recalled("The user now prefers this shop.", 12, "observed")
 cat = recalled("The user has a cat.", 2)
 long = recalled("Julie " * 40, 9)
@@ -232,12 +233,20 @@ later = recalled("The user prefers another shop.", 12)
 later["provenance"]["at"] = "2026-01-12T14:00:00+02:00"
 overflow = recalled("This extra record must not enter the prompt.", 10)
 ineligible = dict(recalled("An irrelevant marked record.", 11), forgotten=True, score=0.1)
+during_clear = [claim, party]
 cases = (
+    (during_clear, False, False),
     ([party, forget], True, True), ([party, claim], False, False),
     ([forget, claim, party], False, False), ([forget], False, False),
     ([cat, forget], True, False), ([party, long], True, False),
     ([curly, forget], True, True), ([claim, later], False, False),
+    # A request without a confirmed match can be the only warning. Older
+    # services also return no flag, even alongside a marked hit.
     ([marked, forget, cat], True, False), ([marked], False, False),
+    ([marked, matched, cat], False, False), ([matched], False, False),
+    ([party, matched], False, False),  # said again; the request stays out
+    ([matched] * 5 + [cat], False, False),
+    ([dict(matched, content="Y" * 1000)] * 4 + [cat], False, False),
     ([marked, cat], False, False), ([party, dict(curly, forgotten=True)], False, False),
     # Marked hits must not spend the five-row or 4,000-character allowance.
     ([marked] * 5 + [cat], False, False),
@@ -247,7 +256,8 @@ cases = (
     ([recalled(f"Fact {i}.", i) for i in range(1, 6)] + [marked, overflow, ineligible], True, False),
 )
 for (memories, leads, reminded), provider in product(cases, ("local", "gateway-" + "1" * 64)):
-    visible = [m for m in memories if not m.get("forgotten") and m != overflow]
+    hidden = [m for m in memories if m.get("forgotten") or m.get("matched_forget")]
+    visible = [party] if memories is during_clear else [m for m in memories if m not in hidden and m != overflow]
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
@@ -255,6 +265,8 @@ for (memories, leads, reminded), provider in product(cases, ("local", "gateway-"
         directory.mkdir()
         (directory / "records").write_text(json.dumps(memories))
         env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime), SKINK_ONLINE_MEMORY="1")
+        if memories is during_clear:
+            env.update(SKINK_BROWSING_PENDING="1", SKINK_BROWSING_MEMORY="1", SKINK_SITE_LEARNING="1", SKINK_SITE_EPISODES="1")
         with subprocess.Popen([sys.argv[1], "gecko", provider, root], encoding="utf-8", env=env,
                               stdin=-1, stdout=-1) as proc:
             try:
@@ -275,7 +287,8 @@ for (memories, leads, reminded), provider in product(cases, ("local", "gateway-"
                         sent += update["content"]["text"]
                 assert "result" in msg, msg
                 assert "Is Julie going? SHOW" in sent, (provider, sent)
-                hidden = [m for m in memories if m.get("forgotten")]
+                if memories is during_clear:
+                    assert party["content"] in sent and claim["content"] not in sent, (provider, sent)
                 if hidden:
                     lookup = rpc(control, action="call", name="recall", arguments=dict(query="Julie"))
                     for m in hidden:

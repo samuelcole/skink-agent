@@ -16,7 +16,7 @@ With `SKINK_BACKGROUND_LOAD=1`, in `gecko` mode with the local provider only, st
 
 `initialize`'s result gains `_meta: {skink: {model: M}}`, where `M` is `{state: "loading"|"ready"|"failed", reason?, required?, available?}`. `reason` is `"memory"` (with `required` and `available`, decimal bytes, the same figures the exit-3 refusal above carries), `"model_missing"`, or `"load_failed"` for anything else. Exactly one `_skink/model` notification, the same shape as `M`, goes out when that startup load ends; it and `initialize`'s own `_meta` are ordered on the wire so that applying both in arrival order always gives that load's true state. It describes the startup load only: a later retry (below) reports its outcome in its own reply and doesn't change `M`.
 
-`initialize`, `skink/items`, `session/new`, `session/load` and `session/list` never touch the model, so none of them wait on this load. The usual one-turn-at-a-time rule still applies, and a prompt waiting on the load counts as a running turn: until it ends, `session/new`, a `session/load` of any other session, `session/delete`, `session/close` and removing an item are refused.
+`initialize`, `skink/items`, `session/new`, `session/load` and `session/list` never touch the model, so none of them wait on this load. The usual one-turn-at-a-time rule still applies to a client that hasn't asked for [several tasks at once](#several-tasks-at-once), and a prompt waiting on the load counts as a running turn: until it ends, `session/new`, a `session/load` of any other session, `session/delete`, `session/close` and removing an item are refused.
 
 A client that wants those to keep working holds the prompt itself until `M` is no longer `loading`. `session/prompt` and anything else that does need the model waits for a load in progress instead, polling the turn's own stop flag so a `session/cancel` (or stdin closing) still returns promptly. A wait that ends because that load failed reports the same failure in-band - `"memory"` as ever, or `"model_missing"` only with the opt-in on (off, a missing file still falls back to the ordinary `turn_failed`) - without starting a second load.
 
@@ -38,6 +38,8 @@ A `session/load` that is not that same-process, currently-busy case can still fi
 
 An ordinary `session/load` reply can include `_meta.skinkLastAnswerProvider`: `local`, `codex` or `online` (a gateway). It describes the provider recorded with the last answer's replayed text, not the provider that started the task or the one that will answer next. It skips shortcut receipts and failure notes. It is absent when the latest answer lacks a known provider, matches a fixed Skink reply, or belongs to a turn with tool activity: the log doesn't always distinguish an AI's text from Skink's own reply. It exposes no provider address, account or model name and changes no routing or sharing rules.
 
+When Skink asks the person to pass a bot check or fill a protected field, the `agent_message_chunk` containing just that request (including any leading paragraph break) carries `update._meta.skink.needsEyes` with `{"reason":"bot_check"}` or `{"reason":"sign_in"}`. The words are ordinary text. A window may replace them with a way to see the page only if it can still identify the exact document that prompted the request in this session and turn. For `sign_in`, remember the document that supplied the protected field in `webpane_targets`: another page may have opened before the request arrives. The reason also covers codes and card fields. If the document changed or is uncertain, show the words, including after a restart without that page. Discard the cue on navigation, hand-back or a new turn. It never grants permission.
+
 ## Session history and compatibility methods
 
 Only the local provider accepts assistant-only text resources under `skink-memory://recall/` for the current turn. It also supports `_goose/unstable/providers/complete` for memory requests without chat history or tools.
@@ -52,7 +54,25 @@ Elsewhere tools/list returns an empty list. A linked tool call opens the site's 
 
 Other methods return a method error.
 
+## Several tasks at once
+
+A client that can show several tasks at work says so in `initialize`: `_meta: {skink: {severalTasks: true}}`, and the result's `_meta.skink.severalTasks` repeats it. Without that, one turn runs at a time, and every request that has to wait for it is refused, as before. With it:
+
+- A prompt is refused only while its own chat has a turn. `session/new`, and loading, closing, deleting or removing any other chat, work while tasks run. Turning memory off stops every task, and new prompts are refused until it's off, a moment later.
+- Up to four tasks use an online AI at a time. The AI on this computer, and Codex, take one at a time. The rest wait in line (`src/agent/line.h`). A task keeps its place until its turn ends or it asks the person something. Then the next one goes on. What the person allows is done at once, and only the next question to the AI waits for a place again, behind those already waiting.
+- A task that waits has the status `queued`, in `_skink/task`, `session/list` and the to-do list. What was asked is already in its task record, so after a crash it's still there, as `failed`.
+- A task that had to wait for an online AI sends the request `_skink/may_send` (`{sessionId}`) just before its first words go there, because the client may have learned meanwhile that they mustn't. Only an answer in the shape of a permission's `allow`, within five seconds, lets them go. After anything else no AI is given the words, they aren't remembered, and the turn ends as `cancelled` with `_meta: {skink: {notSent: true}}`. A task that got its place at once isn't asked about, nor is one that waits again later in its turn.
+- When `initialize` returns `_meta.skink.stopReason: true` (several tasks in `gecko` mode), the window can include `reason` on `_skink/leave`: `signed_out` (the default), `key_refused` or `sign_in_changed`. Older agents require exactly `api` and `account`. A `provider` label (`ChatGPT` or `Otari`) on the startup gateway configuration or a prompt's route lets [the task list](tasks.md) identify the sign-in. This label never selects where a message goes.
+- `_skink/leave` (`{api, account}`, `gecko` mode only) says that the person signed out of an online account, or that its sign-in was replaced or refused. Every task on it ends at once, with the error reason `signed_out`, and nothing more is sent to it: a request under way is cut off, and what it hadn't been asked to save yet is dropped, which the client is told of (see [Memory](memory.md)). Other tasks go on. It carries no key and grants nothing. An account nobody uses is no error. A later prompt with the same account makes a new connection.
+- `_meta: {skinkReply: true}` on a prompt puts it ahead of everyone who waits, for a reply the person typed to a task's question. Several of them keep their order.
+- When a server answers 429 (too many requests), the step is asked again after the server's own `Retry-After`, or after 1, 2, 4 and 8 seconds if it gives none. The task is `queued` meanwhile and can be stopped. After five tries, or if the server wants more than a minute, the turn fails.
+- On the computer's own AI, a memory that has to be judged waits in the same line. Requests to memory that need no AI don't.
+
+One process does all of it, so a crash ends every running task. Each is still in the list, and says so.
+
 ## Local browser controls and history
+
+For a single click in `session/request_permission`, `toolCall._meta.skink.ask.steps[0].agent.effect` can be `open_link`. Only the agent sets this, after matching an address to a live link of the same origin. It is not an input to `webpane_act`: that spelling from the model is treated as `unsure`. The window says “open” instead of “press” for this link, still shows `browser.alwaysAsks` warnings and still asks every time. Older windows show the uncertainty warning. See [Rules about pages](permissions.md#rules-about-pages).
 
 The native provider also accepts browser_control and browser_choose from the chat's pages server. The browser checks the active document and acting settings. WebMCP uses [site permissions](permissions.md). Online providers never get these two controls. They get a page's own tools only in the new UI (see [Looking things up](lookup.md)).
 

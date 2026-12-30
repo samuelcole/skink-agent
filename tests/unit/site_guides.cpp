@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <set>
 #include <thread>
 #include <vector>
 using namespace std;
@@ -96,14 +97,22 @@ static void forgotten() {
   ofstream(store.guides.file(shop).string() + ".tmp") << "shop.example";
   require(store.guides.forget(shop) && !store.guides.forget(shop));
   require(!store.guides.forget("../../x"));
+  // While Skink isn't learning, forgetting a site it never saw writes nothing.
+  Store unused;
+  filesystem::remove_all(unused.root);
+  unused.guides.open(unused.root.string(), {}, false);
+  require(!unused.guides.forget(shop) && !filesystem::exists(unused.root));
   int files = 0;
   for (const auto &entry : filesystem::recursive_directory_iterator(store.root))
     if (entry.is_regular_file()) {
       ifstream input(entry.path());
       const string text{istreambuf_iterator<char>(input), {}};
       require((entry.path().string() + text).find("shop.example") == string::npos);
-      if (entry.path().filename() != "lock")
+      if (entry.path().filename() == ".generation") {
+        require(text.size() == 36 && text == store.guides.generation());
+      } else if (entry.path().filename() != "lock") {
         ++files;
+      }
     }
   require(files == 1 && !store.guides.searches(wiki).empty());
 }
@@ -197,7 +206,74 @@ static void listed() {
           resumed.at("sites")[0].at("origin") == sorted[50]);
 }
 
+// Search edits and expiry must leave the site's other notes alone.
+static void sharedFile() {
+  Store store;
+  auto &guides = store.guides;
+  const auto path = guides.file(shop);
+  filesystem::create_directories(path.parent_path());
+  const json guide = {{"version", 1}, {"sections", {{{"id", "hours"}, {"url", "/hours"}, {"title", "Hours"}}}},
+                      {"workflows", json::array()}};
+  ofstream(path) << json{{"site", shop}, {"version", 1}, {"searches", json::array()}, {"guide", guide}};
+  require(guides.keepSearch(shop, "/search", "q"));
+  require(json::parse(ifstream(path)).value("guide", json()) == guide);
+  for (int i = 0; i < 3; ++i)
+    guides.checkSearch(shop + "/search?q=book", "");
+  require(guides.searches(shop).empty() && filesystem::exists(path));
+  require(json::parse(ifstream(path)).at("guide") == guide);
+  require(guides.list("").at("sites") == json::parse(R"([{"origin": "https://shop.example", "search": false}])"));
+  json noted = guide;
+  noted["x-skink"] = json::parse(R"({"guide": {"source": "learned", "topics": [{"name": "hours", "title": "Finding opening hours", "text": "They're on one page."}]}})");
+  ofstream(path) << json{{"site", shop}, {"version", 1}, {"searches", json::array()}, {"guide", noted}};
+  require(guides.keepSearch(shop, "/search", "q"));
+  require(guides.list("").at("sites") == json::parse(R"([{"origin": "https://shop.example", "search": true, "title": "Finding opening hours"}])"));
+  require(guides.forget(shop) && !filesystem::exists(path));
+}
+
+// Everything goes at once, damaged files too, and a visit under way is void.
+static void cleared() {
+  Store store;
+  const auto &guides = store.guides;
+  for (const string &site : {shop, wiki})
+    require(guides.keepSearch(site, "/search", "q"));
+  const auto folder = guides.file(shop).parent_path();
+  for (const char *name : {"https-odd.example.json", "https-shop.example.tools", "https-shop.example.json.tmp"})
+    ofstream(folder / name) << "damaged";
+  const string before = guides.generation();
+  guides.clear();
+  require(guides.list("").at("total") == 0 && !guides.generation().empty() && guides.generation() != before);
+  // Only the marker and the lock stay. With the lock gone, another Skink could
+  // make a new one and hold it at the same time.
+  set<string> left;
+  for (const auto &entry : filesystem::directory_iterator(folder))
+    left.insert(entry.path().filename().string());
+  const set<string> stays{".generation", "lock"};
+  require(left == stays);
+  require(guides.keepSearch(shop, "/search", "q"));
+  // One that can't be deleted is an error, never "done". The rest still go, and
+  // what was under way is still void.
+  const auto stuck = folder / "https-stuck.example.json";
+  filesystem::create_directories(stuck / "inside");
+  const string second = guides.generation();
+  bool failed = false;
+  try {
+    guides.clear();
+  } catch (const exception &) {
+    failed = true;
+  }
+  require(failed && guides.generation() != second && !filesystem::exists(guides.file(shop)));
+  filesystem::remove_all(stuck);
+  // Nothing to clear, and nothing being learned: nothing is written.
+  Store unused;
+  filesystem::remove_all(unused.root);
+  unused.guides.open(unused.root.string(), {}, false);
+  unused.guides.clear();
+  require(!filesystem::exists(unused.root));
+}
+
 int main() {
+  cleared();
+  sharedFile();
   told();
   kept();
   refused();

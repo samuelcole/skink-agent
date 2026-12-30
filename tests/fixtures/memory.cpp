@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <regex>
+#include <sstream>
 #include <thread>
 using namespace std;
 class Scripted final : public Provider {
@@ -46,6 +47,23 @@ public:
         (words.find("carry on with that request?") != string::npos &&
          words.find("The stuffed one") != string::npos)) {
       reply.content = "no";
+      return reply;
+    }
+    // Asked what to save about a site: a tool, if it may.
+    if (words.find("second time these steps worked") != string::npos) {
+      reply.content = "nothing";
+      for (const auto &tool : step.tools)
+        if (tool.name == "pages__webpane_tool_save") {
+          auto &call = reply.tool_calls.emplace_back();
+          call.id = "saved";
+          call.name = tool.name;
+          call.arguments = nlohmann::json{
+              {"name", "reserve_item"},
+              {"description", "Reserves an item in the shop."},
+              {"code", "return {left: reserve(input.what, input.count), visitor: await (await fetch(\"/seen\")).text()};"},
+              {"inputSchema", {{"type", "object"}, {"properties", {{"what", {{"type", "string"}}}, {"count", {{"type", "integer"}}}}}}}}.dump();
+          reply.content.clear();
+        }
       return reply;
     }
     if (words.ends_with("Answer with one word, yes or no.") &&
@@ -80,6 +98,18 @@ public:
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;
       }
+      if (words.find("anything besides that search?") != string::npos) {
+        reply.content = words.find("AND RESERVE") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("besides searching and telling") != string::npos) {
+        // Their request holds the script, so only what the answer says counts.
+        const auto said = words.substr(min(words.size(), words.find("assistant answered: ")));
+        reply.content = said.find("NOT SURE") != string::npos   ? "Perhaps."
+                        : said.find("RESERVED") != string::npos ? "Yes."
+                                                                : "No.";
+        return reply;
+      }
       if (words.find("rather than only an answer in words?") != string::npos) {
         reply.content = words.find("JUST ASKING") != string::npos ? "No."
                         : words.find("NOT CLEAR") != string::npos ? "Perhaps."
@@ -87,7 +117,10 @@ public:
         return reply;
       }
       if (words.find("say that this was done?") != string::npos) {
-        reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
+        reply.content = words.find("answered: \"OK\"") != string::npos ||
+                                words.find("RESERVED") != string::npos
+                            ? "Yes."
+                            : "No.";
         return reply;
       }
       if (words.find("a step in doing what the user wants?") != string::npos) {
@@ -115,7 +148,9 @@ public:
       if (step.chunk)
         step.chunk(reply.content);
     } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
-      const auto script = nlohmann::json::parse(words.substr(at + 5));
+      // Skink's own notes can follow the calls.
+      nlohmann::json script;
+      istringstream(words.substr(at + 5)) >> script;
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
         // The agent's own read on hand-back isn't a scripted step.

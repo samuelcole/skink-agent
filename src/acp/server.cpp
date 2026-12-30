@@ -2,6 +2,8 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "platform/platform.h"
+#include "providers/provider.h"
+#include <hash/hash.h>
 #include <system_error>
 #include <algorithm>
 #include <cstdlib>
@@ -43,8 +45,24 @@ void Session::startWork(function<void()> work) {
     throw;
   }
 }
+// Only the dispatch thread creates the provider. Either a turn or a
+// memory check can be first to load it, after taking its place in line.
+shared_ptr<Provider> Session::routedLocal() {
+  if (!alternateLocal)
+    alternateLocal = localProvider(
+        storeRoot + "/../models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
+        storeRoot, stopped);
+  return alternateLocal;
+}
+
+void Session::loadAlternate(Provider &provider) {
+  call_once(localStarted, [&] { provider.start(); });
+}
+
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
+  if (provider)
+    joinAccount(*provider);
   bool sampling = false;
 
   json config = json::object();
@@ -85,20 +103,26 @@ void Session::serve(Provider *provider, const string &modelName) {
       }
       // Even rollback may have been refused. Don't let a later chat save
       // be overwritten when the original file can finally be restored.
-      if (removalPending) {
+      // Stop saves nothing by itself, so it never waits for that.
+      if (removalPending && msg.value("method", "") != "session/cancel") {
         try {
-          items.recoverPending();
+          if (items.removalPending())
+            items.locked([] {});
           removalPending = false;
         } catch (const NoSpace &) {
           if (!id.is_null())
             errorReply(id, -32603, {{"reason", "no_space"}});
+          continue;
+        } catch (const exception &) { // another process has the list
+          if (!id.is_null())
+            errorReply(id, -32603, {{"reason", "items_unreadable"}});
           continue;
         }
       }
       string m = msg.at("method");
       auto p = msg.value("params", json::object());
       if (m == "skink/preview" && id.is_null()) {
-        if (localTools && !busy) {
+        if (localTools && !occupied()) {
           settle();
           sampling = false;
           discardPreview();
@@ -106,7 +130,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         continue;
       }
-      if (!busy && preview &&
+      if (preview && !occupied() &&
           (m.starts_with("session/") || m == "_skink/prompt" ||
            m == "_skink/memory" ||
            m == "skink/discard" || m == "_goose/unstable/providers/complete")) {
@@ -129,6 +153,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           stop(turn->second);
         else if (busy && named == sid)
           stopped = true; // work that belongs to no turn
+        stopLearning(); // any Stop ends optional work, not other people's turns
         if (!id.is_null())
           result(id);
         continue;
@@ -146,6 +171,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         sampling = false;
       }
       if (m == "initialize") {
+        const auto asks = p.value("_meta", json::object());
+        const auto skink = asks.is_object() ? asks.value("skink", json()) : json();
+        // It can't change while a task runs by the other rule.
+        if (!occupied())
+          severalTasks =
+              skink.is_object() && skink.value("severalTasks", json()) == true;
         offersOnOwn =
             p.value("/clientCapabilities/_meta/skink/onItsOwn"_json_pointer,
                     json()) == true;
@@ -158,11 +189,15 @@ void Session::serve(Provider *provider, const string &modelName) {
                          {"delete", json::object()},
                          {"close", json::object()}}},
                        {"mcpCapabilities", {{"http", true}}}}}};
+        if (severalTasks)
+          body["_meta"]["skink"]["severalTasks"] = true;
+        if (severalTasks && browserClient)
+          body["_meta"]["skink"]["stopReason"] = true;
         if (backgroundLoadActive) {
           // See modelStatusGuard: read-the-state and send-this-reply are
           // one step, ordered against the startup load's own completion.
           lock_guard<mutex> lock(modelStatusGuard);
-          body["_meta"] = {{"skink", {{"model", modelStatus}}}};
+          body["_meta"]["skink"]["model"] = modelStatus;
           result(id, body);
         } else {
           result(id, body);
@@ -173,11 +208,19 @@ void Session::serve(Provider *provider, const string &modelName) {
             shared_ptr<Provider>(shared_ptr<void>(), provider), id, p);
         if (rest) {
           sampling = false;
-          settle();
+          settleAll();
           stopped = false;
           busy = true;
           startWork(std::move(rest));
         }
+      } else if (m == "_skink/leave") {
+        // From the window, never a page. It carries no key and grants nothing.
+        require(browserClient && p.size() == (p.contains("reason") ? 3 : 2));
+        const string api = p.at("api"), account = p.at("account");
+        require(!account.empty());
+        leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
+                     "/" + account, p.value("reason", "signed_out"));
+        result(id);
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
         // nor a page tool can submit a grant.
@@ -192,6 +235,13 @@ void Session::serve(Provider *provider, const string &modelName) {
       } else if (m == "skink/drafts") {
         require(provider);
         draftRequest(id, p);
+      } else if (m == "skink/site-episode") {
+        require(provider && browserClient && !browserApprovals && !severalTasks && siteLearningOn() &&
+                environmentVariable("SKINK_SITE_EPISODES") == "1" && memoryEnabled && !memoryStopped);
+        if (p.at("action") == "observe")
+          observeVisit(*provider, id, p);
+        else
+          result(id, siteEpisode(p));
       } else if (m == "skink/site-guides") {
         // From the window, never a page. It carries no words a person typed,
         // so an address that isn't plain is refused without saying why.
@@ -232,23 +282,27 @@ void Session::serve(Provider *provider, const string &modelName) {
         result(id, {{"sessions", sessions}});
       } else if (m == "session/new" || m == "session/load") {
         // Decided once, here, and passed in: openChat never re-derives
-        // whether this is a peek from busy and sid itself. This
+        // whether this is a peek from what is running. This
         // allows a read-only peek even while busy is true for reasons
         // other than a running turn (memory-control work on this same
         // session) - peekTask itself (via turnRunning) already reports
         // idleTaskStatus rather than "running" for that case.
-        bool peek =
-            m == "session/load" && busy && p.value("sessionId", "") == sid;
+        const string named =
+            m == "session/load" ? p.at("sessionId").get<string>() : "";
+        const auto turn = turns.find(named);
+        const bool peek = m == "session/load" &&
+                          ((busy && named == sid) ||
+                           (turn != turns.end() && turn->second.active));
         require(provider);
-        require(peek || !busy);
+        require(peek || !occupied(named));
         if (!peek)
           settle();
         openChat(*provider, p, m == "session/load", peek, id, modelName);
       } else if (m == "session/delete") {
-        require(provider && !busy);
+        auto key = p.at("sessionId").get<string>();
+        require(provider && !occupied(key));
         // A turn that has just ended may not have let go of its state yet.
         settle();
-        auto key = p.at("sessionId").get<string>();
         store.erase(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
@@ -260,17 +314,17 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
         result(id);
       } else if (m == "session/close") {
-        require(!busy);
+        const string key = p.at("sessionId");
+        require(!occupied(key));
         // A turn that has just ended may not have let go of its state yet.
         settle();
-        const string key = p.at("sessionId");
         require(live.erase(key) == 1);
         turns.erase(key);
         result(id);
       } else if (m == "session/prompt" || m == "_skink/prompt") {
         const bool routed = m == "_skink/prompt";
-        require(!busy && (!routed || browserClient));
         string key = p.at("sessionId");
+        require(!occupied(key) && (!routed || browserClient));
         require(provider && live.contains(key));
         // This would send another provider's conversation to this one. A
         // routed prompt names its destination, which the client asked about.
@@ -433,47 +487,55 @@ void Session::serve(Provider *provider, const string &modelName) {
           const auto &route = p.at("route");
           if (route == "local") {
             require(!localTools);
-            if (!alternateLocal) {
-              const string model = storeRoot + "/../models/"
-                  "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf";
-              // Loading the local model happens here, before run() ever
-              // starts a turn. A failure here (no model file, or not enough
-              // memory) must still leave a trace and a tagged reply, exactly
-              // as a failure inside run() would, rather than escaping as a
-              // bare, unrecorded error from the top-level catch below.
-              try {
-                auto candidate = localProvider(model, storeRoot, stopped);
-                candidate->start();
-                alternateLocal = std::move(candidate);
-              } catch (const MemoryRefusal &refusal) {
-                lock_guard lock(approval);
-                recordUnstarted(turn, visible, "memory", userTyped && !handedBack);
-                errorReply(id, -32603, memoryErrorData(refusal));
-                continue;
-              } catch (...) {
-                lock_guard lock(approval);
-                recordUnstarted(turn, visible, "failed", userTyped && !handedBack);
-                errorReply(id, -32603, {{"reason", "turn_failed"}});
-                continue;
-              }
-            }
-            target = {shared_ptr<void>(), alternateLocal.get()};
+            target = routedLocal();
           } else {
             target = configuredGateway(storeRoot, stopped, route);
+            joinAccount(*target);
           }
         }
+        turn.who = target->who();
+        turn.left.reset();
         turn.localTurn = target->id == "native";
+        if (!turn.localTurn) {
+          lock_guard guard(memoryGuard);
+          newestJudges[target->who()] = target;
+        }
+        turn.alternate = alternateLocal && target.get() == alternateLocal.get();
+        turn.line = severalTasks ? &lineFor(*target) : nullptr;
+        const bool reply =
+            p.value("_meta", json::object()).value("skinkReply", false);
+        catalogSession = key;
         const bool typed = userTyped && remembers(*target);
+        // The browser says this on every message. A missing or odd value
+        // never lets a private window use or teach a guide.
+        turn.siteTrace.reset();
+        turn.useSteps = siteLearningOn() && browserClient && !browserApprovals &&
+                        memoryEnabled &&
+                        p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
+        if (turn.useSteps && userTyped && !handedBack && !turn.retry && !looks)
+          try {
+            turn.siteTrace.emplace().generation = siteGuides.generation();
+          } catch (...) {
+            turn.siteTrace.reset(); // unreadable notes mustn't stop a prompt
+          }
         turn.quickControl.clear();
         if (!routed && turn.localTurn && visible == prompt &&
             !visible.empty() && p.contains("_meta"))
           turn.quickControl = p.at("_meta").value("skinkQuick", "");
+        // Workers can reach the queue out of order, especially when one
+        // has a long message to log. Reserve their places in receipt order.
+        turn.place = turn.line ? turn.line->join(reply) : 0;
+        // A peek can precede the worker's first update. Don't announce a
+        // waiting prompt as running: the window may need to withdraw it.
+        turn.queued = turn.line && !turn.line->has(turn.place);
+        // Only a turn that starts alone and isn't interrupted can ask for a note.
+        turn.learnStopped = occupied();
+        turn.active = true;
         takePlace(turn);
-        busy = true;
         // Set here, synchronously, on this dispatch thread, not inside
         // run() itself on the worker thread: a session/list or a peek
-        // decision reads it immediately after, with no window where busy
-        // is already true for this turn but its running mark still isn't.
+        // decision reads it immediately after, with no window where the turn
+        // is already active but its running mark still isn't.
         turn.closes = chat.closes;
         turn.resuming = handedBack; // typed words may mean it too: see run()
         turn.running = true;
@@ -486,7 +548,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           });
         } catch (const system_error &) {
           // No thread to be had. Left as it is, nothing would ever run again.
-          turn.running = busy = false;
+          leaveLine(turn);
+          turn.queued = false;
+          turn.running = turn.active = false;
           turn.stopped = true;
           turn.plan.reset();
           lock_guard lock(approval);
@@ -497,7 +561,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         m.erase(0, string("_goose/unstable/").size());
         if (m == "providers/complete") {
           // Only the old UI asks this, and its memory stays with the local model.
-          require(provider && provider->id == "native" && !busy);
+          require(provider && provider->id == "native" && !occupied());
           settle();
           sampling = false;
           vector<common_chat_msg> messages;
@@ -582,7 +646,7 @@ void Session::serve(Provider *provider, const string &modelName) {
           lock_guard lock(approval);
           result(id, {{"session", store.info(p.at("sessionId"), defaults)}});
         } else if (m == "session/extensions/add") {
-          require(!busy);
+          require(!occupied(p.at("sessionId").get<string>()));
           auto &bound = live.at(p.at("sessionId")).endpoint;
           auto incoming = endpoint(p.at("extension").at("server"));
           require(bound.first.empty() || incoming == bound);
@@ -609,7 +673,7 @@ void Session::serve(Provider *provider, const string &modelName) {
   }
   stop();
   stopFrames();
-  settle();
+  settleAll();
   discardPreview();
   closeMemory();
 }
@@ -619,8 +683,12 @@ void Session::start(const string &source, const string &root, bool gecko) {
   storeRoot = root;
   permissions.open(root);
   preferences.open(root);
-  siteGuides.open(root);
-  items.open(root);
+  siteGuides.open(root, [this] { return memoryEnabled && !memoryStopped; }, siteLearningOn());
+  try {
+    items.open(root);
+  } catch (const Items::Held &) {
+    throw StoreInUse();
+  }
   drafts.open(root);
   suggestions.open(root);
   const char *gate = std::getenv("SKINK_BROWSER_APPROVALS");
@@ -634,7 +702,11 @@ void Session::start(const string &source, const string &root, bool gecko) {
   string model;
   if (provider) {
     homeId = provider->id;
-    store.open(provider->store.c_str(), items);
+    try {
+      store.open(provider->store.c_str(), items, Items::kLongestWait);
+    } catch (const Items::Held &) {
+      throw StoreInUse();
+    }
     openMemory(*provider);
     if (backgroundLoadActive) {
       // Local::start() always returns this fixed ID regardless of outcome.

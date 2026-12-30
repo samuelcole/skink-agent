@@ -741,7 +741,7 @@ bool isSiteTool(const string &name) {
   return regex_match(name, page);
 }
 
-bool siteToolFrom(const string &name, const string &host) {
+string siteToolStart(const string &host) {
   string prefix;
   bool apart = false;
   for (const unsigned char c : host)
@@ -753,7 +753,12 @@ bool siteToolFrom(const string &name, const string &host) {
     } else {
       apart = true;
     }
-  return !prefix.empty() && name.starts_with("pages__" + prefix + "_page__");
+  return prefix.empty() ? "" : "pages__" + prefix + "_page__";
+}
+
+bool siteToolFrom(const string &name, const string &host) {
+  const string start = siteToolStart(host);
+  return !start.empty() && name.starts_with(start);
 }
 
 string stepText(const string &tool, const string &site, const string &status) {
@@ -774,6 +779,8 @@ string stepText(const string &tool, const string &site, const string &status) {
     return pick("Reading ", "Read ", "Couldn't read ") +
            (site.empty() ? "a completed task" : "your task \"" + site + "\"");
   if (tool == "pages__webpane_open") {
+    if (status == "changed")
+      return "The page changed";
     if (failed)
       return "Couldn't open that page";
     return (done ? "Opened " : "Opening ") + (site.empty() ? "a page" : site);
