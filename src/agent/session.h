@@ -228,6 +228,7 @@ private:
     bool unseenStep = false, didStep = false, triedStep = false;
     // The window looked for something with a site's own search. Nothing was
     // pressed or typed for it, but it was done.
+    bool recalledSite = false;
     bool siteSearched = false;
     std::string changedNothing, laterSiteResult;
     Provider *judge = nullptr; // this turn's AI, for a short question of its own
