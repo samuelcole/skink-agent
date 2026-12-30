@@ -1913,7 +1913,9 @@ string Session::execute(Turn &turn, const string &name, const json &given) {
     done["_meta"]["skink"]["passage"] = capturedPassage;
   // Keep the HTTP failure on record without saying the page never opened.
   const bool pageChanged = readAfterCheck && failed && name == "pages__webpane_open";
-  describe(done, kept ? "kept" : left ? "left" : pageChanged ? "changed" : outcome);
+  const bool check = name == "pages__webpane_open" && turn.botCheckHandoff && !turn.stopped;
+  const auto stepStatus = pageChanged ? "changed" : check ? "completed" : outcome;
+  describe(done, kept ? "kept" : left ? "left" : stepStatus);
   if (left) // not a failure, though its status says so: the window shows it
     done["_meta"]["skink"]["left"] = true;
   {

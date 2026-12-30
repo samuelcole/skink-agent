@@ -373,17 +373,19 @@ def check_wait(case):
             else:
                 assert "person" in a.answer, a.answer
                 assert elapsed < 2 if case == "query" else 9 <= elapsed < 13, elapsed
-        if case in ("passes", "error", "query"):
+        if case == "stop":
+            assert "Couldn't open that page" in a.steps, a.steps
+        else:
             # The 403 is still a failed open. Only its description changes.
             assert a.tools[0][0] == "failed", a.tools
             live = a.steps
             assert "result" in a.rpc("session/close", sessionId=a.sid)
             a.open(a.sid)
             for steps in (live, a.steps):
-                # A plain failed open has no added field, as in older logs.
-                changed = case != "query"
+                changed = case in ("passes", "error")
                 assert ("The page changed" in steps) == changed, steps
-                assert ("Couldn't open that page" in steps) != changed, steps
+                assert ("Opened shop.example" in steps) != changed, steps
+                assert "Couldn't open that page" not in steps, steps
 
 
 def a_bot_check_goes_to_the_person():
@@ -403,9 +405,14 @@ def a_bot_check_goes_to_the_person():
                 assert "person" in a.answer and "beside" in a.answer, a.answer
                 expected = [(a.sid, dict(reason="bot_check"), a.answer)]
                 assert a.handoffs == expected, a.handoffs
+                live = a.steps
                 assert "result" in a.rpc("session/close", sessionId=a.sid)
                 a.open(a.sid)
                 assert a.handoffs == expected, a.handoffs
+                if name == "webpane_open":
+                    for steps in (live, a.steps):
+                        assert "Opened shop.example" in steps, steps
+                        assert "Couldn't open that page" not in steps, steps
                 # The person hasn't solved it yet: look, but don't touch.
                 assert a.ask("Try again.", click) == [], "acted on a bot check in the next turn"
                 assert a.ask("Try again.", use) == [], "used a site tool on a bot check"
@@ -415,6 +422,7 @@ def a_bot_check_goes_to_the_person():
                 server.replies = {"webpane_open": (json.dumps(dict(
                     url=ORIGIN + "/gone", status=404, note="The pane still shows the page it was on")), True)}
                 assert a.ask("Try another.", opening) == [opening]
+                assert "Couldn't open that page" in a.steps, a.steps
                 assert a.ask("Go on.", click) == [], "a failed open ended a bot check"
                 # Pages that won't open still end the turn, and say so.
                 server.replies = {"webpane_open": ("The page did not load.", True)}
