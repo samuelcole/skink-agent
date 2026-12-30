@@ -175,6 +175,13 @@ string Session::noteForStopReason(const string &stopReason, const string &tool,
   return "Something went wrong, so this didn't finish. Try again.";
 }
 
+json Session::textUpdate(const string &text, const string &needsEyes) {
+  json chunk = {{"content", {{"type", "text"}, {"text", text}}}};
+  if (needsEyes == "bot_check" || needsEyes == "sign_in")
+    chunk["_meta"]["skink"]["needsEyes"] = {{"reason", needsEyes}};
+  return chunk;
+}
+
 json Session::noteUpdate(const string &stopReason, const string &note,
                          bool spoke) {
   // Clients join a turn's chunks, so keep the note off its partial reply.
@@ -250,11 +257,13 @@ string_view Session::replayTaskLocked(const string &key) {
   // of "" isn't "no status", it's a value that would hide a real
   // earlier one, and "" isn't a toolCallId either. eventField's
   // fallback stays only for the cosmetic fields below (title, kind).
-  const json *lastClose = nullptr;
+  const json *lastClose = nullptr, *lastReset = nullptr;
   if (unsavedCloses.count(key))
     lastClose = events.data() + events.size();
   for (auto &e : events) {
     const string type = eventField<string>(e, "type", "");
+    if (type == "turn_start" || type == "hand_back")
+      lastReset = &e;
     if (type == "page_closed" && (!lastClose || lastClose < &e))
       lastClose = &e;
     if (type == "tool_status") {
@@ -386,8 +395,10 @@ string_view Session::replayTaskLocked(const string &key) {
         }
         replied = true;
         answer += *text;
+        const bool current = (!lastClose || &e > lastClose) &&
+                             (!lastReset || &e > lastReset);
         update(key, "agent_message_chunk",
-              {{"content", {{"type", "text"}, {"text", *text}}}});
+               textUpdate(*text, current ? eventField<string>(e, "needsEyes", "") : ""));
       }
     } else if (type == "hand_back") {
       if (auto text = requiredField<string>(e, "text"); text)

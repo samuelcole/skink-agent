@@ -193,6 +193,7 @@ private:
     // host means no page is open.
     std::string openPageHost, openPagePath, openPageTitle;
     std::string terminalReply;
+    bool botCheckHandoff = false; // only the agent's own terminal reply
     // What became of each step of the call under way, for the chat.
     json stepLines = json::array();
     // Steps the AI meant to do that weren't done, because one before them may
@@ -851,6 +852,7 @@ private:
   static std::string noteForStopReason(const std::string &stopReason,
                                        const std::string &tool = "",
                                        bool spoke = false);
+  static json textUpdate(const std::string &text, const std::string &needsEyes);
   // The note as an update. For an answer that was cut short it also lets the
   // window offer to go on.
   static json noteUpdate(const std::string &stopReason, const std::string &note,

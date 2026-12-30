@@ -294,19 +294,27 @@ void TaskLog::appendAll(vector<json> events) {
   appendStore(path, lines, false); // a new one would have no header
 }
 
-void TaskLog::text(const string &chunk) {
+void TaskLog::text(const string &chunk, const string &needsEyes) {
+  if (chunk.empty())
+    return;
   lock_guard lock(*guard);
-  textBuffer += chunk;
+  // Keep the request separate without making live delivery wait for disk.
+  if (!needsEyes.empty())
+    textBuffer.push_back({{"type", "text"}, {"text", chunk}, {"needsEyes", needsEyes}});
+  else if (textBuffer.empty() || textBuffer.back().contains("needsEyes"))
+    textBuffer.push_back({{"type", "text"}, {"text", chunk}});
+  else
+    textBuffer.back().at("text").get_ref<string &>() += chunk;
 }
 
 void TaskLog::flushText() {
-  string pending;
+  vector<json> pending;
   {
     lock_guard lock(*guard);
     pending.swap(textBuffer);
   }
   if (!pending.empty())
-    append({{"type", "text"}, {"text", pending}});
+    appendAll(std::move(pending));
 }
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,

@@ -67,7 +67,7 @@ std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
 class TaskLog {
   using json = nlohmann::json;
   std::filesystem::path path;
-  std::string textBuffer;
+  std::vector<json> textBuffer; // ordinary runs and separate handoff chunks
   int sequence = 0;
   std::unique_ptr<std::mutex> guard = std::make_unique<std::mutex>();
   // Every closed receipt's controlId, built with one scan at open() (and
@@ -117,7 +117,7 @@ public:
   // For a turn that had to wait, and so started without saying its provider.
   void sentTo(const std::string &provider);
   void disclosure(bool recalled);
-  void text(const std::string &chunk);
+  void text(const std::string &chunk, const std::string &needsEyes = {});
   void flushText();
   // The person closed the task's last page. Words still being written stay
   // where they are: if this can't be saved, they aren't lost with it.
