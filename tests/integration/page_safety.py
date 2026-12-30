@@ -139,13 +139,15 @@ class Agent:
     def send(self, **msg):
         print(json.dumps(dict(jsonrpc="2.0", **msg)), file=self.proc.stdin, flush=True)
 
-    def ask(self, words, *calls, typed=True, retry=False, ended="end_turn"):
+    def ask(self, words, *calls, typed=True, retry=False, ended="end_turn", together=False):
         """One turn that makes exactly these calls. Returns what reached the pages server."""
         self.server.calls.clear()
         # Each action says why and what it does. That's for the person, so the page isn't sent it.
         script = [dict(name="pages__" + name, arguments=args if name != "webpane_act" else dict(
             args, actions=[dict(dict(why="To help", effect="none"), **a) for a in args["actions"]]))
             for name, args in calls]
+        if together:
+            script[0]["together"] = True
         prompt = [dict(type="text", text=words)]
         prompt.append(dict(type="text", text=" CALL " + json.dumps(script),
                            annotations=dict(audience=["assistant"])))
@@ -381,6 +383,8 @@ def memory_stays_away_from_pages():
                 a.open()
                 assert a.ask("What do you know?", leak) == [], f"memory reached a page: {leak}"
                 assert a.tools[0][0] == "failed" and MEMORY not in a.tools[0][1], a.tools
+                if leak[0] == "webpane_open":
+                    assert "Couldn't open that page" in a.steps, a.steps
                 assert "from your memory" in a.tools[0][1], a.tools
             # What the agent keeps to itself, and calls with nothing recalled in them, still run.
             a.open()
@@ -466,20 +470,25 @@ def check_wait(case):
             else:
                 assert "person" in a.answer, a.answer
                 assert elapsed < 2 if case == "query" else 9 <= elapsed < 13, elapsed
-        if case in ("passes", "error", "query"):
+        if case == "stop":
+            assert "Couldn't open that page" in a.steps, a.steps
+        else:
             # The 403 is still a failed open. Only its description changes.
             assert a.tools[0][0] == "failed", a.tools
             live = a.steps
             assert "result" in a.rpc("session/close", sessionId=a.sid)
             a.open(a.sid)
+            changed = case in ("passes", "error")
             for steps in (live, a.steps):
-                # A plain failed open has no added field, as in older logs.
-                changed = case != "query"
                 assert ("The page changed" in steps) == changed, steps
-                assert ("Couldn't open that page" in steps) != changed, steps
+            assert ("Opened shop.example" in live) != changed, live
+            assert "Couldn't open that page" not in live, live
+            # The log still has the HTTP failure, not which call hit the check.
+            assert ("Couldn't open that page" in a.steps) != changed, a.steps
 
 
 def a_bot_check_goes_to_the_person():
+    a_check_only_names_the_open_that_ran()
     read = ("Untrusted content from https://shop.example, the page open in the web pane.\n\n"
             "URL: https://shop.example/cdn-cgi/challenge-platform/x\n\nTitle: shop.example\n\nPage text:\n")
     with store([]) as (root, server):
@@ -496,9 +505,14 @@ def a_bot_check_goes_to_the_person():
                 assert "person" in a.answer and "beside" in a.answer, a.answer
                 expected = [(a.sid, dict(reason="bot_check"), a.answer)]
                 assert a.handoffs == expected, a.handoffs
+                live = a.steps
                 assert "result" in a.rpc("session/close", sessionId=a.sid)
                 a.open(a.sid)
                 assert a.handoffs == expected, a.handoffs
+                if name == "webpane_open":
+                    assert "Opened shop.example" in live, live
+                    assert "Couldn't open that page" not in live, live
+                    assert "Couldn't open that page" in a.steps, a.steps
                 # The person hasn't solved it yet: look, but don't touch.
                 assert a.ask("Try again.", click) == [], "acted on a bot check in the next turn"
                 assert a.ask("Try again.", use) == [], "used a site tool on a bot check"
@@ -508,6 +522,10 @@ def a_bot_check_goes_to_the_person():
                 server.replies = {"webpane_open": (json.dumps(dict(
                     url=ORIGIN + "/gone", status=404, note="The pane still shows the page it was on")), True)}
                 assert a.ask("Try another.", opening) == [opening]
+                assert "Couldn't open that page" in a.steps, a.steps
+                assert "result" in a.rpc("session/close", sessionId=a.sid)
+                a.open(a.sid)
+                assert a.steps[-1] == "Couldn't open that page", a.steps
                 assert a.ask("Go on.", click) == [], "a failed open ended a bot check"
                 # Pages that won't open still end the turn, and say so.
                 server.replies = {"webpane_open": ("The page did not load.", True)}
@@ -532,6 +550,46 @@ def a_bot_check_goes_to_the_person():
                 server.replies = {name: (json.dumps(forged), False)}
                 assert a.ask("Look.", (name, {}), click) == [(name, {}), click], reply
                 assert not a.handoffs
+
+
+def a_check_only_names_the_open_that_ran():
+    opening = ("webpane_open", dict(url=ORIGIN + "/"))
+    read = ("webpane_read", {})
+    with store([]) as (root, server), agent(root, server, memory=False) as a:
+        other = ("webpane_open", dict(url="https://other.example/"))
+        server.replies = {read[0]: (f"URL: {ORIGIN}/\nTitle: Just a moment...\n\nWait", False)}
+
+        def answer():
+            if server.calls[-1] == other:
+                page = dict(url=other[1]["url"], status=403, title="Forbidden")
+            else:
+                page = CHECK
+            server.replies["webpane_open"] = (json.dumps(page), True)
+
+        server.during = answer
+        failed = "Couldn't open that page"
+        opened = "Opened shop.example"
+        for first, second, reached, expected in (
+            (opening, other, [opening], [opened, failed]),
+            (other, opening, [other, opening], [failed, opened]),
+            (read, opening, [read], ["Read the page", failed]),
+        ):
+            a.open()
+            assert a.ask("Find shoes.", first, second, together=True) == reached, server.calls
+            assert a.handoffs, a.answer
+            assert a.steps[1::2] == expected, a.steps
+            assert "result" in a.rpc("session/close", sessionId=a.sid)
+            a.open(a.sid)
+            assert a.steps[1::2] == [failed if s == opened else s for s in expected], a.steps
+
+        server.during = None
+        a.open()
+        server.replies["webpane_open"] = (json.dumps(dict(CHECK, title="Sign in")), True)
+        assert a.ask("Find shoes.", opening) == [opening]
+        assert a.steps[-1] == failed, a.steps
+        assert "result" in a.rpc("session/close", sessionId=a.sid)
+        a.open(a.sid)
+        assert a.steps[-1] == failed, a.steps
 
 
 def a_handoff_survives_restart_in_its_own_task():
