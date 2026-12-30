@@ -98,7 +98,7 @@ public:
   std::string takeTopic(const std::string &origin, const std::string &workflow,
                         const std::string &reply, const PersonalTerms &terms,
                         const Check &mayKeep, const std::string &started = {},
-                        const std::vector<std::string> &recalled = {}) const;
+                        const std::vector<std::string> &recalled = {}, bool checkOnly = false) const;
   // One part of the guide, for a model that was shown only its name. Empty if
   // there's no such part.
   std::string topic(const std::string &origin, const std::string &name) const;
@@ -113,8 +113,12 @@ public:
                        const Check &mayKeep, const std::string &started = {},
                        const std::vector<std::string> &recalled = {}) const;
   // The same checks, saving nothing: what the AI can put right before it's kept.
-  std::string checkTool(const std::string &origin, const json &sent, const PersonalTerms &terms,
-                        const std::vector<std::string> &recalled = {}) const;
+  struct ToolCheck {
+    std::string problem; // for the AI; may include words from the chat
+    const char *reason = "tool-format"; // fixed diagnostic, never the problem text
+  };
+  ToolCheck checkTool(const std::string &origin, const json &sent, const PersonalTerms &terms,
+                      const std::vector<std::string> &recalled = {}) const;
   // Counts how a run went, unless the tool was mended meanwhile. Never throws.
   void toolRan(const std::string &origin, const std::string &name, const std::string &revision,
                bool worked) const;

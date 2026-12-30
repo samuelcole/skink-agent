@@ -222,7 +222,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         button=False, online_memory=False,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn",
-        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False):
+        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False, diagnostics=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -330,9 +330,14 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 extra.setdefault("_meta", {})["privateBrowsing"] = private
             return extra
 
+        errors = Path(root, "diagnostics")
+        if diagnostics:
+            env["SKINK_AUTHORING_DIAGNOSTICS"] = "1"
+
         def launch():
-            started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
-                                       text=True, encoding="utf-8", env=env)
+            with errors.open("ab") as stderr:
+                started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
+                                           text=True, encoding="utf-8", env=env, stderr=stderr if diagnostics else None)
             if mode == "gecko":
                 assert started.stdout.readline().startswith("skink-agent ")
             return started
@@ -392,7 +397,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                         raise AssertionError(m)
                     if authoring and method == "session/prompt":
                         took.append(time.monotonic() - began)
-                        time.sleep(wait)
+                        time.sleep(wait if len(took) > 1 else min(1, wait))
                     return m["result"], updates
             raise AssertionError("agent disconnected")
 
@@ -496,12 +501,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         guides = {p.name: json.loads(p.read_text(encoding="utf-8")).get("guide" if learning else "searches")
                   for p in Path(root, "store/site-guides").glob("*.json")}
         made = [json.loads(p.read_text(encoding="utf-8")) for p in Path(root, "store/site-guides").glob("*.tools")]
+        reasons = errors.read_text(encoding="utf-8").splitlines()
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log, resumed=resumed,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
                 online=server.online_seen, error=ended.get("error"), guides=guides, told=told, reopened=reopened,
-                kept=kept, asked_memory=asked_memory, files=server.asked_files, questions=server.questions, took=took, cut=cut, tools=made)
+                kept=kept, asked_memory=asked_memory, files=server.asked_files, questions=server.questions, took=took, cut=cut, tools=made, reasons=reasons)
 
 
 HANDED = "Handed back the page"  # what the window's button sends, for the model only
@@ -4581,8 +4587,22 @@ def _():
     # With nothing else to do, it stops by itself after ten seconds.
     r = run([*ROUTE, *ROUTE, dict(TIP, slow=True)], restart_after=True, wait=0, **learn)
     assert asked in str(r["cut"]) or len(r["seen"]) == 12, r["cut"]  # quitting ends it
-    r = run([*ROUTE, *ROUTE, dict(TIP, slow=True), {"text": "kept going"}], wait=12, **learn)
+    r = run([*ROUTE, *ROUTE, dict(TIP, slow=True), {"text": "kept going"}], wait=12, diagnostics=True, **learn)
     assert asked in str(r["cut"]) and "topics" not in str(r["guides"]), (r["cut"], r["guides"])
+    assert r["reasons"] == ["site-authoring: deadline"], r["reasons"]
+
+
+@check("online writing has one deadline across both attempts and drops a late reply")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, online=True, diagnostics=True,
+                 then="When does it close tomorrow?", runs_tools=True, open_page={"host": "library.example"})
+    # After the local limit but before the online limit. A second attempt does
+    # not get another thirty seconds, even if the provider ignores cancellation.
+    wrong = dict(save_tool(name="Bad Name"), replyAfterMs=12000)
+    r = run([*ROUTE, *ROUTE, wrong, dict(TIP, replyAfterMs=19500)], wait=33, **learn)
+    assert max(r["took"]) < 8 and len(r["seen"]) == 14, (r["took"], len(r["seen"]))
+    assert r["reasons"] == ["site-authoring: tool-format", "site-authoring: deadline"], r["reasons"]
+    assert not r["tools"] and "topics" not in str(r["guides"]) and "Timetable" not in str(r["replay"])
 
 
 @check("what Skink adds to a page's result doesn't reach the request for a note")
@@ -4689,6 +4709,66 @@ MADE = "pages__library_example_page__branch_hours"
 
 def save_tool(**changes):
     return {"tool": "pages__webpane_tool_save", "args": {**HOURS_TOOL, **changes}}
+
+
+@check("a repeated read must offer something beyond reading the page again")
+def _():
+    read = [GOOD, READ_IT, FOUND, ANSWER]
+    for offers in (True, False):
+        r = run([*read, *read, {"text": "nothing"}], then="When does it close tomorrow?", mode="gecko",
+                page=HOURS_PAGE, learning=True, authoring=True, runs_tools=offers, open_page={"host": "library.example"})
+        note = r["seen"][-1]["messages"][-1]["content"]
+        assert "an ordinary read" in note and "usually worth" not in note, note[:300]
+        assert not r["tools"] and "topics" not in str(r["guides"])
+
+
+@check("a whole function isn't the body of a saved tool; the AI may correct it once")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
+    for code in ("async function (input) { return input; }", "async (input) => { return input; }",
+                 "/* a helper */ function () { return 2; }", "x => x.value"):
+        r = run([*ROUTE, *ROUTE, save_tool(code=code), save_tool()], **learn)
+        assert tool_saved(r) and len(r["seen"]) == 14, r["tools"]
+        assert "function body" in r["seen"][-1]["messages"][-1]["content"]
+        assert r["reasons"] == ["site-authoring: tool-body"], r["reasons"]
+    code = "function read(x) { return x; } return [input].map(x => read(x));"
+    r = run([*ROUTE, *ROUTE, save_tool(code=code)], **learn)
+    assert code in str(r["tools"]) and not r["reasons"]
+
+
+@check("a private topic gets one fresh wording, without quoting the refusal or offering tools")
+def _():
+    private = {"text": "Topic: Calendar\nThe counter resets tomorrow."}
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
+    for online in (False, True):
+        r = run([*ROUTE, *ROUTE, private, TIP], online=online, **learn)
+        assert len(r["seen"]) == 14 and "Timetable" in str(r["guides"]), r["reasons"]
+        first, second = r["seen"][-2:]
+        assert first["tools"] and not second["tools"]
+        assert second["messages"][:-1] == first["messages"][:-1]
+        added = second["messages"][-1]["content"].removeprefix(first["messages"][-1]["content"])
+        assert "reword" in added and "tomorrow" not in added and "counter" not in added
+        assert "counter" not in str(r["guides"]) and "counter" not in str(r["replay"])
+    for first in (private, save_tool(name="Bad Name")):
+        r = run([*ROUTE, *ROUTE, first, private, TIP], **learn)
+        assert len(r["seen"]) == 14 and "topics" not in str(r["guides"]) and not r["tools"]
+        assert r["reasons"][-1] == "site-authoring: topic-private"
+
+
+@check("authoring diagnostics explain refusals without recording the site, words or code")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
+    for replies, reasons in [([{"text": "Topic: Calendar\nThe counter resets tomorrow."}] * 2, ["topic-private"] * 2),
+                             ([save_tool(code="return 'tomorrow';")] * 2, ["tool-private"] * 2),
+                             ([{"text": "No second line"}], ["topic-format"]),
+                             ([{"fails": True}], ["provider-error"])]:
+        r = run([*ROUTE, *ROUTE, *replies], **learn)
+        assert not r["tools"] and "topics" not in str(r["guides"])
+        assert r["reasons"] == ["site-authoring: " + reason for reason in reasons], r["reasons"]
+        assert "site-authoring:" not in r["log"] + str(r["replay"])
 
 
 @check("the second time, the AI may save a tool, and the next time it's offered beside the site's own and asked about")

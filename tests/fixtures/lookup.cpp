@@ -45,6 +45,9 @@ public:
     if (turn.contains("fails"))
       throw runtime_error("Invalid or interrupted response");
     // A busy machine: no answer until the step is ended, or half a minute.
+    // A reply already in flight can still reach the caller after cancellation.
+    if (turn.contains("replyAfterMs"))
+      this_thread::sleep_for(chrono::milliseconds(turn.at("replyAfterMs").get<int>()));
     if (turn.contains("slow"))
       for (int n = 0; n < 1500 && !(step.stop && *step.stop); ++n)
         this_thread::sleep_for(chrono::milliseconds(20));
