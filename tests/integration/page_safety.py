@@ -385,6 +385,7 @@ def memory_stays_away_from_pages():
                 assert a.tools[0][0] == "failed" and MEMORY not in a.tools[0][1], a.tools
                 if leak[0] == "webpane_open":
                     assert "Couldn't open that page" in a.steps, a.steps
+                    assert not any('openedCheck' in e for e in task_events(root, a.sid))
                 assert "from your memory" in a.tools[0][1], a.tools
             # What the agent keeps to itself, and calls with nothing recalled in them, still run.
             a.open()
@@ -472,6 +473,7 @@ def check_wait(case):
                 assert elapsed < 2 if case == "query" else 9 <= elapsed < 13, elapsed
         if case == "stop":
             assert "Couldn't open that page" in a.steps, a.steps
+            assert not any('openedCheck' in e for e in task_events(root, a.sid))
         else:
             # The 403 is still a failed open. Only its description changes.
             assert a.tools[0][0] == "failed", a.tools
@@ -483,8 +485,7 @@ def check_wait(case):
                 assert ("The page changed" in steps) == changed, steps
             assert ("Opened shop.example" in live) != changed, live
             assert "Couldn't open that page" not in live, live
-            # The log still has the HTTP failure, not which call hit the check.
-            assert ("Couldn't open that page" in a.steps) != changed, a.steps
+            assert a.steps[1::2] == live[1::2], (live, a.steps)
 
 
 def a_bot_check_goes_to_the_person():
@@ -512,7 +513,7 @@ def a_bot_check_goes_to_the_person():
                 if name == "webpane_open":
                     assert "Opened shop.example" in live, live
                     assert "Couldn't open that page" not in live, live
-                    assert "Couldn't open that page" in a.steps, a.steps
+                    assert a.steps[1::2] == live[1::2], (live, a.steps)
                 # The person hasn't solved it yet: look, but don't touch.
                 assert a.ask("Try again.", click) == [], "acted on a bot check in the next turn"
                 assert a.ask("Try again.", use) == [], "used a site tool on a bot check"
@@ -580,9 +581,25 @@ def a_check_only_names_the_open_that_ran():
             assert a.steps[1::2] == expected, a.steps
             assert "result" in a.rpc("session/close", sessionId=a.sid)
             a.open(a.sid)
-            assert a.steps[1::2] == [failed if s == opened else s for s in expected], a.steps
+            assert a.steps[1::2] == expected, a.steps
+            events = task_events(root, a.sid)
+            ids = [e['toolCallId'] for e in events if e['type'] == 'tool_call']
+            assert len(ids) == 2
+            assert [(e['toolCallId'], e['status'], e['openedCheck']) for e in events
+                    if 'openedCheck' in e] == [(key, 'failed', True) for key, step in zip(ids, expected)
+                                               if step == opened], events
 
         server.during = None
+        # A successful open already has the right wording without an extra mark.
+        a.open()
+        server.replies["webpane_open"] = (json.dumps(dict(CHECK, status=200)), False)
+        assert a.ask("Find shoes.", opening) == [opening]
+        assert a.handoffs and a.steps[-1] == opened, a.steps
+        assert "result" in a.rpc("session/close", sessionId=a.sid)
+        a.open(a.sid)
+        assert a.steps[-1] == opened, a.steps
+        assert not any("openedCheck" in e for e in task_events(root, a.sid))
+
         a.open()
         server.replies["webpane_open"] = (json.dumps(dict(CHECK, title="Sign in")), True)
         assert a.ask("Find shoes.", opening) == [opening]
@@ -590,6 +607,11 @@ def a_check_only_names_the_open_that_ran():
         assert "result" in a.rpc("session/close", sessionId=a.sid)
         a.open(a.sid)
         assert a.steps[-1] == failed, a.steps
+        assert not any('openedCheck' in e for e in task_events(root, a.sid))
+
+
+def task_events(root, sid):
+    return [json.loads(line) for line in (root / 'tasks' / f'{sid}.jsonl').read_text(encoding='utf-8').splitlines()]
 
 
 def a_handoff_survives_restart_in_its_own_task():
@@ -598,7 +620,8 @@ def a_handoff_survives_restart_in_its_own_task():
             a.open()
             server.replies = {"webpane_open": (json.dumps(CHECK), True)}
             a.ask("Open it.", ("webpane_open", dict(url=ORIGIN + "/")))
-            sid, words = a.sid, a.answer
+            sid, words, live = a.sid, a.answer, a.steps
+            assert live[-1] == 'Opened shop.example', live
             # Reuse a live turn object in another task, without a close or load.
             a.open()
             a.ask("Open it.", ("webpane_open", dict(url=ORIGIN + "/")))
@@ -616,6 +639,16 @@ def a_handoff_survives_restart_in_its_own_task():
             assert not a.handoffs
             a.open(sid)
             assert a.handoffs == [(sid, dict(reason="bot_check"), words)], a.handoffs
+            assert a.steps[1::2] == live[1::2], (live, a.steps)
+        # A log from before the per-open mark still reports the HTTP failure.
+        events = task_events(root, sid)
+        for event in events:
+            event.pop('openedCheck', None)
+        (root / 'tasks' / f'{sid}.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events), encoding='utf-8')
+        with agent(root, server, memory=False) as a:
+            a.open(sid)
+            assert a.steps[-1] == "Couldn't open that page", a.steps
+            assert a.handoffs == [(sid, dict(reason='bot_check'), words)], a.handoffs
 
 
 def learned_sites_hold_nothing_personal():

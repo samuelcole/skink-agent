@@ -1614,7 +1614,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
           chat.denied = true;
           turn.terminalReply = botCheckReply;
           turn.botCheckHandoff = true;
-          openedCheck = name == "pages__webpane_open" && !turn.stopped;
+          openedCheck = name == "pages__webpane_open";
         }
       }
     };
@@ -1981,7 +1981,9 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
     done["_meta"]["skink"]["passage"] = capturedPassage;
   // Keep the HTTP failure on record without saying the page never opened.
   const bool pageChanged = readAfterCheck && failed && name == "pages__webpane_open";
-  const auto stepStatus = pageChanged ? "changed" : openedCheck ? "completed" : outcome;
+  // Successful opens already say "Opened". Sample Stop once for live and replay.
+  const bool showOpened = failed && openedCheck && !turn.stopped;
+  const auto stepStatus = pageChanged ? "changed" : showOpened ? "completed" : outcome;
   describe(done, kept ? "kept" : left ? "left" : stepStatus);
   if (left) // not a failure, though its status says so: the window shows it
     done["_meta"]["skink"]["left"] = true;
@@ -1989,7 +1991,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given) 
     lock_guard<mutex> stream(taskStream);
     try {
       if (chat.task.isOpen())
-        chat.task.toolStatus(key, outcome, capturedPassage, left, kept, pageChanged);
+        chat.task.toolStatus(key, outcome, capturedPassage, left, kept,
+                             pageChanged, showOpened);
     } catch (...) {
       // It's done, whether or not that could be saved.
     }

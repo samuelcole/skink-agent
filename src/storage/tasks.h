@@ -135,7 +135,7 @@ public:
   void toolStatus(const std::string &toolCallId, const std::string &status,
                   const nlohmann::json &passage = nlohmann::json(),
                   bool left = false, bool keptOpen = false,
-                  bool pageChanged = false);
+                  bool pageChanged = false, bool openedCheck = false);
   // One of the things a call did, such as a click. text names what it was
   // done to, never what was typed.
   void toolStep(const std::string &toolCallId, const std::string &text,
