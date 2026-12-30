@@ -1374,10 +1374,12 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
 
 // A message as the client shows it. `typed` lets a browser that has been
 // closed since know that these were the person's own words.
-void Session::sayQuestion(const string &key, const string &text, bool typed) {
+void Session::sayQuestion(const string &key, const string &text, bool typed, bool retry) {
   json chunk = {{"content", {{"type", "text"}, {"text", text}}}};
   if (typed)
-    chunk["_meta"] = {{"skink", {{"typed", true}}}};
+    chunk["_meta"]["skink"]["typed"] = true;
+  if (retry)
+    chunk["_meta"]["skink"]["retry"] = true;
   update(key, "user_message_chunk", std::move(chunk));
 }
 
@@ -1522,9 +1524,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   try {
     const auto requested = openRequest(visible);
     turn.requestedAddress = withRootPath(requested.url);
+    const auto previous = turn.retry ? chat.task.readEvents() : vector<json>{};
     if (turn.retry && !requested.url.empty())
-      turn.openedRequest = openedBeforeFailure(
-          TaskLog::readEventsFor(storeRoot, turn.sid), visible);
+      turn.openedRequest = openedBeforeFailure(previous, visible);
     // Record the task's own turn_start first, and also stream it live as a
     // standard user_message_chunk: a client that didn't send this prompt
     // (watching the same task from elsewhere) learns what was asked the
@@ -1537,9 +1539,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // failure), rather than run a turn with no record of it ever having
     // started.
     size_t priorTurns;
+    bool replaces;
     {
       lock_guard lock(approval);
-      priorTurns = storeFor(turn.sid).turns(turn.sid, chat.cwd).size();
+      const auto saved = storeFor(turn.sid).turns(turn.sid, chat.cwd);
+      priorTurns = saved.size();
+      replaces = turn.retry && replacesFailure(previous, previous.size(), visible, priorTurns) &&
+                 !saved.back().contains("controlId") && saved.back().at("user") == visible &&
+                 chat.history.size() >= 2 && chat.history.back().role == "assistant" &&
+                 chat.history[chat.history.size() - 2].role == "user" &&
+                 chat.history[chat.history.size() - 2].content == visible;
     }
     {
       lock_guard<mutex> stream(taskStream);
@@ -1551,10 +1560,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       turn.unlogged = turn.queued ? provider.who() : "";
       turn.asksToSend = turn.queued && !turn.localTurn;
       chat.task.turnStart(visible, handedBack, turn.looks,
-                          turn.queued ? "" : provider.who(), marked, priorTurns);
+                          turn.queued ? "" : provider.who(), marked, priorTurns, replaces);
+      // record() appended exactly this user/note pair. Drop it from the
+      // working context even if this attempt also fails. Keep both records.
+      if (replaces) {
+        chat.superseded.insert(priorTurns - 1);
+        chat.history.resize(chat.history.size() - 2);
+      }
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
-        sayQuestion(turn.sid, handedBack ? "" : visible, marked);
+        sayQuestion(turn.sid, handedBack ? "" : visible, marked, replaces);
     }
     try {
       lock_guard<mutex> approvalLock(approval);
@@ -1582,8 +1597,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // Cross destinations with the same visible turns a restart replays.
       // Never forward tool payloads, model-only nudges or recall resources.
       lock_guard lock(approval);
-      for (const auto &saved : storeFor(turn.sid).turns(turn.sid, chat.cwd)) {
-        if (saved.contains("controlId"))
+      const auto turns = storeFor(turn.sid).turns(turn.sid, chat.cwd);
+      for (size_t i = 0; i < turns.size(); ++i) {
+        const auto &saved = turns[i];
+        if (saved.contains("controlId") || chat.superseded.contains(i))
           continue;
         for (auto role : {"user", "assistant"}) {
           common_chat_msg item;
@@ -1929,6 +1946,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const auto &left = attempt.left;
     turn.movedOn = false;
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
+    turn.botCheckHandoff = false;
     turn.replied = false;
     turn.askedFirst.clear();
     turn.undoneSteps.clear();
@@ -2637,15 +2655,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
           // either already includes this chunk or hasn't yet and still
           // receives it live, never both or neither.
           unique_lock stream(taskStream);
-          chat.task.text(text);
+          const string reason = turn.botCheckHandoff ? "bot_check" : "";
+          chat.task.text(text, reason);
           turn.said += text;
           // Test-only: widens this exact window on demand so a test
           // can land a peek deterministically between the log write above
           // and the live send below, while still holding taskStream - a
           // peek must block for the whole section, never interleave.
           testGate("SKINK_TEST_GATE_TEXT");
-          update(turn.sid, "agent_message_chunk",
-                 {{"content", {{"type", "text"}, {"text", text}}}});
+          update(turn.sid, "agent_message_chunk", textUpdate(text, reason));
 #ifdef SKINK_TESTING
           // The first chunk can be the entire answer. Give compat.py a
           // chance to stop this turn before it commits, but not the next.
@@ -2700,20 +2718,21 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                           turn.terminalReply.empty() &&
                           (hadNotice || turn.undoneShown.empty()) &&
                           !chat.leftNotice.empty();
-      string shown = notice ? chat.leftNotice.text()
-                            : notDoneYet(turn.undoneShown);
-      if (!turn.yours.empty())
-        shown += (shown.empty() ? "" : "\n\n") + yoursToFill(turn.yours);
-      if (!shown.empty() && !chat.denied &&
-          (notice || !chat.leftUndone.is_object())) {
-        shown = literalControls(shown);
-        auto &said = next.back().content;
-        said += (said.empty() ? "" : "\n\n") + shown;
-        const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;
-        lock_guard<mutex> stream(taskStream);
-        chat.task.text(note);
-        update(turn.sid, "agent_message_chunk",
-               {{"content", {{"type", "text"}, {"text", note}}}});
+      if (!chat.denied && (notice || !chat.leftUndone.is_object())) {
+        const auto addNote = [&](string shown, const string &reason) {
+          if (shown.empty())
+            return;
+          shown = literalControls(shown);
+          auto &said = next.back().content;
+          said += (said.empty() ? "" : "\n\n") + shown;
+          const string note = (exchange(spoke, true) ? "\n\n" : "") + shown;
+          lock_guard<mutex> stream(taskStream);
+          chat.task.text(note, reason);
+          update(turn.sid, "agent_message_chunk", textUpdate(note, reason));
+        };
+        addNote(notice ? chat.leftNotice.text() : notDoneYet(turn.undoneShown), "");
+        if (!turn.yours.empty())
+          addNote(yoursToFill(turn.yours), "sign_in");
       }
       // Said by the agent, whichever AI it is: a small one blamed pages that
       // "did not load". Without a step to name it's empty, and only lets the

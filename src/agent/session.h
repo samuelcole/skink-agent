@@ -193,6 +193,7 @@ private:
     // host means no page is open.
     std::string openPageHost, openPagePath, openPageTitle;
     std::string terminalReply;
+    bool botCheckHandoff = false; // only the agent's own terminal reply
     // What became of each step of the call under way, for the chat.
     json stepLines = json::array();
     // Steps the AI meant to do that weren't done, because one before them may
@@ -630,7 +631,11 @@ private:
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(Turn &turn, const std::string &visible,
                        const std::string &stopReason, bool userTyped);
-  void sayQuestion(const std::string &key, const std::string &text, bool typed);
+  void sayQuestion(const std::string &key, const std::string &text, bool typed,
+                   bool retry = false);
+  static bool replacesFailure(const std::vector<json> &events, size_t end,
+                              const std::string &question, size_t prior);
+  static std::optional<size_t> retriedTurn(const std::vector<json> &events, size_t i);
   std::optional<Preview> preview;
   // The chat last prompted: a preview is only made for that one.
   std::string catalogSession;
@@ -676,9 +681,11 @@ private:
     std::vector<std::string> restoreGuard;
     std::string cwd, lastProvider;
     // The agent's own durable record of this task, replayed to any client
-    // that loads this session, mid-turn or after a restart. Never consulted
-    // for model history.
+    // that loads this session, mid-turn or after a restart. Retry markers
+    // select saved pairs to omit; log content is not copied to the model.
     TaskLog task;
+    // Physical indices in chats.json, which keeps every attempt for recovery.
+    std::set<size_t> superseded;
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
@@ -844,6 +851,7 @@ private:
   static std::string noteForStopReason(const std::string &stopReason,
                                        const std::string &tool = "",
                                        bool spoke = false);
+  static json textUpdate(const std::string &text, const std::string &needsEyes);
   // The note as an update. For an answer that was cut short it also lets the
   // window offer to go on.
   static json noteUpdate(const std::string &stopReason, const std::string &note,
