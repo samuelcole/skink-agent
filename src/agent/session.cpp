@@ -87,8 +87,16 @@ bool Session::replacesFailure(const vector<json> &events, size_t end,
     return false;
   if (!knownFailure(eventField<string>(last, "stopReason", "")))
     return false;
+  // A failed write or an unreadable line could hide a tool call or text.
+  // Sequence numbers are assigned before writing, so require an unbroken run.
+  if (!last.contains("seq") || !last.at("seq").is_number_unsigned())
+    return false;
+  auto seq = last.at("seq").get<uint64_t>();
   while (end) {
     const auto &event = events[--end];
+    if (seq <= 1 || !event.contains("seq") || !event.at("seq").is_number_unsigned() ||
+        event.at("seq") != --seq)
+      return false;
     const auto &type = event.at("type");
     if (type == "sent" || type == "disclosure")
       continue;

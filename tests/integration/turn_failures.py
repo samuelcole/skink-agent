@@ -585,7 +585,6 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
                 assert p.stdout.readline() == "skink-agent 0.2.0\n"
                 chat = {"cwd": store, "mcpServers": [pages]}
-                tool_calls.clear()
                 if not restart:
                     retry_cases = {}
                     for text in ("billing 402 " + " ".join(["insufficient_funds"] * 3),
@@ -625,8 +624,22 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                     assert "result" in ask("partial reply", True)
                     assert "retry" not in questions[0]
                     assert [m["content"] for m in requests[-1]["messages"]].count("partial reply") == 2
+                    damaged = sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
+                    assert "error" in ask("succeed-then-fail")
+                    [log] = Path(store).rglob(f"tasks/{sid}.jsonl")
+                    lines = log.read_text().splitlines()
+                    assert any(json.loads(line)["type"] == "tool_call" for line in lines)
+                    # A torn tool record is unreadable, not proof nothing happened.
+                    log.write_text("".join((line[:10] if json.loads(line)["type"].startswith("tool_")
+                                            else line) + "\n" for line in lines))
                 else:
                     opened_sid = sid
+                    sid = damaged
+                    assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
+                    recovered.add("succeed-then-fail")
+                    assert "result" in ask("succeed-then-fail", True)
+                    assert "retry" not in questions[0], questions
+                    assert [m["content"] for m in requests[-1]["messages"]].count("succeed-then-fail") == 2
                     # No retry fields: preserve two independently typed failures.
                     sid = old_sid
                     assert "result" in rpc(p, "session/load", dict(chat, sessionId=sid))[0]
@@ -640,6 +653,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                         assert "result" in ask("next")
                         assert [m["content"] for m in requests[-1]["messages"]].count(text) == 1
                     sid = opened_sid
+                tool_calls.clear()
                 if not restart:
                     sid = rpc(p, "session/new", chat)[0]["result"]["sessionId"]
                     assert "error" in ask(question, True)  # no previous turn
