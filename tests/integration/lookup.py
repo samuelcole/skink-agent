@@ -221,7 +221,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn",
-        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False):
+        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -297,6 +297,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         for name, on in (("SKINK_TEST_ONLINE", online), ("SKINK_BROWSER_APPROVALS", old_ui),
                          ("SKINK_SITE_GUIDES", learns), ("SKINK_SITE_LEARNING", learning),
                          ("SKINK_ONLINE_MEMORY", learning), ("SKINK_SITE_AUTHORING", authoring),
+                         ("SKINK_SITE_EPISODES", browsing), ("SKINK_BROWSING_MEMORY", browsing),
                          ("SKINK_SITE_SUGGESTIONS", suggests)):
             env.pop(name, None)
             if on:
@@ -4206,6 +4207,24 @@ def _():
     # Nor does a yes send the memory itself.
     r = run([call("webpane_open", url=site, search="who has a remembered detail"), ANSWER], recall="allow", **ask)
     assert not opens(r) and not r["asked"], (r["asked"], r["calls"])
+
+
+@check("the same first-site instruction accompanies a recalled visit or stated preference, not a missed lookup")
+def _():
+    # A scripted provider proves what the AI sees, not that a model will follow it.
+    for online in (False, True):
+        for source, fact in (("observed", "Visited shop.example. Visited on 7 days."),
+                             ("observed", "Searched shop.example for lamp shades."),
+                             ("user_turn", "My favorite lighting store is shop.example.")):
+            ask = dict(mode="gecko", online=online, learning=True, browsing=True,
+                       question="Where can I get a new lamp?", memories=[fact], source=source)
+            for found in (True, False):
+                result = run([ANSWER], **ask, recalls=found)
+                prompt = json.dumps(result["seen"][0]["messages"])
+                assert (fact in prompt) == found, prompt
+                assert ("open it first" in prompt) == found, prompt
+                assert ("fitting remembered site first" in prompt) == found, prompt
+                assert not result["calls"], "recalling a site is not an instruction to open it"
 
 
 MAKE = dict(mode="gecko", question="What should I make next?", recalls=False, suggests=True, tools=(tool("webpane_open", url=STR, search=STR), READ, POINT),

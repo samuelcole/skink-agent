@@ -35,6 +35,8 @@ With both `SKINK_SITE_LEARNING=1` and `SKINK_SITE_EPISODES=1`, the new browser w
 
 `SKINK_SITE_LEARNING=1` also has Skink keep how a site was used, and read the site's own guide. It does nothing for a client that can show several tasks at work (`severalTasks` in [the protocol](protocol.md)), and nor does `SKINK_SITE_AUTHORING=1`. `SKINK_SITE_GUIDES=1` still works there. It works in `gecko` mode without `SKINK_BROWSER_APPROVALS`, only while memory is on, and only for a message whose `_meta.privateBrowsing` is exactly `false`: a missing or odd value counts as private.
 
+With `SKINK_BROWSING_MEMORY=1` as well, `skink/site-episode` accepts `observe` with an origin, generation and `observation` containing `chatId`, `at` and `text`. A site-only stay adds `kind: "stay"`, uses local time with offset and must say `Visited <host>.` for that origin. The agent sends `skink/stay` with the browsing observation to memory. It does not put visits in the guide. A single day's stay isn't recalled. When a matching site is recalled, both local and online AIs are asked to use the site the person names first, otherwise a site they use that fits, and to read the live page. This grants no permission to use the site.
+
 What's learned, in the same file for each site:
 
 - A turn that finished saves the pages it opened and the buttons it used, by name. Nothing is asked of the AI. A search address is saved only when one of its fields held what was typed on that site before the page came, whatever the field is called. A page that was already open isn't what typing led to. The site's own address is kept.

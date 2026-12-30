@@ -528,10 +528,13 @@ const char *const kOnlineTalk =
     "to send.";
 // What an online model is told about looking things up. The local model's
 // rules, without the steps and repeats it needs to keep to them.
-const char *const kOnlineLookUp =
+string onlineLookUp(bool recalledSite) {
+  return string(
     "Questions about facts, places, hours, people, films, prices or news, and "
     "things to buy, find, book or plan: don't answer them from memory, guess "
-    "an address or ask whether to search. Search with pages__web_search, open "
+    "an address or ask whether to search. ") +
+    (recalledSite ? "Use the requested or fitting remembered site first. Otherwise, " : "") +
+    "Search with pages__web_search, open "
     "the best result with pages__webpane_open, read it with "
     "pages__webpane_read, point at the shortest exact words that answer with "
     "pages__webpane_point, and answer briefly from that page. Leave personal "
@@ -544,6 +547,7 @@ const char *const kOnlineLookUp =
     "before paying. Don't describe your steps, or end on a promise to do "
     "something: do it. Answer greetings, feelings, opinions and requests to "
     "write something directly.";
+}
 // Said once, whatever the page offers. Each description says it's the site's
 // words too.
 const char *const kOnlineSiteTools =
@@ -648,7 +652,8 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
         "[Today is " + today() + ". Tomorrow is " + tomorrow() +
         ". If this asks about facts, places, hours, people, films, prices or "
         "news, or for something to buy, find, book or cook, don't answer from "
-        "memory, don't guess an address and don't ask whether to search: call "
+        "memory, don't guess an address and don't ask whether to search: " +
+        (turn.recalledSite ? "use the requested or fitting remembered site first. Otherwise, call " : "call ") +
         "pages__web_search, open the best result with pages__webpane_open, "
         "read it with pages__webpane_read, point at the shortest exact words "
         "that answer with pages__webpane_point, then answer in one or two "
@@ -768,7 +773,7 @@ std::string Session::instructions(const Turn &turn) const {
          (!canLookUp(turn) ? "For other questions answer directly."
           : turn.localTurn  ? "Look up facts on the web. Answer other requests "
                          "directly."
-                       : kOnlineLookUp) +
+                       : onlineLookUp(turn.recalledSite)) +
          (turn.localTurn ? "" : kOnlineTalk) +
          (siteToolsOnline(turn) &&
                   any_of(turn.catalog.begin(), turn.catalog.end(),
