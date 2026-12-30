@@ -4862,7 +4862,7 @@ def _():
         assert r["guides"]["https-library.example.json"]["workflows"][0]["x-skink"]["runs"] == 1
 
 
-@check("in-task authors can't pick a site or keep personal words, and stay off in private windows")
+@check("in-task authors can't pick a site or put personal words in notes, and stay off in private windows")
 def _():
     learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
                  runs_tools=True, open_page={"host": "library.example"}, question="Find my Marigold pass.")
@@ -4872,8 +4872,8 @@ def _():
         r = run([*ROUTE[:-1], note, forced, save_tool(code="return 'Marigold';"),
                  save_tool(site="https://oak.example"), ANSWER], online=online, **learn)
         assert len(r["seen"]) == 10 and "Not saved" in str(r["seen"][-1]["messages"])
-        assert "Queued to save" not in str(r["seen"][-1]["messages"])
-        assert not r["tools"] and "topics" not in str(r["guides"]) and "https-oak.example.json" not in r["guides"]
+        assert "Queued to save" in str(r["seen"][-1]["messages"])
+        assert "Marigold" in str(r["tools"]) and "topics" not in str(r["guides"]) and "https-oak.example.json" not in r["guides"]
         for off in (dict(learning=False), dict(authoring=False), dict(private=True), dict(private=None)):
             r = run([*ROUTE[:-1], forced, save_tool(), ANSWER], online=online, **{**learn, **off})
             assert not any("webpane_map_save" in s["tools"] or "webpane_tool_save" in s["tools"] for s in r["seen"])
@@ -4993,7 +4993,7 @@ def _():
     learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
                  open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
     for replies, reasons in [([call("webpane_map_save", title="Calendar", text="The counter resets tomorrow.")] * 2, ["topic-private"] * 2),
-                             ([save_tool(code="return 'tomorrow';")] * 2, ["tool-private"] * 2),
+                             ([save_tool(code="return 'someone@example.org';")] * 2, ["tool-format"] * 2),
                              ([call("webpane_map_save", title="Missing body")], ["topic-format"]),
                              ([{"fails": True}], ["provider-error"])]:
         r = run([*ROUTE, *ROUTE, *replies], **learn)
@@ -5113,6 +5113,24 @@ def _():
             assert r["asked"] == [MADE], r["asked"]
             assert not [c for c in r["calls"] if "_page__" in c[0]], r["calls"]
             assert "changed or forgotten" in str(r["seen"][-1]["messages"]), r["seen"][-1]["messages"][-1]
+
+
+@check("a recalled phrase can be saved in a tool, not in a topic or a run's input")
+def _():
+    phrase = "The person's sister Rosa lives at 14 Marlowe Terrace in Ghent"
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example"}, memories=[phrase], answers="allow",
+                 then="When does it close tomorrow?", again="Which branch is nearest to my sister?")
+    note = call("webpane_map_save", title="Locations", text=phrase)
+    saved = save_tool(description=phrase)
+    use = {"tool": MADE, "args": {"branch": phrase}}
+    for online in (False, True):
+        for steps in ([*ROUTE, *ROUTE[:-1], note, saved, ANSWER], [*ROUTE, *ROUTE, saved]):
+            r = run([*steps, use, ANSWER], online=online, **learn)
+            assert any(phrase in m["content"] for m in r["seen"][6]["messages"])
+            assert r["tools"] and r["tools"][0]["tools"][0]["description"] == phrase, r["tools"]
+            assert "Marlowe" not in str(r["guides"])
+            assert not [c for c in r["calls"] if "_page__" in c[0]] and not r["asked"], r["calls"]
 
 
 @check("a tool Skink made is never given what a memory says")

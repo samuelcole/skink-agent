@@ -142,18 +142,9 @@ json parseSiteTool(const json &sent, const PersonalTerms &terms, string &problem
   const bool destructive = sent.value("destructive", json()) == true;
   if (reads && destructive)
     return no("It can't be both readsOnly and destructive: a tool that only reads changes nothing.");
-  // The names too: an input can be called after what someone typed.
-  json names = json::array();
-  const auto gather = [&](const auto &self, const json &value) -> void {
-    if (value.is_object())
-      for (const auto &[key, inner] : value.items())
-        names.push_back(key), self(self, inner);
-    else if (value.is_array())
-      for (const auto &inner : value)
-        self(self, inner);
-  };
-  gather(gather, schema);
-  if (holdsPersonal(json::array({name, description, code, schema, names}), terms))
+  // Goose's personalInTool checks the body, description and serialized schema,
+  // including property names. Unlike a topic, a tool can use words from chat.
+  if (holdsPersonal(code + "\n" + description + "\n" + schema.dump(), terms))
     return no("It holds an email address or something the user typed. Take that as an input instead, "
               "so the tool holds nothing about the user.");
   return {{"name", name},       {"description", description}, {"inputSchema", schema},
@@ -266,8 +257,7 @@ void SiteGuides::saveTools(const string &origin, const json &tools) const {
   saveStore(toolsFile(origin), json({{"version", 1}, {"site", origin}, {"tools", tools}}).dump());
 }
 
-SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &sent, const PersonalTerms &terms,
-                                            const vector<string> &recalled) const {
+SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &sent, const PersonalTerms &terms) const {
   if (folder.empty() || !publicSite(origin))
     return {"Tools can't be saved for this site.", "tool-site"};
   string why;
@@ -277,46 +267,13 @@ SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &se
   if (functionInsteadOfBody(tool.at("code").get_ref<const string &>()))
     return {"Give only the function body, not a function or an arrow. Use input directly and return JSON data.",
             "tool-body"};
-  auto own = terms.said;
-  for (const auto &memory : recalled)
-    own.merge(wordsOf(memory));
-  own = notInNotes(own, read(origin));
-  // José as jose too. Not the shortest or most common words: "in", "i" and "for"
-  // say nothing about anyone, and are in most code.
-  for (const auto &word : terms.typedWords)
-    if (!wordsOf(utf8(word)).empty())
-      own.insert(word);
-  // The site's own name is no secret: the file is called after it.
-  erase_if(own, [&](const u32string &word) { return holdsOwnWord(origin, {word}); });
-  const auto all = tool.at("name").get<string>() + "\n" + tool.at("description").get<string>() + "\n" +
-                   tool.at("code").get<string>() + "\n" + tool.at("inputSchema").dump();
-  // holdsOwnWord() passes over {placeholders}, and code is full of braces.
-  string bare = all;
-  replace_if(bare.begin(), bare.end(), [](char c) { return c == '{' || c == '}' || c == '_'; }, ' ');
-  // The AI has them in its chat already, and it can't put right what isn't named.
-  string held;
-  for (const auto &word : own)
-    if (holdsOwnWord(bare, {word}))
-      held += (held.empty() ? "" : ", ") + utf8(word);
-  if (!held.empty())
-    return {"It holds words the user said, or ones from a memory: " + held + ". Use other words, or take "
-            "them as an input, so the tool holds nothing about the user.", "tool-private"};
-  auto numbers = terms.numbers;
-  for (const auto &text : terms.typed)
-    numbers.merge(numbersIn(text));
-  for (const auto &memory : recalled)
-    numbers.merge(numbersIn(memory));
-  erase_if(numbers, [&](const u32string &number) { return holdsNumber(origin, {number}); });
-  if (holdsNumber(all, numbers))
-    return {"It holds a number the user wrote, or one from a memory, perhaps spaced differently. Take it "
-            "as an input instead, so the tool holds nothing about the user.", "tool-private"};
   return {};
 }
 
 string SiteGuides::keepTool(const string &origin, const json &sent, const PersonalTerms &terms,
                             const Check &mayKeep, const string &started,
-                            const vector<string> &recalled, string *newTool) const {
-  if (const auto check = checkTool(origin, sent, terms, recalled); !check.problem.empty())
+                            string *newTool) const {
+  if (const auto check = checkTool(origin, sent, terms); !check.problem.empty())
     return check.problem;
   string why;
   auto tool = parseSiteTool(sent, terms, why);
