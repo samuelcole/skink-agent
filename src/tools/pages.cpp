@@ -2,6 +2,7 @@
 #include "agent/session.h"
 #include "bot_check.h"
 #include "disclosure.h"
+#include "learning/site_tools.h"
 #include "net/http.h"
 #include "platform/text.h"
 #include "llama-unicode.h"

@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "learning/site_tools.h"
 #include "providers/completion.h"
 #include "tools/archive.h"
 #include "tools/lookup.h"

@@ -308,7 +308,8 @@ static SiteGuides::ToolCheck toolDraft(const SiteGuides &guides, const string &o
 void Session::addSiteSaves(Turn &turn, const vector<string> &sites, json &list) {
   const string origin = "https://" + turn.listedAddress;
   turn.siteSaveNames.clear();
-  if (!turn.siteTrace || turn.pageTaken || !siteAuthoringOn() || !memoryEnabled || !publicSite(origin))
+  if (!turn.siteTrace || (severalTasks && turn.learnStopped) || turn.pageTaken ||
+      !siteAuthoringOn() || !memoryEnabled || !publicSite(origin))
     return;
   auto topic = saveTopic();
   topic["authoringSite"] = origin;
@@ -325,8 +326,8 @@ void Session::addSiteSaves(Turn &turn, const vector<string> &sites, json &list) 
 }
 
 string Session::stageSiteSave(Turn &turn, const string &name, const string &origin, const json &args) {
-  if (!turn.siteTrace || turn.stopped || !memoryEnabled || !siteAuthoringOn() ||
-      origin != "https://" + turn.shownAddress || turn.shownAddress != turn.listedAddress ||
+  if (!turn.siteTrace || (severalTasks && turn.learnStopped) || turn.stopped ||
+      !memoryEnabled || !siteAuthoringOn() || origin != "https://" + turn.shownAddress || turn.shownAddress != turn.listedAddress ||
       turn.pageTaken || pageUsed(turn) || asksForPerson(turn.sid))
     return "Not saved. This site is no longer available for learning.";
   if (turn.siteDrafts.size() >= kMostSavedTools)
@@ -350,8 +351,10 @@ string Session::stageSiteSave(Turn &turn, const string &name, const string &orig
       return "Not saved. Skink can only write a tool for the site open here.";
     const auto longest = kLongestToolName - siteToolStart(turn.listedAddress).size();
     const auto check = toolDraft(siteGuides, origin, args, longest, turn.siteSaveNames, terms, recalled);
-    if (!check.problem.empty() || !safe(args.dump()))
-      return "Not saved. Check the tool's format and leave out personal details.";
+    if (string_view(check.reason) == "tool-private" || (check.problem.empty() && !safe(args.dump())))
+      return "Not saved. Take personal details as input instead.";
+    if (!check.problem.empty())
+      return "Not saved. " + check.problem;
     draft.tool = args;
   }
   turn.siteDrafts.push_back(std::move(draft));
@@ -382,7 +385,12 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
     out.trace.wrote = userWords[turn.sid].messages;
     out.recalled = chat.recalledTexts;
   }
-  out.drafts = std::move(turn.siteDrafts);
+  if (!severalTasks || !turn.learnStopped) {
+    out.drafts = std::move(turn.siteDrafts);
+    erase_if(out.drafts, [&](const auto &draft) {
+      return !draft.tool.is_null() && !mayUseSavedTools(turn, draft.origin);
+    });
+  }
   // A tool is only for the site that's open: that's whose tools are known.
   const string open = turn.listedAddress.empty() ? "" : "https://" + turn.listedAddress;
   const string start = siteToolStart(turn.listedAddress);
@@ -417,7 +425,6 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   };
   for (auto &site : learned) {
     bool saved = false;
-    string newTool;
     for (const auto &draft : lesson.drafts) {
       if (draft.origin != site.origin || !memoryEnabled || !siteAuthoringOn() || *provider.left)
         continue;
@@ -425,15 +432,14 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
         if (siteGuides.takeTopic(site.origin, "", draft.topic, lesson.terms, keepDraft,
                                 lesson.trace.generation, lesson.recalled).empty())
           saved = true;
-      } else if (mayUseSavedTools(turn, site.origin) &&
-                 siteGuides.keepTool(site.origin, draft.tool, lesson.terms, keepDraft,
-                                     lesson.trace.generation, lesson.recalled, &newTool).empty()) {
+      } else if (siteGuides.keepTool(site.origin, draft.tool, lesson.terms, keepDraft,
+                                    lesson.trace.generation, lesson.recalled).empty()) {
         saved = true;
       }
     }
     if (saved) {
-      siteGuides.takeTopic(site.origin, site.workflow, "nothing", lesson.terms, keepDraft,
-                          lesson.trace.generation, lesson.recalled, false, newTool);
+      siteGuides.takeTopic(site.origin, site.repeated.empty() ? site.workflow : site.repeated,
+                          "nothing", lesson.terms, keepDraft, lesson.trace.generation, lesson.recalled);
       site.request.clear();
     }
   }

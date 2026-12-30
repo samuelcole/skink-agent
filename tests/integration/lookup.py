@@ -4828,14 +4828,51 @@ def _():
     for online in (False, True):
         r = run(ROUTE, online=online, **{**learn, "then": None, "again": None})
         assert saves <= set(r["seen"][-1]["tools"]), "no save tools in the running task"
-        r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), ANSWER, use, ANSWER], online=online, **learn)
+        r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), use, ANSWER, use, ANSWER], online=online, **learn)
         assert saves <= set(r["seen"][11]["tools"]), "no save tools in the running task"
-        assert MADE not in str([s["tools"] for s in r["seen"][:14]]), "staged tool offered in the same task"
+        assert "Queued to save" in str(r["seen"][13]["messages"])
+        assert MADE not in str([s["tools"] for s in r["seen"][:15]]), "staged tool offered in the same task"
         assert tool_saved(r) and "every branch on one page" in str(r["guides"]), (r["tools"], r["guides"])
         assert not any("second time these steps worked" in s["messages"][-1]["content"] for s in r["seen"])
-        assert MADE in r["seen"][14]["tools"] and len(r["questions"]) == 1, r["asked"]
-        assert r["calls"][-1] == ("library_example_page__branch_hours", {"branch": "Oak"})
+        assert MADE in r["seen"][15]["tools"] and len(r["questions"]) == 1, r["asked"]
+        assert [c for c in r["calls"] if "_page__" in c[0]] == [("library_example_page__branch_hours", {"branch": "Oak"})]
         assert not saves.intersection(name for name, _ in r["calls"])
+        assert HOURS_TOOL["code"] not in str([r["seen"][15]["messages"], r["resumed"], r["replay"]])
+        # A note on the first visit also settles this workflow for a repeat visit.
+        r = run([*ROUTE[:-1], note, ANSWER, *ROUTE], online=online, **{**learn, "again": None})
+        assert len(r["seen"]) == 13 and "every branch on one page" in str(r["guides"])
+
+
+@check("failed and stopped tasks drop drafts they already queued")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                 runs_tools=True, open_page={"host": "library.example"}, then="When does it close tomorrow?")
+    note = call("webpane_map_save", title="Timetable", text="The timetable has every branch on one page.")
+    for failure, options in (({"fails": True}, {"fails": True}), (dict(ANSWER, slow=True), {"stop_then": 8})):
+        r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), failure], **learn, **options)
+        assert len(r["seen"]) == 14 and "Queued to save" in str(r["seen"][-1]["messages"]), r["cut"]
+        assert not r["tools"] and "topics" not in str(r["guides"]), r["guides"]
+        assert r["guides"]["https-library.example.json"]["workflows"][0]["x-skink"]["runs"] == 1
+
+
+@check("in-task authors can't pick a site or keep personal words, and stay off in private windows")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE,
+                 runs_tools=True, open_page={"host": "library.example"}, question="Find my Marigold pass.")
+    note = call("webpane_map_save", title="Advice", text="The code is Marigold.")
+    forced = call("webpane_map_save", origin="https://oak.example", title="Advice", text="Visit the upstairs desk.")
+    for online in (False, True):
+        r = run([*ROUTE[:-1], note, forced, save_tool(code="return 'Marigold';"),
+                 save_tool(site="https://oak.example"), ANSWER], online=online, **learn)
+        assert len(r["seen"]) == 10 and "Not saved" in str(r["seen"][-1]["messages"])
+        assert "Queued to save" not in str(r["seen"][-1]["messages"])
+        assert not r["tools"] and "topics" not in str(r["guides"]) and "https-oak.example.json" not in r["guides"]
+        for off in (dict(learning=False), dict(authoring=False), dict(private=True), dict(private=None)):
+            r = run([*ROUTE[:-1], forced, save_tool(), ANSWER], online=online, **{**learn, **off})
+            assert not any("webpane_map_save" in s["tools"] or "webpane_tool_save" in s["tools"] for s in r["seen"])
+            assert not r["tools"] and "topics" not in str(r["guides"])
+        r = run([*ROUTE, ANSWER], online=online, memory_off=True, again="Try another day.", **learn)
+        assert not any(n.endswith("_save") for n in r["seen"][-1]["tools"])
 
 
 @check("the hidden writer continues the actual conversation and can save a topic without editing chat history")
@@ -4851,7 +4888,7 @@ def _():
         assert set(writer["tools"]) == {"pages__webpane_map_save", "pages__webpane_tool_save"}
         assert "every branch on one page" in str(r["guides"])
         assert "second time these steps worked" not in str([later, r["replay"], r["updates"], r["resumed"]])
-        assert "webpane_map_save" not in str([r["replay"], r["calls"], later])
+        assert "webpane_map_save" not in str([r["replay"], r["calls"], later["messages"]])
 
 
 @check("a repeated read offers a tool for the data the page was read for")
@@ -4922,7 +4959,8 @@ def _():
     for online in (False, True):
         r = run([*ROUTE, *ROUTE, save_tool(), use, ANSWER], online=online, answers="allow", **learn)
         assert tool_saved(r) and "topics" not in str(r["guides"]) and "saved a tool" not in str(r["replay"]), r["tools"]
-        assert "webpane_tool_save" in str(r["seen"][12]["tools"]) and "webpane_tool_save" not in str([s["tools"] for s in r["seen"][:12] + r["seen"][13:]])
+        assert set(r["seen"][12]["tools"]) == {"pages__webpane_map_save", "pages__webpane_tool_save"}
+        assert "pages__webpane_open" in r["seen"][13]["tools"]
         assert MADE in str(r["seen"][13]["tools"]), r["seen"][13]["tools"]
         flow = r["guides"]["https-library.example.json"]["workflows"][0]
         assert flow["x-skink"]["tool"] == "branch_hours"
