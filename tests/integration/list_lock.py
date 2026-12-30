@@ -5,6 +5,7 @@ import threading
 import json
 from pathlib import Path
 import signal
+from socketserver import TCPServer
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,13 @@ import time
 import unittest
 
 BINARY = sys.argv.pop(1)
+
+
+class LoopbackServer(HTTPServer):
+    def server_bind(self):
+        # HTTPServer normally does a reverse DNS lookup even for 127.0.0.1.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 class Pages(BaseHTTPRequestHandler):
@@ -32,11 +40,6 @@ class Pages(BaseHTTPRequestHandler):
 
 class ListLock(unittest.TestCase):
     def setUp(self):
-        def timeout(*_):
-            self.fail('still waiting for the lock holder')
-        signal.signal(signal.SIGALRM, timeout)
-        signal.alarm(6)
-        self.addCleanup(signal.alarm, 0)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -47,7 +50,7 @@ class ListLock(unittest.TestCase):
         self.send(1, 'initialize', protocolVersion=1,
                   _meta={'skink': {'severalTasks': self._testMethodName.endswith('_several')}})
         self.reply(1)['result']
-        server = HTTPServer(('127.0.0.1', 0), Pages)
+        server = LoopbackServer(('127.0.0.1', 0), Pages)
         self.called = server.called = threading.Event()
         thread = threading.Thread(target=server.serve_forever, args=(0.02,))
         thread.start()
@@ -60,6 +63,14 @@ class ListLock(unittest.TestCase):
         self.sid = self.reply(2)['result']['sessionId']
         self.send(3, 'skink/suggestions')
         self.idea = self.reply(3)['result']['suggestions'][0]['identifier']
+
+        def timeout(*_):
+            self.fail('still waiting for the lock holder')
+
+        previous = signal.signal(signal.SIGALRM, timeout)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        signal.alarm(6)
+        self.addCleanup(signal.alarm, 0)
 
     def close(self):
         self.proc.stdin.close()
