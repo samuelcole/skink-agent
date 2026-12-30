@@ -61,7 +61,7 @@ class Fixture(BaseHTTPRequestHandler):
             # throw, the same way a broken transport would.
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b"not json")
+            self.wfile.write(b'{"page":"private page text", "memory":"private memory", BROKEN}')
             return
         requests.append(request)
         last = request["messages"][-1]
@@ -195,8 +195,9 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
     base = f"http://127.0.0.1:{server.server_port}"
     pages = {"name": "pages", "url": base + "/mcp",
              "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
-    with subprocess.Popen(
-        [sys.argv[1], "acp", "--gateway", store], stdin=-1, stdout=-1, text=True
+    with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
+        [sys.argv[1], "acp", "--gateway", store], stdin=-1, stdout=-1,
+        stderr=diagnostics, text=True
     ) as p:
         try:
             write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
@@ -239,6 +240,21 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 _, again = rpc(p, "session/load", {"sessionId": sid, "cwd": store, "mcpServers": [pages]})
                 assert offers == offered, (prompt, offers, offered)
                 return reply, "".join(t for _, t in live), "".join(t for _, t in again), offered
+
+            # Exact lines, not a blacklist: neither the successful turn nor
+            # cutoffs above log anything. The malformed page reply puts private
+            # bytes in a parser exception; the service has the question and key.
+            for prompt in ("status 503 private question https://private.example/",
+                           "break-tool", "succeed-then-fail"):
+                reply, _, _, _ = ended(prompt)
+                assert reply["error"]["data"] == {"reason": "turn_failed"}
+            diagnostics.seek(0)
+            assert diagnostics.read().splitlines() == [
+                b"skink-agent: turn failed kind=http stage=completion",
+                b"skink-agent: turn failed kind=json stage=tool",
+                b"skink-agent: turn failed kind=http stage=completion",
+            ]
+            tool_calls.clear()
 
             # With nothing written there's nothing to go on from.
             silent = ("The AI ran out of room before it could answer. "

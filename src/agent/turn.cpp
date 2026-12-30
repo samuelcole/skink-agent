@@ -1,6 +1,8 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "providers/completion.h"
+#include "net/http.h"
+#include <cstdio>
 #include "tools/archive.h"
 #include "tools/lookup.h"
 #include "tools/page_actions.h"
@@ -1526,6 +1528,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (...) {
     }
   };
+  // Only literals reach stderr. In particular, a parser exception can quote
+  // the page, and even a syntactically valid tool name can be private.
+  const char *stage = "start";
+  const auto diagnose = [&](const char *kind) {
+    fprintf(stderr, "skink-agent: turn failed kind=%s stage=%s\n", kind, stage);
+  };
   try {
     const auto requested = openRequest(visible);
     turn.requestedAddress = withRootPath(requested.url);
@@ -1590,6 +1598,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     // The question is on record by now, so a task that never got its place is
     // still there after a restart.
+    stage = "prepare";
     if (severalTasks && typed && memoryEnabled)
       startSaying(turn, judge, visible);
     joinLine(turn);
@@ -1644,7 +1653,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.othersShared.reset();
     turn.othersUnanswered = false;
     // A look has no tools, so nothing a page says can set one off.
+    stage = "catalog";
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
+    stage = "prepare";
     turn.keepPage = turn.openedRequest &&
                     (turn.keepPage || !turn.openPageHost.empty());
     turn.heldReminder.clear();
@@ -2006,6 +2017,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     bool takenLate = false; // they used the page while the answer was written
     bool askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
+    stage = "completion";
     bool stopsHere = false; // at kMostRequests, while it was getting somewhere
     while (true) {
       vector<unique_ptr<Tool>> pages;
@@ -2774,6 +2786,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const string said = !turn.looks        ? visible
                         : turn.onSelection ? kLookedAtSelection
                                            : kLooked;
+    stage = "save";
     unique_lock lock(approval, defer_lock);
     for (bool saved = false; !saved;) {
       if (auto &chats = storeFor(turn.sid); chats.mustWait()) {
@@ -2849,6 +2862,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     json response = {{"stopReason", ending}};
     if (usedPreview)
       response["_meta"] = {{"skinkPreviewUsed", true}};
+    stage = "reply";
     result(id, response);
     // The task is over. From here on the turn and its chat can be used again as
     // soon as settle() has joined this thread.
@@ -2882,6 +2896,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.active = false;
     result(id, reply);
   } catch (const MemoryRefusal &refusal) {
+    diagnose("memory");
     // Excluded from the general rule in name only: the question still
     // vanished otherwise. Record it too, best-effort, before active clears;
     // the reply itself (a specific, structured, actionable error) is
@@ -2896,6 +2911,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.active = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (const ModelMissing &) {
+    diagnose("model_missing");
     // Same shape as the memory refusal just above.
     plan.reset();
     lock_guard lock(approval);
@@ -2912,18 +2928,37 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // does, stop() (which also takes this lock) could never set stopped,
     // deadlocking a cancel against this very turn.
     string failure = "failed";
+    const char *kind = "unknown";
     bool credit = false, left = false;
     try {
       throw;
     } catch (const ContextTooLong &) {
+      kind = "context_too_long";
       failure = "context_too_long";
     } catch (const Refused &error) {
+      kind = "refused";
       credit = error.reason == Refused::Reason::credit;
       failure = error.reason == Refused::Reason::key    ? "key_refused"
                 : error.reason == Refused::Reason::limit ? "limit_reached"
                                                           : "model_refused";
     } catch (const SignedOut &) {
       left = true;
+    } catch (const HttpStatus &) {
+      kind = "http";
+    } catch (const EmptyReply &) {
+      kind = "empty_reply";
+    } catch (const NoSpace &) {
+      kind = "no_space";
+    } catch (const json::exception &) {
+      kind = "json";
+    } catch (const system_error &) {
+      kind = "system";
+    } catch (const runtime_error &) {
+      kind = "runtime";
+    } catch (const logic_error &) {
+      kind = "logic";
+    } catch (const bad_alloc &) {
+      kind = "allocation";
     } catch (...) {
     }
     plan.reset();
@@ -2955,6 +2990,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       turn.active = false;
       result(id, reply);
     } else {
+      if (!turnEnded && !turn.lastToolName.empty())
+        stage = "tool";
+      diagnose(failure == "signed_out" ? "signed_out" : kind);
       // lastToolName only ever names a tool that itself failed (set in
       // execute()'s own catch, never on a success), but it still comes
       // from the page server. Never put an unvalidated name in the note.
