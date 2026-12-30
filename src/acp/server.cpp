@@ -45,6 +45,20 @@ void Session::startWork(function<void()> work) {
     throw;
   }
 }
+// Only the dispatch thread creates the provider. Either a turn or a
+// memory check can be first to load it, after taking its place in line.
+shared_ptr<Provider> Session::routedLocal() {
+  if (!alternateLocal)
+    alternateLocal = localProvider(
+        storeRoot + "/../models/NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
+        storeRoot, stopped);
+  return alternateLocal;
+}
+
+void Session::loadAlternate(Provider &provider) {
+  call_once(localStarted, [&] { provider.start(); });
+}
+
 void Session::serve(Provider *provider, const string &modelName) {
   localTools = provider && provider->id == "native";
   if (provider)
@@ -177,6 +191,8 @@ void Session::serve(Provider *provider, const string &modelName) {
                        {"mcpCapabilities", {{"http", true}}}}}};
         if (severalTasks)
           body["_meta"]["skink"]["severalTasks"] = true;
+        if (severalTasks && browserClient)
+          body["_meta"]["skink"]["stopReason"] = true;
         if (backgroundLoadActive) {
           // See modelStatusGuard: read-the-state and send-this-reply are
           // one step, ordered against the startup load's own completion.
@@ -199,11 +215,11 @@ void Session::serve(Provider *provider, const string &modelName) {
         }
       } else if (m == "_skink/leave") {
         // From the window, never a page. It carries no key and grants nothing.
-        require(browserClient && p.size() == 2);
+        require(browserClient && p.size() == (p.contains("reason") ? 3 : 2));
         const string api = p.at("api"), account = p.at("account");
         require(!account.empty());
         leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
-                     "/" + account);
+                     "/" + account, p.value("reason", "signed_out"));
         result(id);
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
@@ -464,21 +480,14 @@ void Session::serve(Provider *provider, const string &modelName) {
           const auto &route = p.at("route");
           if (route == "local") {
             require(!localTools);
-            // run() loads the model, which takes seconds: other tasks' answers
-            // and Stop are read here meanwhile.
-            if (!alternateLocal)
-              alternateLocal = localProvider(
-                  storeRoot + "/../models/"
-                              "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf",
-                  storeRoot, stopped);
-            target = {shared_ptr<void>(), alternateLocal.get()};
+            target = routedLocal();
           } else {
             target = configuredGateway(storeRoot, stopped, route);
             joinAccount(*target);
           }
         }
         turn.who = target->who();
-        turn.left = false;
+        turn.left.reset();
         turn.localTurn = target->id == "native";
         if (!turn.localTurn) {
           lock_guard guard(memoryGuard);

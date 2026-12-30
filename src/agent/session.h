@@ -128,7 +128,7 @@ private:
     // The account it uses, as Provider::who(), and whether the person left that
     // while it ran. Only the dispatch thread uses who. left is under approval.
     std::string who;
-    bool left = false;
+    std::optional<std::string> left; // Why this account was left.
     // It goes on with a step that was left, so closing the page stops it.
     // Under taskStream.
     bool resuming = false;
@@ -193,6 +193,7 @@ private:
     // host means no page is open.
     std::string openPageHost, openPagePath, openPageTitle;
     std::string terminalReply;
+    bool botCheckHandoff = false; // only the agent's own terminal reply
     // What became of each step of the call under way, for the chat.
     json stepLines = json::array();
     // Steps the AI meant to do that weren't done, because one before them may
@@ -385,8 +386,10 @@ private:
   std::string storeRoot;
   // The AI on this computer, for a client whose own is online. Whoever has a
   // place in localLine loads it.
-  std::unique_ptr<Provider> alternateLocal;
-  bool alternateLoaded = false;
+  std::shared_ptr<Provider> alternateLocal;
+  std::once_flag localStarted;
+  std::shared_ptr<Provider> routedLocal();
+  void loadAlternate(Provider &provider);
   // Set once in start(), never mutated after, so it needs no lock to read.
   bool backgroundLoadActive = false;
   // Pairs with modelStatus: whichever of initialize or the startup load's
@@ -469,7 +472,7 @@ private:
   // thread uses it.
   std::map<std::string, std::shared_ptr<std::atomic_bool>> accounts;
   void joinAccount(Provider &provider);
-  void leaveAccount(const std::string &who);
+  void leaveAccount(const std::string &who, const std::string &reason);
   void forgetJudge(const std::string &who);
   void leaveUnjudged(MemoryWork &&work);
   // A message won't be remembered: its AI gave no answer about it three times,
@@ -629,7 +632,11 @@ private:
   // Saves and logs a question that failed before run() could start its turn.
   void recordUnstarted(Turn &turn, const std::string &visible,
                        const std::string &stopReason, bool userTyped);
-  void sayQuestion(const std::string &key, const std::string &text, bool typed);
+  void sayQuestion(const std::string &key, const std::string &text, bool typed,
+                   bool retry = false);
+  static bool replacesFailure(const std::vector<json> &events, size_t end,
+                              const std::string &question, size_t prior);
+  static std::optional<size_t> retriedTurn(const std::vector<json> &events, size_t i);
   std::optional<Preview> preview;
   // The chat last prompted: a preview is only made for that one.
   std::string catalogSession;
@@ -675,9 +682,11 @@ private:
     std::vector<std::string> restoreGuard;
     std::string cwd, lastProvider;
     // The agent's own durable record of this task, replayed to any client
-    // that loads this session, mid-turn or after a restart. Never consulted
-    // for model history.
+    // that loads this session, mid-turn or after a restart. Retry markers
+    // select saved pairs to omit; log content is not copied to the model.
     TaskLog task;
+    // Physical indices in chats.json, which keeps every attempt for recovery.
+    std::set<size_t> superseded;
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
@@ -843,6 +852,7 @@ private:
   static std::string noteForStopReason(const std::string &stopReason,
                                        const std::string &tool = "",
                                        bool spoke = false);
+  static json textUpdate(const std::string &text, const std::string &needsEyes);
   // The note as an update. For an answer that was cut short it also lets the
   // window offer to go on.
   static json noteUpdate(const std::string &stopReason, const std::string &note,

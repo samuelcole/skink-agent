@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,19 @@ struct MemoryUnreadable : std::runtime_error {
 // Tasks share one, and call it from their own threads. A lookup is answered
 // while another task's save is being judged.
 class MemoryService {
+public:
+  // Know whether to request checked memories before sending the call, but
+  // don't load a model until the service actually asks for a check.
+  struct Judge {
+    bool online;
+    std::function<Provider &()> get;
+    Judge(Provider &provider)
+        : online(provider.id != "native"), get([&provider]() -> Provider & { return provider; }) {}
+    Judge(bool online, std::function<Provider &()> get)
+        : online(online), get(std::move(get)) {}
+  };
+
+private:
   using json = nlohmann::json;
   using Clock = std::chrono::steady_clock;
   struct Call {
@@ -71,7 +85,7 @@ class MemoryService {
   void fail();
   json request(const std::string &method, json params,
                std::chrono::milliseconds timeout, const std::atomic_bool &stop,
-               Provider *judge = nullptr, bool inTurn = false);
+               const Judge *judge = nullptr, bool inTurn = false);
   static json sample(Provider &judge, const json &params,
                      const std::atomic_bool &stop, bool inTurn);
 
@@ -86,11 +100,11 @@ public:
   // part of a running chat turn. Otherwise the local model lets chats go first.
   // Throws CallStopped once stop is set, CallLate for a slow lookup and
   // CallUnsent. After anything else, look at hasEnded().
-  json call(Provider &judge, const std::atomic_bool &stop,
+  json call(const Judge &judge, const std::atomic_bool &stop,
             const std::string &tool, json args, json meta = json::object(),
             bool inTurn = false);
   // During these the service may ask the AI in use to judge.
-  static bool asksModel(const std::string &tool);
+  static bool asksModel(const std::string &tool, const json &args);
   // Whether a save made now would have to wait for another's judge.
   bool isJudging();
   bool hasEnded();

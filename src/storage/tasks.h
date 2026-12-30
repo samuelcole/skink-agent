@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Reads one field of an already-parsed log event, giving back "fallback"
@@ -66,7 +67,7 @@ std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
 class TaskLog {
   using json = nlohmann::json;
   std::filesystem::path path;
-  std::string textBuffer;
+  std::vector<json> textBuffer; // ordinary runs and separate handoff chunks
   int sequence = 0;
   std::unique_ptr<std::mutex> guard = std::make_unique<std::mutex>();
   // Every closed receipt's controlId, built with one scan at open() (and
@@ -93,10 +94,9 @@ public:
   static std::vector<json> readEventsFor(const std::string &root,
                                          const std::string &session);
 
-  // The text of the last turn, cut to one short passage: what a list of
-  // tasks shows as the result without replaying the whole log.
-  static std::string lastAnswer(const std::string &root,
-                                const std::string &session);
+  // The last turn's short passage and optional sign-in failure for the list.
+  static std::pair<std::string, json> lastResult(const std::string &root,
+                                                 const std::string &session);
 
   bool isOpen() const { return !path.empty(); }
   // Starts a brand-new log with its header. The file must not already exist.
@@ -112,11 +112,12 @@ public:
   // typed: the browser said that the person typed the question.
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
-                 bool typed = false, std::optional<size_t> priorTurns = {});
+                 bool typed = false, std::optional<size_t> priorTurns = {},
+                 bool retry = false);
   // For a turn that had to wait, and so started without saying its provider.
   void sentTo(const std::string &provider);
   void disclosure(bool recalled);
-  void text(const std::string &chunk);
+  void text(const std::string &chunk, const std::string &needsEyes = {});
   void flushText();
   // The person closed the task's last page. Words still being written stay
   // where they are: if this can't be saved, they aren't lost with it.
@@ -158,7 +159,8 @@ public:
   // A failed request may already have opened the address in its question.
   // Keep that fact, never another copy of the address or tool arguments.
   void turnEnd(const std::string &stopReason, const std::string &tool = "",
-               bool openedRequest = false);
+               bool openedRequest = false, const std::string &company = "",
+               const std::string &reason = "");
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact

@@ -213,7 +213,10 @@ void Session::describeItem(json &item) {
     item["taskIdentifier"] = identifier;
   if (status != "running" && status != "waiting" && status != "queued")
     try {
-      item["result"] = TaskLog::lastAnswer(storeRoot, key);
+      auto [answer, signIn] = TaskLog::lastResult(storeRoot, key);
+      item["result"] = std::move(answer);
+      if (status == "failed" && !signIn.is_null())
+        item["stopReason"] = std::move(signIn);
     } catch (...) {
       // One log that can't be read never costs the rest of the list.
     }

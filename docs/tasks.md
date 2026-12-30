@@ -25,9 +25,13 @@ A chat stays in the store of the provider that started it, which its `sessionId`
 
 For Try again the browser can send `_meta.skinkRetry: true` on `session/prompt`. This grants no permission. If the last turn failed on the same question and already opened the requested address, Skink skips the automatic open. The task log keeps that fact across failed retries, not a copy of the address. On a retry, `_meta.skinkHasPage` says whether the task has a page, even one in the background, without reporting its location or contents. The model cannot reopen that address over an existing page. If the page was closed, the model can ask to open it. Sending the same words without the flag is a new request.
 
+If the previous try failed without answering or doing anything, Try again sends the question to the AI once. The new `turn_start` carries `retry: true`. Its `user_message_chunk` carries `_meta.skink.retry: true` both live and on replay, so the window can replace the previous question and failure note. Even a partial reply or a tool call keeps the attempts separate. Without the mark, clients should keep both messages. Older clients can ignore the mark.
+
 `typed: true` on an item says that the person typed its `text`. The browser no longer knows that after a restart, and only words a person typed are saved to memory. Only the browser can say it, only as it adds the item, and only `true` is kept. An item without it, such as one from before or an accepted suggestion, counts as not typed. The browser's own edits leave it as it is; an edit by any other program takes it away. In the same way, a `turn_start` in the task log has `typed: true` if the browser sent the message with `_meta.skinkTyped: true`, and its `user_message_chunk` then carries `_meta.skink.typed: true`, live and in a replay.
 
 A full disk while saving an item or draft gives `error.data.reason: "no_space"`. Other write failures don't.
+
+If the last turn failed because a known sign-in ended, the item also has `stopReason`, for example `{"reason":"sign_in_changed","provider":"ChatGPT"}`. The optional `signIn` field on `turn_end` stores only these [fixed labels](protocol.md#several-tasks-at-once), including `key_refused` for a direct refusal. A new turn (including a retry) supersedes it. Older logs need no change.
 
 Only an ACP client can call `skink/items`. No page tool or model output reaches it. Of the list, a model is only ever given completed tasks, as below.
 
