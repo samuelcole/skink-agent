@@ -1491,6 +1491,13 @@ static string linkRef(const string &outline, const string &url) {
   return regex_match(ref, form) ? ref : "";
 }
 
+// A host Skink navigated to during this question doesn't count as already
+// open. A bare domain names its www site too, as in SiteGuides::named.
+bool Session::expectedToolSite(const Turn &turn, const string &origin) {
+  return origin == "https://" + turn.initialAddress || placeTyped(turn.placesNow, origin) ||
+         (origin.starts_with("https://www.") && placeTyped(turn.placesNow, "https://" + origin.substr(12)));
+}
+
 // The directory is not a second execution path. Resolve the offered revision,
 // open its site normally, then dispatch through the existing saved page tool.
 string Session::runIndexedTool(Turn &turn, const json &args) {
@@ -1509,22 +1516,23 @@ string Session::runIndexedTool(Turn &turn, const json &args) {
     const auto &input = args.at("input");
     if (const auto why = refusal(turn, name, input); !why.empty())
       return why;
+    ToolOpen opened;
     if (turn.shownAddress != host || turn.listedAddress != host) {
-      string opened;
       execute(turn, "pages__webpane_open", {{"url", origin + "/"}}, {}, saved, &opened);
-      if (!opened.empty() && (opened != origin || turn.listedAddress != host))
+      if (!opened.origin.empty() && (opened.origin != origin || turn.listedAddress != host))
         return "The page changed. The saved tool did not run.";
-      if (opened.empty() || turn.pageTaken || turn.chat->denied || !turn.terminalReply.empty() ||
+      if (opened.origin.empty() || turn.pageTaken || turn.chat->denied || !turn.terminalReply.empty() ||
           turn.stopped || !savedToolStands(turn, saved))
         return unavailable;
     }
-    return execute(turn, name, input, {}, saved);
+    // Pass the answer only to this dispatch of the same revision, not to the turn.
+    return execute(turn, name, input, {}, saved, nullptr, opened.approved);
   }
   return unavailable;
 }
 
 string Session::execute(Turn &turn, const string &requested, const json &given,
-                        const string &expectedEffect, const json &indexed, string *openedOrigin) {
+                        const string &expectedEffect, const json &indexed, ToolOpen *opening, bool approvedOpen) {
   string name = requested, link;
   require(!turn.stopped && !turn.looks && given.is_object());
   constexpr auto keptMessage =
@@ -1559,7 +1567,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
-    if (openedOrigin && withRootPath(address) != indexed.at("origin").get<string>() + "/")
+    if (opening && withRootPath(address) != indexed.at("origin").get<string>() + "/")
       return "The address changed. The saved tool did not run.";
     if (turn.keepPage && withRootPath(address) == turn.requestedAddress)
       return "Skink already opened that address before this retry. The current "
@@ -1586,7 +1594,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     // Resolve a refused bare address before logging it. A link is a press,
     // never an exception to the disclosure check on opening an address.
     const string origin = siteOrigin(address);
-    if (!openedOrigin && !turn.linkOutline.empty() && !task.denied && !turn.pageTaken &&
+    if (!opening && !turn.linkOutline.empty() && !task.denied && !turn.pageTaken &&
         !guidedSearch && given.size() == 1 && given.at("url") == address &&
         turn.visitSites.contains(origin) && address.starts_with(origin + "/") &&
         ranges::any_of(turn.shown, [](const json &t) {
@@ -1658,17 +1666,14 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   string permissionOutcome;
   try {
     const auto denied = [&] {
-      if (openedOrigin) {
+      if (opening) {
         const string origin = indexed.at("origin");
-        // Only the current message counts. Recognize the bare domain for
-        // its www site too, as SiteGuides::named does. The open is not a
-        // saved-tool grant: that question belongs to the loaded document.
-        if (!placeTyped(turn.placesNow, origin) &&
-            !(origin.starts_with("https://www.") && placeTyped(turn.placesNow, "https://" + origin.substr(12)))) {
-          json opening = call;
-          opening["title"] = "the step “Open " + origin.substr(8) + " for the saved tool " +
+        // An open is never an acting grant, which belongs to the loaded document.
+        if (!expectedToolSite(turn, origin)) {
+          json question = call;
+          question["title"] = "the step “Open " + origin.substr(8) + " for the saved tool " +
                              indexed.at("name").get<string>() + "”";
-          permissionOutcome = approve(turn, std::move(opening));
+          permissionOutcome = approve(turn, std::move(question));
           return permissionOutcome != "allowed" || !savedToolStands(turn, indexed);
         }
       }
@@ -1713,7 +1718,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       // refuses it. What it's given was checked for memories, as any call is.
       if (const auto saved = savedTool(*it); !saved.is_null()) {
         call["_meta"]["skink"]["savedTool"] = saved;
-        if (onlyReads(saved))
+        if (onlyReads(saved) && (approvedOpen || expectedToolSite(turn, saved.at("origin"))))
           return false;
         return !ask();
       }
@@ -2419,10 +2424,10 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   }
   if (const string lost = refreshTools(turn); !lost.empty())
     return (turn.localTurn ? context : text + playback) + lost;
-  if (openedOrigin && ran && !failed && !left && name == "pages__webpane_open")
-    *openedOrigin = siteOrigin(openedPage(text));
+  if (opening && ran && !failed && !left && name == "pages__webpane_open")
+    *opening = {siteOrigin(openedPage(text)), permissionOutcome == "allowed"};
   // An internal open doesn't return its page notes to the model.
-  string known = openedOrigin || failed || !turn.terminalReply.empty()
+  string known = opening || failed || !turn.terminalReply.empty()
                      ? ""
                      : siteNotes(turn, name, text);
   offerGuide(turn, known);

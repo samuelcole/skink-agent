@@ -1688,6 +1688,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.othersUnanswered = false;
     // A look has no tools, so nothing a page says can set one off.
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
+    turn.initialAddress = turn.looks ? "" : turn.listedAddress;
     turn.keepPage = turn.openedRequest &&
                     (turn.keepPage || !turn.openPageHost.empty());
     turn.heldReminder.clear();

@@ -98,7 +98,7 @@ bool onlyReads(const json &saved) {
 // What the window gives a tool that only reads: see giveReading() in Skink
 // Gecko's SkinkOutline.sys.mjs.
 constexpr const char *kReadsOnly =
-    " A readsOnly tool runs without asking the user, so it runs away from the page and has only "
+    " A readsOnly tool can run without asking the user, so it runs away from the page and has only "
     "this: await page.all(selector) gives a list of {tag, text, value, checked, href, attributes}, "
     "await page.text() the page's text, page.url and page.title; await fetch(path) gets a page of "
     "the same site, signed in, as {ok, status, url} with await text(), json() and all(selector). It "

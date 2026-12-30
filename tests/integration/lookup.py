@@ -5300,6 +5300,33 @@ def _():
         assert len(page["questions"]) == 1 and [c[0] for c in page["calls"]] == ["webpane_read"], page["calls"]
 
 
+@check("a site Skink opened during this question still needs permission for a saved read")
+def _():
+    site = "https://library.example"
+    here = {"host": "library.example"}
+    planted = dict(version=1, site=site, tools=[dict(HOURS_TOOL, revision="r1", readsOnly=True, destructive=False)])
+    where = dict(mode="gecko", learning=True, authoring=True, runs_tools=True, plant=planted,
+                 question="Find the Oak branch hours.", open_page=[None, here])
+    direct = {"tool": MADE, "args": {"branch": "Oak"}}
+    indexed = {"tool": "pages__webpane_tool_run", "args": dict(site=site, name="branch_hours", input=direct["args"])}
+    for online in (False, True):
+        for use in (direct, indexed):
+            for decision in ("deny", "allow"):
+                r = run([GOOD, use, ANSWER], online=online, answers=decision, **where)
+                assert len(r["questions"]) == 1, (use, r["questions"], r["calls"])
+                q = r["questions"][0]
+                assert q["_meta"]["skink"]["savedTool"]["origin"] == site and q["rawInput"] == direct["args"]
+                assert [c[0] for c in r["calls"]] == ["webpane_open"] + ([MADE[7:]] if decision == "allow" else [])
+            for steps, changes in (([use, ANSWER], dict(open_page=here)),
+                                   ([GOOD, use, ANSWER], dict(question="Find Oak hours on library.example."))):
+                r = run(steps, answers="deny", online=online, **{**where, **changes})
+                assert not r["questions"] and r["calls"][-1][0] == MADE[7:], r["calls"]
+            # Approval to open for the first indexed read does not cover the next read.
+            r = run([indexed, use, ANSWER], answers="deny second", online=online, **where)
+            assert len(r["questions"]) == 2 and "savedTool" not in str(r["questions"][0]), r["questions"]
+            assert [c[0] for c in r["calls"]] == ["webpane_open", MADE[7:]], r["calls"]
+
+
 @check("a page from a site's guide opens as it is when the person only named the site")
 def _():
     def after(question, path, online):

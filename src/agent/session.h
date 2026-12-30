@@ -161,6 +161,7 @@ private:
     std::string listedHost;
     // The host and port exactly as listed: now, and at the model's last request.
     std::string listedAddress, shownAddress;
+    std::string initialAddress; // first catalog, before Skink navigates for this question
     bool localTurn = false;
     size_t priorTurns = 0, omittedTurns = 0;
     bool alternate = false; // its AI is alternateLocal
@@ -571,6 +572,7 @@ private:
   std::string savedToolNotes(Turn &turn, const std::string &site);
   void indexSiteTools(Turn &turn);
   std::string standingTools(const Turn &turn) const;
+  static bool expectedToolSite(const Turn &turn, const std::string &origin);
   std::string runIndexedTool(Turn &turn, const json &args);
   std::optional<std::vector<common_chat_msg>> withoutSavedTools(const Turn &turn, const std::vector<common_chat_msg> &messages) const;
   bool savedToolStands(const Turn &turn, const json &saved) const;
@@ -959,9 +961,13 @@ private:
                              const std::string &done = "");
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
+  struct ToolOpen {
+    std::string origin;
+    bool approved = false;
+  };
   std::string execute(Turn &turn, const std::string &name, const json &args,
                       const std::string &expectedEffect = {}, const json &indexed = nullptr,
-                      std::string *openedOrigin = nullptr);
+                      ToolOpen *opening = nullptr, bool approvedOpen = false);
   // Clicking and typing, and how far to go on a site. Used where the agent
   // does the asking; the old window and other clients keep their own gate.
   struct PageResult {
