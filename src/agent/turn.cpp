@@ -1242,9 +1242,20 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
   for (;;) {
     require(!turn.stopped);
     try {
-      if (turn.localTurn && !turn.omittedTurns)
-        return provider.generate(
-            {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
+      // Continue exactly the request the AI saw (after trimming and filtering),
+      // not a reconstruction from the store or a new selection of page text.
+      const auto capture = [&](const auto &sent, const auto &reply) {
+        if (turn.siteTrace && turn.chat->mayContinue && siteAuthoringOn() &&
+            reply.tool_calls.empty() && !reply.content.empty()) {
+          turn.writingContext = sent;
+          turn.writingContext.push_back(reply);
+        }
+      };
+      if (turn.localTurn && !turn.omittedTurns) {
+        auto reply = provider.generate({turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
+        capture(messages, reply);
+        return reply;
+      }
       auto sent = messages;
       if (turn.omittedTurns) {
         const auto first = afterTurns(sent, turn.omittedTurns);
@@ -1262,6 +1273,7 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       if (turn.line)
         step.held = &held;
       auto reply = provider.generate(step);
+      capture(sent, reply);
       // A shortened completion can echo a call that already ran. Reject
       // that response before any of its calls enter the action loop. IDs
       // can be reused in other turns, and a fresh ID can mean another step.
@@ -1488,6 +1500,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
     turn.toolNotes.clear();
     turn.siteTrace.reset();
+    turn.writingContext.clear();
     bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);

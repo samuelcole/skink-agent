@@ -178,7 +178,7 @@ bool siteHasTool(const vector<string> &sites, const string &name) {
   return find(sites.begin(), sites.end(), name) != sites.end();
 }
 
-string siteToolIndex(const json &tools, const vector<string> &sites) {
+string siteToolIndex(const json &tools, const vector<string> &sites, bool writing) {
   // A site names its tools, and a name reaches the AI as plain text.
   static const regex plain("[A-Za-z0-9_.-]{1,128}");
   string own, ours;
@@ -193,7 +193,7 @@ string siteToolIndex(const json &tools, const vector<string> &sites) {
         continue;
       const auto failures = tool.value("failures", json());
       const int failed = failures.is_number_integer() ? failures.get<int>() : 0;
-      if (failed >= kMostToolFailures)
+      if (!writing && failed >= kMostToolFailures)
         continue;
       ours += "\n- " + name + "(" + inputs(tool) + "): " + oneLine(wordsAt(tool, "description")) +
               (tool.value("destructive", json()) == true ? " (changes things)" : "") +
@@ -204,6 +204,9 @@ string siteToolIndex(const json &tools, const vector<string> &sites) {
   if (!own.empty())
     own = "This site offers its own tools: " + own +
           ". Prefer them: the site keeps them working.";
+  if (writing)
+    return own + (own.empty() ? "" : "\n") + (ours.empty() ? "You have no tools of your own yet for this site."
+                                                         : "Your tools for this site:" + ours);
   if (ours.empty())
     return own;
   return own + (own.empty() ? "" : "\n") +
@@ -312,7 +315,7 @@ SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &se
 
 string SiteGuides::keepTool(const string &origin, const json &sent, const PersonalTerms &terms,
                             const Check &mayKeep, const string &started,
-                            const vector<string> &recalled) const {
+                            const vector<string> &recalled, string *newTool) const {
   if (const auto check = checkTool(origin, sent, terms, recalled); !check.problem.empty())
     return check.problem;
   string why;
@@ -327,11 +330,14 @@ string SiteGuides::keepTool(const string &origin, const json &sent, const Person
     if (started != generation() || (mayWriteSteps && !mayWriteSteps()))
       return;
     auto kept = tools(origin);
+    const bool added = !::named(kept, tool.at("name"));
     if (!putSiteTool(kept, tool)) {
       why = "This site has " + to_string(kMostSavedTools) + " tools already. Mend one of those instead.";
       return;
     }
     saveTools(origin, kept);
+    if (added && newTool)
+      *newTool = tool.at("name").get<string>();
     why.clear();
   });
   return why;

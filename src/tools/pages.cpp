@@ -950,6 +950,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     steps.front().effect = "open_link";
   }
   const auto leaveToThem = [&](const PageStep &step) {
+    // An online chat can keep this attempted call in later turns, too.
+    turn.chat->mayContinue = false;
     const string name = quotedName(step);
     if (ranges::find(turn.yours, name) == turn.yours.end())
       turn.yours.push_back(name);
@@ -1934,10 +1936,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       for (auto &part : r.at("content"))
         if (part.is_object() && part.contains("type") && part.at("type") == "text")
           text += part.at("text").get<string>();
-      // Kept for learning now, before anything of Skink's is added to it.
       if (turn.siteTrace && !failed) {
         const auto site = resultSite(name, text);
-        turn.siteTrace->keepPage(site, text);
         // The words in the page's own menus. Compared in memory only: never
         // shown to the AI, logged or saved.
         const json menus = r.value("/_meta/skink/navigation"_json_pointer, json());

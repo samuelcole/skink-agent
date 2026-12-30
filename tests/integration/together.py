@@ -1765,12 +1765,29 @@ def sign_out_during_note():
         assert "workflows" in guide.read_text() and "Branches" not in guide.read_text()
 
 
-def on(client, server, task, account, what="say", typed=False, **meta):
+def no_writing_after_switch():
+    for switch in ("account", "model", "private"):
+        with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+            server.opens = True
+            server.gate("ann").set()
+            server.gate("answer note").set()
+            client.ended(on(client, server, "ann", "other" if switch == "account" else "one",
+                            model="other" if switch == "model" else "stand-in", typed=True,
+                            privateBrowsing=switch == "private"))
+            for _ in range(2):
+                client.ended(on(client, server, "ann", "one", "visit", typed=True, privateBrowsing=False))
+            guide = Path(client.store, "site-guides/https-library.example.json")
+            until(lambda: guide.exists() and any(w["x-skink"]["runs"] == 2 for w in
+                  json.loads(guide.read_text())["guide"]["workflows"]), "steps learned twice")
+            assert not server.gate("asked for note").wait(0.5), switch
+
+
+def on(client, server, task, account, what="say", typed=False, model="stand-in", **meta):
     if task not in client.sessions:
         client.new(task)
     return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=typed, **meta),
                         prompt=[dict(type="text", text=f"{what} task-{task}")],
-                        route=dict(api=server.base + "/other/v1", model="stand-in", key="key-" + account, account=account))
+                        route=dict(api=server.base + "/other/v1", model=model, key="key-" + account, account=account))
 
 
 def leave(client, server, account):
@@ -2401,6 +2418,7 @@ for name, check in [
     ("notes only when idle", notes_only_when_idle),
     ("sign out during note", sign_out_during_note),
     ("quit during note", quit_during_note),
+    ("no writing after switch", no_writing_after_switch),
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),

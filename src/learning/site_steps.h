@@ -16,9 +16,6 @@ struct SiteTrace {
     size_t after = 0; // number of completed steps when the page opened or was read
     std::string observed; // unmodified address for the in-memory disclosure check only
   };
-  // What each page itself returned, before Skink adds a word. The newest go last.
-  std::vector<std::pair<std::string, std::string>> pages; // origin and text
-  void keepPage(const std::string &origin, const std::string &text);
   std::string generation; // captured before the first page action
   std::vector<Entry> steps;
   std::vector<Entry> reads; // origin, path and title

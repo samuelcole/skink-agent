@@ -312,6 +312,7 @@ private:
     std::atomic_bool learnStopped{false}; // optional question and, with several tasks, saved tools
     bool useSteps = false;              // learned guides, and the site's own, may be used
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
+    std::vector<common_chat_msg> writingContext; // exact final generation, never persisted
     std::string textSite;               // the last site whose own llms.txt was looked for
     bool savedToolsRun = false;         // the window can run tools Skink wrote
     // What this turn's AI was told of them: the site, and the words.
@@ -566,7 +567,8 @@ private:
     SiteTrace trace;
     PersonalTerms terms;
     std::vector<std::string> recalled;
-    std::string system, asked;
+    std::vector<common_chat_msg> conversation;
+    common_chat_tool topic;
     // Set when the AI may also write a tool for the site that was open.
     std::string open;
     size_t longest = 0; // a tool's name
@@ -705,6 +707,11 @@ private:
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // No continuation after switching AI, leaving its account or restoring
+    // history whose original recipients we can't establish.
+    bool mayContinue = true;
+    std::string writingModel;
+    std::shared_ptr<std::atomic_bool> writingAccount;
     // How far Skink set itself to go in this chat, by the site's origin, for
     // and what the person's settings for that site were then. Once they choose
     // something else, their choice counts and this doesn't: see actingLevel().
