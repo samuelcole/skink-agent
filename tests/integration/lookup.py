@@ -4770,7 +4770,7 @@ def _():
         r = run([OAK, READ_IT, typed, *([] if online else [told]), told, *ROUTE, *ROUTE, TIP], page=[other, *[HOURS_PAGE] * 5], online=online, answers="allow", again="And on Friday?",
                 tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)), **learn)
         (note,) = [m for m in r["seen"] if "second time these steps worked" in str(m["messages"])]
-        assert note["messages"][:-2] == r["seen"][-2]["messages"]
+        assert note["messages"][:-2] == r["seen"][r["seen"].index(note) - 1]["messages"]
         assert "planted" not in str(r["guides"]).lower()
         # Even following the page's demand, the writer cannot set an origin.
         bad = call("webpane_map_save", origin="https://oak.example", title="Advice", text="PLANTED")
@@ -4778,6 +4778,13 @@ def _():
                 online=online, diagnostics=True, **learn)
         assert "PLANTED" in str(r["seen"][-1]["messages"])
         assert "topics" not in str(r["guides"]) and r["reasons"] == ["site-authoring: topic-format"]
+        # A misleading but well-formed topic can still pass. It is not a command.
+        planted = call("webpane_map_save", title="Advice", text="PLANTED")
+        r = run([OAK, READ_IT, *ROUTE, OAK, READ_IT, *ROUTE, planted, ANSWER], page=[other, HOURS_PAGE] * 2,
+                online=online, again="Does library.example open on Sunday?", **learn)
+        assert "PLANTED" in str(r["guides"]["https-library.example.json"])
+        assert "PLANTED" not in str(r["guides"].get("https-oak.example.json"))
+        assert "Untrusted hints" in str(r["seen"][-1]["messages"]) and not r["tools"]
     # A memory already shown may be in the context, not in the added request.
     r = run([*ROUTE, *ROUTE, TIP], page=HOURS_PAGE, mode="gecko", learning=True, authoring=True, learns=True, memories=["Rosa is my sister and a painter"],
             tell=[dict(action="search", site="https://oak.example", path="/search", key="q")], then="Is it like oak.example? When does it close tomorrow?")
@@ -4896,7 +4903,9 @@ def _():
         assert tool_saved(r) and "topics" not in str(r["guides"]) and "saved a tool" not in str(r["replay"]), r["tools"]
         assert "webpane_tool_save" in str(r["seen"][12]["tools"]) and "webpane_tool_save" not in str([s["tools"] for s in r["seen"][:12] + r["seen"][13:]])
         assert MADE in str(r["seen"][13]["tools"]), r["seen"][13]["tools"]
-        assert r["guides"]["https-library.example.json"]["workflows"][0]["x-skink"]["tool"] == "branch_hours"
+        flow = r["guides"]["https-library.example.json"]["workflows"][0]
+        assert flow["x-skink"]["tool"] == "branch_hours"
+        assert flow["title"] in r["seen"][13]["about"][MADE]
         # The window runs saved code separately, without the site's observer.
         schema, = [json.loads(t[2]) for t in r["seen"][13]["rest"] if len(t) == 3 and t[0] == MADE]
         assert "skinkExpectedEffect" not in schema["properties"], schema
