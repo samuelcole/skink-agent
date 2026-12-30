@@ -590,6 +590,16 @@ def a_check_only_names_the_open_that_ran():
                                                if step == opened], events
 
         server.during = None
+        # A successful open already has the right wording without an extra mark.
+        a.open()
+        server.replies["webpane_open"] = (json.dumps(dict(CHECK, status=200)), False)
+        assert a.ask("Find shoes.", opening) == [opening]
+        assert a.handoffs and a.steps[-1] == opened, a.steps
+        assert "result" in a.rpc("session/close", sessionId=a.sid)
+        a.open(a.sid)
+        assert a.steps[-1] == opened, a.steps
+        assert not any("openedCheck" in e for e in task_events(root, a.sid))
+
         a.open()
         server.replies["webpane_open"] = (json.dumps(dict(CHECK, title="Sign in")), True)
         assert a.ask("Find shoes.", opening) == [opening]
