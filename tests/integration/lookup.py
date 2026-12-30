@@ -4940,14 +4940,18 @@ def _():
             assert r["metas"][-1]["skink"]["savedTool"]["readsOnly"] == more["readsOnly"]
             assert "page.all(selector)" in str(r["seen"][12]["about"]), r["seen"][12]["about"]
             assert ("It only reads." in str(r["seen"][13]["about"])) == (not asks), r["seen"][13]["about"]
-    # One saved as both, by hand or by a damaged file, asks.
+    # One saved as both, by hand or by a damaged file, isn't offered.
     both = dict(version=1, site="https://library.example", tools=[dict(HOURS_TOOL, readsOnly=True, destructive=True, revision="r1")])
     r = run([*ROUTE, use, ANSWER], plant=both, answers="deny", **{**learn, "then": None, "again": None})
+    assert MADE not in str(r["seen"][0]) and MADE not in str(r["seen"][2]["tools"]), r["seen"][2]["tools"]
     assert not [c for c in r["calls"] if "_page__" in c[0]], (r["questions"], r["calls"])
-    # A memory was used in this chat, so what it asks the site for could tell of it.
-    r = run([*ROUTE, *ROUTE, save_tool(readsOnly=True), use, ANSWER], answers="deny", recall="allow",
-            memories=["The kettle at home is blue."], **learn)
-    assert len(r["questions"]) == 1 and not [c for c in r["calls"] if "_page__" in c[0]], (r["questions"], r["calls"])
+    # In a chat that used a memory too, but the memory can't go into its input.
+    secret = "The kettle at home is blue and leaks."
+    for branch, runs in (("Oak", True), (secret, False)):
+        r = run([*ROUTE, *ROUTE, save_tool(readsOnly=True), {"tool": MADE, "args": {"branch": branch}}, ANSWER], answers="deny",
+                memories=[secret], **learn)
+        ran = [c for c in r["calls"] if "_page__" in c[0]]
+        assert secret in str(r["seen"]) and not r["questions"] and bool(ran) == runs, (branch, r["questions"], ran)
 
 
 @check("a saved tool stays out of the way of the site's own, a setting that says no, and a window that can't run it")
