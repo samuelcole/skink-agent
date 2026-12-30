@@ -1615,6 +1615,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.keptOpen = false;
     turn.recalledSite = false; // Only this message's recall can suggest a site.
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
+    turn.visitSites.clear();
+    turn.linkOutline.clear();
     turn.leftNote.clear();
     turn.searchText.clear();
     turn.takingUp = nullptr;

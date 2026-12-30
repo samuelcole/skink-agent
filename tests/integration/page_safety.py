@@ -60,12 +60,16 @@ class Pages(BaseHTTPRequestHandler):
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in (
                 "webpane_open", "webpane_read", "webpane_act", "webpane_point", "webpane_close", "web_search",
                 "browser_choose",                 "linked__find", SITE_TOOL)])
+            if 'webpane_snapshot' in self.server.replies:
+                result['tools'].append(dict(name='webpane_snapshot', inputSchema=dict(type='object')))
             if getattr(self.server, "observe", None) and self.server.calls:
                 result["_meta"] = dict(skink=dict(openPage=self.server.observe()))
         elif request["method"] == "tools/call":
             name = request["params"]["name"]
             if name == "webpane_targets":  # what the window says is on the page
                 refs = request["params"]["arguments"]["refs"]
+                if hasattr(self.server, "targets"):
+                    return self.answer(request, dict(content=[], structuredContent=self.server.targets(refs)))
                 return self.answer(request, dict(content=[], structuredContent=dict(
                     origin=ORIGIN, document="doc-1", targets=[dict(
                         role="textbox", name="Search", clickAlwaysAsks=False, enterAlwaysAsks=False,
@@ -114,7 +118,11 @@ class Agent:
             if msg.get("method") == "session/request_permission":
                 self.questions.append(msg["params"]["toolCall"])
             if msg.get("method") in ("session/request_permission", "_skink/recalled"):
-                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId="allow")))
+                if msg["method"] == "session/request_permission" and hasattr(self.server, "decide"):
+                    choice = self.server.decide()
+                else:
+                    choice = "allow"
+                self.send(id=msg["id"], result=dict(outcome=dict(outcome="selected", optionId=choice)))
             update = msg.get("params", {}).get("update", {})
             if update.get("sessionUpdate") == "agent_message_chunk":
                 self.answer += update["content"]["text"]
@@ -269,6 +277,88 @@ def marked_beyond_prompt_limit():
                 assert "from your memory" in a.tools[0][1], a.tools
                 calls = [json.loads(line) for line in (root / "memory/calls").read_text().splitlines()]
                 assert [p["arguments"]["top_k"] for p in calls if p["name"] == "recall"] == [10]
+
+
+def recalled_site_link():
+    # A visit names the origin, not the new result. A direct URL must never
+    # get through as an open, even after a link with that address was seen.
+    url = ORIGIN + '/detail?item=1'
+    snapshot = ('webpane_snapshot', {})
+    opening = ('webpane_open', dict(url=url))
+    with store([]) as (root, server):
+        (root / 'memory/facts').write_text(json.dumps([dict(content='Searched Shop for jackets.', provenance=dict(
+            source='observed', site=ORIGIN, fragment=None, at='2026-01-12T13:00:00Z', chat_id='earlier'))]))
+        server.replies['webpane_snapshot'] = (f'- link "Blue coat" -> {url} [ref=e8]', False)
+        target = dict(role='link', name='Blue coat', goes=url, clickAlwaysAsks=False,
+                      enterAlwaysAsks=False, secret=False)
+        page = dict(origin=ORIGIN, document='doc-1')
+        server.targets = lambda refs: dict(page, targets=[target if ref == 'e8' else None for ref in refs])
+        with agent(root, server, learning=True, episodes=True, browsing=True) as a:
+            a.open()
+            def effect():
+                step, = a.questions[0]['_meta']['skink']['ask']['steps']
+                return step['agent']['effect']
+
+            # The model can't label a press as an agent-verified link.
+            for label in ('open_link', 'unsure'):
+                a.ask('Find me something to wear.', snapshot, ('webpane_act', dict(
+                    actions=[dict(do='click', ref='e8', effect=label)])))
+                assert len(a.questions) == 1 and effect() == 'unsure', a.questions
+            calls = a.ask('Find me something to wear.', snapshot, opening)
+            # The agent may take another look after the press.
+            assert calls[0] == snapshot and [name for name, _ in calls if name != 'webpane_snapshot'] == ['webpane_act'], (calls, a.tools)
+            assert len(a.questions) == 1 and 'Blue coat' in str(a.questions), a.questions
+            assert effect() == 'open_link', a.questions
+            action, = calls[1][1]['actions']
+            assert action['ref'] == 'e8' and action['do'] == 'click', action
+            assert all(status == 'completed' for status, _ in a.tools), a.tools
+            # A prior turn's snapshot does not license another click.
+            assert not a.ask('Another one.', opening)
+            hint = a.tools[-1][1]
+            assert 'webpane_snapshot' in hint and 'search' in hint and 'webpane_open' not in hint, hint
+            assert a.ask('Another one.', snapshot, ('webpane_open', dict(url=url + '&extra=1'))) == [snapshot]
+            assert not a.questions
+            original_outline = server.replies['webpane_snapshot']
+            server.replies['webpane_snapshot'] = (original_outline[0] + f'\n- link "Photo" -> {url} [ref=e9]', False)
+            assert a.ask('Another one.', snapshot, opening) == [snapshot] and not a.questions
+            # Even a real, uniquely matching link may contain remembered words.
+            private = url + '&q=Searched%20Shop%20for%20jackets.'
+            target['goes'] = private
+            server.replies['webpane_snapshot'] = (f'- link "Blue coat" -> {private} [ref=e8]', False)
+            assert a.ask('Another one.', snapshot, ('webpane_open', dict(url=private))) == [snapshot] and not a.questions
+            target['goes'] = url
+            server.replies['webpane_snapshot'] = original_outline
+            # The hint in the outline isn't authority, even for a correct address.
+            for fields, key, changed in ((target, 'goes', url + '&changed=1'),
+                                         (target, 'role', 'button'), (page, 'origin', 'https://other.example')):
+                original = fields[key]
+                fields[key] = changed
+                assert a.ask('Another one.', snapshot, opening) == [snapshot] and not a.questions
+                fields[key] = original
+
+            # Asking once per press also applies at Do it for me. You drive
+            # still forbids it, even if the person would say yes.
+            permissions = root / 'permissions'
+            permissions.mkdir(exist_ok=True)
+            for level in (1, 4):
+                acting = dict(ceiling=level, origins={ORIGIN: dict(ceiling=level, useAsDefault=True)})
+                (permissions / 'grants.json').write_text(json.dumps(dict(
+                    version=1, revision=level, access=[], tools={}, acting=acting)))
+                calls = a.ask('Another one.', snapshot, opening)
+                if level == 1:
+                    assert calls == [snapshot] and not a.questions, (calls, a.questions)
+                else:
+                    assert len(a.questions) == 1 and effect() == 'open_link', a.questions
+                    assert [name for name, _ in calls if name != 'webpane_snapshot'] == ['webpane_act']
+
+            def move():
+                page['document'] = 'doc-2'
+                return 'allow'
+
+            server.decide = move
+            assert a.ask('Another one.', snapshot, opening) == [snapshot] and len(a.questions) == 1
+            server.decide = lambda: 'deny'
+            assert a.ask('Another one.', snapshot, opening) == [snapshot] and len(a.questions) == 1
 
 
 def memory_stays_away_from_pages():
@@ -675,7 +765,7 @@ for case in ("passes", "persistent", "stop", "error", "second", "query", "action
         failures += 1
         print("FAILED check_wait", case, str(error)[:600])
 
-for check in (learning_by_hand, closing_a_page, settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
+for check in (recalled_site_link, learning_by_hand, closing_a_page, settings_manage_site_searches, search_permission, search_limit, malformed_search, legacy_search, memory_stays_away_from_pages, marked_beyond_prompt_limit, a_bot_check_goes_to_the_person,
               learned_sites_hold_nothing_personal):
     try:
         check()

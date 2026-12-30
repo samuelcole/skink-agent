@@ -316,6 +316,8 @@ private:
     std::vector<std::pair<std::string, std::string>> toolNotes;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
+    std::set<std::string> visitSites; // observed origins shown this turn
+    std::string linkOutline; // ref hints only; the window checks the live link
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
   };
   std::map<std::string, Turn> turns;
@@ -942,7 +944,7 @@ private:
   // permission is the person's answer, if they were asked. It's set at once, so
   // it's still known if the call then throws.
   PageResult actOnPage(Turn &turn, const json &call, const json &args,
-                       std::string &permission);
+                       std::string &permission, const std::string &link);
   PageResult setSiteLevel(Turn &turn, const json &call, const json &args,
                           std::string &permission);
   struct FrameRoute {
