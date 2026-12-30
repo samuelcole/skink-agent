@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <future>
 using namespace std;
 using json = nlohmann::json;
@@ -366,16 +367,24 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   const auto safe = [&](const string &words) {
     return allowed() && !disclosesMemory(json::parse(words), lesson.recalled, {});
   };
+  // Nothing goes to the finished task. In particular, don't log the model's
+  // reply, exception text or refusal message: any of them can contain user data.
+  const bool diagnose = environmentVariable("SKINK_AUTHORING_DIAGNOSTICS") == "1";
+  const auto report = [&](const char *reason) {
+    if (diagnose)
+      fprintf(stderr, "site-authoring: %s\n", reason);
+  };
   mutex guard;
   condition_variable answered;
-  bool over = false;
+  bool over = false, timedOut = false;
   auto limit = async(launch::async, [&] {
     unique_lock<mutex> lock(guard);
     if (!answered.wait_for(lock, chrono::seconds(10), [&] { return over; }))
-      learnStopped = true;
+      timedOut = !learnStopped.exchange(true);
   });
   string said;
   json tool;
+  const char *failed = nullptr;
   try {
     // A refused tool can be put right once, from what the refusal says.
     for (int tries = 2; tries && allowed(); --tries) {
@@ -383,20 +392,27 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
       const auto reply = provider.generate({"memory-behind", asked, tools, {}, !offers, &learnStopped});
       if (reply.tool_calls.empty()) {
         said = reply.content;
+        if (said.empty()) failed = "empty-reply";
         break;
       }
-      if (!offers || reply.tool_calls.size() != 1 || reply.tool_calls[0].name != kSaveTool)
+      if (!offers || reply.tool_calls.size() != 1 || reply.tool_calls[0].name != kSaveTool) {
+        failed = "unexpected-call";
         break;
-      const auto sent = json::parse(reply.tool_calls[0].arguments);
-      string why;
+      }
+      const auto sent = json::parse(reply.tool_calls[0].arguments, nullptr, false);
+      if (sent.is_discarded()) {
+        failed = "tool-format";
+        break;
+      }
+      SiteGuides::ToolCheck check;
       const string name = sent.is_object() && sent.value("name", json()).is_string() ? sent.at("name") : json("");
       if (name.size() > lesson.longest)
-        why = "Its name is too long.";
+        check = {"Its name is too long.", "tool-name"};
       else if (siteHasTool(lesson.sites, name))
-        why = "The site has a tool with that name.";
+        check = {"The site has a tool with that name.", "tool-name"};
       else
-        why = siteGuides.checkTool(site->origin, sent, lesson.terms, lesson.recalled);
-      if (why.empty()) {
+        check = siteGuides.checkTool(site->origin, sent, lesson.terms, lesson.recalled);
+      if (check.problem.empty()) {
         tool = sent;
         break;
       }
@@ -404,12 +420,13 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
       result.role = "tool";
       result.tool_name = kSaveTool;
       result.tool_call_id = reply.tool_calls[0].id;
-      result.content = "Not saved. " + why;
+      report(check.reason);
+      result.content = "Not saved. " + check.problem;
       asked.push_back(reply);
       asked.push_back(result);
     }
   } catch (...) {
-    said.clear(); // the steps are saved already
+    failed = "provider-error"; // the steps are saved already
   }
   {
     lock_guard<mutex> lock(guard);
@@ -417,12 +434,24 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
   }
   answered.notify_all();
   limit.wait();
-  if (!allowed() || (said.empty() && tool.is_null()))
-    return;
-  if (!tool.is_null()) {
-    if (!siteGuides.keepTool(site->origin, tool, lesson.terms, safe, lesson.trace.generation, lesson.recalled).empty())
-      return;
-    said = "nothing"; // settled: these steps are not asked about again
+  if (!allowed())
+    return report(timedOut ? "deadline" : "cancelled");
+  if (failed)
+    return report(failed);
+  if (said.empty() && tool.is_null())
+    return; // both attempts already reported
+  try {
+    if (!tool.is_null()) {
+      if (!siteGuides.keepTool(site->origin, tool, lesson.terms, safe, lesson.trace.generation, lesson.recalled).empty())
+        return report("tool-not-kept");
+      said = "nothing"; // settled: these steps are not asked about again
+    }
+    const auto why = siteGuides.takeTopic(site->origin, site->repeated, said, lesson.terms, safe,
+                                          lesson.trace.generation, lesson.recalled);
+    if (why == "not safe to keep") report("topic-private");
+    else if (why == "no text" || why == "too long") report("topic-format");
+    else if (!why.empty() && why != "nothing") report("topic-not-kept");
+  } catch (...) {
+    report("storage-error");
   }
-  siteGuides.takeTopic(site->origin, site->repeated, said, lesson.terms, safe, lesson.trace.generation, lesson.recalled);
 }

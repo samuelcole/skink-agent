@@ -221,7 +221,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         other=None, memories=None, unreadable=False, after_call=None, trusted=None, nudge=None, lists_fail=(), lists_bad=False, learns=False, tell=(), forget_after=None,
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn",
-        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False):
+        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False, diagnostics=False):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -329,9 +329,14 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
                 extra.setdefault("_meta", {})["privateBrowsing"] = private
             return extra
 
+        errors = Path(root, "diagnostics")
+        if diagnostics:
+            env["SKINK_AUTHORING_DIAGNOSTICS"] = "1"
+
         def launch():
-            started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
-                                       text=True, encoding="utf-8", env=env)
+            with errors.open("ab") as stderr:
+                started = subprocess.Popen([binary, mode, "local", root + "/store"], stdin=-1, stdout=-1,
+                                           text=True, encoding="utf-8", env=env, stderr=stderr if diagnostics else None)
             if mode == "gecko":
                 assert started.stdout.readline().startswith("skink-agent ")
             return started
@@ -495,12 +500,13 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         guides = {p.name: json.loads(p.read_text(encoding="utf-8")).get("guide" if learning else "searches")
                   for p in Path(root, "store/site-guides").glob("*.json")}
         made = [json.loads(p.read_text(encoding="utf-8")) for p in Path(root, "store/site-guides").glob("*.tools")]
+        reasons = errors.read_text(encoding="utf-8").splitlines()
     server.shutdown()
     said = "".join(u["content"]["text"] for u in updates if u["sessionUpdate"] == "agent_message_chunk")
     return dict(calls=server.calls, metas=server.metas, searches=server.searches, seen=seen, said=said, log=log, resumed=resumed,
                 steps=steps(updates), replayed=steps(replay), updates=updates, replay=replay, asked=asked, stop=ended["stopReason"],
                 online=server.online_seen, error=ended.get("error"), guides=guides, told=told, reopened=reopened,
-                kept=kept, asked_memory=asked_memory, files=server.asked_files, questions=server.questions, took=took, cut=cut, tools=made)
+                kept=kept, asked_memory=asked_memory, files=server.asked_files, questions=server.questions, took=took, cut=cut, tools=made, reasons=reasons)
 
 
 HANDED = "Handed back the page"  # what the window's button sends, for the model only
@@ -4649,6 +4655,35 @@ MADE = "pages__library_example_page__branch_hours"
 
 def save_tool(**changes):
     return {"tool": "pages__webpane_tool_save", "args": {**HOURS_TOOL, **changes}}
+
+
+@check("a whole function isn't the body of a saved tool; the AI may correct it once")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
+    for code in ("async function (input) { return input; }", "async (input) => { return input; }",
+                 "/* a helper */ function () { return 2; }", "x => x.value"):
+        r = run([*ROUTE, *ROUTE, save_tool(code=code), save_tool()], **learn)
+        assert tool_saved(r) and len(r["seen"]) == 14, r["tools"]
+        assert "function body" in r["seen"][-1]["messages"][-1]["content"]
+        assert r["reasons"] == ["site-authoring: tool-body"], r["reasons"]
+    code = "function read(x) { return x; } return [input].map(x => read(x));"
+    r = run([*ROUTE, *ROUTE, save_tool(code=code)], **learn)
+    assert code in str(r["tools"]) and not r["reasons"]
+
+
+@check("authoring diagnostics explain refusals without recording the site, words or code")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, runs_tools=True,
+                 open_page={"host": "library.example"}, then="When does it close tomorrow?", diagnostics=True)
+    for replies, reasons in [([{"text": "Topic: Calendar\nThe counter resets tomorrow."}], ["topic-private"]),
+                             ([save_tool(code="return 'tomorrow';")] * 2, ["tool-private"] * 2),
+                             ([{"text": "No second line"}], ["topic-format"]),
+                             ([{"fails": True}], ["provider-error"])]:
+        r = run([*ROUTE, *ROUTE, *replies], **learn)
+        assert not r["tools"] and "topics" not in str(r["guides"])
+        assert r["reasons"] == ["site-authoring: " + reason for reason in reasons], r["reasons"]
+        assert "site-authoring:" not in r["log"] + str(r["replay"])
 
 
 @check("the second time, the AI may save a tool, and the next time it's offered beside the site's own and asked about")

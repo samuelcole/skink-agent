@@ -7,6 +7,7 @@
 #include <fstream>
 #include <regex>
 #include <set>
+#include <string_view>
 using namespace std;
 using json = nlohmann::json;
 
@@ -65,6 +66,52 @@ string inputs(const json &tool) {
   return out;
 }
 } // namespace
+
+// The window inserts code inside an async function. An anonymous function
+// declaration there won't parse, and a bare arrow just creates a function
+// without calling it. Recognize those opening tokens, not nested callbacks
+// or named helpers. This is a format check, not a JavaScript parser.
+static bool functionInsteadOfBody(string_view code) {
+  const auto skip = [&] {
+    while (!code.empty()) {
+      code.remove_prefix(min(code.size(), code.find_first_not_of(" \t\r\n\f\v")));
+      if (code.starts_with("//"))
+        code.remove_prefix(min(code.size(), code.find_first_of("\r\n")));
+      else if (code.starts_with("/*")) {
+        const auto end = code.find("*/", 2);
+        code.remove_prefix(end == string_view::npos ? code.size() : end + 2);
+      } else
+        break;
+    }
+  };
+  const auto take = [&](string_view token) {
+    if (!code.starts_with(token))
+      return false;
+    code.remove_prefix(token.size());
+    skip();
+    return true;
+  };
+  const auto identifier = [&] {
+    constexpr string_view chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$";
+    const auto n = min(code.size(), code.find_first_not_of(chars));
+    const auto name = code.substr(0, n);
+    code.remove_prefix(n);
+    skip();
+    return name;
+  };
+  skip();
+  auto name = identifier();
+  if (name == "async" && !code.starts_with("=>"))
+    name = identifier();
+  if (name == "function")
+    return code.starts_with('(');
+  if (!name.empty())
+    return code.starts_with("=>");
+  if (!take("("))
+    return false;
+  identifier(); // zero or one plain parameter, as in the advertised signature
+  return take(")") && code.starts_with("=>");
+}
 
 json parseSiteTool(const json &sent, const PersonalTerms &terms, string &problem) {
   static const regex plain("[a-z][a-z0-9_]{0,47}");
@@ -216,14 +263,17 @@ void SiteGuides::saveTools(const string &origin, const json &tools) const {
   saveStore(toolsFile(origin), json({{"version", 1}, {"site", origin}, {"tools", tools}}).dump());
 }
 
-string SiteGuides::checkTool(const string &origin, const json &sent, const PersonalTerms &terms,
-                             const vector<string> &recalled) const {
+SiteGuides::ToolCheck SiteGuides::checkTool(const string &origin, const json &sent, const PersonalTerms &terms,
+                                            const vector<string> &recalled) const {
   if (folder.empty() || !publicSite(origin))
-    return "Tools can't be saved for this site.";
+    return {"Tools can't be saved for this site.", "tool-site"};
   string why;
   const auto tool = parseSiteTool(sent, terms, why);
   if (tool.is_null())
-    return why;
+    return {why};
+  if (functionInsteadOfBody(tool.at("code").get_ref<const string &>()))
+    return {"Give only the function body, not a function or an arrow. Use input directly and return JSON data.",
+            "tool-body"};
   auto own = terms.said;
   for (const auto &memory : recalled)
     own.merge(wordsOf(memory));
@@ -246,8 +296,8 @@ string SiteGuides::checkTool(const string &origin, const json &sent, const Perso
     if (holdsOwnWord(bare, {word}))
       held += (held.empty() ? "" : ", ") + utf8(word);
   if (!held.empty())
-    return "It holds words the user said, or ones from a memory: " + held + ". Use other words, or take "
-           "them as an input, so the tool holds nothing about the user.";
+    return {"It holds words the user said, or ones from a memory: " + held + ". Use other words, or take "
+            "them as an input, so the tool holds nothing about the user.", "tool-private"};
   auto numbers = terms.numbers;
   for (const auto &text : terms.typed)
     numbers.merge(numbersIn(text));
@@ -255,16 +305,16 @@ string SiteGuides::checkTool(const string &origin, const json &sent, const Perso
     numbers.merge(numbersIn(memory));
   erase_if(numbers, [&](const u32string &number) { return holdsNumber(origin, {number}); });
   if (holdsNumber(all, numbers))
-    return "It holds a number the user wrote, or one from a memory, perhaps spaced differently. Take it "
-           "as an input instead, so the tool holds nothing about the user.";
+    return {"It holds a number the user wrote, or one from a memory, perhaps spaced differently. Take it "
+            "as an input instead, so the tool holds nothing about the user.", "tool-private"};
   return {};
 }
 
 string SiteGuides::keepTool(const string &origin, const json &sent, const PersonalTerms &terms,
                             const Check &mayKeep, const string &started,
                             const vector<string> &recalled) const {
-  if (const auto why = checkTool(origin, sent, terms, recalled); !why.empty())
-    return why;
+  if (const auto check = checkTool(origin, sent, terms, recalled); !check.problem.empty())
+    return check.problem;
   string why;
   auto tool = parseSiteTool(sent, terms, why);
   if (!mayKeep || !mayKeep(tool.dump()))
