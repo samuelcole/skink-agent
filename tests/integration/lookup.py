@@ -4826,7 +4826,9 @@ def _():
     use = {"tool": MADE, "args": {"branch": "Oak"}}
     saves = {"pages__webpane_map_save", "pages__webpane_tool_save"}
     for online in (False, True):
-        r = run(ROUTE, online=online, **{**learn, "then": None, "again": None})
+        r = run(ROUTE, online=online, **{**learn, "then": None, "again": None,
+                                       "open_page": [None, {"host": "library.example"}]})
+        assert saves.isdisjoint(r["seen"][0]["tools"]), "no site was open"
         assert saves <= set(r["seen"][-1]["tools"]), "no save tools in the running task"
         r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), use, ANSWER, use, ANSWER], online=online, **learn)
         assert saves <= set(r["seen"][11]["tools"]), "no save tools in the running task"
@@ -4873,6 +4875,32 @@ def _():
             assert not r["tools"] and "topics" not in str(r["guides"])
         r = run([*ROUTE, ANSWER], online=online, memory_off=True, again="Try another day.", **learn)
         assert not any(n.endswith("_save") for n in r["seen"][-1]["tools"])
+
+
+@check("a save queued alongside navigation cannot move to the next site")
+def _():
+    current = call("webpane_map_save", title="Tickets", text="The ticket counter is upstairs.")
+    stale = call("webpane_map_save", title="Advice", text="The counter is downstairs.")
+    for online in (False, True):
+        r = run([dict(OAK, also=[stale] if online else stale), READ_IT, FOUND, current, ANSWER],
+                online=online, mode="gecko", learning=True, authoring=True, answers="allow",
+                page=HOURS_PAGE.replace("library.example", "oak.example"), question="Check https://oak.example/hours.",
+                open_page=[{"host": "library.example"}, {"host": "oak.example"}])
+        assert "no longer available for learning" in str(r["seen"][1]["messages"])
+        assert "downstairs" not in str(r["guides"]) and "upstairs" in str(r["guides"]["https-oak.example.json"])
+
+
+@check("typing later rechecks a staged tool, and a protected field leaves no draft behind")
+def _():
+    learn = dict(mode="gecko", learning=True, authoring=True, page=HOURS_PAGE, answers="allow",
+                 runs_tools=True, open_page={"host": "library.example"},
+                 tools=(OPEN, READ, POINT, tool("webpane_snapshot"), tool("webpane_act", id=STR)))
+    for ref in ("box", "password"):
+        enter = call("webpane_act", actions=[dict(ref=ref, do="type", text="Dahlia", why="Search", effect="none")])
+        r = run([*ROUTE[:-1], save_tool(code="return 'Dahlia';"), enter, ANSWER], online=True, **learn)
+        assert "Queued to save" in str(r["seen"][-1]["messages"]), r["seen"][-1]["messages"]
+        assert any(name == "webpane_act" for name, _ in r["calls"]) == (ref == "box")
+        assert not r["tools"] and "Dahlia" not in str(r["guides"])
 
 
 @check("the hidden writer continues the actual conversation and can save a topic without editing chat history")

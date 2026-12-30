@@ -2843,20 +2843,26 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // Authoring is local bookkeeping, not a receipt to send in the next chat turn.
       if (browserClient && !browserApprovals && turn.useSteps && siteAuthoringOn()) {
         set<string> drafts;
-        next.erase(remove_if(next.begin() + userIndex + 1, next.end(), [&](auto &message) {
-          if (message.role == "tool")
-            return drafts.contains(message.tool_call_id);
-          if (message.role != "assistant" || message.tool_calls.empty())
-            return false;
-          drafts.clear();
-          erase_if(message.tool_calls, [&](const auto &call) {
-            if (call.name != kSaveTool && call.name != kSaveTopic)
-              return false;
-            drafts.insert(call.id);
-            return true;
-          });
-          return message.tool_calls.empty() && message.content.empty();
-        }), next.end());
+        auto kept = next.begin() + userIndex + 1;
+        for (auto it = kept; it != next.end(); ++it) {
+          if (it->role == "assistant" && !it->tool_calls.empty()) {
+            drafts.clear();
+            erase_if(it->tool_calls, [&](const auto &call) {
+              if (call.name != kSaveTool && call.name != kSaveTopic)
+                return false;
+              drafts.insert(call.id);
+              return true;
+            });
+            if (it->tool_calls.empty() && it->content.empty())
+              continue;
+          } else if (it->role == "tool" && drafts.contains(it->tool_call_id)) {
+            continue;
+          }
+          if (kept != it)
+            *kept = std::move(*it);
+          ++kept;
+        }
+        next.erase(kept, next.end());
       }
       // Online chats keep tool results. A guide belongs to this turn only:
       // the person may forget it before the next one. Keep the page itself.
