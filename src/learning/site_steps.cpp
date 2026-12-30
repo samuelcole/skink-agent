@@ -383,20 +383,6 @@ void SiteTrace::publish(const string &origin, const string &text) {
       words.insert(word);
 }
 
-void SiteTrace::keepPage(const string &origin, const string &text) {
-  constexpr size_t most = 24576;
-  if (!publicSite(origin) || text.size() > most)
-    return;
-  pages.emplace_back(origin, text);
-  size_t size = 0;
-  for (const auto &[site, words] : pages)
-    size += words.size();
-  while (size > 4 * most) {
-    size -= pages.front().second.size();
-    pages.erase(pages.begin());
-  }
-}
-
 void SiteTrace::tool(const string &name) {
   constexpr string_view mark = "_page__";
   const auto at = name.find(mark);

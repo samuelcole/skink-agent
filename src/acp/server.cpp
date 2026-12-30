@@ -516,6 +516,13 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.useSteps = siteLearningOn() && browserClient && !browserApprovals &&
                         memoryEnabled &&
                         p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
+        turn.writingContext.clear();
+        const string model = routed ? (turn.localTurn ? "" : p.at("route").at("model").get<string>()) : modelName;
+        if (!turn.useSteps || (!chat.writingAccount && !chat.history.empty()) ||
+            (chat.writingAccount && (chat.writingAccount != target->left || chat.writingModel != model)))
+          chat.mayContinue = false;
+        chat.writingModel = model;
+        chat.writingAccount = target->left;
         if (turn.useSteps && userTyped && !handedBack && !turn.retry && !looks)
           try {
             turn.siteTrace.emplace().generation = siteGuides.generation();

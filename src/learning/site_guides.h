@@ -98,7 +98,8 @@ public:
   std::string takeTopic(const std::string &origin, const std::string &workflow,
                         const std::string &reply, const PersonalTerms &terms,
                         const Check &mayKeep, const std::string &started = {},
-                        const std::vector<std::string> &recalled = {}, bool checkOnly = false) const;
+                        const std::vector<std::string> &recalled = {}, bool checkOnly = false,
+                        const std::string &newTool = {}) const;
   // One part of the guide, for a model that was shown only its name. Empty if
   // there's no such part.
   std::string topic(const std::string &origin, const std::string &name) const;
@@ -111,7 +112,7 @@ public:
   // before the turn. Returns why not, worded for the AI, or nothing.
   std::string keepTool(const std::string &origin, const json &sent, const PersonalTerms &terms,
                        const Check &mayKeep, const std::string &started = {},
-                       const std::vector<std::string> &recalled = {}) const;
+                       const std::vector<std::string> &recalled = {}, std::string *newTool = nullptr) const;
   // The same checks, saving nothing: what the AI can put right before it's kept.
   struct ToolCheck {
     std::string problem; // for the AI; may include words from the chat
