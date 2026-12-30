@@ -66,6 +66,8 @@ class Server(ThreadingHTTPServer):
         self.refusals = {}  # task: [Retry-After, ...] still to be given
         self.mute = {}  # task: set once the AI may say whether to keep its words
         self.opens = False  # whether the browser can open pages
+        self.saved = False  # whether it can run a saved tool
+        self.offers = []
         self.checks = {}  # task: [check observed, page moved on]
         self.listing = {}  # task: [set once its tools are asked for, set to answer]
         self.slow = {}  # task: seconds it takes to say so
@@ -96,9 +98,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.pages(self.headers["Authorization"].removeprefix("Bearer page-"), request)
         server = self.server
         words = [m["content"] for m in request["messages"] if m["role"] == "user"][-1]
+        if "second time these steps worked" in words:
+            server.gate("asked for note").set()
+            return self.answer("note", "", request["messages"][-1])
         # "<what to do> task-<name>", and maybe a note of Skink's below it
         what, _, task = words.split("\n\n[Skink's note")[0].rpartition(" task-")
         what = what.rsplit("\n", 1)[-1]
+        if what == "branches":
+            server.offers.append("pages__library_example_page__branches" in json.dumps(request.get("tools", [])))
         others = {t for t in server.tasks if t != task and "task-" + t in json.dumps(request)}
         if others:
             server.problems.append(f"{task}'s AI was told about {others}")
@@ -159,6 +166,29 @@ class Handler(BaseHTTPRequestHandler):
         what = "hold" if what.endswith(", hold") else what
         if "Answer with one word" in str(last["content"]):
             event({"content": "yes"}, "stop")
+        elif what == "note":
+            if server.gate("wait for disconnect").is_set():
+                self.connection.settimeout(LIMIT)
+                try:
+                    assert not self.connection.recv(1)
+                except ConnectionError:
+                    pass
+                server.gate("disconnected").set()
+                return
+            server.gate("answer note").wait(LIMIT)
+            event({"content": "Topic: Branches\nThe timetable lists every branch."}, "stop")
+        elif what == "branches" and last["role"] == "user" and server.offers[-1]:
+            call = {"name": "pages__library_example_page__branches", "arguments": "{}"}
+            event({"tool_calls": [{"index": 0, "id": "saved", "type": "function", "function": call}]}, "tool_calls")
+        elif what == "visit":
+            route = ["home", "catalogue", "hours" if task == "ann" else "events"]
+            n = sum(t == task for t, _ in server.used) % 3
+            if last["role"] == "user" or n:
+                call = {"name": "pages__webpane_open", "arguments": json.dumps({"url": "https://library.example/" + route[n]})}
+                event({"tool_calls": [{"index": 0, "id": f"open-{n}", "type": "function", "function": call}]}, "tool_calls")
+            else:
+                server.gate(task).wait(LIMIT)
+                event({"content": "The library opens at nine."}, "stop")
         elif what.endswith("find what I did before") and last["role"] == "user":
             call = {"name": "tasks__search", "arguments": json.dumps({"query": "watering"})}
             event({"tool_calls": [{"index": 0, "id": "call-1", "type": "function", "function": call}]},
@@ -198,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
                 asked.set(), answer.wait(LIMIT)
             result = {"tools": [{"name": "test_page__search", "description": "search",
                                  "inputSchema": {"type": "object"}}]}
+            if self.server.saved:
+                result["_meta"] = dict(skink=dict(openPage=dict(host="library.example"), savedTools=True))
             if self.server.opens:
                 result["tools"].append({"name": "webpane_open", "description": "open", "inputSchema": {
                     "type": "object", "properties": {"url": {"type": "string"}}}})
@@ -208,10 +240,15 @@ class Handler(BaseHTTPRequestHandler):
                 seen.set()
         elif request["method"] == "tools/call":
             self.server.used.append((task, request["params"]["arguments"]))
-            result = {"content": [{"type": "text", "text": "page-of-" + task}]}
+            text = "page-of-" + task
+            if request["params"]["name"] == "webpane_open":
+                text = json.dumps({"url": request["params"]["arguments"]["url"], "title": "Library"})
+            result = {"content": [{"type": "text", "text": text}]}
             if task in self.server.checks:
                 page = dict(url="https://library.example/hours", title="Just a moment...", status=403)
                 result = dict(isError=True, content=[dict(type="text", text=json.dumps(page))])
+        elif request["method"] == "skink/site_file" and request["params"]["path"] == "/llms.txt":
+            result = {"origin": "https://library.example", "text": "# Library\n> Every branch."}
         body = json.dumps({"jsonrpc": "2.0", "id": request.get("id"), "result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -1188,6 +1225,109 @@ def remembering(slow=0, more=None, **options):
             yield client, server
 
 
+def learning_together():
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.opens = True
+        tasks = ("ann", "bob")
+        prompts = [client.prompt("visit", task, skinkTyped=True, privateBrowsing=False) for task in tasks]
+        until(lambda: len(server.used) == 6, "both routes")
+        for task in tasks:
+            server.gate(task).set()
+        for prompt in prompts:
+            client.ended(prompt)
+        guide = Path(client.store, "site-guides/https-library.example.json")
+        until(lambda: guide.exists() and {"/hours", "/events"} <= {
+            s["url"] for s in json.loads(guide.read_text())["guide"]["sections"]}, "both routes saved")
+
+
+def saved_tools_only_when_idle():
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.saved = True
+        folder = Path(client.store, "site-guides")
+        folder.mkdir(exist_ok=True)
+        tool = dict(name="branches", description="List the branches.", code="return window.branches;",
+                    inputSchema=dict(type="object", properties={}), readsOnly=True, destructive=False, revision="r1")
+        (folder / "https-library.example.tools").write_text(json.dumps(dict(version=1, site="https://library.example", tools=[tool])))
+        client.new("ann")
+        client.new("bob")
+
+        def ask():
+            server.offers.clear()
+            prompt = client.prompt("branches", "ann", skinkTyped=True, privateBrowsing=False)
+            until(lambda: server.offers, "a request with the page open")
+            return prompt
+
+        idle = ask()
+        assert server.offers[0], "saved tool missing on idle visit"
+        client.answer(client.question("ann"))
+        client.ended(idle)
+        assert server.used == [("ann", {})], server.used
+        server.used.clear()
+        busy = client.prompt("hold", "bob")
+        until(lambda: "bob" in server.asked, "other task running")
+        skipped = ask()
+        assert not server.offers[0], "saved tool offered alongside another task"
+        client.ended(skipped)
+        server.gate("bob").set()
+        client.ended(busy)
+        client.seen.clear()
+        interrupted = ask()
+        question = client.question("ann")
+        client.ended(client.prompt("say", "bob"))
+        client.answer(question)
+        client.ended(interrupted)
+        assert not server.used, "an old yes ran a saved tool after another task started"
+
+
+def notes_only_when_idle():
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.opens = True
+        server.gate("ann").set()
+        client.new("bob")
+        guide = Path(client.store, "site-guides/https-library.example.json")
+
+        def visit():
+            client.ended(client.prompt("visit", "ann", skinkTyped=True, privateBrowsing=False))
+
+        visit()
+        busy = client.prompt("hold", "bob")
+        until(lambda: "bob" in server.asked, "other task running")
+        visit()
+        until(lambda: guide.exists() and any(w["x-skink"]["runs"] == 2 for w in
+              json.loads(guide.read_text())["guide"]["workflows"]), "steps learned twice")
+        asked = server.gate("asked for note")
+        assert not asked.is_set()
+        server.gate("bob").set()
+        client.ended(busy)
+        visit()
+        assert asked.wait(5), "idle visit never asked"
+        # The answer is held, but the next message must not have to wait for it.
+        new = client.prompt("say", "bob")
+        assert client.reply(new, seconds=4)["result"]["stopReason"] == "end_turn"
+        assert "Branches" not in guide.read_text()
+        # Stop in another chat and the ten-second limit each end the
+        # optional request itself, without a new message to help them.
+        server.gate("wait for disconnect").set()
+        disconnected = server.gate("disconnected")
+        for cancel in (True, False):
+            asked.clear()
+            disconnected.clear()
+            visit()
+            assert asked.wait(5), "interrupted question never retried"
+            if cancel:
+                client.stop("bob")
+                assert disconnected.wait(4), "Stop did not end the idle question"
+            else:
+                assert not disconnected.wait(8), "question stopped early"
+                assert disconnected.wait(6), "question outlived its limit"
+        server.gate("wait for disconnect").clear()
+        asked.clear()
+        server.gate("answer note").set()
+        visit()
+        assert asked.wait(5), "interrupted question never retried"
+        until(lambda: "Branches" in guide.read_text(), "note saved")
+
+
 def looking_things_up():
     """One task is stopped while the window hasn't answered for its memories.
     Another looks something up meanwhile, and the memory service stays."""
@@ -1544,10 +1684,30 @@ def a_replaced_model_is_asked_nothing_more():
             assert {"ann", "bob"} <= {task for task, _, keeps in after if keeps}, (together, after)
 
 
-def on(client, server, task, account, what="say", typed=False):
+def sign_out_during_note():
+    """The window has already received the answer and dropped the live turn."""
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.opens = True
+        server.gate("ann").set()
+        server.gate("wait for disconnect").set()
+        client.ended(on(client, server, "bob", "other"))
+        for _ in range(2):
+            client.ended(on(client, server, "ann", "one", "visit", typed=True, privateBrowsing=False))
+        assert server.gate("asked for note").wait(5), "no question after the answer"
+        disconnected = server.gate("disconnected")
+        leave(client, server, "other")
+        assert not disconnected.wait(1), "leaving another account ended the question"
+        leave(client, server, "one")
+        assert disconnected.wait(4), "sign-out left the question running"
+        client.ended(client.prompt("say", "cat"))
+        guide = Path(client.store, "site-guides/https-library.example.json")
+        assert "workflows" in guide.read_text() and "Branches" not in guide.read_text()
+
+
+def on(client, server, task, account, what="say", typed=False, **meta):
     if task not in client.sessions:
         client.new(task)
-    return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=typed),
+    return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=typed, **meta),
                         prompt=[dict(type="text", text=f"{what} task-{task}")],
                         route=dict(api=server.base + "/other/v1", model="stand-in", key="key-" + account, account=account))
 
@@ -2174,6 +2334,10 @@ for name, check in [
     ("a page check holds no place", a_page_check_holds_no_place),
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
+    ("learning together", learning_together),
+    ("saved tools only when idle", saved_tools_only_when_idle),
+    ("notes only when idle", notes_only_when_idle),
+    ("sign out during note", sign_out_during_note),
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),

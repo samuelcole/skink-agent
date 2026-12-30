@@ -120,7 +120,10 @@ static json sentTool(const string &origin, const json &tool) {
 
 // Whether the window can run them, and this chat's level there lets Skink act.
 bool Session::mayUseSavedTools(const Turn &turn, const string &origin) const try {
-  return siteAuthoringOn() && turn.savedToolsRun && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
+  // Checked when listing and again after permission. Once another task has
+  // intervened, finishing it cannot revive an earlier offer or yes.
+  return turn.savedToolsRun && (!severalTasks || !turn.learnStopped) &&
+         siteAuthoringOn() && memoryEnabled && actingLevel(turn, origin) >= ActingLevel::WithOk;
 } catch (...) {
   return false; // settings that can't be read might have said no
 }
@@ -320,7 +323,8 @@ optional<Session::Lesson> Session::lesson(Turn &turn) {
 // Stop or quitting ends it. It's that turn's own provider, so the account is the
 // chat's too. Nothing it says is run or shown: it can only become a topic or a
 // tool.
-void Session::learnSites(const Lesson &lesson, Provider &provider) {
+void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
+  auto &learnStopped = turn.learnStopped;
   const auto mayKeep = [&](const string &) { return memoryEnabled.load(); };
   const auto learned = siteGuides.learn(lesson.trace, lesson.terms, mayKeep, lesson.recalled, true, true);
   // At most one question after a turn.
@@ -346,8 +350,21 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   vector<common_chat_tool> tools;
   if (offers)
     tools.push_back(lesson.save);
+  struct Place {
+    Line *line;
+    uint64_t ticket;
+    ~Place() {
+      if (ticket)
+        line->leave(ticket);
+    }
+  } place{turn.line, turn.line ? turn.line->joinIfIdle(learnStopped) : 0};
+  if (place.line && !place.ticket)
+    return;
+  // The gateway stops the request on sign-out. Also discard a reply that
+  // reached us just as the window withdrew this account.
+  const auto allowed = [&] { return !learnStopped && memoryEnabled && !*provider.left; };
   const auto safe = [&](const string &words) {
-    return !learnStopped && memoryEnabled && !disclosesMemory(json::parse(words), lesson.recalled, {});
+    return allowed() && !disclosesMemory(json::parse(words), lesson.recalled, {});
   };
   mutex guard;
   condition_variable answered;
@@ -361,7 +378,7 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   json tool;
   try {
     // A refused tool can be put right once, from what the refusal says.
-    for (int tries = 2; tries && !learnStopped; --tries) {
+    for (int tries = 2; tries && allowed(); --tries) {
       // Background work: a chat's own message goes first.
       const auto reply = provider.generate({"memory-behind", asked, tools, {}, !offers, &learnStopped});
       if (reply.tool_calls.empty()) {
@@ -400,7 +417,7 @@ void Session::learnSites(const Lesson &lesson, Provider &provider) {
   }
   answered.notify_all();
   limit.wait();
-  if (learnStopped || (said.empty() && tool.is_null()))
+  if (!allowed() || (said.empty() && tool.is_null()))
     return;
   if (!tool.is_null()) {
     if (!siteGuides.keepTool(site->origin, tool, lesson.terms, safe, lesson.trace.generation, lesson.recalled).empty())

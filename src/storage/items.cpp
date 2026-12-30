@@ -153,7 +153,7 @@ void recover(const filesystem::path &folder) {
 void Items::open(const string &root) {
   require(!root.empty());
   file = nativePath(root) / "items" / "items.json";
-  recoverPending();
+  recoverPending(kLongestWait);
 }
 
 bool Items::removalPending() const {
@@ -175,10 +175,44 @@ void Items::recoverPending(chrono::steady_clock::duration longest) const {
 }
 
 void Items::locked(const function<void()> &operation) const {
-  withFileLock(file.parent_path(), [&] {
-    recover(file.parent_path() / "removing");
-    operation();
-  });
+  // A local archive reader yields between logs. Only a failed OS lock
+  // attempt spends the reader's grace, not the time a local read takes.
+  gate->reader = true;
+  unique_lock local(gate->local);
+  gate->reader = false;
+  const auto directory = file.parent_path();
+  const auto until = chrono::steady_clock::now() + gate->grace;
+  do {
+    if (tryFileLock(directory, [&] {
+          gate->grace = chrono::milliseconds(50);
+          recover(directory / "removing");
+          operation();
+        }))
+      return;
+    if (chrono::steady_clock::now() >= until)
+      break;
+    this_thread::sleep_for(chrono::milliseconds(5));
+  } while (true);
+  // A burst of requests before Stop pays the timeout just once.
+  gate->grace = chrono::milliseconds(0);
+  throw ItemsUnreadable("Another process has the list");
+}
+
+void Items::readForTurn(const atomic_bool &stop, const function<void()> &operation) const {
+  const auto directory = file.parent_path();
+  const auto until = chrono::steady_clock::now() + kLongestWait;
+  while (!stop && chrono::steady_clock::now() < until) {
+    if (!gate->reader) {
+      unique_lock local(gate->local, try_to_lock);
+      if (local && !gate->reader && tryFileLock(directory, [&] {
+            recover(directory / "removing");
+            operation();
+          }))
+        return;
+    }
+    this_thread::sleep_for(chrono::milliseconds(5));
+  }
+  throw Held();
 }
 
 bool Items::everUsed() const { return filesystem::exists(file); }
@@ -231,11 +265,25 @@ json Items::list(bool archived) const {
   return chosen;
 }
 
+set<string> Items::identifiersLocked() const {
+  auto doc = load();
+  set<string> ids;
+  for (const auto &row : doc.at("items"))
+    ids.insert(row.at("identifier").get<string>());
+  return ids;
+}
+
 json Items::add(const json &request) const {
+  json item;
+  locked([&] { item = addLocked(request, TaskLog::mintIdentifier()); });
+  return item;
+}
+
+json Items::addLocked(const json &request, const string &identifier) const {
   onlyFields(request, {"action", "text", "url", "parent", "typed"});
   require(request.contains("text") || request.contains("url"));
   auto stamp = now();
-  json item = {{"identifier", TaskLog::mintIdentifier()},
+  json item = {{"identifier", identifier},
                {"created_at", stamp},
                {"updated_at", stamp},
                {"state", "open"}};
@@ -248,16 +296,14 @@ json Items::add(const json &request) const {
     if (request.at("typed").get<bool>())
       item["typed"] = true;
   }
-  locked([&] {
-    auto doc = load();
-    if (request.contains("parent")) {
-      auto parent = request.at("parent").get<string>();
-      find(doc.at("items"), parent);
-      item["parent"] = parent;
-    }
-    doc.at("items").push_back(item);
-    saveStore(file, doc.dump());
-  });
+  auto doc = load();
+  if (request.contains("parent")) {
+    auto parent = request.at("parent").get<string>();
+    find(doc.at("items"), parent);
+    item["parent"] = parent;
+  }
+  doc.at("items").push_back(item);
+  saveStore(file, doc.dump());
   return item;
 }
 
@@ -429,11 +475,7 @@ void Removal::publish(const filesystem::path &list, const string &data) const {
     home->sessions.swap(sessions);
 }
 
-void Items::remove(const string &id) const {
-  locked([&] { removeLocked(id, nullptr); });
-}
-
-void Items::removeLocked(const string &id, const Removal *removal) const {
+void Items::removeLocked(const string &id, const Removal &removal) const {
   auto doc = load();
   auto &items = doc.at("items");
   find(items, id);
@@ -443,8 +485,5 @@ void Items::removeLocked(const string &id, const Removal *removal) const {
     if (!ids.contains(item.at("identifier").get<string>()))
       kept.push_back(std::move(item));
   items = std::move(kept);
-  if (removal)
-    removal->commit(file, doc.dump());
-  else
-    saveStore(file, doc.dump());
+  removal.commit(file, doc.dump());
 }

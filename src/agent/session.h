@@ -309,6 +309,7 @@ private:
     // What they said, this turn, to sharing tasks done with another AI.
     std::optional<bool> othersShared;
     bool othersUnanswered = false; // asked, and nobody said yes or no
+    std::atomic_bool learnStopped{false}; // optional question and, with several tasks, saved tools
     bool useSteps = false;              // learned guides, and the site's own, may be used
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
     std::string textSite;               // the last site whose own llms.txt was looked for
@@ -573,10 +574,8 @@ private:
     std::vector<std::string> sites; // the names of the site's own tools
   };
   std::optional<Lesson> lesson(Turn &turn);
-  void learnSites(const Lesson &lesson, Provider &provider);
-  // Ends the question for a note: a new message, Stop or quitting. Cleared as
-  // each turn starts.
-  std::atomic_bool learnStopped{false};
+  void learnSites(Turn &turn, const Lesson &lesson, Provider &provider);
+  void stopLearning();
   // A site they told Skink of, and what to look for there: memory/favorites.cpp.
   struct Favorite {
     std::string url, search, context;

@@ -1,8 +1,13 @@
 #pragma once
+#include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <functional>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,6 +42,14 @@ class Items {
   using json = nlohmann::json;
   std::filesystem::path file;
   json load() const;
+  // Copies in chat stores use only recoverPending, which must never wait
+  // for a local lock while holding later locks.
+  struct Gate {
+    std::mutex local;
+    std::atomic_bool reader{false};
+    std::chrono::milliseconds grace{250}; // only the ACP reader changes this
+  };
+  std::shared_ptr<Gate> gate = std::make_shared<Gate>();
 
 public:
   void open(const std::string &root);
@@ -53,6 +66,8 @@ public:
   bool removalPending() const;
   // Recovery and the reads that depend on it share the writers' lock.
   void locked(const std::function<void()> &operation) const;
+  void readForTurn(const std::atomic_bool &stop,
+                   const std::function<void()> &operation) const;
   // True once the list has been written, not merely opened.
   bool everUsed() const;
   // Items on the list, or, with archived, those off it. An item under an
@@ -60,11 +75,12 @@ public:
   json list(bool archived) const;
   // text and/or url, parent, typed (the person typed the text)
   json add(const json &request) const;
+  json addLocked(const json &request, const std::string &identifier) const;
+  std::set<std::string> identifiersLocked() const;
   // id; text, url, page, state, sessionId. Text that isn't byPerson is no
   // longer what they typed.
   json updateLocked(const json &request, bool byPerson) const;
   // The item and everything nested under it.
   json branch(const std::string &id) const;
-  void remove(const std::string &id) const;
-  void removeLocked(const std::string &id, const Removal *removal) const;
+  void removeLocked(const std::string &id, const Removal &removal) const;
 };
