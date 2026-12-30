@@ -11,6 +11,7 @@
 #include <fstream>
 #include <future>
 #include <thread>
+#include <utility>
 #include <set>
 using namespace std;
 using json = nlohmann::json;
@@ -386,6 +387,33 @@ static void learnedSearch() {
   require(store.guides.searching(shop + "/search?q=Emma", true));
   require(!store.guides.searching(shop + "/search?q=Emma&more=x", true));
   require(!store.guides.searching(shop + "/search?other=Emma", true));
+}
+
+// Two tasks share one store. Hold the first inside its write until the
+// second has had longer than the allowance for a busy *other process*.
+static void overlappingSaves() {
+  Store store;
+  promise<void> writing, resume;
+  auto ready = resume.get_future();
+  bool first = true;
+  store.guides.open(store.root.string(), [&] {
+    if (exchange(first, false)) {
+      writing.set_value();
+      ready.wait();
+    }
+    return true;
+  });
+  SiteTrace hours, events;
+  hours.read(shop + "/hours");
+  events.read(shop + "/events");
+  auto a = async(launch::async, [&] { return store.learn(hours); });
+  writing.get_future().wait();
+  auto b = async(launch::async, [&] { return store.learn(events); });
+  b.wait_for(chrono::milliseconds(400));
+  resume.set_value();
+  require(!a.get().empty());
+  require(!b.get().empty());
+  require(all(store.guides.read(shop), "sections", "url") == vector<string>{"/hours", "/events"});
 }
 
 static void freshForget() {
@@ -1263,6 +1291,7 @@ int main(int argc, char **argv) {
   if (on("typed-as-shown")) typedAsShown();
   if (on("typed-addresses")) typedAddresses();
   if (on("locked")) locked();
+  if (on("overlap")) overlappingSaves();
   if (on("unchanged")) unchangedPage();
   if (on("reads")) readsRepeat();
   if (on("tool")) namesTool();
