@@ -1294,7 +1294,7 @@ def saved_tools_only_when_idle():
         folder = Path(client.store, "site-guides")
         folder.mkdir(exist_ok=True)
         tool = dict(name="branches", description="List the branches.", code="return window.branches;",
-                    inputSchema=dict(type="object", properties={}), readsOnly=True, destructive=False, revision="r1")
+                    inputSchema=dict(type="object", properties={}), readsOnly=False, destructive=False, revision="r1")
         (folder / "https-library.example.tools").write_text(json.dumps(dict(version=1, site="https://library.example", tools=[tool])))
         client.new("ann")
         client.new("bob")
@@ -1325,6 +1325,21 @@ def saved_tools_only_when_idle():
         client.answer(question)
         client.ended(interrupted)
         assert not server.used, "an old yes ran a saved tool after another task started"
+        # One that only reads asks nothing, and waits for the same.
+        (folder / "https-library.example.tools").write_text(json.dumps(dict(version=1, site="https://library.example", tools=[dict(tool, readsOnly=True)])))
+        client.seen.clear()
+        client.ended(ask())
+        assert server.offers[0] and server.used == [("ann", {})], (server.offers, server.used)
+        server.used.clear()
+        server.asked.clear()
+        server.gate("bob").clear()
+        busy = client.prompt("hold", "bob")
+        until(lambda: "bob" in server.asked, "the other task running again")
+        client.ended(ask())
+        assert not any(server.offers) and not server.used, "a tool that only reads ran alongside another task"
+        server.gate("bob").set()
+        client.ended(busy)
+        assert "session/request_permission" not in str(client.seen), client.seen
 
 
 def notes_only_when_idle():
