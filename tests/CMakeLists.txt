@@ -151,6 +151,9 @@ add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(shared-memory PROPERTIES TIMEOUT 480)
+add_test(NAME late-memory COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/late_memory.py" "$<TARGET_FILE:skink-agent>")
+set_tests_properties(late-memory PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 add_executable(memory-service-test unit/memory_service.cpp)
 target_link_libraries(memory-service-test PRIVATE skink-core)
 add_dependencies(agent-tests memory-service-test)
