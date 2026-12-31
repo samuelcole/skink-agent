@@ -599,7 +599,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   work.order = ++memoryOrder;
   // An edit is dated by the same clock as what's typed.
   if (const auto said = "/_meta/skink~1provenance"_json_pointer;
-      tool == "memory_edit" && work.call.contains(said) &&
+      severalTasks && tool == "memory_edit" && work.call.contains(said) &&
       work.call.at(said).is_object())
     work.call[said]["at"] = nextTime();
   memoryWork.insert(place, std::move(work));

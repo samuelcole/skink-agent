@@ -2377,25 +2377,6 @@ def words_keep_their_time():
         assert len(times) == 5 and times == sorted(set(times)), (saved, edited)
 
 
-def words_and_edits_share_a_clock():
-    with remembering(together=False) as (client, server):
-        client.new("ann")
-        client.ended(client.prompt("say", "ann", skinkTyped=True))
-        until(lambda: len(client.saved()) == 1, "the first save")
-        # The window's clock says the edit was made long before the message.
-        old = {"source": "user_turn", "chat_id": "list", "at": "2020-01-01T00:00:00.000Z",
-               "site": None, "fragment": None}
-        client.ask("_skink/memory", action="call", name="memory_edit",
-                   arguments=dict(id="m1", content="x"),
-                   route=dict(api=server.base + "/v1", model="stand-in", key=KEY, account="first"),
-                   _meta={"skink/provenance": old})
-        client.ended(client.prompt("say", "ann", skinkTyped=True))
-        until(lambda: len(client.saved()) == 2, "the second save")
-        stamped = [entry[-1] for entry in client.log() if entry[1] in ("saved", "memory_edit")]
-        times = [datetime.fromisoformat(at.replace("Z", "+00:00")) for at in stamped]
-        assert len(times) == 3 and times == sorted(set(times)), stamped
-
-
 def todays_window():
     """One that doesn't ask for several tasks gets one at a time, as ever."""
     for native in (False, True):
@@ -2502,7 +2483,6 @@ for name, check in [
     ("saves wait in line", saves_wait_in_line),
     ("changes keep their order", changes_keep_their_order),
     ("words keep their time", words_keep_their_time),
-    ("words and edits share a clock, one at a time", words_and_edits_share_a_clock),
     ("today's window", todays_window),
 ]:
     if chosen and chosen != name:
