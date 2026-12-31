@@ -47,6 +47,8 @@ Skink never types into a password or card field, or presses a key that would cha
 
 The model can say what an action will do in `happens`, before it picks `effect`. When the effect is `unsure`, the question carries that as `agent.guess`, on one line. It's the model's own text, which a page can influence, so the window shows it as plain text, labeled as a guess, and it never changes whether the action asks.
 
+When the local AI's check says a proposed step doesn't fit the request, Skink asks about that exact control instead of refusing. It asks separately even at `act_on_own`, and an earlier yes never covers it. Allow once lets only that step go ahead; Deny or no answer leaves it undone.
+
 An action that always asks never shares a yes, at either level. A list ends before it, it gets a question of its own, and a no ends the batch. After a yes it runs, and the actions behind it are handed back to the model, which has to look at the page again before proposing them.
 
 If the person says no when Skink asks to go further on a site, the agent remembers it for that site in that chat and refuses to ask again, until they change that site's setting themselves or the agent restarts. A question that ran out of time isn't a no.

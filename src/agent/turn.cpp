@@ -1009,9 +1009,8 @@ string Session::afterUnchangedPress(Turn &turn, const string &answer) {
   return kept.empty() ? warning : kept + "\n\n" + warning;
 }
 
-// Whether a small model is about to use something that has nothing to do with
-// the request. Asked to press a button that isn't there, it took another one,
-// and then said it had worked. In doubt it goes on, and the person is asked.
+// Whether a small model thinks the step doesn't fit the request. That calls
+// for a separate question, even when the step could otherwise go ahead.
 bool Session::notAskedFor(Turn &turn, const LivePage &page,
                           const PageStep &step) {
   if (!turn.localTurn || !turn.judge)
@@ -1049,22 +1048,6 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
                      ".\nIs using that " + control +
                      " a step in doing what the user wants?",
                  true) == "no";
-}
-// Whether they want an answer and nothing done. It takes about a quarter of the
-// questions worded like orders ("Check when it opens") for things to do, so it
-// may only turn a refusal into a question, never save anyone a question.
-bool Session::onlyAsking(Turn &turn) {
-  if (!turn.onlyAsking) {
-    turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
-    turn.onlyAsking =
-        yesOrNo(turn, *turn.judge,
-                "The user, looking at a web page, says: " +
-                    json(siteText(turn.asked, 600)).dump() +
-                    "\nDo they want something changed, sent, bought, played or "
-                    "set for them, rather than only an answer in words?",
-                true) == "no";
-  }
-  return *turn.onlyAsking;
 }
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
@@ -2006,8 +1989,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
     turn.emptyTold.clear();
-    turn.misfitTold.clear();
-    turn.onlyAsking.reset();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     turn.siteSearched = false;
     // Pressed for an earlier message and never looked at: this answer isn't
