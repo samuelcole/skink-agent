@@ -1640,7 +1640,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   }
   string text, playback;
   bool kept = false;
-  bool readAfterCheck = false, openedCheck = false;
+  bool readAfterCheck = false, savedCheck = false, openedCheck = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1732,6 +1732,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
           if (name != "pages__webpane_act" && !alreadyWaiting && !chat.denied &&
               !turn.pageTaken && turn.terminalReply.empty() && checkMovedOn(turn)) {
             readAfterCheck = true;
+            savedCheck = !savedPage.empty();
             return;
           }
           // Only the person may pass it.
@@ -2162,7 +2163,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   if (readAfterCheck) {
     // The check no longer describes what's shown. A different title doesn't
     // tell us whether the new page loaded well; keep saved tool data anyway.
-    return botCheckMovedOnReply(saved.is_null() ? "" : text);
+    return botCheckMovedOnReply(savedCheck ? text : "");
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
