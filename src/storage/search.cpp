@@ -1,9 +1,11 @@
 #include "search.h"
+#include "items.h"
 #include "agent/check.h"
 #include "platform/text.h"
 #include "tasks.h"
 #include "tools/passage.h"
 #include <algorithm>
+#include <chrono>
 #include <optional>
 #include <set>
 #include <vector>
@@ -218,53 +220,100 @@ json findItems(const json &items, const string &query, const string &root) {
   return matches;
 }
 
-json searchTasks(const json &items, const string &query, const string &root) {
+json searchTasks(const json &items, const string &query, const string &root,
+                 const Items &list, const atomic_bool &stop) {
   const auto terms = termsOf(query.substr(0, 4096));
   vector<pair<size_t, json>> ranked;
-  for (auto &item : lastFinishedFirst(items)) {
+  const auto rank = [&](json &item, const vector<Said> &lines) {
     auto missing = terms;
     for (auto key : {"text", "url"})
       strike(missing, wordsOf(codePoints(item.value(key, ""))));
     size_t most = 0;
-    if (!terms.empty())
-      for (const auto &[role, text] : transcript(root, item)) {
-        const auto points = codePoints(text);
-        const auto words = wordsOf(points);
-        auto here = terms;
-        strike(here, words);
-        strike(missing, words);
-        if (terms.size() - here.size() <= most)
-          continue;
-        most = terms.size() - here.size();
-        const auto at = ranges::find_if(words, [&](const auto &word) {
-          return ranges::any_of(
-              terms, [&](const auto &term) { return holds(word, term); });
-        });
-        const size_t from = at->start > kSaidBefore ? at->start - kSaidBefore : 0;
-        item["said"] = string(role == "user" ? "User: " : "Skink: ") +
-                       utf8(u32string_view(points).substr(
-                           from, at->start - from + kSaidAfter));
-      }
+    for (const auto &[role, text] : lines) {
+      const auto points = codePoints(text);
+      const auto words = wordsOf(points);
+      auto here = terms;
+      strike(here, words);
+      strike(missing, words);
+      if (terms.size() - here.size() <= most)
+        continue;
+      most = terms.size() - here.size();
+      const auto at = ranges::find_if(words, [&](const auto &word) {
+        return ranges::any_of(
+            terms, [&](const auto &term) { return holds(word, term); });
+      });
+      const size_t from = at->start > kSaidBefore ? at->start - kSaidBefore : 0;
+      item["said"] = string(role == "user" ? "User: " : "Skink: ") +
+                     utf8(u32string_view(points).substr(
+                         from, at->start - from + kSaidAfter));
+    }
     const size_t held = terms.size() - missing.size();
     if (held || terms.empty())
       ranked.emplace_back(held, std::move(item));
+  };
+
+  // Refresh membership once per short batch, not once per log. The caller
+  // already selected the chats this turn may read; never add a new one.
+  const auto key = [](const json &item) {
+    return pair{item.at("identifier").get<string>(), item.value("sessionId", "")};
+  };
+  const auto current = [&] {
+    set<pair<string, string>> chats;
+    for (const auto &item : list.list(true))
+      chats.insert(key(item));
+    return chats;
+  };
+  auto tasks = lastFinishedFirst(items);
+  auto next = tasks.begin();
+  while (next != tasks.end()) {
+    vector<pair<json, vector<Said>>> batch;
+    list.readForTurn(stop, [&] {
+      const auto chats = current();
+      const auto until = chrono::steady_clock::now() + chrono::milliseconds(20);
+      do {
+        auto &item = *next++;
+        if (chats.contains(key(item))) {
+          auto lines = terms.empty() ? vector<Said>{} : transcript(root, item);
+          batch.emplace_back(std::move(item), std::move(lines));
+        }
+      } while (next != tasks.end() && !stop && chrono::steady_clock::now() < until);
+    });
+    for (auto &[item, lines] : batch) {
+      require(!stop);
+      rank(item, lines);
+    }
   }
   ranges::stable_sort(ranked, greater{}, [](const auto &one) { return one.first; });
   json best = json::array();
-  for (auto &[held, item] : ranked) {
-    if (best.size() == kMostTasks)
-      break;
-    best.push_back(std::move(item));
-  }
+  list.readForTurn(stop, [&] {
+    // A removal may have finished while earlier hits were being ranked.
+    const auto chats = current();
+    for (auto &[held, item] : ranked) {
+      if (best.size() == kMostTasks)
+        break;
+      if (chats.contains(key(item)))
+        best.push_back(std::move(item));
+    }
+  });
   return best;
 }
 
 SaidTo saidTo(const string &provider, const string &root, const json &item) {
   bool said = false, unknown = false;
+  bool open = false; // the latest turn hasn't said where it went
   try {
-    for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId")))
-      if (eventField<string>(event, "type", "") == "turn_start") {
+    for (const auto &event : TaskLog::readEventsFor(root, item.at("sessionId"))) {
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "turn_start" || (type == "sent" && open)) {
         const auto to = eventField<string>(event, "provider", "");
+        if (type == "turn_start") {
+          unknown |= open; // the one before never did
+          open = to.empty();
+          said = true;
+          if (open)
+            continue;
+        }
+        open = false;
         // The same gateway under another account: signing in again can give the
         // same person a new one, so that isn't known to be another AI.
         const auto gateway = [](const string &who) {
@@ -273,8 +322,9 @@ SaidTo saidTo(const string &provider, const string &root, const json &item) {
         if (!to.empty() && gateway(to) != gateway(provider))
           return SaidTo::Another;
         unknown |= to != provider;
-        said = true;
       }
+    }
+    unknown |= open;
   } catch (...) {
     return SaidTo::Unknown;
   }

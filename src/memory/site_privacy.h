@@ -12,6 +12,7 @@
 struct PersonalTerms {
   std::set<std::u32string> said;
   std::deque<std::string> typed;
+  std::set<std::u32string> typedWords; // every word of those, short and common ones too
   // The user's own message.
   void hear(const std::string &message);
   // A value that went into a page's field.
@@ -20,6 +21,8 @@ struct PersonalTerms {
 
 // The words of a text that could say something about the user.
 std::set<std::u32string> wordsOf(const std::string &text);
+// All of them, for what may never be saved.
+std::set<std::u32string> everyWordOf(const std::string &text);
 
 // Generalizes a site's map in place. Account numbers, email addresses and
 // long ids go wherever they are, and so does anything the user typed. A word

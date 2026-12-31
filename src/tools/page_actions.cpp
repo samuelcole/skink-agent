@@ -355,7 +355,7 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
 }
 bool effectAsks(const string &effect) { return effect != "none"; }
 bool alwaysAsks(const PageStep &step) {
-  return effectAsks(step.effect) || !step.alwaysAsks.empty();
+  return step.doubted || effectAsks(step.effect) || !step.alwaysAsks.empty();
 }
 
 bool neverTypes(const PageStep &step) {
@@ -413,7 +413,7 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
 }
 
 static const char *whyNot(const string &reason) {
-  static const array<pair<string_view, const char *>, 12> known = {{
+  static const array<pair<string_view, const char *>, 13> known = {{
       {"bad_value", "the box doesn't take that. A date is written 2027-01-14 "
                     "and a time 14:30"},
       {"needs_keyboard", "it takes a real key press, which only the user can "
@@ -431,6 +431,8 @@ static const char *whyNot(const string &reason) {
       {"now_asks", "the page changed the form around it, so it now needs the "
                    "user's OK"},
       {"unsent", "it was never sent to the page"},
+      {"hidden", "the user isn't looking at this task's page, and Skink only "
+                 "acts on a page they can see. Tell them to open this task for it"},
   }};
   for (const auto &[key, words] : known)
     if (key == reason)

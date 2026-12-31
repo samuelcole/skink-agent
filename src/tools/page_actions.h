@@ -31,6 +31,8 @@ struct PageStep {
   // one and can't be chosen in by name.
   bool select = false;
   std::vector<std::string> alwaysAsks;
+  // A small model couldn't say it has to do with what they asked for.
+  bool doubted = false;
   // The boxes beside a button that have nothing in them, by name.
   std::vector<std::string> empty;
   std::string around; // the words on the page beside it

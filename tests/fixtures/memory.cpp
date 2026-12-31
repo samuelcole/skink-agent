@@ -6,7 +6,8 @@
 // unless it says REDO: then the calls are made again. With TELL in it, a CALL
 // message ends with the last tool's result. A yes-or-no question about a button
 // gets "No.", or something else for one called Remove, Hm or Broken. One about a
-// message that holds "FROM BEFORE" gets "yes". A request
+// message that holds "FROM BEFORE" gets "yes", unless it's whether they're still
+// on the same request and one holds "NEW SUBJECT". A request
 // with "WAIT FOR STOP" anywhere in the user message, also in a question about
 // it, gets no answer until it's ended: by Stop, or by that question's own time
 // limit. Asked by the memory service whether to keep a message, it says yes, as
@@ -14,7 +15,10 @@
 // message opens a page twice.
 #include "providers/provider.h"
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
 #include <regex>
+#include <sstream>
 #include <thread>
 using namespace std;
 class Scripted final : public Provider {
@@ -33,6 +37,34 @@ public:
       while (!stopped && !(step.stop && *step.stop))
         this_thread::sleep_for(chrono::milliseconds(20));
       throw runtime_error("Stopped");
+    }
+    if (words.find("LOOK ASKS") != string::npos) {
+      reply.content = "It's a recipe. Shall I go on?";
+      return reply;
+    }
+    if ((words.find("still talking about the same request?") != string::npos &&
+         words.find("NEW SUBJECT") != string::npos) ||
+        (words.find("carry on with that request?") != string::npos &&
+         words.find("The stuffed one") != string::npos)) {
+      reply.content = "no";
+      return reply;
+    }
+    // Asked what to save about a site: a tool, if it may.
+    if (words.find("second time these steps worked") != string::npos) {
+      reply.content = "nothing";
+      for (const auto &tool : step.tools)
+        if (tool.name == "pages__webpane_tool_save") {
+          auto &call = reply.tool_calls.emplace_back();
+          call.id = "saved";
+          call.name = tool.name;
+          call.arguments = nlohmann::json{
+              {"name", "reserve_item"},
+              {"description", "Reserves an item in the shop."},
+              {"code", "return {left: reserve(input.what, input.count), visitor: await (await fetch(\"/seen\")).text()};"},
+              {"inputSchema", {{"type", "object"}, {"properties", {{"what", {{"type", "string"}}}, {"count", {{"type", "integer"}}}}}}}}.dump();
+          reply.content.clear();
+        }
+      return reply;
     }
     if (words.ends_with("Answer with one word, yes or no.") &&
         words.find("FROM BEFORE") != string::npos) {
@@ -66,8 +98,23 @@ public:
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;
       }
+      if (words.find("anything besides that search?") != string::npos) {
+        reply.content = words.find("AND RESERVE") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("besides searching and telling") != string::npos) {
+        // Their request holds the script, so only what the answer says counts.
+        const auto said = words.substr(min(words.size(), words.find("assistant answered: ")));
+        reply.content = said.find("NOT SURE") != string::npos   ? "Perhaps."
+                        : said.find("RESERVED") != string::npos ? "Yes."
+                                                                : "No.";
+        return reply;
+      }
       if (words.find("say that this was done?") != string::npos) {
-        reply.content = words.find("answered: \"OK\"") != string::npos ? "Yes." : "No.";
+        reply.content = words.find("answered: \"OK\"") != string::npos ||
+                                words.find("RESERVED") != string::npos
+                            ? "Yes."
+                            : "No.";
         return reply;
       }
       if (words.find("a step in doing what the user wants?") != string::npos) {
@@ -95,7 +142,9 @@ public:
       if (step.chunk)
         step.chunk(reply.content);
     } else if (const auto at = words.rfind("CALL ["); at != string::npos) {
-      const auto script = nlohmann::json::parse(words.substr(at + 5));
+      // Skink's own notes can follow the calls.
+      nlohmann::json script;
+      istringstream(words.substr(at + 5)) >> script;
       size_t done = 0;
       for (size_t i = user; i < step.messages.size(); ++i)
         // The agent's own read on hand-back isn't a scripted step.
@@ -127,7 +176,22 @@ public:
           args["actions"][0]["ref"] = button[2].str();
         }
         call.arguments = args.dump();
+        if (script[done].value("together", false)) {
+          const auto &next = script.at(done + 1);
+          auto &queued = reply.tool_calls.emplace_back();
+          queued.id = "scripted-" + to_string(done + 1);
+          queued.name = next.at("name");
+          queued.arguments = next.at("arguments").dump();
+        }
       } else {
+        // Capture the input independently of any cleanup of the answer.
+        if (const char *path = getenv("SKINK_TEST_LAST_TOOL")) {
+          const auto &last = step.messages.back();
+          ofstream(path, ios::app) << nlohmann::json{{"name", last.tool_name},
+                                                     {"text", last.content},
+                                                     {"tools", step.tools.size()}}.dump()
+                                   << '\n';
+        }
         // TELL: what the last tool gave the model, with Skink's own notes.
         if (words.find("TELL") != string::npos)
           reply.content = step.messages.back().content;

@@ -89,7 +89,7 @@ optional<Address> parseAddress(string_view text, bool schemeRequired) {
   return Address{host + path, user + " " + string(text.substr(pathEnd))};
 }
 
-bool namesAddress(const string &recalled, const string &key) {
+template <class Same> bool namesAnAddress(const string &recalled, const Same &same) {
   static const string breaks = " \t\r\n\"'<>()[]{}`";
   for (size_t i = 0; i < recalled.size();) {
     const auto start = recalled.find_first_not_of(breaks, i);
@@ -104,10 +104,14 @@ bool namesAddress(const string &recalled, const string &key) {
     while (!word.empty() && string(".,;:!").find(word.back()) != string::npos)
       word.pop_back();
     if (const auto address = parseAddress(word, false);
-        address && address->key == key)
+        address && same(address->key))
       return true;
   }
   return false;
+}
+
+bool namesAddress(const string &recalled, const string &key) {
+  return namesAnAddress(recalled, [&](const string &named) { return named == key; });
 }
 
 // Going back to a page that a memory names sends the site only the address it
@@ -133,7 +137,7 @@ json outboundArguments(const string &name, const json &args,
     const auto url = member(args, "url");
     return json::array(
         {url.is_string() ? json(openedAddress(url, recalled)) : url,
-         member(args, "show")});
+         member(args, "show"), member(args, "search")});
   }
   if (name == "pages__webpane_act") {
     json texts = json::array();
@@ -145,7 +149,9 @@ json outboundArguments(const string &name, const json &args,
     return texts;
   }
   if (name == "pages__webpane_read" || name == "pages__webpane_snapshot" ||
-      name == "pages__webpane_close" || name == "pages__set_site_level")
+      name == "pages__webpane_close" || name == "pages__set_site_level" ||
+      // Only what a guide already names can be loaded: see readGuide().
+      name == "pages__webpane_guide_read")
     return nullptr;
   // The page never reads the passage, but it sees where it was scrolled to.
   if (name == "pages__webpane_point")
@@ -205,4 +211,30 @@ bool disclosesMemory(const json &value, const vector<string> &recalled,
     }
   }
   return false;
+}
+
+bool namesRecalledPage(const string &url, const vector<string> &recalled,
+                       const vector<string> &typed) {
+  const auto address = parseAddress(url, true);
+  if (!address)
+    return false;
+  for (auto key = address->key; key.find('/') != string::npos; key.erase(key.rfind('/'))) {
+    const auto names = [&](const string &text) { return namesAddress(text, key); };
+    if (any_of(recalled.begin(), recalled.end(), names) && none_of(typed.begin(), typed.end(), names))
+      return true;
+  }
+  return false;
+}
+
+bool namesRecalledSite(const string &url, const vector<string> &recalled) {
+  const auto address = parseAddress(url, true);
+  if (!address)
+    return false;
+  const auto host = address->key.substr(0, address->key.find('/'));
+  return any_of(recalled.begin(), recalled.end(), [&](const string &text) {
+    return namesAnAddress(text, [&](const string &named) {
+      const auto site = named.substr(0, named.find('/'));
+      return host == site || host.ends_with("." + site);
+    });
+  });
 }

@@ -108,7 +108,7 @@ string taskText(const json &item, const string &transcript,
 // The tasks that are off the list, other than the one this chat belongs to.
 json Session::completedTasks(const Turn &turn) const {
   json list;
-  items.locked([&] { list = items.list(true); });
+  items.readForTurn(turn.stopped, [&] { list = items.list(true); });
   json others = json::array();
   for (auto &item : list)
     if (item.value("sessionId", "") != turn.sid)
@@ -128,6 +128,27 @@ bool Session::offersArchive(const Turn &turn) const {
   }
 }
 
+// Whether an answer ends with a question to the person, or with the note that
+// they wrote back instead of answering one: see repliedInstead().
+static bool asksBack(const common_chat_msg &last) {
+  if (last.role != "assistant")
+    return false;
+  if (last.content.starts_with("Skink asked first") ||
+      last.content.starts_with("Skink did the first part, asked"))
+    return true;
+  string said = last.content;
+  // What was done on pages goes after it, for the model alone.
+  if (const auto note = said.rfind("\n\n[Skink's note: before it ended,");
+      note != string::npos)
+    said.resize(note);
+  while (!said.empty() &&
+         string_view(" \t\r\n*_\"')").find(said.back()) !=
+             string_view::npos)
+    said.pop_back();
+  return said.ends_with("?") || said.ends_with("\uFF1F") ||
+         said.ends_with("\u061F");
+}
+
 // A model can decide to look on its own, or a page can tell it to. Ask
 // separately, with nothing in front of it but what the person wrote.
 bool Session::wantsArchive(Turn &turn, Provider &provider) {
@@ -137,9 +158,46 @@ bool Session::wantsArchive(Turn &turn, Provider &provider) {
     turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(10);
     // Allow the whole saved request, newline and correction (meansGoOn).
     constexpr size_t questionLimit = 4000 + 1 + 600;
+    // "The kitchen one", said to a question of Skink's, is about the request
+    // before it. excerptQuestion has that when this message is a short one.
+    // Only what the person typed goes in, never the question itself: a page
+    // can put words in an answer.
+    string before;
+    // After a look at a page, what Skink asked is about that page instead.
+    if (const auto &history = turn.chat->history;
+        history.size() > 1 && asksBack(history.back())) {
+      const auto theirs = find_if(history.rbegin(), history.rend(),
+                                  [](const auto &m) { return m.role == "user"; });
+      lock_guard<mutex> guard(userWordsGuard);
+      const auto &typed = userWords[turn.sid].messages;
+      if (typed.size() > 1 && typed.back() == turn.asked &&
+          theirs != history.rend() &&
+          // Online, the window's own notes can be on one side of it.
+          (theirs->content.starts_with(typed[typed.size() - 2]) ||
+           theirs->content.ends_with(typed[typed.size() - 2])) &&
+          turn.excerptQuestion == typed[typed.size() - 2] + " " + turn.asked)
+        before = typed[typed.size() - 2];
+    }
+    // Asked by itself: in one question with the next, the small model took a
+    // new subject for the old one.
+    if (!before.empty() &&
+        yesOrNo(turn, provider,
+                "A user asked an assistant:\n" +
+                    siteText(before, questionLimit) +
+                    "\n\nThe assistant asked which one they meant, or whether "
+                    "to go ahead. The user wrote back:\n" +
+                    siteText(turn.asked, questionLimit) +
+                    "\n\nIs the user still talking about the same request?") !=
+            "yes")
+      before.clear();
     turn.archiveWanted =
         yesOrNo(turn, provider,
                 "A user wrote this to an assistant:\n" +
+                    (before.empty()
+                         ? ""
+                         : siteText(before, questionLimit) +
+                               "\n\nThe assistant asked them something, and "
+                               "they wrote back:\n") +
                     siteText(turn.asked, questionLimit) +
                     "\n\nIs the user asking about earlier work with the "
                     "assistant, such as a past task or conversation, something "
@@ -153,9 +211,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   auto &chat = *turn.chat;
   // A declined suggestion is only feedback to the model. Don't start a step
   // in the window or the task log for work we won't attempt.
-  if (!turn.replied && !turn.toolsLost && !turn.siteFailed &&
-      turn.terminalReply.empty() && !chat.denied &&
-      !wantsArchive(turn, *turn.judge))
+  const auto queued = turn.queuedReceipt();
+  if (!queued && !chat.denied && !wantsArchive(turn, *turn.judge))
     return "Not done: the user's own words don't ask about an earlier task. "
            "Answer without it.";
   const bool reading = name == kTaskRead;
@@ -190,12 +247,12 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   // reads, never the wait for the person's answer.
   const auto with = [&](const json &item) {
     SaidTo who;
-    items.locked([&] { who = saidTo(turn.judge->who(), storeRoot, item); });
+    items.readForTurn(turn.stopped, [&] { who = saidTo(turn.judge->who(), storeRoot, item); });
     return who;
   };
   const auto search = [&](const json &tasks, const string &query) {
     json found;
-    items.locked([&] { found = searchTasks(tasks, query, storeRoot); });
+    found = searchTasks(tasks, query, storeRoot, items, turn.stopped);
     return found;
   };
   const auto hidden = [&](const json &item) {
@@ -206,12 +263,8 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   vector<string> given; // what the model learns, which no page may be sent
   bool returned = false;
   try {
-    if (turn.replied) {
-      text = "Not done. The user wrote back instead.";
-    } else if (turn.toolsLost || turn.siteFailed) {
-      text = "Not done.";
-    } else if (!turn.terminalReply.empty()) {
-      text = turn.terminalReply;
+    if (queued) {
+      text = *queued;
     } else if (chat.denied) {
       text = "Denied. Do not retry.";
     } else if (!reading) {
@@ -309,7 +362,7 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
              "number from its results.";
     } else {
       string transcript;
-      items.locked([&] { transcript = taskTranscript(storeRoot, chosen); });
+      items.readForTurn(turn.stopped, [&] { transcript = taskTranscript(storeRoot, chosen); });
       if (hidden(chosen)) {
         text = "Another AI has worked on that task since. Search again.";
       } else if (transcript.empty()) {
@@ -351,9 +404,11 @@ string Session::readArchive(Turn &turn, const string &name, const json &args) {
   } catch (const ModelMissing &) {
     ends = current_exception();
   } catch (...) {
-    require(!turn.stopped);
+    // Settle the pending step in the log and window before propagating Stop.
+    if (turn.stopped)
+      ends = current_exception();
     failed = true;
-    text = "The completed tasks couldn't be read. Tell the user so.";
+    text = ends ? "Stopped." : "The completed tasks couldn't be read. Tell the user so.";
   }
   const char *status = failed ? "failed" : "completed";
   json done = {

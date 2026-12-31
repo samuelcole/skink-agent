@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -28,9 +29,28 @@ struct CallUnsent : std::runtime_error {
   CallUnsent() : runtime_error("the memory service has ended") {}
 };
 
+// The person's memories are there, but the service can't read them. It has
+// changed nothing.
+struct MemoryUnreadable : std::runtime_error {
+  MemoryUnreadable() : runtime_error("the memories can't be read") {}
+};
+
 // Tasks share one, and call it from their own threads. A lookup is answered
 // while another task's save is being judged.
 class MemoryService {
+public:
+  // Know whether to request checked memories before sending the call, but
+  // don't load a model until the service actually asks for a check.
+  struct Judge {
+    bool online;
+    std::function<Provider &()> get;
+    Judge(Provider &provider)
+        : online(provider.id != "native"), get([&provider]() -> Provider & { return provider; }) {}
+    Judge(bool online, std::function<Provider &()> get)
+        : online(online), get(std::move(get)) {}
+  };
+
+private:
   using json = nlohmann::json;
   using Clock = std::chrono::steady_clock;
   struct Call {
@@ -51,6 +71,7 @@ class MemoryService {
   std::shared_ptr<Call> judging;
   int serial = 0;
   bool ended = false;
+  bool unreadable = false; // that's why it ended
 
   std::atomic_bool closing{false};
   std::unique_ptr<Cli> child; // used by the pipe's thread alone
@@ -64,13 +85,13 @@ class MemoryService {
   void fail();
   json request(const std::string &method, json params,
                std::chrono::milliseconds timeout, const std::atomic_bool &stop,
-               Provider *judge = nullptr, bool inTurn = false);
+               const Judge *judge = nullptr, bool inTurn = false);
   static json sample(Provider &judge, const json &params,
                      const std::atomic_bool &stop, bool inTurn);
 
 public:
   json tools;
-  // stop ends the start, which can take a minute.
+  // stop ends the start, which can take a minute. Throws MemoryUnreadable.
   MemoryService(const std::atomic_bool &stop,
                 const std::filesystem::path &runtime,
                 const std::filesystem::path &storage);
@@ -79,12 +100,17 @@ public:
   // part of a running chat turn. Otherwise the local model lets chats go first.
   // Throws CallStopped once stop is set, CallLate for a slow lookup and
   // CallUnsent. After anything else, look at hasEnded().
-  json call(Provider &judge, const std::atomic_bool &stop,
+  json call(const Judge &judge, const std::atomic_bool &stop,
             const std::string &tool, json args, json meta = json::object(),
             bool inTurn = false);
+  // During these the service may ask the AI in use to judge.
+  static bool asksModel(const std::string &tool, const json &args);
   // Whether a save made now would have to wait for another's judge.
   bool isJudging();
   bool hasEnded();
+  // Only meaningful once hasEnded(): whether it ended because the store
+  // couldn't be read, as opposed to any other failure.
+  bool isUnreadable();
   // Fails every waiting call and stops the process.
   void close();
 };

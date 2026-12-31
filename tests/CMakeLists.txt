@@ -17,8 +17,10 @@ add_executable(lookup-agent ../src/main.cpp fixtures/lookup.cpp)
 target_link_libraries(lookup-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests lookup-agent)
 add_test(NAME lookup COMMAND Python3::Interpreter
-  "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>")
-set_tests_properties(lookup PROPERTIES TIMEOUT 300)
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>" 1/2)
+add_test(NAME lookup-more COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>" 2/2)
+set_tests_properties(lookup lookup-more PROPERTIES TIMEOUT 300)
 
 add_executable(core-test unit/core.cpp)
 target_link_libraries(core-test PRIVATE skink-core)
@@ -31,10 +33,25 @@ add_dependencies(agent-tests passage-test)
 add_test(NAME passage COMMAND passage-test)
 
 set(SKINK_TEST_MODEL "" CACHE FILEPATH "GGUF for local inference and lifecycle checks")
+if(SKINK_TEST_MODEL AND NOT EXISTS "${SKINK_TEST_MODEL}")
+  message(FATAL_ERROR "Missing SKINK_TEST_MODEL: ${SKINK_TEST_MODEL}")
+endif()
+
 function(agent_test name script)
-  add_test(NAME ${name} COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/integration/${script}.py"
-    "$<TARGET_FILE:skink-agent>" ${ARGN})
+  cmake_parse_arguments(PARSE_ARGV 2 test "MODEL" "TARGET" "")
+  if(NOT test_TARGET)
+    set(test_TARGET skink-agent)
+  endif()
+  set(path "${CMAKE_CURRENT_SOURCE_DIR}/integration/${script}.py")
+  set(binary "$<TARGET_FILE:${test_TARGET}>")
+  if(test_MODEL)
+    add_test(NAME ${name} COMMAND Python3::Interpreter "${path}" "${binary}"
+      ${test_UNPARSED_ARGUMENTS} "${SKINK_TEST_MODEL}")
+    set(model_tests ${model_tests} ${name} PARENT_SCOPE)
+  else()
+    add_test(NAME ${name} COMMAND Python3::Interpreter "${path}" "${binary}"
+      ${test_UNPARSED_ARGUMENTS})
+  endif()
   set_tests_properties(${name} PROPERTIES TIMEOUT 300)
 endfunction()
 
@@ -47,31 +64,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 agent_test(turn-failures turn_failures)
 agent_test(frames frames)
-if(SKINK_TEST_MODEL)
-  if(NOT EXISTS "${SKINK_TEST_MODEL}")
-    message(FATAL_ERROR "Missing SKINK_TEST_MODEL: ${SKINK_TEST_MODEL}")
-  endif()
-  agent_test(local compat "${SKINK_TEST_MODEL}")
-  agent_test(long-task long_task "${SKINK_TEST_MODEL}")
-  agent_test(memory memory "${SKINK_TEST_MODEL}")
-  agent_test(controls controls "${SKINK_TEST_MODEL}")
-  agent_test(lifecycle lifecycle "${SKINK_TEST_MODEL}")
-  agent_test(memory-fit memory_fit "${SKINK_TEST_MODEL}")
-  # The shipped model takes minutes on a busy CPU.
-  set_tests_properties(memory-fit PROPERTIES TIMEOUT 900)
-  agent_test(startup startup "${SKINK_TEST_MODEL}")
-  add_test(NAME tasks COMMAND Python3::Interpreter
-    "${CMAKE_CURRENT_SOURCE_DIR}/integration/tasks.py"
-    "$<TARGET_FILE:tasks-agent>" "${SKINK_TEST_MODEL}")
-  set_tests_properties(tasks PROPERTIES TIMEOUT 300)
-else()
-  message(STATUS "Set SKINK_TEST_MODEL to enable local and lifecycle tests")
-endif()
+agent_test(local compat MODEL)
+agent_test(long-task long_task MODEL)
+agent_test(memory memory MODEL)
+agent_test(controls controls MODEL)
+agent_test(lifecycle lifecycle MODEL)
+agent_test(memory-fit memory_fit MODEL)
+# The shipped model takes minutes on a busy CPU.
+set_tests_properties(memory-fit PROPERTIES TIMEOUT 900)
+agent_test(startup startup MODEL)
+agent_test(tasks tasks MODEL TARGET tasks-agent)
+
+add_test(NAME together COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/together.py" "$<TARGET_FILE:skink-agent>"
+  "$<TARGET_FILE:tasks-agent>")
+set_tests_properties(together PROPERTIES TIMEOUT 900)
 
 add_test(NAME items COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/items.py" "$<TARGET_FILE:tasks-agent>"
   "$<TARGET_FILE:skink-agent>")
 set_tests_properties(items PROPERTIES TIMEOUT 120)
+if(UNIX)
+  add_test(NAME list-lock COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/integration/list_lock.py" "$<TARGET_FILE:tasks-agent>")
+  set_tests_properties(list-lock PROPERTIES TIMEOUT 60)
+endif()
 
 add_test(NAME drafts COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/drafts.py" "$<TARGET_FILE:tasks-agent>"
@@ -125,14 +142,18 @@ add_test(NAME page-safety COMMAND Python3::Interpreter
 set_tests_properties(page-safety PROPERTIES TIMEOUT 120)
 add_test(NAME acting COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>")
-set_tests_properties(acting PROPERTIES TIMEOUT 120)
+# Each check has its own, shorter limit in acting.py, which names one that hangs.
+set_tests_properties(acting PROPERTIES TIMEOUT 300)
 add_test(NAME closing COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>" closing)
-set_tests_properties(closing PROPERTIES TIMEOUT 120)
+set_tests_properties(closing PROPERTIES TIMEOUT 300)
 add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(shared-memory PROPERTIES TIMEOUT 480)
+add_test(NAME late-memory COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/late_memory.py" "$<TARGET_FILE:skink-agent>")
+set_tests_properties(late-memory PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 add_executable(memory-service-test unit/memory_service.cpp)
 target_link_libraries(memory-service-test PRIVATE skink-core)
 add_dependencies(agent-tests memory-service-test)
@@ -144,6 +165,26 @@ add_executable(site-guides-test unit/site_guides.cpp)
 target_link_libraries(site-guides-test PRIVATE skink-core)
 add_dependencies(agent-tests site-guides-test)
 add_test(NAME site-guides COMMAND site-guides-test)
+
+add_executable(site-steps-test unit/site_steps.cpp)
+target_link_libraries(site-steps-test PRIVATE skink-core)
+add_dependencies(agent-tests site-steps-test)
+add_test(NAME site-steps COMMAND site-steps-test)
+
+add_executable(site-text-test unit/site_text.cpp)
+target_link_libraries(site-text-test PRIVATE skink-core)
+add_dependencies(agent-tests site-text-test)
+add_test(NAME site-text COMMAND site-text-test)
+
+add_executable(site-tools-test unit/site_tools.cpp)
+target_link_libraries(site-tools-test PRIVATE skink-core)
+add_dependencies(agent-tests site-tools-test)
+add_test(NAME site-tools COMMAND site-tools-test)
+
+add_executable(workflows-test unit/workflows.cpp)
+target_link_libraries(workflows-test PRIVATE skink-core)
+add_dependencies(agent-tests workflows-test)
+add_test(NAME workflows COMMAND workflows-test)
 
 add_test(NAME archive COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/archive.py" "$<TARGET_FILE:memory-agent>")
@@ -158,3 +199,27 @@ add_executable(addresses-test unit/addresses.cpp)
 target_link_libraries(addresses-test PRIVATE skink-core)
 add_dependencies(agent-tests addresses-test)
 add_test(NAME addresses COMMAND addresses-test)
+
+# CTest prints "100% tests passed" even when it lists disabled tests below.
+# Follow that list with a reminder, and retire it on reconfigure with a model.
+set(custom "${CMAKE_BINARY_DIR}/CTestCustom.cmake")
+set(marker "# Generated by Skink for tests without SKINK_TEST_MODEL")
+if(EXISTS "${custom}")
+  file(STRINGS "${custom}" header LIMIT_COUNT 1)
+  if(NOT header STREQUAL marker)
+    message(WARNING "Leaving existing ${custom} alone; no Skink test footer")
+    unset(custom)
+  endif()
+endif()
+if(NOT SKINK_TEST_MODEL)
+  set_tests_properties(${model_tests} PROPERTIES DISABLED TRUE)
+  list(LENGTH model_tests count)
+  list(JOIN model_tests ", " names)
+  message(WARNING "SKINK_TEST_MODEL isn't set, so these tests won't run: ${names}")
+  if(custom)
+    file(WRITE "${custom}" "${marker}\nset(CTEST_CUSTOM_POST_TEST
+  [[\"${CMAKE_COMMAND}\" -E echo \"Not the full suite: SKINK_TEST_MODEL isn't set, so ${count} tests can't run.\"]])\n")
+  endif()
+elseif(custom)
+  file(REMOVE "${custom}")
+endif()
