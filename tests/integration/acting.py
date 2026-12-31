@@ -49,13 +49,14 @@ class Window(BaseHTTPRequestHandler):
                     reply = dict(error=dict(code=-32601, message="no such tool"))
                 else:
                     reply = dict(result=dict(content=[], structuredContent=dict(s.page, targets=[
-                        s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), holds=[s.holds] * len(p["arguments"]["refs"]), **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
+                        s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), holds=[s.holds] * len(p["arguments"]["refs"]), pressContexts=[s.press_context for _ in p["arguments"]["refs"]], **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
                 if (result and p["name"] == "webpane_act" and result.get("structuredContent", {}).get("ok") is True
                         and s.page and "pressPage" in s.page):
                     result["structuredContent"].setdefault("pressPage", s.page["pressPage"])
+                    result["structuredContent"].setdefault("pressContext", s.press_context)
                 if result is None:
                     if s.during:
                         s.during()
@@ -178,7 +179,7 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, several=False
         window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
         window.page = dict(origin=ORIGIN, document="doc-1")
         window.empty, window.shows, window.more_tools, window.searches = {}, None, (), False
-        window.around, window.holds = "Your list. Blue tent Remove", ""
+        window.around, window.holds, window.press_context = "Your list. Blue tent Remove", "", None
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
                               card=dict(PLAIN, role="textbox", secret=True, clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
@@ -1241,6 +1242,8 @@ def an_unfinished_answer_after_a_press():
 def retry_names_only_a_press_already_done_in_this_task():
     first_page = "12345678-abcd-abcd-abcd-123456789012"
     other_page = "abcdef01-abcd-abcd-abcd-123456789012"
+    context = "fedcba98-abcd-abcd-abcd-123456789012"
+    other_context = "01234567-abcd-abcd-abcd-123456789012"
     blue = dict(PLAIN, name="Remove", near="Blue tent", alike=2, nth=1)
     red = dict(blue, near="Red tent", nth=2)
 
@@ -1255,10 +1258,12 @@ def retry_names_only_a_press_already_done_in_this_task():
             near = "private" if target["near"] == "[private]" else target["near"]
             assert (page["near"], page["nth"]) == (near, target["nth"]), ask
         assert (step.get("repeat") is True if repeats else "repeat" not in step), ask
-        assert "pressPage" not in json.dumps(ask), ask
+        assert "pressPage" not in json.dumps(ask) and "pressContext" not in json.dumps(ask), ask
 
-    def check(c, *, target, page, initial=blue, continues=False, reloads=False, receipt=None, scope="live", repeats=False):
+    def check(c, *, target, page, initial=blue, continues=False, reloads=False, receipt=None, scope="live", repeats=False,
+              around="Your list. Blue tent Remove", context_before=context, context_after=context):
         c.window.page["pressPage"] = first_page
+        c.window.around, c.window.press_context = around, context_before
         c.window.targets = dict(e1=initial, **(dict(e2=red) if initial["alike"] > 1 else {}))
         c.window.shows = dict(host="library.example", path="/list", title="Your list")
 
@@ -1285,6 +1290,7 @@ def retry_names_only_a_press_already_done_in_this_task():
         def again(chat):
             chat.window.page = dict(origin=ORIGIN, document="doc-2" if reloads else "doc-1", pressPage=page)
             chat.window.targets = dict(e7=target)
+            chat.window.around, chat.window.press_context = around, context_after
             chat.asked.clear()
             chat.window.calls.clear()
             chat.answer = "deny"
@@ -1299,7 +1305,8 @@ def retry_names_only_a_press_already_done_in_this_task():
             c.open()
         again(c)
         for path in [*c.root.glob("**/*.json"), *c.root.glob("**/*.jsonl")]:
-            assert first_page not in path.read_text(encoding="utf-8"), path
+            saved = path.read_text(encoding="utf-8")
+            assert first_page not in saved and context not in saved, path
 
     single = dict(blue, alike=1, near="")
     cases = (
@@ -1308,17 +1315,29 @@ def retry_names_only_a_press_already_done_in_this_task():
         ("missing page identity", dict(page=None)),
         ("ambiguous row", dict(target=dict(blue, near=""))),
         ("redacted row", dict(initial=dict(blue, near="[private]"), target=dict(blue, near="[private]"))),
-        ("same unique named button", dict(initial=single, target=single, repeats=True)),
+        ("same unique named button", dict(initial=single, target=single, around="Remove", repeats=True)),
+        ("another item with only the button beside it", dict(initial=single, target=single, around="Remove", context_after=other_context)),
+        ("unique button with incomplete context", dict(initial=single, target=single, around="Edit Remove", context_before=None, context_after=None)),
+        ("unique button with 400 characters beside it and no complete context", dict(initial=single, target=single, around="x" * 400, context_before=None, context_after=None)),
+        ("unique button with 400 characters beside it cannot use a context key", dict(initial=single, target=single, around="x" * 400)),
+        ("the unique button's context changed before dispatch", dict(initial=single, target=single, receipt=dict(structuredContent=dict(ok=True, pressContext=other_context)))),
+        ("unique button with redacted nearby text", dict(initial=single, target=single, around="Review [private] Remove")),
+        ("same unique button name under another heading", dict(initial=single, target=dict(single, under="Another list"))),
         ("no confirmed result", dict(continues=True, receipt=dict(structuredContent=dict(ok=False, reason="unconfirmed")))),
         ("address changed before dispatch", dict(receipt=dict(structuredContent=dict(ok=True, pressPage=other_page)))),
         ("other task", dict(scope="other task")),
         ("same button after Try again", dict(repeats=True)),
         ("same button on Go on after reload and reorder", dict(continues=True, reloads=True, target=dict(blue, nth=2), repeats=True)),
     )
+    selected = sys.argv[sys.argv.index("repeat-press") + 1:] if "repeat-press" in sys.argv[2:] else []
     for case, options in cases:
+        if selected and case not in selected:
+            continue
         with chat() as c:
             check(c, **(dict(target=blue, page=first_page) | options))
         print("checked:", case, flush=True)
+    if selected and "agent restart" not in selected:
+        return
     with tempfile.TemporaryDirectory() as where:
         with chat(where=where) as c:
             sid, again = check(c, target=blue, page=first_page, scope="restart")

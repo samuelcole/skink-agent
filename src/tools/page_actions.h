@@ -20,7 +20,7 @@ struct PageStep {
   // What the model thinks doing it will do. Shown only when it isn't sure.
   std::string guess;
   // From the window, never the model. Empty until describeSteps().
-  std::string role, name, under, pressPage;
+  std::string role, name, under, pressPage, pressContext;
   std::vector<std::string> alwaysAsks;
   // A small model couldn't say it has to do with what they asked for.
   bool doubted = false;

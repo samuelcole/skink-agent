@@ -1313,7 +1313,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       // from the model or the prior question. A same-document URL change
       // between the check and dispatch mustn't credit a press to either.
       if (auto press = buttonPress(*page, *now);
-          press && facts.value("pressPage", json()) == press->page) {
+          press && facts.value("pressPage", json()) == press->page &&
+          (press->alike > 1 || facts.value("pressContext", json()) == press->context)) {
         std::erase(confirmed, *press);
         if (confirmed.size() >= 64)
           confirmed.pop_front();
