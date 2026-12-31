@@ -53,6 +53,9 @@ class Window(BaseHTTPRequestHandler):
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
+                if (result and p["name"] == "webpane_act" and result.get("structuredContent", {}).get("ok") is True
+                        and s.page and "pressPage" in s.page):
+                    result["structuredContent"].setdefault("pressPage", s.page["pressPage"])
                 if result is None:
                     if s.during:
                         s.during()
@@ -1236,52 +1239,93 @@ def an_unfinished_answer_after_a_press():
 
 
 def retry_names_only_a_press_already_done_in_this_task():
-    def question(c, ref, row, nth):
+    first_page = "12345678-abcd-abcd-abcd-123456789012"
+    other_page = "abcdef01-abcd-abcd-abcd-123456789012"
+    blue = dict(PLAIN, name="Remove", near="Blue tent", alike=2, nth=1)
+    red = dict(blue, near="Red tent", nth=2)
+
+    def question(c, ref, target, repeats):
         assert len(c.asked) == 1, c.asked
         ask = c.asked[0]["_meta"]["skink"]["ask"]
-        page = ask["steps"][0]["page"]
-        assert (page["ref"], page["name"], page["near"], page["nth"]) == (ref, "Remove", row, nth), ask
-        # Compare what the window gets, apart from which live row it points at.
-        # Don't choose the wording or where a repeat indication will go yet.
-        page.pop("ref")
-        page.pop("near")
-        page.pop("nth")
-        return ask
+        [step] = ask["steps"]
+        page = step["page"]
+        assert (page["ref"], page["name"]) == (ref, "Remove"), ask
+        if target["alike"] > 1:
+            # The display cleans brackets from the browser's redaction marker.
+            near = "private" if target["near"] == "[private]" else target["near"]
+            assert (page["near"], page["nth"]) == (near, target["nth"]), ask
+        assert (step.get("repeat") is True if repeats else "repeat" not in step), ask
+        assert "pressPage" not in json.dumps(ask), ask
 
-    def retry(ref, row, nth):
-        with chat() as c:
-            alpha = dict(PLAIN, name="Remove", near="Blue tent", alike=2, nth=1)
-            beta = dict(alpha, near="Red tent", nth=2)
-            c.window.targets = dict(e1=alpha, e2=beta)
-            c.window.shows = dict(host="library.example", path="/list", title="Your list")
+    def check(c, *, target, page, initial=blue, continues=False, reloads=False, receipt=None, scope="live", repeats=False):
+        c.window.page["pressPage"] = first_page
+        c.window.targets = dict(e1=initial, **(dict(e2=red) if initial["alike"] > 1 else {}))
+        c.window.shows = dict(host="library.example", path="/list", title="Your list")
 
-            def prompt(target, **meta):
-                fail = not meta
-                script = [dict(name="pages__webpane_act", arguments=dict(actions=[dict(NEXT, ref=target)]), fail=fail)]
-                return c.rpc("session/prompt", sessionId=c.sid, _meta=meta, prompt=[
-                    dict(type="text", text="Remove the blue tent."),
-                    dict(type="text", text=" CALL " + json.dumps(script), annotations=dict(audience=["assistant"]))])
+        def prompt(chat, ref, *, fail=False, **meta):
+            script = [dict(name="pages__webpane_act", arguments=dict(actions=[dict(NEXT, ref=ref)]), fail=fail)]
+            return chat.rpc("session/prompt", sessionId=chat.sid, _meta=meta, prompt=[
+                dict(type="text", text="Go on" if continues and not fail else "Remove the blue tent."),
+                dict(type="text", text=" CALL " + json.dumps(script), annotations=dict(audience=["assistant"]))])
 
-            first = prompt("e1")
+        if receipt is not None:
+            c.window.results = [receipt]
+        first = prompt(c, "e1", fail=True)
+        if receipt and receipt["structuredContent"].get("reason") == "unconfirmed":
+            # The agent tells the person that the press may have happened
+            # without asking the fixture model to finish this turn.
+            assert "result" in first, first
+        else:
             assert first["error"]["data"]["reason"] == "turn_failed", first
-            assert [args["actions"][0]["ref"] for name, args, _ in c.window.calls if name == "webpane_act"] == ["e1"], c.window.calls
+        assert [args["actions"][0]["ref"] for name, args, _ in c.window.calls if name == "webpane_act"] == ["e1"], c.window.calls
+        if receipt is None:
             assert any(status == "completed" for status, _ in c.said), c.said
-            ordinary = question(c, "e1", "Blue tent", 1)
+        question(c, "e1", initial, False)
 
-            c.window.targets = dict(e7=alpha, e8=beta)
-            c.asked.clear()
-            c.window.calls.clear()
-            c.answer = "deny"
-            again = prompt(ref, skinkRetry=True, skinkHasPage=True)
-            assert "result" in again, again
-            assert all(name != "webpane_act" for name, *_ in c.window.calls), c.window.calls
-            return ordinary, question(c, ref, row, nth)
+        def again(chat):
+            chat.window.page = dict(origin=ORIGIN, document="doc-2" if reloads else "doc-1", pressPage=page)
+            chat.window.targets = dict(e7=target)
+            chat.asked.clear()
+            chat.window.calls.clear()
+            chat.answer = "deny"
+            reply = prompt(chat, "e7", skinkTyped=True) if continues else prompt(chat, "e7", skinkRetry=True, skinkHasPage=True)
+            assert "result" in reply, reply
+            assert all(name != "webpane_act" for name, *_ in chat.window.calls), chat.window.calls
+            question(chat, "e7", target, repeats)
 
-    ordinary, other = retry("e8", "Red tent", 2)
-    assert other == ordinary, ("another row was called a repeat", ordinary, other)
-    print("control: the other Remove still has the ordinary question", flush=True)
-    ordinary, repeated = retry("e7", "Blue tent", 1)
-    assert repeated != ordinary, ("the repeat still has the ordinary question", repeated)
+        if scope == "restart":
+            return c.sid, again
+        if scope == "other task":
+            c.open()
+        again(c)
+        for path in [*c.root.glob("**/*.json"), *c.root.glob("**/*.jsonl")]:
+            assert first_page not in path.read_text(encoding="utf-8"), path
+
+    single = dict(blue, alike=1, near="")
+    cases = (
+        ("another row", dict(target=red)),
+        ("other page on same site", dict(page=other_page)),
+        ("missing page identity", dict(page=None)),
+        ("ambiguous row", dict(target=dict(blue, near=""))),
+        ("redacted row", dict(initial=dict(blue, near="[private]"), target=dict(blue, near="[private]"))),
+        ("same unique named button", dict(initial=single, target=single, repeats=True)),
+        ("no confirmed result", dict(continues=True, receipt=dict(structuredContent=dict(ok=False, reason="unconfirmed")))),
+        ("address changed before dispatch", dict(receipt=dict(structuredContent=dict(ok=True, pressPage=other_page)))),
+        ("other task", dict(scope="other task")),
+        ("same button after Try again", dict(repeats=True)),
+        ("same button on Go on after reload and reorder", dict(continues=True, reloads=True, target=dict(blue, nth=2), repeats=True)),
+    )
+    for case, options in cases:
+        with chat() as c:
+            check(c, **(dict(target=blue, page=first_page) | options))
+        print("checked:", case, flush=True)
+    with tempfile.TemporaryDirectory() as where:
+        with chat(where=where) as c:
+            sid, again = check(c, target=blue, page=first_page, scope="restart")
+        with chat(where=where) as c:
+            c.open(sid)
+            again(c)
+        print("checked: agent restart", flush=True)
 
 
 def a_long_page_is_never_said_to_be_unchanged():

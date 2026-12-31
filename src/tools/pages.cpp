@@ -972,8 +972,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                   "themselves.");
   // A small model can be wrong about what fits. Ask about that live step
   // alone: neither the site's acting level nor a yes to other steps covers it.
-  for (auto &step : steps)
+  for (auto &step : steps) {
+    step.pressPage = page->pressPage;
     step.doubted = notAskedFor(turn, *page, step);
+  }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
@@ -987,9 +989,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     one[0].alwaysAsks.clear();
     if (!describeSteps(now, one).empty())
       return nullopt;
+    one[0].pressPage = still->pressPage;
     return one[0];
   };
-  const auto ask = [&](const vector<PageStep> &shown) {
+  auto &confirmed = turn.chat->confirmedPresses;
+  const auto ask = [&](vector<PageStep> &shown) {
+    for (auto &step : shown)
+      if (auto press = buttonPress(*page, step))
+        step.repeat = ranges::find(confirmed, *press) != confirmed.end();
     json request = call;
     request["_meta"]["skink"]["ask"] = question(*page, shown);
     try {
@@ -1302,6 +1309,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (r.value("isError", json(false)) == false && facts.is_object() &&
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
+      // The page key on the receipt is from the browser at dispatch, not
+      // from the model or the prior question. A same-document URL change
+      // between the check and dispatch mustn't credit a press to either.
+      if (auto press = buttonPress(*page, *now);
+          press && facts.value("pressPage", json()) == press->page) {
+        std::erase(confirmed, *press);
+        if (confirmed.size() >= 64)
+          confirmed.pop_front();
+        confirmed.push_back(std::move(*press));
+      }
       turn.movedOn = true;
       // What's typed may not be in the next look, so it isn't compared.
       if (step.act == "type")

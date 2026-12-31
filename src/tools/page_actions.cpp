@@ -178,7 +178,11 @@ optional<LivePage> livePage(const json &result) {
   const auto found = result.find("structuredContent");
   if (found == result.end() || !found->is_object())
     return nullopt;
-  LivePage page{stringAt(*found, "origin"), stringAt(*found, "document")};
+  LivePage page{stringAt(*found, "origin"), stringAt(*found, "document"), {}};
+  const auto key = stringAt(*found, "pressPage");
+  static const regex pageKey("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}");
+  if (key.size() == 36 && regex_match(key, pageKey))
+    page.pressPage = key;
   if (page.origin.size() > 300 || !regex_match(page.origin, origins) ||
       page.document.empty() || page.document.size() > 128)
     return nullopt;
@@ -256,6 +260,39 @@ string describeSteps(const json &result, vector<PageStep> &steps) {
              : "Nothing on the page now matches: " + missing +
                    ". Take a fresh webpane_snapshot and use refs from it.";
 }
+optional<ButtonPress> buttonPress(const LivePage &page, const PageStep &step) {
+  // A successful key event doesn't necessarily activate a button. Match only
+  // clicks on a named button whose description hasn't been shortened.
+  if (step.pressPage.empty() || step.act != "click" || step.role != "button" ||
+      step.name.empty())
+    return nullopt;
+  const auto whole = [](const string &text) {
+    return text.find("…") == string::npos && text.find("[private]") == string::npos;
+  };
+  const auto intact = [&](const char *field, const string &shown) {
+    const auto it = step.target.find(field);
+    return it != step.target.end() && *it == shown && whole(shown);
+  };
+  const auto sameCount = [&](const char *field, int count) {
+    const auto it = step.target.find(field);
+    return it != step.target.end() && it->is_number_integer() && *it == count;
+  };
+  if (!intact("name", step.name) || !intact("under", step.under) ||
+      !sameCount("alike", step.alike) || !sameCount("nth", step.nth) ||
+      step.nth > step.alike)
+    return nullopt;
+  if (step.alike > 1) {
+    // Row words must distinguish it. The ordinal can change when rows move.
+    if (step.near.empty() || !intact("near", step.near))
+      return nullopt;
+  } else if ((step.under.empty() && (step.around.empty() || step.around == step.name)) ||
+             step.around.size() >= 400 || !whole(step.around)) {
+    return nullopt;
+  }
+  return ButtonPress{page.origin, step.pressPage, step.name, step.under,
+                     step.alike > 1 ? step.near : step.around, step.alike};
+}
+
 bool effectAsks(const string &effect) { return effect != "none"; }
 bool alwaysAsks(const PageStep &step) {
   return step.doubted || effectAsks(step.effect) || !step.alwaysAsks.empty();
@@ -292,6 +329,8 @@ json question(const LivePage &page, const vector<PageStep> &steps) {
       one["page"]["empty"] = step.empty;
     if (!step.guess.empty())
       one["agent"]["guess"] = step.guess;
+    if (step.repeat)
+      one["repeat"] = true;
     shown.push_back(std::move(one));
   }
   return {{"kind", "actions"},
