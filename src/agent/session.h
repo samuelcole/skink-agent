@@ -166,7 +166,8 @@ private:
     size_t priorTurns = 0, omittedTurns = 0;
     bool alternate = false; // its AI is alternateLocal
     unsigned long order = 0;  // its message's place in line: see newestMemory
-    std::string typedAt;      // when it came
+    std::string typedAt;      // when it came, or a retry's first try did
+    bool late = false;        // so memory takes it as said back then
     std::string messageId;    // its random ID for the memory service
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
@@ -657,6 +658,7 @@ private:
   static bool replacesFailure(const std::vector<json> &events, size_t end,
                               const std::string &question, size_t prior);
   static std::optional<size_t> retriedTurn(const std::vector<json> &events, size_t i);
+  static std::string firstAsked(const std::vector<json> &events);
   std::optional<Preview> preview;
   // The chat last prompted: a preview is only made for that one.
   std::string catalogSession;
@@ -709,6 +711,9 @@ private:
     TaskLog task;
     // Physical indices in chats.json, which keeps every attempt for recovery.
     std::set<size_t> superseded;
+    // The last question's index there, and its typedAt, for a retry of it.
+    std::optional<size_t> askedTurn;
+    std::string askedAt;
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
