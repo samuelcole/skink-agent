@@ -102,6 +102,9 @@ constexpr const char *kReadsOnly =
     "this: await page.all(selector) gives a list of {tag, text, value, checked, href, attributes}, "
     "await page.text() the page's text, page.url and page.title; await fetch(path) gets a page of "
     "the same site, signed in, as {ok, status, url} with await text(), json() and all(selector). "
+    "For HTML, check response.ok, then const view = response.html(); await view.all(selector) gives "
+    "the same element records and await view.text() gives the parsed body's text, not HTML. "
+    "Use await response.text() for source or await response.json() for JSON. "
     "It has URL and URLSearchParams, but no document, window or DOMParser. "
     "Set readsOnly whenever that is enough.";
 
