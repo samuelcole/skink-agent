@@ -1981,6 +1981,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.onlyOpening = turn.addressOnly = opening.whole;
     const auto &left = attempt.left;
     turn.movedOn = false;
+    turn.lookupAddresses.clear();
+    turn.lookupBodies.clear();
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
     turn.botCheckHandoff = false;
     turn.replied = false;
