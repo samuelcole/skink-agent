@@ -16,7 +16,7 @@ For the full suite, set `MODEL` to the absolute path of a tool-capable GGUF and 
 
 ### Real memory service
 
-On macOS or Linux, run `SKINK_TEST_MEMORY_SOURCE=/path/to/skink-memory SKINK_TEST_MEMORY_PYTHON=/path/to/skink-memory/.venv/bin/python ctest --preset cpu -R '^late-memory$'` after building `skink-agent`. Use a memory checkout with its runtime dependencies installed. The check uses the real MCP service, two loopback AIs and a deterministic embedder; it does not load a model or use your memory store. Without both paths, CTest reports it as skipped.
+On macOS or Linux, run `SKINK_TEST_MEMORY_SOURCE=/path/to/skink-memory SKINK_TEST_MEMORY_PYTHON=/path/to/skink-memory/.venv/bin/python ctest --preset cpu -R '^late-memory$'` after building `skink-agent`. Use a memory checkout with its runtime dependencies installed. The check uses the real MCP service, two loopback AIs and a deterministic embedder; it does not load a model or use your memory store. It tests a delayed save with and without a newer request to forget, in both task modes. The single-task check starts over with an empty store if the two messages cross a second boundary. Without both paths, CTest reports it as skipped.
 
 ### Task records and concurrency
 
