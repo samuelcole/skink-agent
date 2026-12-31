@@ -199,6 +199,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
   for (const auto &text : typed)
     blank.type(text);
   blank.said.clear();
+  blank.chosen = terms.chosen;
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
     for (const auto &entry : *list)

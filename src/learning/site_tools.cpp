@@ -147,7 +147,7 @@ json parseSiteTool(const json &sent, const PersonalTerms &terms, string &problem
   // Also check the name and unescaped schema keys and values. JSON quoting
   // mustn't conceal a field value containing a quote, backslash or newline.
   if (holdsPersonal(json::array({name, description, code, schema}), terms))
-    return no("It holds an email address or something the user typed. Take that as an input instead, "
+    return no("It holds an email address or something the user typed or chose. Take that as an input instead, "
               "so the tool holds nothing about the user.");
   return {{"name", name},       {"description", description}, {"inputSchema", schema},
           {"code", code},       {"destructive", destructive}, {"readsOnly", reads},

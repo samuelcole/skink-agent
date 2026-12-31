@@ -790,6 +790,7 @@ def raising_the_level_does_not_skip_a_choice_question():
 def what_was_chosen_stays_out_of_later_chats():
     """The chat keeps the entry's name for the person. No AI finds it there later."""
     with chat() as c:
+        c.window.targets["e1"] = dict(PLAIN, name="Deliver to Portugal, Southern Europe")
         c.window.choices["PT"] = dict(option="Portugal", list="l1")
         assert len(c.act(dict(ref="country", do="choose", option="PT", **WHY))) == 1, c.said
         assert c.lines == [dict(text="Chose “Portugal” in “Country”", status="completed")], c.lines
@@ -812,6 +813,7 @@ def what_was_chosen_stays_out_of_later_chats():
         assert "Portugal" not in missed + found + read, c.said
     # Nor in what a later message is told was done, when the turn didn't finish.
     with chat() as c:
+        c.window.targets["e1"] = dict(PLAIN, name="Deliver to Portugal, Southern Europe")
         c.window.choices["PT"] = dict(option="Portugal", list="l1")
         c.window.during = lambda: c.send(method="session/cancel", params=dict(sessionId=c.sid))
         assert len(c.act(dict(ref="country", do="choose", option="PT", **WHY), ended="cancelled")) == 1, c.said
@@ -942,6 +944,7 @@ def a_crash_keeps_the_steps_for_the_model():
 
 def what_was_chosen_stays_out_after_a_crash():
     with chat() as c:
+        c.window.targets["e1"] = dict(PLAIN, name="Deliver to Portugal, Southern Europe")
         c.window.choices["PT"] = dict(option="Portugal", group="Europe", list="l1")
         c.window.results, c.window.during = [None], c.proc.kill
         try:
@@ -1254,12 +1257,14 @@ def a_doubted_choice_is_the_persons_to_decide():
 
 def what_was_chosen_is_not_learned_about_the_site():
     """How a site works is kept, with the list and never the entry. A private
-    window, or a list that's private, teaches nothing."""
+    window, or a list that's private, teaches nothing. A later button that
+    names the entry is kept without it."""
     # The script is in their own message, whose words are never learned, so the
     # list and the entry the window found have names it doesn't use.
     def visit(c, name, private=None, secret=False):
         c.open()
         c.window.targets["e7"] = dict(PLAIN, role="combobox", name=name, secret=secret)
+        c.window.targets["e1"] = dict(PLAIN, name="Deliver to Portugal, Southern Europe")
         c.window.choices["PT"] = dict(option="Portugal", group="Southern Europe", list="l1")
         c.window.results = [dict(content=[dict(type="text", text=json.dumps(dict(url=ORIGIN + "/delivery", title="Delivery", status=200)))])]
         sent = c.do(("webpane_open", dict(url=ORIGIN + "/delivery")),
@@ -1279,7 +1284,7 @@ def what_was_chosen_is_not_learned_about_the_site():
             assert time.monotonic() < end, "nothing was learned"
             time.sleep(0.05)
         text = guide.read_text(encoding="utf-8")
-        assert '"choose"' in text, text
+        assert '"choose"' in text and "Deliver to {value}, {value}" in text, text
         for word in ("Portugal", "PT", "Southern Europe", "Hidden", "Unsaid", "Secret"):
             assert word not in text, (word, text)
         assert [w["x-skink"]["runs"] for w in json.loads(text)["guide"]["workflows"]] == [1], text
@@ -1848,6 +1853,7 @@ def a_page_handed_back():
             assert c.reply.endswith("\n\nSkink didn't type in “Search” or press “Place hold”."), c.reply
     # Nor which entry in a list was still to be chosen.
     with chat() as c:
+        c.window.targets["e1"] = dict(PLAIN, name="Deliver to Portugal, Southern Europe")
         c.window.choices["PT"] = dict(option="Portugal", list="l1")
         c.window.results = [taken]
         assert len(c.act(dict(ref="country", do="choose", option="PT", **WHY))) == 1, c.said
@@ -1924,6 +1930,7 @@ def a_reply_closes_the_question():
         assert "isn't a yes" not in next_prompt(c, "SHOW")
         assert c.window.calls == [], c.window.calls
         # A reply needs the list, not the proposed entry or its group.
+        c.window.targets["e1"] = dict(PLAIN, name="Deliver to Portugal, Southern Europe")
         c.window.choices["PT"] = dict(option="Portugal", group="Europe", list="l1")
         assert c.act(dict(ref="country", do="choose", option="PT", **WHY), answer="reply") == []
         shown = next_prompt(c, "wait SHOW")

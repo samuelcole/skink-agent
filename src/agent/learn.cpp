@@ -62,6 +62,7 @@ json Session::siteEpisode(const json &params) {
     for (const auto &[id, words] : userWords) {
       terms.said.insert(words.terms.said.begin(), words.terms.said.end());
       terms.typed.insert(terms.typed.end(), words.terms.typed.begin(), words.terms.typed.end());
+      terms.chosen.insert(terms.chosen.end(), words.terms.chosen.begin(), words.terms.chosen.end());
     }
     for (const auto &[id, chat] : live)
       recalled.insert(recalled.end(), chat.recalledTexts.begin(), chat.recalledTexts.end());

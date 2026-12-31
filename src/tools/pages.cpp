@@ -800,6 +800,14 @@ void Session::noteTypedIntoPage(Turn &turn, const json &args) {
         action.at("text").is_string())
       userWords[turn.sid].terms.type(action.at("text"));
 }
+// Nothing learned about a site may name it, wherever else it turns up.
+void Session::noteChosen(Turn &turn, const PageStep &step) {
+  if (step.act != "choose")
+    return;
+  lock_guard<mutex> guard(userWordsGuard);
+  for (const auto &name : {step.option, step.entry, step.group})
+    userWords[turn.sid].terms.choose(name);
+}
 string Session::refusal(Turn &turn, const string &name, const json &args) {
   const auto &chat = *turn.chat;
   if (asksForPerson(turn.sid) && actsOnPage(name))
@@ -1263,6 +1271,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       continue;
     }
     noteTypedIntoPage(turn, {{"actions", json::array({step.request()})}});
+    noteChosen(turn, step);
     // It may happen even if the turn is stopped before saying so. What was left
     // to the person must never be offered again after that, not even as "the
     // rest of what you asked": going through the request again could do it twice.

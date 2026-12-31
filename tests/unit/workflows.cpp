@@ -136,6 +136,62 @@ static void choosing() {
   require(lines.find("choose an entry in combobox \"Country\"") != string::npos);
 }
 
+// Nor anywhere else: a later button or address can name the entry too. Its
+// group goes with it. The site's own names stay whole, even beside an entry
+// that's short or an everyday word.
+static void chosenElsewhere() {
+  const auto learnt = [](Store &store, const vector<string> &chosen, const string &button, const string &path = "/basket") {
+    SiteTrace trace;
+    trace.open(shop + "/delivery", "Delivery");
+    trace.act(shop, "choose", "combobox", "List");
+    trace.act(shop, "click", "button", button);
+    trace.open(shop + path, "Basket");
+    PersonalTerms terms;
+    for (const auto &entry : chosen)
+      terms.choose(entry);
+    store.guides.learn(trace, terms, anything);
+    return store.guides.read(shop);
+  };
+  const auto after = [&](const vector<string> &chosen, const string &button) {
+    Store store;
+    return learnt(store, chosen, button).at("/workflows/0/steps/2/x-skink/action/name"_json_pointer).get<string>();
+  };
+  const vector<string> place{"Portugal", "Southern Europe"};
+  require(after(place, "Deliver to Portugal") == "Deliver to {value}");
+  require(after(place, "Deliver to PORTUGAL (Southern Europe)") == "Deliver to {value} ({value})");
+  require(after({"東京"}, "東京へ配送") == "{value}へ配送");
+  require(after({"Men"}, "Show Men") == "Show {value}");
+  // Not part of another word, and never a name that's too short to tell.
+  require(after({"Men"}, "Women") == "Women");
+  require(after({"All"}, "Call the shop") == "Call the shop");
+  require(after({"Red"}, "Redeem") == "Redeem");
+  require(after({"2"}, "Next 2") == "Next 2");
+  require(after({"No"}, "No thanks") == "No thanks");
+  // Nor one of the blanks these notes leave.
+  for (const char *entry : {"Name", "Value", "Text", "Button"}) {
+    Store store;
+    const string text = learnt(store, {entry}, "Next", "/shops/lisbon-9").dump();
+    require(text.find("{{") == string::npos && text.find("}}\"") == string::npos);
+  }
+  // An address too, and a list of countries is one note, not one for each. Its
+  // id is made from what's kept, so it doesn't tell which one either.
+  Store store;
+  learnt(store, place, "Deliver to Portugal", "/basket/portugal");
+  const auto guide = learnt(store, {"Norway", "Northern Europe"}, "Deliver to Norway", "/basket/norway");
+  require(guide.at("workflows").size() == 1);
+  require(guide.at("/workflows/0/x-skink/runs"_json_pointer) == 1); // each can be a task of its own
+  const string text = guide.dump();
+  for (const char *own : {"ortugal", "orway", "Europe"})
+    require(text.find(own) == string::npos);
+  // Nor in a topic or a tool that the AI writes about the site.
+  PersonalTerms terms;
+  for (const auto &entry : place)
+    terms.choose(entry);
+  require(!holdsPersonal("Choose a country first.", terms) && holdsPersonal("return 'Portugal'", terms));
+  store.guides.takeTopic(shop, "", "Delivery\nIt goes to Portugal in two days.", terms, anything, store.guides.generation());
+  require(store.guides.read(shop).dump().find("ortugal") == string::npos);
+}
+
 static vector<LearnedSite> readBook(Store &store, int n) {
   SiteTrace trace;
   trace.open(shop + "/ebooks/" + to_string(n), "Book " + to_string(n));
@@ -1331,6 +1387,7 @@ int main(int argc, char **argv) {
   nothing();
   personal();
   choosing();
+  chosenElsewhere();
   reading();
   countsRuns();
   topics();
