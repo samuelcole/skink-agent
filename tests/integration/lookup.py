@@ -4835,7 +4835,8 @@ def _():
         assert saves <= set(r["seen"][11]["tools"]), "no save tools in the running task"
         description = r["seen"][11]["about"]["pages__webpane_tool_save"]
         assert "URL and URLSearchParams" in description and "no document, window or DOMParser" in description, description
-        assert all(hint in description for hint in ("response.ok", "response.html()", "view.all(selector)", "view.text()", "response.text()", "response.json()")), description
+        assert all(hint in description for hint in ("response.ok", "response.html()", "view.all(selector)",
+                    "view.text()", "inline script and style text", "response.text()", "response.json()")), description
         assert "{show: '/path'}" in description and "user isn't using the pane" in description, description
         assert "Queued to save" in str(r["seen"][13]["messages"])
         assert MADE not in str([s["tools"] for s in r["seen"][:15]]), "staged tool offered in the same task"
