@@ -938,45 +938,53 @@ def an_empty_box_is_told_before_the_press():
 
 
 def something_they_did_not_ask_for_is_not_pressed():
-    """Asked for a button that wasn't there, a small model pressed another one and
-    said it had worked. It hears that once; after that, the person decides."""
-    with chat() as c:
-        c.window.targets = {"e1": dict(PLAIN, name="Something else")}
-        assert c.act(NEXT) == [] and c.asked == [], c.asked
-        assert "They didn't ask for" in c.said[-1][1] and "it isn't on this page" in c.said[-1][1], c.said
-        act = ("webpane_act", dict(actions=[NEXT]))
-        assert c.do(act, act, answer="deny") == [] and len(c.asked) == 1, c.asked
-        c.window.targets = {"e1": dict(PLAIN, name="Broken")}  # no answer decides nothing
-        assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1
+    """A wrong pick is never sent unless its own question is allowed."""
+    act = ("webpane_act", dict(actions=[NEXT]))
+    for level in (None, OWN):
+        with chat(level, several=True, SKINK_TEST_PERMISSION_SECONDS="1") as c:
+            c.window.targets["e1"] = dict(PLAIN, name="Something else")
+            def before_answer():
+                assert all(name != "webpane_act" for name, *_ in c.window.calls), c.window.calls
+            for answer in ("deny", "nothing", "allow"):
+                assert c.act(NEXT, answer=answer, on_ask=before_answer) == ([SENT_NEXT] if answer == "allow" else []), c.said
+                ask, = c.asked
+                step, = ask["_meta"]["skink"]["ask"]["steps"]
+                assert step["page"]["name"] == "Something else" and step["agent"] == WHY, step
+                if answer == "allow":
+                    meta = c.window.calls[0][2]
+                    assert meta["approved"] and meta["finishAfterSwitch"], meta
+                else:
+                    assert c.said[-1][0] == "failed", c.said
+                    expected = ("Skink didn't do that." if answer == "deny" else
+                                "There was no answer, so Skink didn't do that.")
+                    assert c.reply == expected, c.reply
+            assert c.do(act, act, answer="deny") == [] and len(c.asked) == 1, c.asked
+            c.answers = ["allow", "deny"]
+            assert c.do(act, act) == [SENT_NEXT] and len(c.asked) == 2, c.asked
+            # The existing harmlessness check can still require a question independently.
+            c.window.targets["e1"] = dict(PLAIN, name="Broken")
+            assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1, c.asked
 
 
 def a_doubted_press_is_the_persons_to_decide():
-    """A small model can't always tell that a button leads to the answer. Asked
-    for information, Skink refused "This month" without a word to the person."""
-    act = ("webpane_act", dict(actions=[NEXT]))
     third = dict(ref="e3", do="click", **WHY)
+    named = lambda c: [[s["page"]["name"] for s in a["_meta"]["skink"]["ask"]["steps"]] for a in c.asked]
     for acting in (None, OWN):
         with chat(acting) as c:
-            c.window.targets = {"e1": dict(PLAIN, name="Something else"), "e3": PLAIN}
-            # The usual question, for that press alone, and only a yes presses it.
-            assert c.act(NEXT, words="JUST ASKING.") == [SENT_NEXT] and len(c.asked) == 1, (acting, c.asked, c.said)
-            step, = c.asked[0]["_meta"]["skink"]["ask"]["steps"]
-            assert step["page"]["name"] == "Something else" and step["agent"] == WHY and step["browser"] == dict(alwaysAsks=[]), step
-            c.act(third, NEXT, words="JUST ASKING.")
-            assert [s["page"]["name"] for s in c.asked[-1]["_meta"]["skink"]["ask"]["steps"]] == ["Something else"], c.asked
-            assert len(c.asked) == (1 if acting else 2), c.asked
-            # A no ends it: neither pressed nor asked about again.
-            assert c.do(act, act, words="JUST ASKING.", answer="deny") == [] and len(c.asked) == 1, c.asked
-            # Asked for something to be done, or nobody can tell: refused as
-            # before. If the model insists, the person decides, always.
-            for words in ("Go.", "NOT CLEAR."):
-                assert c.act(NEXT, words=words) == [] and c.asked == [] and "They didn't ask for" in c.said[-1][1], (words, c.said)
-                assert c.do(act, act, words=words) == [SENT_NEXT] and len(c.asked) == 1, (acting, words, c.asked)
-                assert c.do(act, act, words=words, answer="deny") == [] and len(c.asked) == 1, (acting, words, c.asked)
-            # Typing finds no answer by itself, so that's still refused.
-            c.window.targets = {"e2": dict(PLAIN, role="textbox", name="Something else")}
-            typing = dict(ref="e2", do="type", text="Monday", **WHY)
-            assert c.act(typing, words="JUST ASKING.") == [] and c.asked == [] and "They didn't ask for" in c.said[-1][1], (acting, c.asked, c.said)
+            c.window.targets["e1"] = dict(PLAIN, name="Something else")
+            c.window.targets["e3"] = PLAIN
+            # A prior yes (or OnOwn) only gets the ordinary prefix through.
+            c.answers = ["deny"] if acting else ["allow", "deny"]
+            assert c.act(third, NEXT, third) == [dict(ref="e3", do="click")], c.said
+            assert named(c) == ([["Something else"]] if acting else [["Next"], ["Something else"]]), c.asked
+            c.window.targets["e2"] = dict(PLAIN, role="textbox", name="Something else")
+            for step in (dict(ref="e2", do="type", text="Monday", **WHY),
+                         dict(ref="e1", do="press", key="Enter", **WHY)):
+                assert c.act(step, answer="deny") == [] and named(c) == [["Something else"]], c.asked
+            # Even after consent, a renamed element no longer matches the question.
+            def rename():
+                c.window.targets["e1"] = dict(PLAIN, name="Renamed")
+            assert c.act(NEXT, on_ask=rename) == [] and named(c) == [["Something else"]], c.said
 
 
 def pressing_to_find_an_answer_always_asks():
@@ -1270,12 +1278,13 @@ def a_long_page_is_never_said_to_be_unchanged():
         c.window.results = [same]
         c.do(look)
         assert unsure(c), c.reply
-        # What they asked for may be in a part that it hasn't seen.
+        # A partial look still needs consent for the doubtful control actually found.
         c.window.targets = {"e1": dict(PLAIN, name="Something else")}
-        for shown, told in ((listed, False), (part, False), (same, True)):
+        for shown in (listed, part, same):
             c.window.results = [shown]
-            assert c.do(look, act) == [] and "They didn't ask for" in c.said[-1][1], c.said
-            assert ("it isn't on this page" in c.said[-1][1]) == told != ("another part" in c.said[-1][1]), c.said
+            assert c.do(look, act, answer="deny") == [] and len(c.asked) == 1, c.said
+            step, = c.asked[0]["_meta"]["skink"]["ask"]["steps"]
+            assert step["page"]["name"] == "Something else", step
         c.window.targets = {"e1": PLAIN}
         # A list of parts doesn't show that something isn't there. And nothing
         # pressed is still nothing done.

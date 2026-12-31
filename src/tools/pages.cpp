@@ -970,24 +970,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
-  for (auto &step : steps) {
-    const string which = step.role + "\n" + step.name + "\n" + step.under;
-    step.doubted = turn.misfitTold.contains(which);
-    if (!step.doubted && notAskedFor(turn, *page, step)) {
-      turn.misfitTold.insert(which);
-      // A press may well lead to an answer. That's for them to say.
-      if (step.act != "type" && onlyAsking(turn)) {
-        step.doubted = true;
-        continue;
-      }
-      return unmade("They didn't ask for " + step.words() + ". " +
-                    (turn.chat->inParts
-                         ? "What they asked for may be in another part of the page. "
-                         : "If nothing on the page does what they asked, tell "
-                           "them it isn't on this page. ") +
-                    "Never use something else instead, and never say it's done.");
-    }
-  }
+  // A small model can be wrong about what fits. Ask about that live step
+  // alone: neither the site's acting level nor a yes to other steps covers it.
+  for (auto &step : steps)
+    step.doubted = notAskedFor(turn, *page, step);
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
@@ -2465,7 +2451,6 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
         turn.siteSearched = true;
     }
     turn.chat->look = {}; // another page now
-    turn.chat->inParts = false;
     turn.chat->pressedSince.clear();
     turn.changedNothing.clear();
     turn.unseenStep = false;
@@ -2498,7 +2483,6 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     pressed.clear();
     turn.unseenStep = false;
     turn.chat->look = partial ? pair<size_t, size_t>{} : now;
-    turn.chat->inParts = partial;
   }
   if (!typedInstead.empty() && turn.terminalReply.empty())
     known = "\n\n[Skink's note, not the page's. That search didn't work, so the "

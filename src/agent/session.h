@@ -212,11 +212,6 @@ private:
     // Presses the AI has heard have an empty box beside them. Once is enough:
     // it may be meant to be empty.
     std::set<std::string> emptyTold;
-    // What a small model heard isn't what they asked for. Once: if it still
-    // means it, the person decides, however far it may go by itself.
-    std::set<std::string> misfitTold;
-    // Whether they clearly want only to know something. Asked at most once.
-    std::optional<bool> onlyAsking;
     // They asked for something to be done on the page, and a small model was
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
@@ -754,7 +749,6 @@ private:
     // since. If it looks the same, the press did nothing to see. Its size and
     // hash, so that no page's text is kept.
     std::pair<size_t, size_t> look{};
-    bool inParts = false; // the last look showed only part of the page
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
@@ -943,7 +937,6 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
-  bool onlyAsking(Turn &turn);
   bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
