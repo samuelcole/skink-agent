@@ -130,7 +130,7 @@ class Chat:
         assert "result" in reply, reply
         self.sid = sid or reply["result"]["sessionId"]
 
-    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go.", typed=False):
+    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go.", typed=False, private=None):
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
@@ -139,6 +139,8 @@ class Chat:
         self.reply = ""
         script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
         meta = dict(_meta=dict(skinkTyped=True)) if typed else {}
+        if private is not None:
+            meta.setdefault("_meta", {})["privateBrowsing"] = private
         reply = self.rpc("session/prompt", sessionId=self.sid, prompt=[dict(type="text", text=words + " CALL " + script)], **meta)
         assert reply.get("result", {}).get("stopReason") == ended, reply
         # After a step, the agent looks at the page by itself before it answers.
@@ -1228,6 +1230,59 @@ def a_doubted_press_is_the_persons_to_decide():
             def rename():
                 c.window.targets["e1"] = dict(PLAIN, name="Renamed")
             assert c.act(NEXT, on_ask=rename) == [] and named(c) == [["Something else"]], c.said
+
+
+def a_doubted_choice_is_the_persons_to_decide():
+    """The local AI can doubt a list, too. It isn't refused, and no other yes covers it."""
+    choose = dict(ref="country", do="choose", option="Portugal", **WHY)
+    typing = dict(ref="e2", do="type", text="ferns", **WHY)
+    sent = dict(ref="country", do="choose", option="Portugal")
+    named = lambda c: [[(s["do"], s["page"]["name"]) for s in a["_meta"]["skink"]["ask"]["steps"]] for a in c.asked]
+    for acting in (None, OWN):
+        with chat(acting) as c:
+            c.window.targets["country"] = dict(PLAIN, role="combobox", name="Something else")
+            alone, first = [("choose", "Something else")], [] if acting else [[("type", "Search")]]
+            assert c.act(choose, answer="deny") == [] and named(c) == [alone], (acting, c.asked, c.said)
+            assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["option"] == "Portugal", c.asked
+            assert c.act(choose) == [sent] and named(c) == [alone], (acting, c.asked, c.said)
+            assert c.window.calls[0][2]["approved"] is True, c.window.calls
+            # A yes to the step before it isn't one to this.
+            c.answers = ["allow"] * len(first) + ["deny"]
+            assert c.act(typing, choose) == [dict(ref="e2", do="type", text="ferns")], (acting, c.said)
+            assert named(c) == first + [alone], (acting, c.asked)
+
+
+def what_was_chosen_is_not_learned_about_the_site():
+    """How a site works is kept, with the list and never the entry. A private
+    window, or a list that's private, teaches nothing."""
+    # The script is in their own message, whose words are never learned, so the
+    # list and the entry the window found have names it doesn't use.
+    def visit(c, name, private=None, secret=False):
+        c.open()
+        c.window.targets["e7"] = dict(PLAIN, role="combobox", name=name, secret=secret)
+        c.window.choices["PT"] = dict(option="Portugal", group="Southern Europe", list="l1")
+        c.window.results = [dict(content=[dict(type="text", text=json.dumps(dict(url=ORIGIN + "/delivery", title="Delivery", status=200)))])]
+        sent = c.do(("webpane_open", dict(url=ORIGIN + "/delivery")),
+                    ("webpane_act", dict(actions=[dict(ref="e7", do="choose", option="PT", **WHY)])),
+                    ("webpane_act", dict(actions=[NEXT])),  # one step after opening a page teaches none
+                    words=f"Fill in {ORIGIN}/delivery", typed=True, private=private)
+        assert ("choose" in [step["do"] for step in sent]) != secret, (name, sent, c.said)
+    with chat(unreadable=True, SKINK_SITE_LEARNING="1") as c:
+        guide = c.root / "site-guides/https-library.example.json"
+        visit(c, "Hidden list", private=True)
+        visit(c, "Unsaid list")  # a window that doesn't say counts as private
+        visit(c, "Secret list", private=False, secret=True)
+        # Learned in order, so once this is there, the others would be too.
+        visit(c, "Country", private=False)
+        end = time.monotonic() + 20
+        while not (guide.exists() and "Country" in guide.read_text(encoding="utf-8")):
+            assert time.monotonic() < end, "nothing was learned"
+            time.sleep(0.05)
+        text = guide.read_text(encoding="utf-8")
+        assert '"choose"' in text, text
+        for word in ("Portugal", "PT", "Southern Europe", "Hidden", "Unsaid", "Secret"):
+            assert word not in text, (word, text)
+        assert [w["x-skink"]["runs"] for w in json.loads(text)["guide"]["workflows"]] == [1], text
 
 
 def pressing_to_find_an_answer_always_asks():
@@ -2740,7 +2795,7 @@ for check in closing if "closing" in sys.argv[2:] else (replying_instead_of_allo
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_handoff_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_handoff_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, a_doubted_choice_is_the_persons_to_decide, what_was_chosen_is_not_learned_about_the_site, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
     # A hang ends the run without flushing, so the name goes out first.
     print("running", check.__name__, flush=True)
     faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)
