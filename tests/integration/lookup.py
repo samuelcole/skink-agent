@@ -4833,6 +4833,9 @@ def _():
         assert saves <= set(r["seen"][-1]["tools"]), "no save tools in the running task"
         r = run([*ROUTE, *ROUTE[:-1], note, save_tool(), use, ANSWER, use, ANSWER], online=online, **learn)
         assert saves <= set(r["seen"][11]["tools"]), "no save tools in the running task"
+        description = r["seen"][11]["about"]["pages__webpane_tool_save"]
+        assert "URL and URLSearchParams" in description and "no document, window or DOMParser" in description, description
+        assert "{show: '/path'}" in description and "user isn't using the pane" in description, description
         assert "Queued to save" in str(r["seen"][13]["messages"])
         assert MADE not in str([s["tools"] for s in r["seen"][:15]]), "staged tool offered in the same task"
         assert tool_saved(r) and "every branch on one page" in str(r["guides"]), (r["tools"], r["guides"])

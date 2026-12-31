@@ -101,8 +101,9 @@ constexpr const char *kReadsOnly =
     " A readsOnly tool can run without asking the user, so it runs away from the page and has only "
     "this: await page.all(selector) gives a list of {tag, text, value, checked, href, attributes}, "
     "await page.text() the page's text, page.url and page.title; await fetch(path) gets a page of "
-    "the same site, signed in, as {ok, status, url} with await text(), json() and all(selector). It "
-    "has no document, window or DOMParser. Set readsOnly whenever that is enough.";
+    "the same site, signed in, as {ok, status, url} with await text(), json() and all(selector). "
+    "It has URL and URLSearchParams, but no document, window or DOMParser. "
+    "Set readsOnly whenever that is enough.";
 
 // Offered only for its one save after a turn. The code gets one input.
 static json saveTool(size_t longest) {
@@ -112,7 +113,9 @@ static json saveTool(size_t longest) {
       {"description",
        "Save a tool for this site, for later visits. code is the body of an async JavaScript "
        "function of input, run in the page's own window: it can use the page, its variables and "
-       "functions, and fetch from the site. It must return JSON data. name: lowercase letters, "
+       "functions, and fetch from the site. It must return JSON data. A result like {show: '/path'} "
+       "can suggest a page on this origin to show beside the chat, if the user isn't using the pane. "
+       "name: lowercase letters, "
        "digits and underscores, at most " + to_string(longest) + " characters. description: one "
        "plain sentence for the user, saying what it does. inputSchema: a JSON Schema object. "
        "readsOnly: true if it changes nothing. destructive: true if it can pay, post, send or "
