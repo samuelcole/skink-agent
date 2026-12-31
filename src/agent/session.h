@@ -204,7 +204,10 @@ private:
     // there. A small one said a message was sent when it had only been typed.
     std::string undoneSteps;
     SkippedSteps undoneShown;
-    bool movedOn = false; // something was done on a page since the last request
+    bool movedOn = false; // an action worked or a lookup found something new
+    // In this turn only; never saved to the chat or sent to the model.
+    std::set<std::string> lookupAddresses;
+    std::set<std::pair<size_t, size_t>> lookupBodies; // size and hash, not page text
     // First message of an online answer streamed alongside page actions.
     std::optional<size_t> answerAt;
     // Password, code and card fields the AI wanted to type in, by name.
