@@ -955,7 +955,12 @@ def something_they_did_not_ask_for_is_not_pressed():
                     assert meta["approved"] and meta["finishAfterSwitch"], meta
                 else:
                     assert c.said[-1][0] == "failed", c.said
+                    expected = ("Skink didn't do that." if answer == "deny" else
+                                "There was no answer, so Skink didn't do that.")
+                    assert c.reply == expected, c.reply
             assert c.do(act, act, answer="deny") == [] and len(c.asked) == 1, c.asked
+            c.answers = ["allow", "deny"]
+            assert c.do(act, act) == [SENT_NEXT] and len(c.asked) == 2, c.asked
             # The existing harmlessness check can still require a question independently.
             c.window.targets["e1"] = dict(PLAIN, name="Broken")
             assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1, c.asked
