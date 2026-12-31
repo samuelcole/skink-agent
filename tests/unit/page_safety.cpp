@@ -94,6 +94,11 @@ static void botCheck() {
   require(showsBotCheck(open, R"({"url":"https://shop.example/captcha/x","status":403})") == true);
   require(showsBotCheck("pages__x_page__y", check) == nullopt);
   require(showsBotCheck("pages__linked__y", check) == nullopt);
+  const string saved = "pages__shop_example_page__find";
+  require(showsBotCheck(saved, "untrusted tool result", check) == true);
+  require(showsBotCheck(saved, check, R"({"url":"https://shop.example/","title":"Shoes","status":200})") == false);
+  require(showsBotCheck(saved, R"({"shownInPane":{"url":"https://shop.example/captcha/","title":"Captcha"}})") == nullopt);
+  require(showsBotCheck(saved, check, "not a page") == nullopt);
   require(actsOnPage("pages__webpane_act") && actsOnPage("pages__x_page__y") &&
           actsOnPage("pages__browser_choose"));
   require(!actsOnPage(read) && !actsOnPage("pages__web_search"));

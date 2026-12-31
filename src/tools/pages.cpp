@@ -1718,8 +1718,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
     };
-    const auto noteCheck = [&](const string &seen) {
-      if (const auto check = showsBotCheck(name, seen)) {
+    const auto noteCheck = [&](const string &seen, const string &savedPage = {}) {
+      if (const auto check = showsBotCheck(name, seen, savedPage)) {
         if (!*check) {
           noteBotCheck(turn.sid, false);
         } else {
@@ -1738,7 +1738,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
           chat.denied = true;
           turn.terminalReply = botCheckReply;
           turn.botCheckHandoff = true;
-          openedCheck = name == "pages__webpane_open";
+          openedCheck = name == "pages__webpane_open" || !savedPage.empty();
         }
       }
     };
@@ -2082,7 +2082,11 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
           }
         }
       }
-      noteCheck(text);
+      // The saved code's result is untrusted. Only the new browser host can
+      // report which page actually opened, outside the tool's text.
+      const json savedPage = !saved.is_null() && browserClient && !browserApprovals
+          ? r.value("/_meta/skink/savedToolPage"_json_pointer, json()) : json();
+      noteCheck(text, savedPage.is_object() ? savedPage.dump() : "");
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });

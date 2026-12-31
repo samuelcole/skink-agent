@@ -44,7 +44,15 @@ bool isBotCheck(const string &url, const string &title) {
          params.find("&__cf_chl_rt_tk&") != string::npos;
 }
 
-optional<bool> showsBotCheck(const string &tool, const string &result) {
+optional<bool> showsBotCheck(const string &tool, const string &result,
+                             const string &savedPage) {
+  if (!savedPage.empty()) {
+    const auto page = json::parse(savedPage, nullptr, false);
+    if (page.is_object() && page.contains("url") && page.at("url").is_string() &&
+        page.contains("title") && page.at("title").is_string())
+      return isBotCheck(page.at("url"), page.at("title"));
+    return nullopt;
+  }
   if (tool != "pages__webpane_open" && tool != "pages__webpane_read" &&
       tool != "pages__webpane_snapshot" && tool != "pages__webpane_act")
     return nullopt;
