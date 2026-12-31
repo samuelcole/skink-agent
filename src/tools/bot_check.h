@@ -18,6 +18,10 @@ std::optional<bool> showsBotCheck(const std::string &tool,
                                  const std::string &result,
                                  const std::string &savedPage = {});
 
+// After a check clears, a saved tool's own answer still applies; the check
+// page's address and title need a fresh read. Built-in tools pass no answer.
+std::string botCheckMovedOnReply(const std::string &toolAnswer);
+
 // Whether a call does something to the page that's showing, rather than
 // looking at it or leaving it.
 bool actsOnPage(const std::string &tool);

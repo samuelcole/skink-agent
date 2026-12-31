@@ -82,6 +82,11 @@ optional<bool> showsBotCheck(const string &tool, const string &result,
   return nullopt;
 }
 
+string botCheckMovedOnReply(const string &toolAnswer) {
+  return (toolAnswer.empty() ? "" : toolAnswer + "\n\n") +
+         "The page changed. Read it with pages__webpane_read to see what it shows now.";
+}
+
 bool actsOnPage(const string &tool) {
   return tool == "pages__webpane_act" || tool == "pages__webpane_tool_run" ||
          tool == "pages__browser_choose" ||

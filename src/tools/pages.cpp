@@ -2160,10 +2160,9 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                   browserApprovals && siteTool(name)))
     return text;
   if (readAfterCheck) {
-    // The original open (often a 403) no longer describes what's shown.
-    // A different title doesn't tell us whether the new page loaded well.
-    return "The page changed. Read it with pages__webpane_read to see "
-           "what it shows now.";
+    // The check no longer describes what's shown. A different title doesn't
+    // tell us whether the new page loaded well; keep saved tool data anyway.
+    return botCheckMovedOnReply(saved.is_null() ? "" : text);
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
