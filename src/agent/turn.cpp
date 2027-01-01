@@ -14,10 +14,9 @@ using namespace agent_cpp;
 using json = nlohmann::json;
 namespace {
 struct Refresh {};
-// How many times a turn asks its AI: twelve to begin with. Each time something
-// was done on a page there are eight more from there, so a long errand goes on
-// while it gets somewhere, and one that only looks around ends. Never more than
-// kMostRequests in all.
+// How many times a turn asks its AI: twelve to begin with. An action that
+// works or a lookup that finds something new leaves at least eight from there,
+// up to kMostRequests in all.
 constexpr int kRequests = 12, kAfterStep = 8, kMostRequests = 60;
 } // namespace
 
@@ -1982,6 +1981,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.onlyOpening = turn.addressOnly = opening.whole;
     const auto &left = attempt.left;
     turn.movedOn = false;
+    turn.lookupAddresses.clear();
+    turn.lookupBodies.clear();
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
     turn.botCheckHandoff = false;
     turn.replied = false;
