@@ -566,7 +566,8 @@ void TaskLog::permissionClose(const string &requestId,
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
                       bool openedRequest, const string &company,
-                      const string &reason, bool notRemembered, bool otariUncertain) {
+                      const string &reason, bool notRemembered, bool otariUncertain,
+                      bool noAISend) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
@@ -577,6 +578,8 @@ void TaskLog::turnEnd(const string &stopReason, const string &tool,
     event["memory"] = false;
   if (otariUncertain)
     event["otariUncertain"] = true;
+  if (noAISend)
+    event["noAISend"] = true;
   if (auto signIn = signInStop(reason, company); !signIn.is_null())
     event["signIn"] = std::move(signIn);
   append(std::move(event));

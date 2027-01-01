@@ -799,9 +799,19 @@ def chat_provenance(server, store):
                 continue
             assert results[0]["provider"] == "fireworks", results
             if old := os.environ.get("SKINK_TEST_R6_AGENT"):
+                original_replay = log.read_text()
+                head, *tail = original_replay.splitlines()
+                opening = [{"type": "turn_start", "question": "Open a page", "expectSent": True},
+                           {"type": "text", "text": "Opened a page."},
+                           {"type": "turn_end", "stopReason": "end_turn", "noAISend": True}]
+                events = opening + [json.loads(row) for row in tail]
+                log.write_text(head + "\n" + "\n".join(json.dumps(dict(event, seq=i))
+                               for i, event in enumerate(events, 1)) + "\n")
+                print(f"Replay with noAISend using {Path(old).resolve()}", flush=True)
                 with agent(api, store, account="first-account", binary=old) as p:
                     reply, chunks = rpc(p, "session/load", {"sessionId": sid, "cwd": store})
-                    assert "result" in reply and "hello world" in chunks, (reply, chunks)
+                    assert "result" in reply and "hello world" in chunks and "Opened a page." in chunks, (reply, chunks)
+                log.write_text(original_replay)
             with agent(api, store, account="first-account") as p:
                 assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
                 def hosted_crossing():

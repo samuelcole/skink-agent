@@ -1515,10 +1515,15 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       try {
         const bool failedOpenRequest =
             turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
+        // Only say nothing was sent if neither an ordinary AI step nor a
+        // memory-only send consumed the pending record. A failed append
+        // consumes it too, and must remain unknown.
+        const bool noAISend = turn.aiSnapshot.is_object() && !turn.askedAI &&
+                              !turn.unlogged.empty();
         chat.task.turnEnd(stopReason, tool, failedOpenRequest, provider.company,
                           stopReason == "signed_out" ? turn.left.value_or(stopReason)
                                                      : stopReason,
-                          turn.noted && !turn.closing, turn.otariWriteFailed);
+                          turn.noted && !turn.closing, turn.otariWriteFailed, noAISend);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.

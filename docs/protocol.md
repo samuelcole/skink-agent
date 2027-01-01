@@ -50,8 +50,9 @@ ambiguous output (including tool turns), or a damaged or missing log yields
 `unknown`. With optional `target: {account, connection, model, servingProvider?, zeroRetention}`,
 there is a `retentionCrossing` classification: `none`, `fromZero`,
 `possiblyFromZero`, or `unknown`. It considers every possible recipient after
-an ordinary completed answer from an AI known to keep data, not just the latest
-saved intention or attempt. `fromZero` needs an ordinary answer from a checked
+a completed turn from an AI known to keep data, including a turn that used
+tools. A turn that is explicitly marked as not sent does not establish a
+recipient. `fromZero` still needs an ordinary answer from a checked
 zero-retention offering. An attempt to that offering alone is `possiblyFromZero`.
 Legacy rows may be unknown; continuing the same legacy account does not by
 itself cross a boundary. A checked zero-retention target is not a retention

@@ -369,9 +369,9 @@ string_view Session::retentionCrossing(const string &key, const json &target) {
     enum Risk { none, uncertain, possible, zero, missing } risk = none;
     string planned, who, words;
     json ai;
-    bool started = false, completed = false, prepared = false, tool = false, sent = false, expectSent = false;
+    bool started = false, completed = false, prepared = false, tool = false, sent = false, expectSent = false, noAISend = false;
     const auto settle = [&] {
-      if (!started) return;
+      if (!started || (noAISend && !sent)) return;
       if (expectSent && !sent) {
         // A write can fail immediately before a crash, leaving no later seq
         // to show the gap. Don't substitute the previous AI in that case.
@@ -389,9 +389,11 @@ string_view Session::retentionCrossing(const string &key, const json &target) {
         // A legacy account continuation did not change AIs. An unbound or
         // different account tells us nothing about what that AI retained.
         if (!same) risk = max(risk, uncertain);
-      } else if (answered && (ai.at("zeroRetention") == "no" || (same && ai == next))) {
-        // A completed answer proves this destination already had the history.
-        // An unknown destination doesn't clear the risk for any *other* AI.
+      } else if ((completed && prepared && ai.at("zeroRetention") == "no") ||
+                 (answered && same && ai == next)) {
+        // A known retaining AI already had the history, even if its turn
+        // used tools. For other destinations, require an ordinary answer and
+        // clear the risk only for continuation at that same destination.
         risk = none;
       } else if (ai.at("zeroRetention") == "yes") {
         risk = max(risk, answered ? zero : possible);
@@ -409,7 +411,7 @@ string_view Session::retentionCrossing(const string &key, const json &target) {
         who.clear();
         words.clear();
         ai = nullptr;
-        completed = prepared = tool = sent = false;
+        completed = prepared = tool = sent = noAISend = false;
       } else if (type == "sent") {
         if (!started || sent) return "unknown";
         who = eventField<string>(event, "provider", "");
@@ -421,6 +423,7 @@ string_view Session::retentionCrossing(const string &key, const json &target) {
       } else if (type == "text" && !event.contains("needsEyes")) {
         words += eventField<string>(event, "text", "");
       } else if (type == "turn_end") {
+        noAISend = eventField<bool>(event, "noAISend", false);
         completed = eventField<string>(event, "stopReason", "") == "end_turn" &&
                     !event.contains("tool") && !event.contains("openedRequest") && !event.contains("signIn");
       } else if (type != "page_closed" && !type.starts_with("otari_")) {
@@ -455,10 +458,11 @@ bool Session::priorOtariNoTraining(const string &key) {
     set<string> memory, memoryDone;
     map<string, string> pending;
     bool online = false, expected = false, unattributed = false;
-    bool done = false, seen = false, lesson = false;
+    bool done = false, seen = false, lesson = false, noAISend = false;
     size_t replies = 0;
     string connection, memoryId;
     const auto checkTurn = [&] {
+      if (noAISend && !online) return true;
       // An old queued turn might have answered without a recorded route.
       // Never assume such a turn ran locally or sent nothing.
       if (unattributed || (expected && !online)) return false;
@@ -476,7 +480,7 @@ bool Session::priorOtariNoTraining(const string &key) {
         const auto planned = providerKind(eventField<string>(event, "provider", ""));
         expected = eventField<bool>(event, "expectSent", false) || planned == "online";
         unattributed = planned.empty() && !event.contains("controlId") && !event.contains("echo");
-        online = done = lesson = false;
+        online = done = lesson = noAISend = false;
         replies = 0;
         connection.clear();
         memoryId = eventField<string>(eventField<json>(event, "memory", nullptr), "id", "");
@@ -492,6 +496,7 @@ bool Session::priorOtariNoTraining(const string &key) {
         }
       } else if (type == "turn_end") {
         if (event.contains("otariUncertain")) return false;
+        noAISend = eventField<bool>(event, "noAISend", false);
         done = true;
       } else if (type == "otari_lesson_pending") {
         if (lesson) return false;

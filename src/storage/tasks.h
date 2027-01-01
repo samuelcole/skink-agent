@@ -185,7 +185,7 @@ public:
   void turnEnd(const std::string &stopReason, const std::string &tool = "",
                bool openedRequest = false, const std::string &company = "",
                const std::string &reason = "", bool notRemembered = false,
-               bool otariUncertain = false);
+               bool otariUncertain = false, bool noAISend = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact
