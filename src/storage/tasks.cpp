@@ -83,9 +83,18 @@ void scan(const filesystem::path &path, const function<void(json &)> &each,
     }
     json event;
     const bool parsed = parseLine(line, name, event, in.eof());
-    if (strict)
-      require(parsed && eventField<int64_t>(event, "seq", 0) == ++seq &&
+    if (strict) {
+      // The memory service appends settlement outside the open TaskLog's
+      // event sequence. It never establishes that a turn reached an AI.
+      require(parsed);
+      if (event.at("type") == "memory_done") {
+        require(event.size() == 3 && !eventField<string>(event, "id", "").empty() &&
+                !eventField<string>(event, "at", "").empty());
+        continue;
+      }
+      require(eventField<int64_t>(event, "seq", 0) == ++seq &&
               event.at("seq").is_number_integer());
+    }
     if (parsed)
       each(event);
   }

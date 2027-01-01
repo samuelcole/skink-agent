@@ -657,8 +657,11 @@ def chat_provenance(server, store):
     original = log.read_text()
     rows = original.splitlines()
     latest = max(i for i, row in enumerate(rows) if json.loads(row).get("type") == "turn_start")
+    memory_id = "00000000-0000-4000-8000-000000000001"
+    at = "2026-01-01T00:00:00Z"
     for damage, expected in (("bad line", "unknown"), ("sent without answer", "unknown"),
-                             ("fixed reply with note", "unknown"), ("local", "local")):
+                             ("fixed reply with note", "unknown"), ("local", "local"),
+                             ("memory done", "online"), ("missing send record", "unknown")):
         changed = rows[:]
         start = json.loads(changed[latest])
         if damage == "bad line":
@@ -666,6 +669,11 @@ def chat_provenance(server, store):
         elif damage == "sent without answer":
             changed = changed[:latest + 1] + [json.dumps({"type": "sent", "provider": start["provider"],
                                                          "seq": start["seq"] + 1})]
+        elif damage == "memory done":
+            changed += [json.dumps({"type": "memory_done", "id": memory_id, "at": at})]
+        elif damage == "missing send record":
+            start["memory"] = {"id": memory_id, "at": at}
+            changed[latest] = json.dumps(start)
         else:
             for i in range(latest, len(changed)):
                 event = json.loads(changed[i])

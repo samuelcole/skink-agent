@@ -307,7 +307,8 @@ string_view Session::chatProvenance(const string &key, const string &account) {
     const auto kind = providerKind(who);
     // The agent can append its own notes after a fixed reply. They don't
     // turn that first paragraph into evidence of a provider answer.
-    if (!finished || words.empty() || fixedAnswer(string_view(words).substr(0, words.find("\n\n"))))
+    if (!finished || (it->contains("memory") && !sent) || words.empty() ||
+        fixedAnswer(string_view(words).substr(0, words.find("\n\n"))))
       return "unknown";
     if (kind == "local")
       return kind;
