@@ -904,12 +904,16 @@ bool Session::wantsItDone(Turn &turn, const string &answer) {
                      "\nIs that a request to use a button, box or setting on "
                      "the page, rather than a question?",
                  true) == "yes" ||
-         (!silent(answer) && saysItIsDone(turn, answer) &&
-          yesOrNo(turn, *turn.judge,
-                  "The user, looking at a web page, says: " + said +
-                      "\nAre they telling the assistant to do something, "
-                      "instead of asking for information?",
-                  true) == "yes");
+         (!silent(answer) && saysItIsDone(turn, answer) && tellsItToAct(turn));
+}
+bool Session::tellsItToAct(Turn &turn) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "The user, looking at a web page, says: " +
+                     json(siteText(turn.asked, 600)).dump() +
+                     "\nAre they telling the assistant to do something, "
+                     "instead of asking for information?",
+                 true) == "yes";
 }
 // Whether an answer says it was done. Asked only when nothing was pressed or
 // typed, so then it isn't true: a small model wrote "Successfully pressed".
@@ -1060,6 +1064,7 @@ bool Session::stillDenied(Turn &turn, const LivePage &page,
   return yesOrNo(turn, *turn.judge,
                  "An assistant asked the user if it could press the " +
                      siteText(step.role, 40) + " " + quoted(step.name, 256) +
+                     (step.alike > 1 ? " next to " + quoted(step.near, 80) : "") +
                      " under " +
                      quoted(step.under.empty() ? siteOf(page.origin) : step.under, 160) +
                      " on a web page. The user said no, so it wasn't pressed.\n"
@@ -2024,6 +2029,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
     turn.emptyTold.clear();
+    turn.heldBack.clear();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     turn.siteSearched = false;
     // Pressed for an earlier message and never looked at: this answer isn't
@@ -2418,6 +2424,16 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 }
                 if (turn.wantsDone && !looked && canPress && !streaming) {
                   lookFirst("look-first");
+                } else if (says && !turn.heldBack.empty() && tellsItToAct(turn)) {
+                  // Known, so not left to the model: it took the wrong row, was
+                  // held back, and said that item was gone.
+                  const string truth =
+                      "Skink didn't press " + turn.heldBack +
+                      ", because you said no to it earlier. If you want it "
+                      "pressed, ask for it.";
+                  if (streaming)
+                    chunk("\n\n" + truth); // already on screen
+                  got.content = streaming ? got.content + "\n\n" + truth : truth;
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content) &&
                            !(turn.siteSearched && onlyTheSearch(turn, got.content))) {

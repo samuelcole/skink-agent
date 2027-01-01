@@ -1666,6 +1666,24 @@ def a_denied_button_waits_to_be_asked_for():
             show(start | change)
             c.act(NEXT, answer="deny")
             assert len(c.asked) == (0 if same else 1), (what, c.asked)
+    # A small model can take the wrong row. It's told which one that was, and can still take the right one.
+    with chat() as c:
+        c.window.targets = dict(e1=row("Blue tent", 1), e3=row("Red tent", 2))
+        press = lambda ref: ("webpane_act", dict(actions=[dict(ref=ref, do="click", **WHY)]))
+        assert c.do(press("e1"), answer="deny") == [] and len(c.asked) == 1, c.asked
+        assert c.do(press("e1"), press("e3")) == [dict(ref="e3", do="click")] and len(c.asked) == 1, c.said
+        assert "next to “Blue tent”" in c.said[0][1] and "by its own ref" in c.said[0][1], c.said
+        assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]["near"] == "Red tent", c.asked
+    # Asked to do something, with only that held back, Skink says so itself: the model said the wrong item was gone.
+    with chat() as c:
+        c.window.shows = dict(host="library.example", path="/", title="Library")
+        c.window.targets = dict(e1=row("Blue tent", 1), e3=row("Red tent", 2))
+        c.act(NEXT, answer="deny")
+        assert c.act(NEXT, words="TAKE IT OUT, the red one.") == [] and not c.asked, c.asked
+        assert c.reply == "Skink didn't press “Remove” next to “Blue tent”, because you said no to it earlier. If you want it pressed, ask for it.", c.reply
+        # A question keeps its answer, and so does a later message.
+        assert c.act(NEXT) == [] and c.reply == "OK", c.reply
+        assert c.do(words="TAKE IT OUT, the red one.") == [] and "said no" not in c.reply, c.reply
     # It's this task's, lasts while the app runs, and is never saved.
     with tempfile.TemporaryDirectory() as where:
         with chat(where=where) as c:

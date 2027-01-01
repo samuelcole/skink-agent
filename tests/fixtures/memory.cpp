@@ -94,6 +94,11 @@ public:
         reply.content = fact ? "Yes." : "No.";
         return reply;
       }
+      if (words.find("instead of asking for information?") != string::npos &&
+          words.find("TAKE IT OUT") != string::npos) {
+        reply.content = "Yes.";
+        return reply;
+      }
       if (words.find("rather than a question?") != string::npos) {
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;

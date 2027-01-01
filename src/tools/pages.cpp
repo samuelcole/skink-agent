@@ -1034,10 +1034,18 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                          ranges::any_of(denied, sameAs(step));
     if (refused && stillDenied(turn, *page, step)) {
       require(!turn.stopped);
-      return unmade("The user said no to pressing " + quotedName(step) +
+      // Which of several it was: a small model takes the wrong row, and then
+      // says that the right one has no button.
+      const bool several = step.alike > 1;
+      turn.heldBack = quotedName(step) +
+                      (several ? " next to “" + step.near + "”" : "");
+      return unmade("The user said no to pressing " + turn.heldBack +
                     " earlier, and this message doesn't ask for it, so they "
-                    "weren't asked again. Don't try it again now. Answer their "
-                    "message from what you have. Only if what they want is "
+                    "weren't asked again. Don't try it again now. " +
+                    (several ? "If they mean another " + quotedName(step) +
+                                   ", press that one, by its own ref. Otherwise answer "
+                             : "Answer ") +
+                    "their message from what you have. Only if what they want is "
                     "behind that " + siteText(step.role, 40) +
                     ", say so, and that they can ask you to press it.");
     }
