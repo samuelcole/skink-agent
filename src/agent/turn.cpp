@@ -3044,7 +3044,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // clearing active, and never let a save failure escape; see above.
       if (!turnEnded) {
         try {
-          ;
+          record(turn, visible,
+                 noteForStopReason("cancelled") + alreadyDone(turn.done));
         } catch (...) {
         }
       }
