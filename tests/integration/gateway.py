@@ -657,7 +657,8 @@ def chat_provenance(server, store):
     original = log.read_text()
     rows = original.splitlines()
     latest = max(i for i, row in enumerate(rows) if json.loads(row).get("type") == "turn_start")
-    for damage, expected in (("bad line", "unknown"), ("sent without answer", "unknown"), ("local", "local")):
+    for damage, expected in (("bad line", "unknown"), ("sent without answer", "unknown"),
+                             ("fixed reply with note", "unknown"), ("local", "local")):
         changed = rows[:]
         start = json.loads(changed[latest])
         if damage == "bad line":
@@ -668,9 +669,11 @@ def chat_provenance(server, store):
         else:
             for i in range(latest, len(changed)):
                 event = json.loads(changed[i])
-                if "provider" in event:
+                if damage == "fixed reply with note" and event["type"] == "text":
+                    event["text"] = "Stopped.\n\nThe page is still open."
+                if damage == "local" and "provider" in event:
                     event["provider"] = "native"
-                    changed[i] = json.dumps(event)
+                changed[i] = json.dumps(event)
         log.write_text("\n".join(changed) + "\n")
         with agent(api, store) as p:
             assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]

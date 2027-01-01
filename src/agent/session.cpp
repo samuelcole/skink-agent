@@ -268,7 +268,10 @@ string_view Session::chatProvenance(const string &key, const string &account) {
     if (it == events.rend() || it->contains("controlId") || it->contains("echo") ||
         it->contains("handedBack") || trimmed(eventField<string>(*it, "question", "")).empty())
       return "unknown";
-    string who = eventField<string>(*it, "provider", "");
+    const auto planned = requiredField<string>(*it, "provider");
+    if (it->contains("provider") && !planned)
+      return "unknown";
+    string who = planned.value_or("");
     bool prepared = false, sent = false, finished = false;
     string answer;
     for (auto next = it.base(); next != events.end(); ++next) {
@@ -289,7 +292,10 @@ string_view Session::chatProvenance(const string &key, const string &account) {
         who = actual;
         sent = true;
       } else if (type == "text" && prepared && !event.contains("needsEyes")) {
-        answer += eventField<string>(event, "text", "");
+        const auto text = requiredField<string>(event, "text");
+        if (!text)
+          return "unknown";
+        answer += *text;
       } else if (type == "turn_end" && eventField<string>(event, "stopReason", "") == "end_turn" &&
                  !event.contains("tool") && !event.contains("openedRequest") && !event.contains("signIn")) {
         finished = true;
@@ -299,7 +305,9 @@ string_view Session::chatProvenance(const string &key, const string &account) {
     }
     const auto words = trimmed(answer);
     const auto kind = providerKind(who);
-    if (!finished || words.empty() || fixedAnswer(words))
+    // The agent can append its own notes after a fixed reply. They don't
+    // turn that first paragraph into evidence of a provider answer.
+    if (!finished || words.empty() || fixedAnswer(string_view(words).substr(0, words.find("\n\n"))))
       return "unknown";
     if (kind == "local")
       return kind;
