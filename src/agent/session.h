@@ -170,6 +170,10 @@ private:
     std::string typedAt;      // when it came, or a retry's first try did
     bool late = false;        // so memory takes it as said back then
     std::string messageId;    // its random ID for the memory service
+    bool noted = false; // its log says it's to be remembered, if it ends well
+    // Skink is closing. The person didn't stop it, so what they typed is still
+    // saved the next time. Set before stopped.
+    std::atomic_bool closing{false};
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
     std::optional<bool> decision;
@@ -302,7 +306,7 @@ private:
     bool onlyOpening = false; // the turn asked to open an address, and no more
     bool addressOnly = false; // the same, and it stays so once it's opened
     bool askedAI = false;     // an AI was given something of this turn
-    std::string unlogged; // the AI it waits for: logged once it gets the words
+    std::string unlogged; // its AI, until the log says that has the words
     // It had to wait for an online AI, so the window is asked again before the
     // words go: see askToSend(). unsent: there was no yes, and they never went.
     bool asksToSend = false, unsent = false;
@@ -450,7 +454,17 @@ private:
     std::string turn; // its random ID for the service, the same at every try
     bool early = false; // typed before the service had seen to all before it
     bool again = false; // left for later before: see newestJudges
+    bool leftOver = false; // typed before Skink was last closed
   };
+  // What was typed before Skink was last closed and isn't known to be saved, by
+  // the who() of the AI it was said to. It waits here, in order, until that AI
+  // or the one on this Mac is used: see takeUp(). Under memoryGuard.
+  std::vector<std::pair<std::string, MemoryWork>> leftOver;
+  void findLeftOver();
+  void takeUp(const std::shared_ptr<Provider> &judge);
+  void dropLeftOver(const std::string &chat);
+  void forgetLeftOver(const std::string &who); // or how the who() of several ends
+  void memoryIsDone(const MemoryWork &work);
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;
   std::thread memoryWorker;
@@ -479,8 +493,8 @@ private:
   void changedMemories(unsigned long order);
   void takePlace(Turn &turn);
   // What no AI has judged yet. The service stores nothing of it, because it
-  // could hold a password, so it's only here, and gone once the agent closes.
-  // Also what may or may not have been saved, as late. In order.
+  // could hold a password. If the agent closes, the task's log still has it:
+  // see leftOver. Also what may or may not have been saved, as late. In order.
   std::deque<MemoryWork> unjudged;
   std::deque<MemoryWork>::iterator nextUnjudged(const Provider &judge);
   // The online AI the latest message to each account went to, by who(). What is
@@ -535,6 +549,7 @@ private:
                    const std::string &text);
   void askToSend(Turn &turn);
   void sendsWords(Turn &turn);
+  void logSent(Turn &turn);
   void stopSaying(Turn &turn);
   std::optional<std::vector<MemoryWork>>
   typedBefore(Turn &turn, std::unique_lock<std::mutex> &guard);
@@ -814,6 +829,7 @@ private:
   void noteUserWords(const std::string &key, const std::string &visible,
                      bool typed);
   void noteTypedIntoPage(Turn &turn, const json &args);
+  void noteChosen(Turn &turn, const PageStep &step);
   // Why a call must not run whatever anyone approves, or empty.
   std::string refusal(Turn &turn, const std::string &name, const json &args);
   // Strips what's about the user from a site's saved map or tool.
@@ -1014,3 +1030,5 @@ private:
 
 // Whether two texts name the same person or thing, by a word they share.
 bool shareSubject(const std::string &a, const std::string &b);
+// Whether something typed is of a size to remember.
+bool remembered(const std::string &text);

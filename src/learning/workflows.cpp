@@ -85,6 +85,8 @@ string described(const json &action) {
     return "press " + action.value("key", "") + (target.empty() ? "" : " on " + target) + under;
   if (what == "type")
     return "type " + action.value("text", "the value") + " into " + target + under;
+  if (what == "choose") // which one was the person's business, so it isn't kept
+    return "choose an entry in " + target + under;
   return "click " + target + under;
 }
 
@@ -197,6 +199,7 @@ vector<LearnedSite> SiteGuides::learn(const SiteTrace &trace, const PersonalTerm
   for (const auto &text : typed)
     blank.type(text);
   blank.said.clear();
+  blank.chosen = terms.chosen;
   vector<string> origins;
   for (const auto *list : {&trace.steps, &trace.reads})
     for (const auto &entry : *list)
