@@ -1614,6 +1614,8 @@ def a_denied_button_waits_to_be_asked_for():
                 assert quiet(NEXT, words="Thanks!"), (c.asked, c.window.calls)
             assert "said no" in c.said[-1][1] and "Nothing was done" in c.said[-1][1], c.said
             assert "Skink didn't do that." not in c.reply, c.reply
+            # When the model can't say, the person can.
+            assert asked(NEXT, words="NOT SURE"), c.asked
             # By key, or among others: the same button.
             assert quiet(dict(ref="e1", do="press", key="Enter", **WHY)), c.asked
             assert quiet(dict(ref="e2", do="type", text="ferns", **WHY), NEXT), c.asked

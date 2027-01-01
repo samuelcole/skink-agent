@@ -1065,8 +1065,7 @@ bool Session::stillDenied(Turn &turn, const LivePage &page,
                      " on a web page. The user said no, so it wasn't pressed.\n"
                      "Then the user wrote: " + quoted(turn.asked, 600) +
                      "\nAre they now asking for that " + siteText(step.role, 40) +
-                     " to be pressed after all?",
-                 true) == "no";
+                     " to be pressed after all?") == "no"; // "No, they're only saying thanks" is one
 }
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,

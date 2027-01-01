@@ -1020,14 +1020,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
-  // A small model can be wrong about what fits. Ask about that live step
-  // alone: neither the site's acting level nor a yes to other steps covers it.
   auto &denied = turn.chat->deniedPresses;
   const auto sameAs = [&](const PageStep &step) {
     return [press = deniedPress(*page, step)](const DeniedPress &past) {
       return press && past.same(*press);
     };
   };
+  // A small model can be wrong about what fits. Ask about that live step
+  // alone: neither the site's acting level nor a yes to other steps covers it.
   for (auto &step : steps) {
     step.pressPage = page->pressPage;
     const bool refused = turn.localTurn && turn.judge &&
