@@ -14,6 +14,7 @@
 #include "storage/store.h"
 #include "storage/suggestions.h"
 #include "storage/tasks.h"
+#include "tools/page_actions.h"
 #include "tools/tool_context.h"
 #include <chrono>
 #include <condition_variable>
@@ -753,6 +754,8 @@ private:
     // hash, so that no page's text is kept.
     std::pair<size_t, size_t> look{};
     std::string pressedSince;
+    // For wording the next question only. Never saved or given to a model.
+    std::deque<ButtonPress> confirmedPresses;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
     // How often the person closed the task's last page. A step that was left

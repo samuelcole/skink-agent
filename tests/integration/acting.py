@@ -49,10 +49,14 @@ class Window(BaseHTTPRequestHandler):
                     reply = dict(error=dict(code=-32601, message="no such tool"))
                 else:
                     reply = dict(result=dict(content=[], structuredContent=dict(s.page, targets=[
-                        s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), holds=[s.holds] * len(p["arguments"]["refs"]), **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
+                        s.targets.get(ref) for ref in p["arguments"]["refs"]], around=[s.around] * len(p["arguments"]["refs"]), holds=[s.holds] * len(p["arguments"]["refs"]), pressContexts=[s.press_context for _ in p["arguments"]["refs"]], **(dict(empty=[s.empty.get(ref, []) for ref in p["arguments"]["refs"]]) if s.empty else {}))))
             else:
                 s.calls.append((p["name"], p["arguments"], p.get("_meta", {}).get("skink")))
                 result = s.results.pop(0) if s.results else dict(structuredContent=dict(ok=True))
+                if (result and p["name"] == "webpane_act" and result.get("structuredContent", {}).get("ok") is True
+                        and s.page and "pressPage" in s.page):
+                    result["structuredContent"].setdefault("pressPage", s.page["pressPage"])
+                    result["structuredContent"].setdefault("pressContext", s.press_context)
                 if result is None:
                     if s.during:
                         s.during()
@@ -175,7 +179,7 @@ def chat(acting=None, old_window=False, mode="gecko", offers=True, several=False
         window.hold, window.held, window.resume = None, threading.Event(), threading.Event()
         window.page = dict(origin=ORIGIN, document="doc-1")
         window.empty, window.shows, window.more_tools, window.searches = {}, None, (), False
-        window.around, window.holds = "Your list. Blue tent Remove", ""
+        window.around, window.holds, window.press_context = "Your list. Blue tent Remove", "", None
         window.targets = dict(e1=PLAIN, e2=dict(PLAIN, role="textbox", name="Search"),
                               form=dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
                               card=dict(PLAIN, role="textbox", secret=True, clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
@@ -1233,6 +1237,114 @@ def an_unfinished_answer_after_a_press():
                        answer="It worked. " * 50, truncate=True)]
         c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="Go. CALL " + json.dumps(script))])
         assert not c.window.results and "It worked" not in c.reply and "Skink pressed" in c.reply, c.reply
+
+
+def retry_names_only_a_press_already_done_in_this_task():
+    first_page = "12345678-abcd-abcd-abcd-123456789012"
+    other_page = "abcdef01-abcd-abcd-abcd-123456789012"
+    context = "fedcba98-abcd-abcd-abcd-123456789012"
+    other_context = "01234567-abcd-abcd-abcd-123456789012"
+    blue = dict(PLAIN, name="Remove", near="Blue tent", alike=2, nth=1)
+    red = dict(blue, near="Red tent", nth=2)
+
+    def question(c, ref, target, repeats):
+        assert len(c.asked) == 1, c.asked
+        ask = c.asked[0]["_meta"]["skink"]["ask"]
+        [step] = ask["steps"]
+        page = step["page"]
+        assert (page["ref"], page["name"]) == (ref, "Remove"), ask
+        if target["alike"] > 1:
+            # The display cleans brackets from the browser's redaction marker.
+            near = "private" if target["near"] == "[private]" else target["near"]
+            assert (page["near"], page["nth"]) == (near, target["nth"]), ask
+        assert (step.get("repeat") is True if repeats else "repeat" not in step), ask
+        assert "pressPage" not in json.dumps(ask) and "pressContext" not in json.dumps(ask), ask
+
+    def check(c, *, target, page, initial=blue, continues=False, reloads=False, receipt=None, scope="live", repeats=False,
+              around="Your list. Blue tent Remove", context_before=context, context_after=context):
+        c.window.page["pressPage"] = first_page
+        c.window.around, c.window.press_context = around, context_before
+        c.window.targets = dict(e1=initial, **(dict(e2=red) if initial["alike"] > 1 else {}))
+        c.window.shows = dict(host="library.example", path="/list", title="Your list")
+
+        def prompt(chat, ref, *, fail=False, **meta):
+            script = [dict(name="pages__webpane_act", arguments=dict(actions=[dict(NEXT, ref=ref)]), fail=fail)]
+            return chat.rpc("session/prompt", sessionId=chat.sid, _meta=meta, prompt=[
+                dict(type="text", text="Go on" if continues and not fail else "Remove the blue tent."),
+                dict(type="text", text=" CALL " + json.dumps(script), annotations=dict(audience=["assistant"]))])
+
+        if receipt is not None:
+            c.window.results = [receipt]
+        first = prompt(c, "e1", fail=True)
+        if receipt and receipt["structuredContent"].get("reason") == "unconfirmed":
+            # The agent tells the person that the press may have happened
+            # without asking the fixture model to finish this turn.
+            assert "result" in first, first
+        else:
+            assert first["error"]["data"]["reason"] == "turn_failed", first
+        assert [args["actions"][0]["ref"] for name, args, _ in c.window.calls if name == "webpane_act"] == ["e1"], c.window.calls
+        if receipt is None:
+            assert any(status == "completed" for status, _ in c.said), c.said
+        question(c, "e1", initial, False)
+
+        def again(chat):
+            chat.window.page = dict(origin=ORIGIN, document="doc-2" if reloads else "doc-1", pressPage=page)
+            chat.window.targets = dict(e7=target)
+            chat.window.around, chat.window.press_context = around, context_after
+            chat.asked.clear()
+            chat.window.calls.clear()
+            chat.answer = "deny"
+            reply = prompt(chat, "e7", skinkTyped=True) if continues else prompt(chat, "e7", skinkRetry=True, skinkHasPage=True)
+            assert "result" in reply, reply
+            assert all(name != "webpane_act" for name, *_ in chat.window.calls), chat.window.calls
+            question(chat, "e7", target, repeats)
+
+        if scope == "restart":
+            return c.sid, again
+        if scope == "other task":
+            c.open()
+        again(c)
+        for path in [*c.root.glob("**/*.json"), *c.root.glob("**/*.jsonl")]:
+            saved = path.read_text(encoding="utf-8")
+            assert first_page not in saved and context not in saved, path
+
+    single = dict(blue, alike=1, near="")
+    cases = (
+        ("another row", dict(target=red)),
+        ("other page on same site", dict(page=other_page)),
+        ("missing page identity", dict(page=None)),
+        ("ambiguous row", dict(target=dict(blue, near=""))),
+        ("redacted row", dict(initial=dict(blue, near="[private]"), target=dict(blue, near="[private]"))),
+        ("same unique named button", dict(initial=single, target=single, around="Remove", repeats=True)),
+        ("another item with only the button beside it", dict(initial=single, target=single, around="Remove", context_after=other_context)),
+        ("unique button with incomplete context", dict(initial=single, target=single, around="Edit Remove", context_before=None, context_after=None)),
+        ("unique button with 400 characters beside it and no complete context", dict(initial=single, target=single, around="x" * 400, context_before=None, context_after=None)),
+        ("unique button with 400 characters beside it cannot use a context key", dict(initial=single, target=single, around="x" * 400)),
+        ("the unique button's context changed before dispatch", dict(initial=single, target=single, receipt=dict(structuredContent=dict(ok=True, pressContext=other_context)))),
+        ("unique button with redacted nearby text", dict(initial=single, target=single, around="Review [private] Remove")),
+        ("same unique button name under another heading", dict(initial=single, target=dict(single, under="Another list"))),
+        ("no confirmed result", dict(continues=True, receipt=dict(structuredContent=dict(ok=False, reason="unconfirmed")))),
+        ("address changed before dispatch", dict(receipt=dict(structuredContent=dict(ok=True, pressPage=other_page)))),
+        ("other task", dict(scope="other task")),
+        ("same button after Try again", dict(repeats=True)),
+        ("same button on Go on after reload and reorder", dict(continues=True, reloads=True, target=dict(blue, nth=2), repeats=True)),
+    )
+    selected = sys.argv[sys.argv.index("repeat-press") + 1:] if "repeat-press" in sys.argv[2:] else []
+    for case, options in cases:
+        if selected and case not in selected:
+            continue
+        with chat() as c:
+            check(c, **(dict(target=blue, page=first_page) | options))
+        print("checked:", case, flush=True)
+    if selected and "agent restart" not in selected:
+        return
+    with tempfile.TemporaryDirectory() as where:
+        with chat(where=where) as c:
+            sid, again = check(c, target=blue, page=first_page, scope="restart")
+        with chat(where=where) as c:
+            c.open(sid)
+            again(c)
+        print("checked: agent restart", flush=True)
 
 
 def a_long_page_is_never_said_to_be_unchanged():
@@ -2468,7 +2580,10 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_close_that_cannot_be_saved_spares_what_is_left_later,
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
-for check in closing if "closing" in sys.argv[2:] else (replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
+for check in ((retry_names_only_a_press_already_done_in_this_task,) if "repeat-press" in sys.argv[2:]
+              else closing if "closing" in sys.argv[2:] else
+              (retry_names_only_a_press_already_done_in_this_task,
+               replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
               going_further_reads_in_plain_words, only_a_yes_can_follow_the_task_into_the_background,
               asks_unless_the_person_said_otherwise, the_question_says_who_says_what,
               an_unsure_step_carries_a_guess, guiding_never_acts,
@@ -2477,7 +2592,7 @@ for check in closing if "closing" in sys.argv[2:] else (replying_instead_of_allo
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_handoff_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_handoff_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, asked_to_do_something_it_looks_at_the_buttons_first, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate)):
     # A hang ends the run without flushing, so the name goes out first.
     print("running", check.__name__, flush=True)
     faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)
