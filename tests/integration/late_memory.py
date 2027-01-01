@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -66,7 +67,7 @@ class Online(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n".encode())
 
 
-def check(agent, source, interpreter, newer):
+def check(agent, source, interpreter, newer, several):
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Online) as ai:
         ai.retry, ai.judged = False, []
         serving = threading.Thread(target=ai.serve_forever, daemon=True)
@@ -124,8 +125,11 @@ def check(agent, source, interpreter, newer):
                 try:
                     write(route("first"))
                     assert output.get(timeout=10).startswith("skink-agent ")
-                    initialized = rpc("initialize", _meta={"skink": {"severalTasks": True}})
-                    assert initialized["_meta"]["skink"]["severalTasks"] is True, initialized
+                    initialized = rpc("initialize", **(
+                        {"_meta": {"skink": {"severalTasks": True}}} if several else {}
+                    ))
+                    assert initialized.get("_meta", {}).get("skink", {}).get(
+                        "severalTasks", False) is several, initialized
                     rpc("_skink/memory", action="enable")
                     rpc("_skink/memory", action="connect")
                     sid = rpc("session/new", cwd=tmp, mcpServers=[])["sessionId"]
@@ -135,19 +139,27 @@ def check(agent, source, interpreter, newer):
                                      prompt=[dict(type="text", text=text)], _meta=dict(skinkTyped=True))
                         assert result["stopReason"] == "end_turn", result
 
+                    second = time.time_ns() // 10**9
                     say("first", OLDER)
                     assert not listed() and ai.judged == [("first", OLDER)], ai.judged
                     say("second", newer)
+                    same_second = time.time_ns() // 10**9 == second
                     assert listed() == {NEWER}, (newer, ai.judged)
                     assert ai.judged == [("first", OLDER), ("second", newer)], ai.judged
+                    if not several and not same_second:
+                        # Start over in an empty store before testing the delayed
+                        # save: a pair across two seconds wouldn't test the collision.
+                        return False
                     ai.retry = True
                     say("first", RETRY)
                     memories = listed()
-                    print(f"{newer!r}: judgements={ai.judged!r}; remembered={sorted(memories)!r}", flush=True)
+                    print(f"severalTasks={several} {newer!r}: same_second={same_second}; "
+                          f"judgements={ai.judged!r}; remembered={sorted(memories)!r}", flush=True)
                     assert ai.judged == [("first", OLDER), ("second", newer),
                                          ("first", OLDER), ("first", RETRY)], ai.judged
                     expected = {NEWER, PORTO} | ({JULIE} if newer == NEWER else set())
                     assert memories == expected, (memories, expected)
+                    return True
                 except Exception:
                     if errors.exists():
                         print(errors.read_text(), file=sys.stderr)
@@ -180,10 +192,15 @@ if __name__ == "__main__":
         # Keep the venv entry point; resolving its symlink loses the venv.
         interpreter = os.path.abspath(interpreter)
         failures = []
-        for newer in (NEWER, FORGET):
-            try:
-                check(agent, source, interpreter, newer)
-            except AssertionError:
-                traceback.print_exc()
-                failures.append(newer)
+        for several in (False, True):
+            for newer in (NEWER, FORGET):
+                try:
+                    for _ in range(6):
+                        if check(agent, source, interpreter, newer, several):
+                            break
+                    else:
+                        raise AssertionError("could not send both messages in the same second")
+                except AssertionError:
+                    traceback.print_exc()
+                    failures.append((several, newer))
         assert not failures, failures

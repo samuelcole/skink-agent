@@ -1,6 +1,7 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "learning/site_tools.h"
+#include "net/http.h"
 #include "providers/completion.h"
 #include "tools/archive.h"
 #include "tools/lookup.h"
@@ -14,10 +15,9 @@ using namespace agent_cpp;
 using json = nlohmann::json;
 namespace {
 struct Refresh {};
-// How many times a turn asks its AI: twelve to begin with. Each time something
-// was done on a page there are eight more from there, so a long errand goes on
-// while it gets somewhere, and one that only looks around ends. Never more than
-// kMostRequests in all.
+// How many times a turn asks its AI: twelve to begin with. An action that
+// works or a lookup that finds something new leaves at least eight from there,
+// up to kMostRequests in all.
 constexpr int kRequests = 12, kAfterStep = 8, kMostRequests = 60;
 } // namespace
 
@@ -1556,6 +1556,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     } catch (...) {
     }
   };
+  auto stage = TurnStage::start;
+  const auto diagnose = [&](TurnError kind) { diagnoseTurn(storeRoot, kind, stage); };
   try {
     const auto requested = openRequest(visible);
     turn.requestedAddress = withRootPath(requested.url);
@@ -1638,6 +1640,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     }
     // The question is on record by now, so a task that never got its place is
     // still there after a restart.
+    stage = TurnStage::prepare;
     if (severalTasks && typed && memoryEnabled)
       startSaying(turn, judge, visible);
     joinLine(turn);
@@ -1692,7 +1695,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.othersShared.reset();
     turn.othersUnanswered = false;
     // A look has no tools, so nothing a page says can set one off.
+    stage = TurnStage::catalog;
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
+    stage = TurnStage::prepare;
     turn.initialAddress = turn.looks ? "" : turn.listedAddress;
     turn.keepPage = turn.openedRequest &&
                     (turn.keepPage || !turn.openPageHost.empty());
@@ -2004,6 +2009,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.onlyOpening = turn.addressOnly = opening.whole;
     const auto &left = attempt.left;
     turn.movedOn = false;
+    turn.lookupAddresses.clear();
+    turn.lookupBodies.clear();
     turn.terminalReply = nothingLeft ? kNothingLeft : "";
     turn.botCheckHandoff = false;
     turn.replied = false;
@@ -2058,6 +2065,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     bool takenLate = false; // they used the page while the answer was written
     bool askedIfWanted = false;
     string draft; // a long text dropped before a tool call: maybe the answer
+    stage = TurnStage::completion;
     bool stopsHere = false; // at kMostRequests, while it was getting somewhere
     while (true) {
       vector<unique_ptr<Tool>> pages;
@@ -2826,6 +2834,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const string said = !turn.looks        ? visible
                         : turn.onSelection ? kLookedAtSelection
                                            : kLooked;
+    stage = TurnStage::save;
     unique_lock lock(approval, defer_lock);
     for (bool saved = false; !saved;) {
       if (auto &chats = storeFor(turn.sid); chats.mustWait()) {
@@ -2915,6 +2924,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     json response = {{"stopReason", ending}};
     if (usedPreview)
       response["_meta"] = {{"skinkPreviewUsed", true}};
+    stage = TurnStage::reply;
     result(id, response);
     // The task is over. From here on the turn and its chat can be used again as
     // soon as settle() has joined this thread.
@@ -2950,6 +2960,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.active = false;
     result(id, reply);
   } catch (const MemoryRefusal &refusal) {
+    diagnose(TurnError::memory);
     // Excluded from the general rule in name only: the question still
     // vanished otherwise. Record it too, best-effort, before active clears;
     // the reply itself (a specific, structured, actionable error) is
@@ -2964,6 +2975,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.active = false;
     errorReply(id, -32603, memoryErrorData(refusal));
   } catch (const ModelMissing &) {
+    diagnose(TurnError::modelMissing);
     // Same shape as the memory refusal just above.
     plan.reset();
     lock_guard lock(approval);
@@ -2980,18 +2992,37 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // does, stop() (which also takes this lock) could never set stopped,
     // deadlocking a cancel against this very turn.
     string failure = "failed";
+    auto kind = TurnError::unknown;
     bool credit = false, left = false;
     try {
       throw;
     } catch (const ContextTooLong &) {
+      kind = TurnError::context;
       failure = "context_too_long";
     } catch (const Refused &error) {
+      kind = TurnError::refused;
       credit = error.reason == Refused::Reason::credit;
       failure = error.reason == Refused::Reason::key    ? "key_refused"
                 : error.reason == Refused::Reason::limit ? "limit_reached"
                                                           : "model_refused";
     } catch (const SignedOut &) {
       left = true;
+    } catch (const HttpStatus &) {
+      kind = TurnError::http;
+    } catch (const EmptyReply &) {
+      kind = TurnError::emptyReply;
+    } catch (const NoSpace &) {
+      kind = TurnError::noSpace;
+    } catch (const json::exception &) {
+      kind = TurnError::jsonError;
+    } catch (const system_error &) {
+      kind = TurnError::system;
+    } catch (const runtime_error &) {
+      kind = TurnError::runtime;
+    } catch (const logic_error &) {
+      kind = TurnError::logic;
+    } catch (const bad_alloc &) {
+      kind = TurnError::allocation;
     } catch (...) {
     }
     plan.reset();
@@ -3023,6 +3054,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       turn.active = false;
       result(id, reply);
     } else {
+      if ((stage == TurnStage::prepare || stage == TurnStage::completion) &&
+          !turn.lastToolName.empty())
+        stage = TurnStage::tool;
+      diagnose(failure == "signed_out" ? TurnError::signedOut : kind);
       // lastToolName only ever names a tool that itself failed (set in
       // execute()'s own catch, never on a success), but it still comes
       // from the page server. Never put an unvalidated name in the note.

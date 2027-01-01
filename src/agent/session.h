@@ -14,6 +14,7 @@
 #include "storage/store.h"
 #include "storage/suggestions.h"
 #include "storage/tasks.h"
+#include "tools/page_actions.h"
 #include "tools/tool_context.h"
 #include <chrono>
 #include <condition_variable>
@@ -209,7 +210,10 @@ private:
     // there. A small one said a message was sent when it had only been typed.
     std::string undoneSteps;
     SkippedSteps undoneShown;
-    bool movedOn = false; // something was done on a page since the last request
+    bool movedOn = false; // an action worked or a lookup found something new
+    // In this turn only; never saved to the chat or sent to the model.
+    std::set<std::string> lookupAddresses;
+    std::set<std::pair<size_t, size_t>> lookupBodies; // size and hash, not page text
     // First message of an online answer streamed alongside page actions.
     std::optional<size_t> answerAt;
     // Password, code and card fields the AI wanted to type in, by name.
@@ -770,6 +774,8 @@ private:
     // hash, so that no page's text is kept.
     std::pair<size_t, size_t> look{};
     std::string pressedSince;
+    // For wording the next question only. Never saved or given to a model.
+    std::deque<ButtonPress> confirmedPresses;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
     // How often the person closed the task's last page. A step that was left
@@ -823,6 +829,7 @@ private:
   void noteUserWords(const std::string &key, const std::string &visible,
                      bool typed);
   void noteTypedIntoPage(Turn &turn, const json &args);
+  void noteChosen(Turn &turn, const PageStep &step);
   // Why a call must not run whatever anyone approves, or empty.
   std::string refusal(Turn &turn, const std::string &name, const json &args);
   // Strips what's about the user from a site's saved map or tool.

@@ -184,6 +184,8 @@ public:
           queued.arguments = next.at("arguments").dump();
         }
       } else {
+        if (!script.empty() && script.back().value("fail", false))
+          throw runtime_error("scripted model failure after the last tool");
         // Capture the input independently of any cleanup of the answer.
         if (const char *path = getenv("SKINK_TEST_LAST_TOOL")) {
           const auto &last = step.messages.back();

@@ -12,9 +12,15 @@ bool isBotCheck(const std::string &url, const std::string &title);
 
 // Whether the page a tool reported is a bot check, or nothing if the result
 // doesn't say which page is showing. Only the browser's own tools are
-// believed: a site's tool can answer whatever it likes.
+// believed: a site's tool can answer whatever it likes. `savedPage`, when
+// present, is browser metadata, never the tool's own result.
 std::optional<bool> showsBotCheck(const std::string &tool,
-                                  const std::string &result);
+                                 const std::string &result,
+                                 const std::string &savedPage = {});
+
+// After a check clears, a saved tool's own answer still applies; the check
+// page's address and title need a fresh read. Built-in tools pass no answer.
+std::string botCheckMovedOnReply(const std::string &toolAnswer);
 
 // Whether a call does something to the page that's showing, rather than
 // looking at it or leaving it.

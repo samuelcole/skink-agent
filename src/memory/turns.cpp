@@ -742,11 +742,14 @@ PersonalTerms Session::personalTerms(const json &meta) {
   lock_guard<mutex> guard(userWordsGuard);
   if (const auto it = userWords.find(chat); it != userWords.end())
     return it->second.terms;
-  // Not saved from a chat, as when an older map is moved. What was typed in
-  // any of them still stays out.
-  for (const auto &[key, words] : userWords)
+  // Not saved from a chat, as when an older map is moved. What was typed or
+  // chosen in any of them still stays out.
+  for (const auto &[key, words] : userWords) {
     terms.typed.insert(terms.typed.end(), words.terms.typed.begin(),
                        words.terms.typed.end());
+    terms.chosen.insert(terms.chosen.end(), words.terms.chosen.begin(),
+                        words.terms.chosen.end());
+  }
   return terms;
 }
 
