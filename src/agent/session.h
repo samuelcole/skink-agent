@@ -306,7 +306,8 @@ private:
     bool onlyOpening = false; // the turn asked to open an address, and no more
     bool addressOnly = false; // the same, and it stays so once it's opened
     bool askedAI = false;     // an AI was given something of this turn
-    std::string unlogged; // its AI, until the log says that has the words
+    std::string unlogged; // its AI, until the log says it is about to get the words
+    json aiSnapshot; // browser chrome's facts at send time, kept on the sent row
     // It had to wait for an online AI, so the window is asked again before the
     // words go: see askToSend(). unsent: there was no yes, and they never went.
     bool asksToSend = false, unsent = false;
@@ -849,6 +850,8 @@ private:
   // emit as one atomic step relative to any live write.
   std::string_view replayTaskLocked(const std::string &key);
   std::string_view chatProvenance(const std::string &key, const std::string &account);
+  static json readAISnapshot(const json &value);
+  std::string_view retentionCrossing(const std::string &key, const json &target);
   static bool fixedAnswer(std::string_view words);
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.

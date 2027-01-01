@@ -47,8 +47,23 @@ route, not a credential. The latest completed turn must identify the AI and
 show an ordinary answer. An online result also requires that exact account
 in the log: a choice or a send attempt alone isn't proof. An incomplete turn,
 ambiguous output (including tool turns), or a damaged or missing log yields
-`unknown`. This is a read, not permission to send. It returns no text, provider
-address, account, or model.
+`unknown`. With optional `target: {account, connection, model, servingProvider?, zeroRetention}`,
+there is one additional classification, `retentionCrossing`: `none`, `fromZero`,
+`possiblyFromZero`, or `unknown`. It considers every possible recipient after
+an ordinary completed answer from an AI known to keep data, not just the latest
+saved intention or attempt. `fromZero` needs an ordinary answer from a checked
+zero-retention offering. An attempt to that offering alone is `possiblyFromZero`.
+Legacy rows may be unknown; continuing the same legacy account does not by
+itself cross a boundary. A checked zero-retention target is not a retention
+crossing. This is a read, not permission to send. Neither reply contains text,
+provider addresses, accounts, or models.
+
+Gecko chrome can attach `_meta.skinkAI` to either of its prompt methods. It
+contains `{connection, model, servingProvider?, zeroRetention}`. `connection`
+is `Otari` or `ChatGPT`; `zeroRetention` is `yes`, `no`, or `unknown`. The agent
+accepts it only from the new Gecko client, checks the model against the prompt's
+actual route and treats missing or malformed data as unknown. The transcript
+keeps this snapshot on `sent`, not in the provider request or memory store.
 
 An ordinary `session/load` reply can include `_meta.skinkLastAnswerProvider`: `local`, `codex` or `online` (a gateway). It describes the provider recorded with the last answer's replayed text, not the provider that started the task or the one that will answer next. It skips shortcut receipts and failure notes. It is absent when the latest answer lacks a known provider, matches a fixed Skink reply, or belongs to a turn with tool activity: the log doesn't always distinguish an AI's text from Skink's own reply. It exposes no provider address, account or model name and changes no routing or sharing rules.
 

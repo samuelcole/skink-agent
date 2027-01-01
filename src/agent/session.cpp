@@ -316,7 +316,7 @@ string_view Session::chatProvenance(const string &key, const string &account) {
     const auto kind = providerKind(who);
     // The agent can append its own notes after a fixed reply. They don't
     // turn that first paragraph into evidence of a provider answer.
-    if (!finished || (it->contains("memory") && !sent) || words.empty() ||
+    if (!finished || ((it->contains("memory") || it->contains("expectSent")) && !sent) || words.empty() ||
         fixedAnswer(string_view(words).substr(0, words.find("\n\n"))))
       return "unknown";
     if (kind == "local")
@@ -329,6 +329,111 @@ string_view Session::chatProvenance(const string &key, const string &account) {
       return kind;
   } catch (...) {
     // A log with a missing or unreadable line is no evidence of sharing.
+  }
+  return "unknown";
+}
+
+// Copy only the bounded, non-secret facts this window is allowed to record.
+json Session::readAISnapshot(const json &value) {
+  if (!value.is_object()) return nullptr;
+  const auto name = [&](const char *key) -> optional<string> {
+    auto text = requiredField<string>(value, key);
+    if (!text || text->empty() || text->size() > 256 ||
+        any_of(text->begin(), text->end(), [](unsigned char c) { return c < 33 || c > 126; }))
+      return nullopt;
+    return text;
+  };
+  const auto connection = name("connection"), model = name("model"), zero = name("zeroRetention");
+  const auto serving = name("servingProvider");
+  if (!connection || (*connection != "Otari" && *connection != "ChatGPT") || !model ||
+      !zero || (*zero != "yes" && *zero != "no" && *zero != "unknown") ||
+      (value.contains("servingProvider") && !serving) || (*zero == "yes" && !serving))
+    return nullptr;
+  json ai = {{"connection", *connection}, {"model", *model}, {"zeroRetention", *zero}};
+  if (serving) ai["servingProvider"] = *serving;
+  return ai;
+}
+
+string_view Session::retentionCrossing(const string &key, const json &target) {
+  const auto next = readAISnapshot(target);
+  const auto account = requiredField<string>(target, "account");
+  if (next.is_null() || !account || account->empty() || account->size() > 256) return "unknown";
+  if (next.at("zeroRetention") == "yes") return "none";
+  try {
+    lock_guard stream(taskStream);
+    if (occupied(key) || !live.contains(key)) return "unknown";
+    const auto events = live.at(key).task.readEvents(true);
+    enum Risk { none, uncertain, possible, zero, missing } risk = none;
+    string planned, who, words;
+    json ai;
+    bool started = false, completed = false, prepared = false, tool = false, sent = false, expectSent = false;
+    const auto settle = [&] {
+      if (!started) return;
+      if (expectSent && !sent) {
+        // A write can fail immediately before a crash, leaving no later seq
+        // to show the gap. Don't substitute the previous AI in that case.
+        risk = missing;
+        return;
+      }
+      const string &identity = sent ? who : planned;
+      if (providerKind(identity) == "local") return;
+      const auto slash = identity.find('/');
+      const bool same = slash != string::npos && string_view(identity).substr(slash + 1) == *account;
+      const auto answer = trimmed(words);
+      const bool answered = completed && prepared && !tool && !answer.empty() &&
+          !fixedAnswer(string_view(answer).substr(0, answer.find("\n\n")));
+      if (!sent || ai.is_null()) {
+        // A legacy account continuation did not change AIs. An unbound or
+        // different account tells us nothing about what that AI retained.
+        if (!same) risk = max(risk, uncertain);
+      } else if (answered && (ai.at("zeroRetention") == "no" || (same && ai == next))) {
+        // A completed answer proves this destination already had the history.
+        // An unknown destination doesn't clear the risk for any *other* AI.
+        risk = none;
+      } else if (ai.at("zeroRetention") == "yes") {
+        risk = max(risk, answered ? zero : possible);
+      } else if (ai.at("zeroRetention") == "unknown" && !(same && ai == next)) {
+        risk = max(risk, uncertain);
+      }
+    };
+    for (const auto &event : events) {
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "turn_start") {
+        settle();
+        started = !event.contains("controlId") && !event.contains("echo");
+        expectSent = event.contains("expectSent");
+        planned = eventField<string>(event, "provider", "");
+        who.clear();
+        words.clear();
+        ai = nullptr;
+        completed = prepared = tool = sent = false;
+      } else if (type == "sent") {
+        if (!started || sent) return "unknown";
+        who = eventField<string>(event, "provider", "");
+        if (who.empty() || (!planned.empty() && planned != who)) return "unknown";
+        ai = readAISnapshot(event.value("ai", json()));
+        sent = true;
+      } else if (type == "disclosure") {
+        prepared = true;
+      } else if (type == "text" && !event.contains("needsEyes")) {
+        words += eventField<string>(event, "text", "");
+      } else if (type == "turn_end") {
+        completed = eventField<string>(event, "stopReason", "") == "end_turn" &&
+                    !event.contains("tool") && !event.contains("openedRequest") && !event.contains("signIn");
+      } else if (type != "page_closed") {
+        tool = true; // tool turns and unexpected events don't prove an answer
+      }
+    }
+    settle();
+    switch (risk) {
+      case zero: return "fromZero";
+      case possible: return "possiblyFromZero";
+      case missing:
+      case uncertain: return "unknown";
+      case none: return "none";
+    }
+  } catch (...) {
+    // A missing send record cannot leave the previous answer's mark in use.
   }
   return "unknown";
 }

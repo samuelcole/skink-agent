@@ -66,4 +66,6 @@ A chat with a first turn already started, but not yet committed to `chats.json` 
 
 ## Memory
 
-`turn_start` can have `memory` (`id` and `at`), and then a `sent` line follows once its AI has the words, also if the turn didn't have to wait; `turn_end` can have `memory: false`, and a `memory_done` line names an `id`: see [What was typed before Skink closed](memory.md#what-was-typed-before-skink-closed). A `memory_done` line has no `seq` and can come anywhere after its `turn_start`, also while the task isn't open. Replay skips it, as an older agent does.
+An online send adds `sent` just before the attempt, even when it didn't have to wait. It does not prove that the AI got the words. `sent` may also carry `ai`, the new window's checked model, connection, serving provider when known, and retention as known at that moment. Never infer yesterday's retention from today's catalog. A turn supplying a snapshot marks `expectSent` on `turn_start`. If its `sent` row is missing (including a failed write followed by a crash), its retention is unknown, not the previous AI's. Old logs may lack the snapshot or the row; old readers skip both added fields.
+
+`turn_start` can have `memory` (`id` and `at`), `turn_end` can have `memory: false`, and a `memory_done` line names an `id`: see [What was typed before Skink closed](memory.md#what-was-typed-before-skink-closed). A `memory_done` line has no `seq` and can come anywhere after its `turn_start`, also while the task isn't open. Replay skips it, as an older agent does.

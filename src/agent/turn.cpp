@@ -1598,7 +1598,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       turn.noted = typed && memoryEnabled && remembered(visible);
       // What's to be remembered needs the same: if Skink closes first, its
       // words mustn't go to that AI the next time. See TaskLog::unsaved().
-      turn.unlogged = turn.queued || turn.noted ? provider.who() : "";
+      // Log every online attempt, not just a queued turn or a memory save.
+      turn.unlogged = !turn.localTurn || turn.queued || turn.noted ? provider.who() : "";
       if (replaces) {
         // Pressing Try again isn't saying it again: what was corrected or
         // forgotten since the first try stays so. It keeps its place in line,
@@ -1613,7 +1614,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       chat.task.turnStart(visible, handedBack, turn.looks,
                           turn.queued ? "" : provider.who(), marked, priorTurns, replaces,
                           turn.noted ? json{{"id", turn.messageId}, {"at", turn.typedAt}}
-                                     : json());
+                                     : json(), turn.aiSnapshot.is_object());
       // record() appended exactly this user/note pair. Drop it from the
       // working context even if this attempt also fails. Keep both records.
       if (replaces) {

@@ -115,7 +115,8 @@ public:
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
                  bool typed = false, std::optional<size_t> priorTurns = {},
-                 bool retry = false, const json &memory = nullptr);
+                 bool retry = false, const json &memory = nullptr,
+                 bool expectSent = false);
   // What the person typed that memory isn't known to be finished with, in every
   // task's log. Skink may have closed first.
   struct Unsaved {
@@ -129,7 +130,7 @@ public:
                          const std::string &id);
   // That AI has the words now. For a turn that had to wait, and so started
   // without saying its provider, and for what's to be remembered.
-  void sentTo(const std::string &provider);
+  void sentTo(const std::string &provider, const json &ai = nullptr);
   void disclosure(bool recalled);
   void text(const std::string &chunk, const std::string &needsEyes = {});
   void flushText();

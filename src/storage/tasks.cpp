@@ -344,9 +344,11 @@ void TaskLog::flushText() {
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
                         const string &provider, bool typed, optional<size_t> priorTurns,
-                        bool retry, const json &memory) {
+                        bool retry, const json &memory, bool expectSent) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
+  if (expectSent)
+    event["expectSent"] = true;
   if (priorTurns)
     event["priorTurns"] = *priorTurns;
   if (retry)
@@ -435,9 +437,12 @@ void TaskLog::memoryDone(const string &root, const string &session,
     appendStore(path, dumpSafe(event) + "\n", false);
 }
 
-void TaskLog::sentTo(const string &provider) {
+void TaskLog::sentTo(const string &provider, const json &ai) {
   flushText();
-  append({{"type", "sent"}, {"provider", provider}});
+  json event = {{"type", "sent"}, {"provider", provider}};
+  if (ai.is_object())
+    event["ai"] = ai;
+  append(std::move(event));
 }
 
 void TaskLog::disclosure(bool recalled) {

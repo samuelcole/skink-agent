@@ -1,6 +1,7 @@
 """Real ACP subprocess and isolated Chat Completions and MCP endpoints."""
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -276,9 +277,9 @@ def rpc(p, method, params, allow=False, cancel=False):
 
 
 @contextmanager
-def agent(api, store, key=KEY, mode="gecko", account=None):
+def agent(api, store, key=KEY, mode="gecko", account=None, binary=None):
     with subprocess.Popen(
-        [sys.argv[1], mode, "--gateway", store],
+        [binary or sys.argv[1], mode, "--gateway", store],
         stdin=-1,
         stdout=-1,
         stderr=-1,
@@ -674,6 +675,8 @@ def chat_provenance(server, store):
         elif damage == "missing send record":
             start["memory"] = {"id": memory_id, "at": at}
             changed[latest] = json.dumps(start)
+            kept = [json.loads(row) for row in changed[latest:] if json.loads(row)["type"] != "sent"]
+            changed[latest:] = [json.dumps(dict(event, seq=start["seq"] + i)) for i, event in enumerate(kept)]
         else:
             for i in range(latest, len(changed)):
                 event = json.loads(changed[i])
@@ -689,6 +692,80 @@ def chat_provenance(server, store):
     log.write_text(original)
     with agent(api, store, mode="acp") as p:
         assert "error" in rpc(p, method, {"sessionId": sid, "account": "first-account"})[0]
+
+    quick = {"connection": "Otari", "model": "test-model", "servingProvider": "safe", "zeroRetention": "yes"}
+    target = {"connection": "ChatGPT", "model": "fixture", "servingProvider": "OpenAI",
+              "zeroRetention": "no", "account": "second-account"}
+    with agent(api, store, account="first-account") as p:
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        def say(words, ai):
+            return rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": words}],
+                                              "_meta": {"skinkAI": ai}})
+        def crossing(destination=target):
+            return rpc(p, method, {"sessionId": sid, "account": "first-account", "target": destination})[0]["result"]
+        assert say("world", quick)[1] == "hello world"
+        log = next(Path(store).rglob(f"{sid}.jsonl"))
+        rows = [json.loads(row) for row in log.read_text().splitlines()]
+        sent = [row for row in rows if row["type"] == "sent"]
+        assert len(sent) == 1 and sent[0].get("ai") == quick, sent
+        assert [r["type"] for r in rows].index("sent") < [r["type"] for r in rows].index("text")
+        assert crossing() == {"priorUse": "online", "retentionCrossing": "fromZero"}
+        assert crossing(dict(quick, account="first-account"))["retentionCrossing"] == "none"
+        assert "error" in say("unauthorized", quick)[0]
+        assert crossing() == {"priorUse": "unknown", "retentionCrossing": "fromZero"}
+        assert say("world", dict(quick, zeroRetention="bogus"))[1] == "hello world"
+        sent = [json.loads(row) for row in log.read_text().splitlines() if json.loads(row)["type"] == "sent"]
+        assert "ai" not in sent[-1], sent[-1]
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        assert "error" in say("unauthorized", quick)[0]
+        assert crossing()["retentionCrossing"] == "possiblyFromZero"
+        assert say("world", dict(quick, zeroRetention="no"))[1] == "hello world"
+        assert crossing()["retentionCrossing"] == "none"
+        assert say("world", quick)[1] == "hello world"
+        assert crossing()["retentionCrossing"] == "fromZero"
+        assert say("world", quick)[1] == "hello world"
+        log = next(Path(store).rglob(f"{sid}.jsonl"))
+        rows = log.read_text().splitlines()
+        last_sent = max(i for i, row in enumerate(rows) if json.loads(row)["type"] == "sent")
+        without_sent = rows[:last_sent] + rows[last_sent + 1:]
+        log.write_text("\n".join(without_sent) + "\n")
+        assert crossing()["retentionCrossing"] == "unknown"  # a failed append leaves a sequence gap
+        # A crash following the failed write means no later sequence was
+        # allocated; a restart can close that turn without a gap in the log.
+        renumbered = [json.loads(without_sent[0])] + [dict(json.loads(row), seq=i)
+                                                      for i, row in enumerate(without_sent[1:], 1)]
+        log.write_text("\n".join(map(json.dumps, renumbered)) + "\n")
+        assert crossing() == {"priorUse": "unknown", "retentionCrossing": "unknown"}
+
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        assert prompt(p, "world")[1] == "hello world"
+        assert crossing(dict(target, account="first-account"))["retentionCrossing"] == "none"
+        assert crossing()["retentionCrossing"] == "unknown"
+
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        unmarked = dict(quick, zeroRetention="unknown")
+        continuation = dict(unmarked, account="first-account")
+        assert say("world", quick)[1] == "hello world"
+        assert crossing(continuation)["retentionCrossing"] == "fromZero"
+        assert say("world", unmarked)[1] == "hello world"
+        assert crossing(continuation)["retentionCrossing"] == "none"
+        assert crossing()["retentionCrossing"] == "fromZero"
+
+    with agent(api, store, mode="acp", account="first-account") as p:
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        assert rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "world"}],
+                                          "_meta": {"skinkAI": quick}})[1] == "hello world"
+        log = next(Path(store).rglob(f"{sid}.jsonl"))
+        assert not any("ai" in json.loads(row) for row in log.read_text().splitlines())
+
+    if old := os.environ.get("SKINK_TEST_R6_AGENT"):
+        with agent(api, store, account="first-account") as p:
+            sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+            assert rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "world"}],
+                                              "_meta": {"skinkAI": quick}})[1] == "hello world"
+        with agent(api, store, account="first-account", binary=old) as p:
+            reply, chunks = rpc(p, "session/load", {"sessionId": sid, "cwd": store})
+            assert "result" in reply and "hello world" in chunks, (reply, chunks)
 
 
 def exercise(server, store):

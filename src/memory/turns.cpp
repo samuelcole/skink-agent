@@ -1275,7 +1275,7 @@ void Session::logSent(Turn &turn) {
     try {
       lock_guard<mutex> stream(taskStream);
       if (turn.chat->task.isOpen())
-        turn.chat->task.sentTo(who);
+        turn.chat->task.sentTo(who, turn.aiSnapshot);
     } catch (...) {
       // Not known to have had it, so the person is asked before it's found.
     }
