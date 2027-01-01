@@ -18,6 +18,10 @@ using json = nlohmann::json;
 namespace {
 constexpr size_t kMaxTitle = 256; // bytes, not characters
 
+// One append at a time, to any log: memoryDone() has no TaskLog to share a lock
+// with, and Windows refuses a second writer.
+mutex appending;
+
 // Truncates to at most maxBytes bytes without splitting a UTF-8 code
 // point: backs up over any trailing continuation bytes (10xxxxxx) a
 // plain substr(0, maxBytes) could otherwise leave dangling.
@@ -291,6 +295,7 @@ void TaskLog::appendAll(vector<json> events) {
     event["at"] = now();
     lines += dumpSafe(event) + "\n";
   }
+  lock_guard one(appending);
   appendStore(path, lines, false); // a new one would have no header
 }
 
@@ -319,7 +324,7 @@ void TaskLog::flushText() {
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
                         const string &provider, bool typed, optional<size_t> priorTurns,
-                        bool retry) {
+                        bool retry, const json &memory) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
   if (priorTurns)
@@ -334,7 +339,80 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
     event["looked"] = true;
   if (typed)
     event["typed"] = true;
+  if (!memory.is_null())
+    event["memory"] = memory;
   append(std::move(event));
+}
+
+vector<TaskLog::Unsaved> TaskLog::unsaved(const string &root) {
+  static const regex id("[0-9a-f]{32}"),
+      at("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z");
+  vector<Unsaved> all;
+  error_code none;
+  for (filesystem::directory_iterator files(nativePath(root) / "tasks", none), end;
+       !none && files != end; files.increment(none)) {
+    const auto &path = files->path();
+    if (path.extension() != ".jsonl")
+      continue;
+    vector<Unsaved> found;
+    try {
+      const auto session = utf8Path(path.stem());
+      logPath(root, session); // or nothing could ever be noted there
+      bool open = false; // found's last is of the turn being read
+      ifstream in(path, ios::binary);
+      for (string line; getline(in, line);) {
+        // Most of a log is answers. Only what can matter here is parsed.
+        if (line.find("\"memory") == string::npos &&
+            line.find("\"turn_start\"") == string::npos &&
+            line.find("\"sent\"") == string::npos)
+          continue;
+        const json event = json::parse(line, nullptr, false);
+        if (!event.is_object())
+          continue;
+        const auto type = eventField<string>(event, "type", "");
+        if (type == "turn_start") {
+          const auto note = eventField<json>(event, "memory", nullptr);
+          Unsaved one{session, eventField<string>(event, "question", ""),
+                      eventField<string>(note, "id", ""),
+                      eventField<string>(note, "at", ""),
+                      eventField<string>(event, "provider", "")};
+          open = !one.text.empty() && regex_match(one.id, id) && regex_match(one.at, at);
+          if (open)
+            found.push_back(std::move(one));
+        } else if (type == "sent" && open) {
+          found.back().provider = eventField<string>(event, "provider", "");
+        } else if (type == "turn_end" && open) {
+          if (!eventField<bool>(event, "memory", true))
+            found.pop_back();
+          open = false;
+        } else if (type == "memory_done") {
+          const auto done = eventField<string>(event, "id", "");
+          // The turn can still be open: a newer one may have saved its words.
+          if (open && found.back().id == done)
+            open = false;
+          erase_if(found, [&](const auto &one) { return one.id == done; });
+        }
+      }
+    } catch (...) {
+      // A log that can't be read keeps nobody else's message from being saved.
+    }
+    // One that never reached its AI isn't sent to it now.
+    for (auto &one : found)
+      if (!one.provider.empty())
+        all.push_back(std::move(one));
+  }
+  ranges::stable_sort(all, {}, &Unsaved::at);
+  return all;
+}
+
+void TaskLog::memoryDone(const string &root, const string &session,
+                         const string &id) {
+  // Without a "seq": those are the open TaskLog's to give.
+  const json event = {{"type", "memory_done"}, {"id", id}, {"at", now()}};
+  const auto path = logPath(root, session);
+  lock_guard one(appending);
+  if (filesystem::exists(path)) // the task may be deleted
+    appendStore(path, dumpSafe(event) + "\n", false);
 }
 
 void TaskLog::sentTo(const string &provider) {
@@ -434,13 +512,15 @@ void TaskLog::permissionClose(const string &requestId,
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
                       bool openedRequest, const string &company,
-                      const string &reason) {
+                      const string &reason, bool notRemembered) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
     event["tool"] = tool;
   if (openedRequest)
     event["openedRequest"] = true;
+  if (notRemembered)
+    event["memory"] = false;
   if (auto signIn = signInStop(reason, company); !signIn.is_null())
     event["signIn"] = std::move(signIn);
   append(std::move(event));

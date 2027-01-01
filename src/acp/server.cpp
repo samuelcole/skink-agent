@@ -308,6 +308,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         // A turn that has just ended may not have let go of its state yet.
         settle();
         store.erase(key);
+        dropLeftOver(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
         turns.erase(key);
@@ -504,6 +505,8 @@ void Session::serve(Provider *provider, const string &modelName) {
           lock_guard guard(memoryGuard);
           newestJudges[target->who()] = target;
         }
+        if (remembers(*target))
+          takeUp(target);
         turn.alternate = alternateLocal && target.get() == alternateLocal.get();
         turn.line = severalTasks ? &lineFor(*target) : nullptr;
         const bool reply =
@@ -682,6 +685,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         errorReply(id, -32602);
     }
   }
+  for (auto &[key, turn] : turns)
+    if (!turn.stopped)
+      turn.closing = true;
   stop();
   stopFrames();
   settleAll();

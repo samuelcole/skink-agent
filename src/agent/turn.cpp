@@ -1453,6 +1453,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   auto plan = std::exchange(turn.plan, nullopt);
   turn.lastToolName.clear();
   turn.saying = turn.sent = turn.addressOnly = turn.askedAI = false;
+  turn.noted = false;
   turn.asksToSend = turn.unsent = false;
   turn.said.clear();
   turn.done.clear();
@@ -1477,6 +1478,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Opening an address alone sent nothing to an AI; don't send it now.
     if (!keepWords || !memoryEnabled || (turn.addressOnly && !turn.askedAI))
       return;
+    turn.noted = false; // from here on memory says when it's done
     lock.unlock();
     try {
       retainTurn(turn, judge, visible);
@@ -1507,7 +1509,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             turn.openedRequest && taskStatusForStopReason(stopReason) == "failed";
         chat.task.turnEnd(stopReason, tool, failedOpenRequest, provider.company,
                           stopReason == "signed_out" ? turn.left.value_or(stopReason)
-                                                     : stopReason);
+                                                     : stopReason,
+                          turn.noted && !turn.closing);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -1590,8 +1593,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       // AI may count as knowing it: see saidTo().
       turn.unlogged = turn.queued ? provider.who() : "";
       turn.asksToSend = turn.queued && !turn.localTurn;
+      turn.noted = typed && memoryEnabled && remembered(visible);
       chat.task.turnStart(visible, handedBack, turn.looks,
-                          turn.queued ? "" : provider.who(), marked, priorTurns, replaces);
+                          turn.queued ? "" : provider.who(), marked, priorTurns, replaces,
+                          turn.noted ? json{{"id", turn.messageId}, {"at", turn.typedAt}}
+                                     : json());
       // record() appended exactly this user/note pair. Drop it from the
       // working context even if this attempt also fails. Keep both records.
       if (replaces) {

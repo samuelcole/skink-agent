@@ -110,10 +110,23 @@ public:
   // looked: they pressed it on a page, with no question at all.
   // provider: the AI it goes to, as Provider::who() says. Empty if none.
   // typed: the browser said that the person typed the question.
+  // memory: if it's to be remembered, its "id" for the memory service and when
+  // it came, "at": see unsaved().
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
                  bool typed = false, std::optional<size_t> priorTurns = {},
-                 bool retry = false);
+                 bool retry = false, const json &memory = nullptr);
+  // What the person typed that memory isn't known to be finished with, in every
+  // task's log. Skink may have closed first.
+  struct Unsaved {
+    std::string session, text, id, at;
+    std::string provider; // the AI it went to, as Provider::who() says
+  };
+  static std::vector<Unsaved> unsaved(const std::string &root);
+  // Memory is finished with this message: it's saved, or given up. On any
+  // thread, and the task needn't be open. Never makes a log.
+  static void memoryDone(const std::string &root, const std::string &session,
+                         const std::string &id);
   // For a turn that had to wait, and so started without saying its provider.
   void sentTo(const std::string &provider);
   void disclosure(bool recalled);
@@ -158,9 +171,10 @@ public:
   // tool: the sanitized name of the tool that failed the turn, if known.
   // A failed request may already have opened the address in its question.
   // Keep that fact, never another copy of the address or tool arguments.
+  // notRemembered: what turnStart() said is to be remembered won't be.
   void turnEnd(const std::string &stopReason, const std::string &tool = "",
                bool openedRequest = false, const std::string &company = "",
-               const std::string &reason = "");
+               const std::string &reason = "", bool notRemembered = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact

@@ -16,7 +16,7 @@ For the full suite, set `MODEL` to the absolute path of a tool-capable GGUF and 
 
 ### Real memory service
 
-On macOS or Linux, run `SKINK_TEST_MEMORY_SOURCE=/path/to/skink-memory SKINK_TEST_MEMORY_PYTHON=/path/to/skink-memory/.venv/bin/python ctest --preset cpu -R '^late-memory$'` after building `skink-agent`. Use a memory checkout with its runtime dependencies installed. The check uses the real MCP service, two loopback AIs and a deterministic embedder; it does not load a model or use your memory store. Without both paths, CTest reports it as skipped.
+On macOS or Linux, run `SKINK_TEST_MEMORY_SOURCE=/path/to/skink-memory SKINK_TEST_MEMORY_PYTHON=/path/to/skink-memory/.venv/bin/python ctest --preset cpu -R '^late-memory$'` after building `skink-agent`. Use a memory checkout with its runtime dependencies installed. The check uses the real MCP service, two loopback AIs and a deterministic embedder; it does not load a model or use your memory store. Without both paths, CTest reports it as skipped. `^closed-memory$` takes the same paths and closes or kills the agent at many moments, with one task and with several, and takes about ten minutes. To run only some of it, give `tests/integration/closed_memory.py` the agent and the names of its cases.
 
 ### Task records and concurrency
 

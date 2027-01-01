@@ -77,7 +77,8 @@ bool Session::replacesFailure(const vector<json> &events, size_t end,
                               const string &question, size_t prior) {
   if (!prior || question.empty())
     return false;
-  while (end && events[end - 1].at("type") == "page_closed")
+  while (end && (events[end - 1].at("type") == "page_closed" ||
+                 events[end - 1].at("type") == "memory_done"))
     --end;
   if (!end)
     return false;
@@ -94,6 +95,8 @@ bool Session::replacesFailure(const vector<json> &events, size_t end,
   auto seq = last.at("seq").get<uint64_t>();
   while (end) {
     const auto &event = events[--end];
+    if (event.at("type") == "memory_done")
+      continue; // it has no number, and can come at any time
     if (seq <= 1 || !event.contains("seq") || !event.at("seq").is_number_unsigned() ||
         event.at("seq") != --seq)
       return false;

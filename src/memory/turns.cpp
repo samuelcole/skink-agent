@@ -4,6 +4,7 @@
 #include "tools/lookup.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
@@ -73,6 +74,16 @@ bool sameJudge(const Provider &a, const Provider &b) {
   return &a == &b || (a.id == b.id && a.account == b.account &&
                       (a.id == "native" || !a.account.empty()));
 }
+// What the setting was left at, which is off if its file is odd.
+bool turnedOn(const fs::path &flag) {
+  if (!fs::is_regular_file(fs::symlink_status(flag)) || fs::file_size(flag) != 2)
+    return false;
+  ifstream input(flag, ios::binary);
+  return input.get() == '1' && input.get() == '\n';
+}
+// The service lets go of a message's ID after eight days. Sent again later than
+// that, it could be saved twice.
+constexpr auto triedFor = 7 * 24h;
 } // namespace
 
 // The launcher supplies the installed runtime separately. Never execute a
@@ -220,8 +231,8 @@ void Session::refuseMemory(unique_lock<mutex> &guard) {
     errorReply(id, -32603, why);
 }
 
-// Ends a start, a save or a call that's under way. What isn't saved yet is
-// lost. Call once nothing can start the service again.
+// Ends a start, a save or a call that's under way. What isn't saved yet is left
+// for the next time Skink runs, unless memory is being turned off. Call once nothing can start the service again.
 void Session::closeMemory() {
   thread last;
   {
@@ -249,6 +260,7 @@ void Session::closeMemory() {
   saying.clear();
   savingEarly = savesHeldBack = waitedInVain = memoryAgain = false;
   unjudged.clear();
+  leftOver.clear();
   endedMeanwhile.clear();
   memoryStopped = false;
 }
@@ -498,6 +510,10 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   }
   if (action == "enable") {
     require(!occupied());
+    // What waited when it was turned off isn't to be saved now.
+    if (!turnedOn(flag))
+      for (const auto &one : TaskLog::unsaved(storeRoot))
+        TaskLog::memoryDone(storeRoot, one.session, one.id);
     saveStore(flag, "1\n");
     memoryEnabled = true;
     result(id, json::object());
@@ -536,6 +552,7 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
   if (action == "connect") {
     // A cancelled lookup can receive a refusal after its caller has gone.
     currentMemory();
+    takeUp(provider);
     unique_lock guard(memoryGuard);
     if (memoryTools.is_null()) {
       // Whatever kept it from starting may be gone since that start began.
@@ -706,13 +723,9 @@ void Session::takePlace(Turn &turn) {
 }
 
 // When something was typed or changed, for the memory service. No two are the
-// same, and none is before an earlier one, also when the clock is set back:
-// several tasks save in another order than they were typed. With memoryGuard.
+// same, and none is before an earlier one, also when the clock is set back.
+// An older message may be saved later even in single-task mode. With memoryGuard.
 string Session::nextTime() {
-  if (!severalTasks) { // one at a time: to the second is enough
-    const auto now = time(nullptr);
-    return timestamp(chrono::seconds(now)).substr(0, 19) + "Z";
-  }
   lastTime = max(lastTime + 1ms,
                  chrono::duration_cast<chrono::milliseconds>(
                      chrono::system_clock::now().time_since_epoch()));
@@ -775,12 +788,9 @@ void Session::openMemory(const Provider &provider) {
   clearingVisits = browserClient && environmentVariable("SKINK_BROWSING_PENDING") == "1";
   if (!remembers(provider))
     return;
-  auto flag = nativePath(storeRoot) / "memory-enabled";
-  if (fs::is_regular_file(fs::symlink_status(flag)) &&
-      fs::file_size(flag) == 2) {
-    ifstream input(flag, ios::binary);
-    memoryEnabled = input.get() == '1' && input.get() == '\n';
-  }
+  memoryEnabled = turnedOn(nativePath(storeRoot) / "memory-enabled");
+  if (memoryEnabled)
+    findLeftOver();
 }
 
 // The moment a memory's date names. Compared as text, 14:00+02:00 would follow
@@ -803,6 +813,82 @@ static double moment(const string &at) {
     seconds -= (at[zone] == '+' ? 1 : -1) *
                (number(zone + 1, 2) * 3600 + number(zone + 4, 2) * 60);
   return seconds;
+}
+
+// Before anything new is typed, which has its place after all of this, and a
+// later time even if the clock has been set back since.
+void Session::findLeftOver() {
+  lock_guard guard(memoryGuard);
+  for (auto &one : TaskLog::unsaved(storeRoot)) {
+    MemoryWork work{nullptr, one.text,
+                    {{"source", "user_turn"},
+                     {"chat_id", one.session},
+                     {"at", one.at},
+                     {"site", nullptr},
+                     {"fragment", nullptr}}};
+    work.order = ++memoryOrder;
+    work.turn = one.id;
+    // Something newer may have been saved before Skink closed.
+    work.late = work.early = work.again = work.leftOver = true;
+    lastTime = max(lastTime, chrono::milliseconds(llround(moment(one.at) * 1000)));
+    leftOver.emplace_back(one.provider, std::move(work));
+  }
+}
+
+// This AI is used now, so it can be asked about what was said to it before Skink
+// was closed. No other online AI is, but the one on this Mac can judge anything.
+void Session::takeUp(const shared_ptr<Provider> &judge) {
+  lock_guard guard(memoryGuard);
+  if (!memoryEnabled)
+    return;
+  const double oldest =
+      chrono::duration<double>(
+          (chrono::system_clock::now() - triedFor).time_since_epoch())
+          .count();
+  bool tell = false;
+  vector<MemoryWork> first;
+  erase_if(leftOver, [&](auto &one) {
+    auto &[who, work] = one;
+    if (moment(work.provenance.at("at")) < oldest) {
+      memoryIsDone(work);
+      return tell = true;
+    }
+    // Without an account it can't be told whether it's the same one.
+    if (judge->id != "native" && (judge->account.empty() || judge->who() != who))
+      return false;
+    work.judge = judge;
+    first.push_back(std::move(work));
+    return true;
+  });
+  for (; !first.empty(); first.pop_back())
+    putBack(std::move(first.back()));
+  if (tell && browserClient) // once, however many
+    send({{"method", "_skink/memory"}, {"params", {{"memorySaveFailed", true}}}});
+}
+
+// Their task is being deleted.
+void Session::dropLeftOver(const string &chat) {
+  const auto its = [&](const MemoryWork &work) {
+    return work.leftOver && work.provenance.at("chat_id") == chat;
+  };
+  lock_guard guard(memoryGuard);
+  erase_if(leftOver, [&](const auto &one) { return its(one.second); });
+  erase_if(memoryWork, its);
+  erase_if(unjudged, its);
+}
+
+// Saved or given up, so it isn't taken up the next time. If this can't be
+// noted, the service still knows the message by its ID.
+void Session::memoryIsDone(const MemoryWork &work) {
+  try {
+    TaskLog::memoryDone(storeRoot, work.provenance.at("chat_id"), work.turn);
+  } catch (...) {
+  }
+}
+
+// Longer ones aren't sent to the memory service.
+bool remembered(const string &text) {
+  return !text.empty() && characters(text) <= 4000;
 }
 
 bool shareSubject(const string &a, const string &b) {
@@ -1275,6 +1361,11 @@ void Session::savesOlderFirst(Turn &turn, unique_lock<mutex> &guard) {
     return turn.line == &localLine && turn.place && localLine.has(turn.place);
   };
   const bool macsFree = hasMacs() || localLine.empty();
+  // What's left from before Skink closed is waited for too, if it needs the AI
+  // that this turn has.
+  for (auto &work : memoryWork)
+    if (work.leftOver && macsFree && work.judge->id == "native")
+      work.ahead = true;
   erase_if(saying, [&](auto &other) {
     if (other.save.order >= turn.order || !other.sent ||
         (other.save.judge->id == "native" && !macsFree))
@@ -1501,6 +1592,12 @@ void Session::forgetJudge(const string &who) {
     };
     erase_if(unjudged, lost);
     erase_if(memoryWork, lost);
+    erase_if(leftOver, [&](const auto &one) {
+      if (one.first != who)
+        return false;
+      giveUp(one.second);
+      return true;
+    });
   }
   memoryChanged.notify_all();
 }
@@ -1535,7 +1632,8 @@ void Session::leaveUnjudged(MemoryWork &&work) {
 
 // Tells the client, which can ask the person to say it again. It can come long
 // after the message's own turn, and says nothing of what the message was.
-void Session::giveUp(const MemoryWork &) {
+void Session::giveUp(const MemoryWork &work) {
+  memoryIsDone(work);
   if (browserClient && memoryEnabled)
     send({{"method", "_skink/memory"},
           {"params", {{"memorySaveFailed", true}}}});
@@ -1605,16 +1703,21 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   }
   if (changedSomething("retain", result))
     changedMemories(save.order);
-  if (result.value("stored", true))
+  if (result.value("stored", true)) {
+    memoryIsDone(save);
     return true;
+  }
   const auto reason = result.value("reason", "");
   // "Too late: ..." is also the answer when there was nothing to lose.
   if (reason.starts_with("The memory couldn't be saved")) {
     lock_guard guard(memoryGuard);
     giveUp(save);
-  }
-  if (!reason.starts_with("Not judged yet"))
     return true;
+  }
+  if (!reason.starts_with("Not judged yet")) {
+    memoryIsDone(save);
+    return true;
+  }
   save.yields = false; // its AI gave no answer, however long it had
   ++save.refused;
   save.counts = true;
