@@ -706,13 +706,9 @@ void Session::takePlace(Turn &turn) {
 }
 
 // When something was typed or changed, for the memory service. No two are the
-// same, and none is before an earlier one, also when the clock is set back:
-// several tasks save in another order than they were typed. With memoryGuard.
+// same, and none is before an earlier one, also when the clock is set back.
+// An older message may be saved later even in single-task mode. With memoryGuard.
 string Session::nextTime() {
-  if (!severalTasks) { // one at a time: to the second is enough
-    const auto now = time(nullptr);
-    return timestamp(chrono::seconds(now)).substr(0, 19) + "Z";
-  }
   lastTime = max(lastTime + 1ms,
                  chrono::duration_cast<chrono::milliseconds>(
                      chrono::system_clock::now().time_since_epoch()));
