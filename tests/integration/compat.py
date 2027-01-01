@@ -79,8 +79,12 @@ with tempfile.TemporaryDirectory() as store:
     other.parent.mkdir(exist_ok=True)
     other.write_text('{"unrelated":"untouched"}')
     for restart in (False, True):
+        env = os.environ.copy()
+        if not restart and model != "--codex":
+            # Even a one-chunk reply must still be in flight when we cancel.
+            env["SKINK_TEST_WAIT_FOR_CANCEL"] = "1"
         with subprocess.Popen(
-            [binary, "acp", model, store], stdin=-1, stdout=-1, text=True
+            [binary, "acp", model, store], stdin=-1, stdout=-1, text=True, env=env
         ) as proc:
             try:
                 init = rpc(1, "initialize", protocolVersion=1)[0]
@@ -116,7 +120,7 @@ with tempfile.TemporaryDirectory() as store:
                     # never streamed right after that text.
                     assert len(replay) == 5
                     assert "count from 1 to 500" in replay[0].lower()
-                    assert replay[1]
+                    assert replay[1] == partial
                     assert replay[2] == "\n\n[Cancelled before finishing.]"
                     assert "marigold" in replay[-1].lower()
                 else:
@@ -133,7 +137,10 @@ with tempfile.TemporaryDirectory() as store:
                             {"type": "text", "text": "Count from 1 to 500 in words."}
                         ],
                     )
-                    assert chunks and result["stopReason"] == "cancelled"
+                    partial = "".join(chunks[1:])  # skip the echoed question
+                    assert partial and result["stopReason"] == "cancelled", (
+                        result, chunks
+                    )
                     result, chunks = rpc(
                         4,
                         "session/prompt",
@@ -147,7 +154,7 @@ with tempfile.TemporaryDirectory() as store:
                     )
                     assert (
                         result["stopReason"] == "end_turn"
-                        and "marigold" in "".join(chunks).lower()
+                        and "marigold" in "".join(chunks[1:]).lower()
                     )
             finally:
                 proc.stdin.close()

@@ -17,7 +17,7 @@ for line in sys.stdin:
         assert "sampling" in req["params"]["capabilities"]
         result = {}
     elif req["method"] == "tools/list":
-        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate"]]}
+        result = {"tools": [{"name": n} for n in ["retain", "recall", "delete", "consolidate", "memory_list"]]}
     else:
         p = req["params"]
         if p["name"] == "retain":
@@ -33,5 +33,9 @@ for line in sys.stdin:
         if p["name"] == "delete":
             facts = [f for f in facts if p["arguments"]["query"] not in f["content"]]
             records.write_text(json.dumps(facts))
-        result = {"structuredContent": {"memories": facts, "found": p["name"] == "site_tool_get"}}
+        # "quiet": nothing resembles the question enough to be recalled.
+        given = [] if p["name"] == "recall" and records.with_name("quiet").exists() else facts
+        if p["name"] == "memory_list":
+            given = facts[::-1][:p["arguments"]["limit"]]
+        result = {"structuredContent": {"memories": given, "found": p["name"] == "site_tool_get"}}
     print(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)), flush=True)

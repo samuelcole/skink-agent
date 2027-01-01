@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Reads one field of an already-parsed log event, giving back "fallback"
@@ -51,8 +52,9 @@ std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
 
 // The agent's own durable record of a task as it happens: what a person
 // watching would see, mid-turn and across a restart, never page text,
-// headers, recall resources or model-only nudges, and never fed to the
-// model. One append-only JSON Lines file per session,
+// headers, recall resources or model-only nudges. Crash recovery uses the
+// question and safe page-action lines for the model, not the whole log.
+// One append-only JSON Lines file per session,
 // STORE/tasks/<sessionId>.jsonl: a header line, then one JSON object per
 // event, each carrying its own "seq" and "at".
 //
@@ -65,7 +67,7 @@ std::optional<T> requiredField(const nlohmann::json &event, const char *key) {
 class TaskLog {
   using json = nlohmann::json;
   std::filesystem::path path;
-  std::string textBuffer;
+  std::vector<json> textBuffer; // ordinary runs and separate handoff chunks
   int sequence = 0;
   std::unique_ptr<std::mutex> guard = std::make_unique<std::mutex>();
   // Every closed receipt's controlId, built with one scan at open() (and
@@ -92,10 +94,9 @@ public:
   static std::vector<json> readEventsFor(const std::string &root,
                                          const std::string &session);
 
-  // The text of the last turn, cut to one short passage: what a list of
-  // tasks shows as the result without replaying the whole log.
-  static std::string lastAnswer(const std::string &root,
-                                const std::string &session);
+  // The last turn's short passage and optional sign-in failure for the list.
+  static std::pair<std::string, json> lastResult(const std::string &root,
+                                                 const std::string &session);
 
   bool isOpen() const { return !path.empty(); }
   // Starts a brand-new log with its header. The file must not already exist.
@@ -109,11 +110,32 @@ public:
   // looked: they pressed it on a page, with no question at all.
   // provider: the AI it goes to, as Provider::who() says. Empty if none.
   // typed: the browser said that the person typed the question.
+  // memory: if it's to be remembered, its "id" for the memory service and when
+  // it came, "at": see unsaved().
   void turnStart(const std::string &question, bool handedBack = false,
                  bool looked = false, const std::string &provider = "",
-                 bool typed = false);
-  void text(const std::string &chunk);
+                 bool typed = false, std::optional<size_t> priorTurns = {},
+                 bool retry = false, const json &memory = nullptr);
+  // What the person typed that memory isn't known to be finished with, in every
+  // task's log. Skink may have closed first.
+  struct Unsaved {
+    std::string session, text, id, at;
+    std::string provider; // the AI it went to, as Provider::who() says
+  };
+  static std::vector<Unsaved> unsaved(const std::string &root);
+  // Memory is finished with this message: it's saved, or given up. On any
+  // thread, and the task needn't be open. Never makes a log.
+  static void memoryDone(const std::string &root, const std::string &session,
+                         const std::string &id);
+  // That AI has the words now. For a turn that had to wait, and so started
+  // without saying its provider, and for what's to be remembered.
+  void sentTo(const std::string &provider);
+  void disclosure(bool recalled);
+  void text(const std::string &chunk, const std::string &needsEyes = {});
   void flushText();
+  // The person closed the task's last page. Words still being written stay
+  // where they are: if this can't be saved, they aren't lost with it.
+  void pageClosed() { append({{"type", "page_closed"}}); }
   // title is capped at 256 bytes (never splitting a UTF-8 code point).
   // No rawInput is logged at all: see the .cpp for why. A live tool_call
   // keeps the original, full title and its rawInput; only what's written
@@ -126,11 +148,15 @@ public:
   // left: it wasn't done because the person was using the page.
   void toolStatus(const std::string &toolCallId, const std::string &status,
                   const nlohmann::json &passage = nlohmann::json(),
-                  bool left = false);
+                  bool left = false, bool keptOpen = false,
+                  bool pageChanged = false, bool openedCheck = false);
   // One of the things a call did, such as a click. text names what it was
   // done to, never what was typed.
   void toolStep(const std::string &toolCallId, const std::string &text,
-                const std::string &status);
+                const std::string &status, bool uncertain, size_t step);
+  // Model-only dispatch and outcome, never the arguments or the page's reply.
+  void pageAction(const std::string &toolCallId, const std::string &line,
+                  bool starting, size_t step);
   // The end of an answer that left a step to the person, and what is taken up
   // again when they hand the page back: the tool, and the address of a page
   // that was to be opened, if it holds no secret. Nothing else the call was
@@ -144,7 +170,12 @@ public:
   void permissionClose(const std::string &requestId,
                        const std::string &outcome);
   // tool: the sanitized name of the tool that failed the turn, if known.
-  void turnEnd(const std::string &stopReason, const std::string &tool = "");
+  // A failed request may already have opened the address in its question.
+  // Keep that fact, never another copy of the address or tool arguments.
+  // notRemembered: what turnStart() said is to be remembered won't be.
+  void turnEnd(const std::string &stopReason, const std::string &tool = "",
+               bool openedRequest = false, const std::string &company = "",
+               const std::string &reason = "", bool notRemembered = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact

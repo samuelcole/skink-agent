@@ -1,8 +1,10 @@
 #include "store.h"
+#include "items.h"
 #include "agent/check.h"
 #include "platform/platform.h"
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <limits>
@@ -24,7 +26,27 @@ static string now() {
   strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
   return stamp;
 }
+void diagnoseTurn(const string &root, TurnError kind, TurnStage stage) noexcept {
+  static constexpr const char *kinds[] = {
+      "unknown", "memory", "model_missing", "context_too_long", "refused",
+      "signed_out", "http", "empty_reply", "no_space", "json", "system",
+      "runtime", "logic", "allocation"};
+  static constexpr const char *stages[] = {
+      "worker", "start", "prepare", "catalog", "completion", "tool", "save", "reply"};
+  static_assert(size(kinds) == size_t(TurnError::allocation) + 1);
+  static_assert(size(stages) == size_t(TurnStage::reply) + 1);
+  const auto error = kinds[size_t(kind)], step = stages[size_t(stage)];
+  fprintf(stderr, "skink-agent: turn failed kind=%s stage=%s\n", error, step);
+  try {
+    appendDiagnostic(nativePath(root) / "turn-errors.log",
+                     now() + " kind=" + error + " stage=" + step + "\n");
+  } catch (...) {
+    // A failed diagnostic write must not suppress the original reply.
+  }
+}
+
 json ChatStore::info(const string &key, const json &defaults) const {
+  lock_guard lock(guard);
   const auto &entry = sessions.at(key);
   auto count = entry.at("turns").size() * 2;
   return {{"sessionId", key},
@@ -42,6 +64,7 @@ json ChatStore::info(const string &key, const json &defaults) const {
 // never serialize the live tool history, server headers or approval state.
 void ChatStore::commit(const string &sid, const string &question,
                        const string &answer, bool recalled) {
+  const auto lock = forChange();
   auto next = sessions;
   auto &entry = next.at(sid);
   entry["turns"].push_back({{"user", question}, {"assistant", answer}});
@@ -53,6 +76,7 @@ void ChatStore::commit(const string &sid, const string &question,
 }
 
 void ChatStore::rename(const string &key, const string &title) {
+  const auto lock = forChange();
   require(title.find_first_not_of(" \t\r\n") != string::npos &&
           title.find_first_of("\r\n\0", 0, 3) == string::npos);
   auto next = sessions;
@@ -61,19 +85,57 @@ void ChatStore::rename(const string &key, const string &title) {
 }
 
 void ChatStore::erase(const string &key) {
+  const auto lock = forChange();
   auto next = sessions;
   require(next.erase(key) == 1);
   persist(std::move(next));
+}
+
+// For a change. A removal that couldn't be undone is undone first, or undoing
+// it later would put its older copy over what's saved now. It can fail while
+// this waits for the guard, so it's asked again then. The list's lock comes
+// before this guard and before the locks a turn saves its answer with, so it's
+// never waited for here, only tried for a while: Stop waits for a turn that
+// is saving. Throws then, and NoSpace while there's still no room.
+unique_lock<recursive_mutex> ChatStore::forChange() {
+  for (;;) {
+    if (interrupted)
+      journal.recoverPending(Items::kLongestWait);
+    unique_lock lock(guard);
+    if (!interrupted || !journal.removalPending()) {
+      interrupted = false;
+      return lock;
+    }
+  }
+}
+
+void ChatStore::waitForList(const atomic_bool &stop) const {
+  while (mustWait() && !stop)
+    try {
+      journal.recoverPending(chrono::milliseconds(100));
+    } catch (const Items::Held &) {
+    }
 }
 
 void ChatStore::persist(json next) {
   saveStore(storePath, next.dump());
   sessions.swap(next);
 }
-void ChatStore::open(const char *dir) {
+void ChatStore::open(const char *dir, const Items &items,
+                     chrono::steady_clock::duration longest) {
+  lock_guard lock(guard);
   require(dir && *dir);
+  journal = items;
   auto directory = nativePath(dir);
-  lockStore(directory);
+  lockStore(directory, [&] {
+    // A removal may have been interrupted while we chose this provider.
+    // Once we hold its lock no new removal can move this store aside.
+    items.recoverPending(longest);
+    load(directory);
+  });
+}
+
+void ChatStore::load(const filesystem::path &directory) {
   storePath = directory / "chats.json";
   if (filesystem::exists(storePath)) {
     sessions = json::parse(ifstream(storePath));
@@ -148,6 +210,7 @@ static vector<string> keywords(const string &query) {
 }
 
 json ChatStore::list(const json &p, const json &defaults) const {
+  lock_guard lock(guard);
   vector<string> terms;
   if (p.contains("_meta") && p.at("_meta").contains("query"))
     terms = keywords(p.at("_meta").at("query").get_ref<const string &>());
@@ -161,6 +224,7 @@ json ChatStore::list(const json &p, const json &defaults) const {
   return list;
 }
 void ChatStore::markStarted(const string &key) {
+  const auto lock = forChange();
   auto &entry = sessions.at(key);
   if (entry.value("started", false))
     return;
@@ -173,6 +237,7 @@ void ChatStore::markStarted(const string &key) {
 }
 
 json ChatStore::emptyEntries(const json &p, const json &defaults) const {
+  lock_guard lock(guard);
   json list = json::array();
   for (const auto &[key, entry] : sessions.items())
     if (entry.value("started", false) && entry.at("turns").empty() &&
@@ -180,12 +245,14 @@ json ChatStore::emptyEntries(const json &p, const json &defaults) const {
       list.push_back(info(key, defaults));
   return list;
 }
-const json &ChatStore::turns(const string &key, const string &cwd) const {
+json ChatStore::turns(const string &key, const string &cwd) const {
+  lock_guard lock(guard);
   const auto &entry = sessions.at(key);
   require(entry.at("cwd") == cwd);
   return entry.at("turns");
 }
 string ChatStore::mintKey(const string &providerId) {
+  lock_guard lock(guard);
   require(sequence < numeric_limits<uint64_t>::max());
   auto number = to_string(sequence + 1);
   if (!storePath.empty())
@@ -198,6 +265,7 @@ string ChatStore::mintKey(const string &providerId) {
 
 void ChatStore::insert(const string &key, const string &providerId,
                        const string &cwd) {
+  const auto lock = forChange();
   require(!sessions.contains(key));
   // Built the same way mintKey() built this key, so this is just that
   // call's own suffix again, not a second source of truth for it.
@@ -238,6 +306,7 @@ string ChatStore::receipt(string action) {
 }
 
 void ChatStore::importControls(const string &key, const json &items) {
+  const auto lock = forChange();
   require(items.is_array() && items.size() <= 64);
   auto next = sessions;
   auto &entry = next.at(key);

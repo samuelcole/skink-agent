@@ -3,9 +3,11 @@ add_library(skink-core STATIC
   acp/items.cpp
   acp/suggestions.cpp
   agent/session.cpp
+  agent/learn.cpp
   agent/turn.cpp
   memory/service.cpp
   memory/turns.cpp
+  memory/favorites.cpp
   memory/site_privacy.cpp
   tools/frames.cpp
   tools/lookup.cpp
@@ -24,6 +26,11 @@ add_library(skink-core STATIC
   storage/search.cpp
   storage/suggestions.cpp
   learning/site_guides.cpp
+  learning/page_kinds.cpp
+  learning/site_steps.cpp
+  learning/site_text.cpp
+  learning/site_tools.cpp
+  learning/workflows.cpp
   platform/platform.cpp
   platform/text.cpp
   net/http.cpp
@@ -38,6 +45,9 @@ add_library(skink-core STATIC
   ${engine_SOURCE_DIR}/src/model.cpp
 )
 target_compile_features(skink-core PUBLIC cxx_std_20)
+if(BUILD_TESTING)
+  set_property(SOURCE agent/turn.cpp memory/turns.cpp APPEND PROPERTY COMPILE_DEFINITIONS SKINK_TESTING)
+endif()
 # The source holds text in several scripts.
 target_compile_options(skink-core PUBLIC
   $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>)

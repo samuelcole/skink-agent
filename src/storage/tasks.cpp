@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -16,6 +17,10 @@ using json = nlohmann::json;
 
 namespace {
 constexpr size_t kMaxTitle = 256; // bytes, not characters
+
+// One append at a time, to any log: memoryDone() has no TaskLog to share a lock
+// with, and Windows refuses a second writer.
+mutex appending;
 
 // Truncates to at most maxBytes bytes without splitting a UTF-8 code
 // point: backs up over any trailing continuation bytes (10xxxxxx) a
@@ -57,6 +62,28 @@ bool parseLine(const string &line, const string &path, json &out,
     cerr << "skink-agent: skipping a malformed task log line in " << path
         << endl;
   return false;
+}
+
+// Goes over a log's events, the same way for everyone who reads them: in
+// binary, or Windows would end some lines, or the file, elsewhere. header gets
+// the first line.
+void scan(const filesystem::path &path, const function<void(json &)> &each,
+          string *header = nullptr) {
+  ifstream in(path, ios::binary);
+  const auto name = utf8Path(path);
+  bool first = true;
+  for (string line; getline(in, line);) {
+    if (line.empty() || line == "\r")
+      continue;
+    if (exchange(first, false)) {
+      if (header)
+        *header = line;
+      continue;
+    }
+    json event;
+    if (parseLine(line, name, event, in.eof()))
+      each(event);
+  }
 }
 } // namespace
 
@@ -124,15 +151,17 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
   auto p = logPath(root, session);
   if (!filesystem::exists(p))
     return json();
-  ifstream in(p);
+  ifstream in(p, ios::binary);
   string line;
-  if (!getline(in, line) || line.empty())
-    return json();
+  while (getline(in, line) && (line.empty() || line == "\r")) // as scan() does
+    ;
   // The header has no "type" field (it isn't an event), so this can't go
   // through parseLine's event-shaped check; a header that fails to parse
   // at all just means an unreadable log, same as a missing one.
   try {
-    return json::parse(line);
+    auto header = json::parse(line);
+    header.at("identifier").get<string>(); // as open() needs it
+    return header;
   } catch (...) {
     return json();
   }
@@ -141,28 +170,24 @@ json TaskLog::readHeaderFor(const string &root, const string &session) {
 vector<json> TaskLog::readEventsFor(const string &root,
                                     const string &session) {
   vector<json> events;
-  auto p = logPath(root, session);
-  if (!filesystem::exists(p))
-    return events;
-  ifstream in(p);
-  string line;
-  bool first = true;
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      first = false;
-      continue;
-    }
-    json event;
-    if (parseLine(line, utf8Path(p), event, in.eof()))
-      events.push_back(std::move(event));
-  }
+  const auto p = logPath(root, session);
+  if (filesystem::exists(p))
+    scan(p, [&](json &event) { events.push_back(std::move(event)); });
   return events;
 }
 
-string TaskLog::lastAnswer(const string &root, const string &session) {
+// Never copy route data or an arbitrary object from disk into the list.
+static json signInStop(const string &reason, const string &company) {
+  if ((company == "ChatGPT" || company == "Otari") &&
+      (reason == "signed_out" || reason == "key_refused" ||
+       reason == "sign_in_changed"))
+    return {{"reason", reason}, {"provider", company}};
+  return nullptr;
+}
+
+pair<string, json> TaskLog::lastResult(const string &root, const string &session) {
   string answer;
+  json signIn;
   // Skink's own line isn't the result, unless there's no other.
   string line;
   for (const auto &event : readEventsFor(root, session)) {
@@ -170,12 +195,17 @@ string TaskLog::lastAnswer(const string &root, const string &session) {
     if (type == "turn_start") {
       answer.clear();
       line.clear();
+      signIn = nullptr;
+    } else if (type == "turn_end") {
+      const auto saved = eventField<json>(event, "signIn", nullptr);
+      signIn = signInStop(eventField<string>(saved, "reason", ""),
+                          eventField<string>(saved, "provider", ""));
     } else if (type == "text")
       answer += eventField<string>(event, "text", "");
     else if (type == "hand_back")
       line = eventField<string>(event, "text", "");
   }
-  return utf8SafeTruncate(answer.empty() ? line : answer, 500);
+  return {utf8SafeTruncate(answer.empty() ? line : answer, 500), signIn};
 }
 
 void TaskLog::create(const string &root, const string &session,
@@ -198,26 +228,11 @@ void TaskLog::open(const string &root, const string &session) {
   path = logPath(root, session);
   textBuffer.clear();
   require(filesystem::exists(path));
-  ifstream in(path);
-  string line;
-  bool first = true;
   int maxSeq = 0;
-  json header;
+  string header;
   receiptIds.clear();
   string openReceipt; // the controlId of the turn_start just seen, if any
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      // The header itself must be readable: without it there is no
-      // identifier or provenance to open this log as.
-      header = json::parse(line);
-      first = false;
-      continue;
-    }
-    json obj;
-    if (!parseLine(line, utf8Path(path), obj, in.eof()))
-      continue;
+  scan(path, [&](json &obj) {
     // A line can parse as a well-formed event (an object with a string
     // "type") and still carry a field of the wrong JSON type, or be
     // missing one this code expects (a hand-edited or partly-written
@@ -256,9 +271,10 @@ void TaskLog::open(const string &root, const string &session) {
         receiptIds.insert(openReceipt);
       openReceipt.clear();
     }
-  }
-  require(!first);
-  identifier = header.at("identifier").get<string>();
+  }, &header);
+  // The header itself must be readable: without it there is no identifier or
+  // provenance to open this log as.
+  identifier = json::parse(header).at("identifier").get<string>();
   sequence = maxSeq;
 }
 
@@ -279,28 +295,42 @@ void TaskLog::appendAll(vector<json> events) {
     event["at"] = now();
     lines += dumpSafe(event) + "\n";
   }
-  appendStore(path, lines);
+  lock_guard one(appending);
+  appendStore(path, lines, false); // a new one would have no header
 }
 
-void TaskLog::text(const string &chunk) {
+void TaskLog::text(const string &chunk, const string &needsEyes) {
+  if (chunk.empty())
+    return;
   lock_guard lock(*guard);
-  textBuffer += chunk;
+  // Keep the request separate without making live delivery wait for disk.
+  if (!needsEyes.empty())
+    textBuffer.push_back({{"type", "text"}, {"text", chunk}, {"needsEyes", needsEyes}});
+  else if (textBuffer.empty() || textBuffer.back().contains("needsEyes"))
+    textBuffer.push_back({{"type", "text"}, {"text", chunk}});
+  else
+    textBuffer.back().at("text").get_ref<string &>() += chunk;
 }
 
 void TaskLog::flushText() {
-  string pending;
+  vector<json> pending;
   {
     lock_guard lock(*guard);
     pending.swap(textBuffer);
   }
   if (!pending.empty())
-    append({{"type", "text"}, {"text", pending}});
+    appendAll(std::move(pending));
 }
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
-                        const string &provider, bool typed) {
+                        const string &provider, bool typed, optional<size_t> priorTurns,
+                        bool retry, const json &memory) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
+  if (priorTurns)
+    event["priorTurns"] = *priorTurns;
+  if (retry)
+    event["retry"] = true;
   if (handedBack)
     event["handedBack"] = true;
   if (!provider.empty())
@@ -309,7 +339,90 @@ void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
     event["looked"] = true;
   if (typed)
     event["typed"] = true;
+  if (!memory.is_null())
+    event["memory"] = memory;
   append(std::move(event));
+}
+
+vector<TaskLog::Unsaved> TaskLog::unsaved(const string &root) {
+  static const regex id("[0-9a-f]{32}"),
+      at("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z");
+  vector<Unsaved> all;
+  error_code none;
+  for (filesystem::directory_iterator files(nativePath(root) / "tasks", none), end;
+       !none && files != end; files.increment(none)) {
+    const auto &path = files->path();
+    if (path.extension() != ".jsonl")
+      continue;
+    vector<Unsaved> found;
+    try {
+      const auto session = utf8Path(path.stem());
+      logPath(root, session); // or nothing could ever be noted there
+      bool open = false; // found's last is of the turn being read
+      ifstream in(path, ios::binary);
+      for (string line; getline(in, line);) {
+        // Most of a log is answers. Only what can matter here is parsed.
+        if (line.find("\"memory") == string::npos &&
+            line.find("\"turn_start\"") == string::npos &&
+            line.find("\"sent\"") == string::npos)
+          continue;
+        const json event = json::parse(line, nullptr, false);
+        if (!event.is_object())
+          continue;
+        const auto type = eventField<string>(event, "type", "");
+        if (type == "turn_start") {
+          const auto note = eventField<json>(event, "memory", nullptr);
+          Unsaved one{session, eventField<string>(event, "question", ""),
+                      eventField<string>(note, "id", ""),
+                      eventField<string>(note, "at", ""), ""};
+          open = !one.text.empty() && regex_match(one.id, id) && regex_match(one.at, at);
+          if (open)
+            found.push_back(std::move(one));
+        } else if (type == "sent" && open) {
+          found.back().provider = eventField<string>(event, "provider", "");
+        } else if (type == "turn_end" && open) {
+          if (!eventField<bool>(event, "memory", true))
+            found.pop_back();
+          open = false;
+        } else if (type == "memory_done") {
+          const auto done = eventField<string>(event, "id", "");
+          // The turn can still be open: a newer one may have saved its words.
+          if (open && found.back().id == done)
+            open = false;
+          erase_if(found, [&](const auto &one) { return one.id == done; });
+        }
+      }
+    } catch (...) {
+      // A log that can't be read keeps nobody else's message from being saved.
+    }
+    // One that never reached its AI isn't sent to it now. turn_start only says
+    // which AI it was meant for.
+    for (auto &one : found)
+      if (!one.provider.empty())
+        all.push_back(std::move(one));
+  }
+  ranges::stable_sort(all, {}, &Unsaved::at);
+  return all;
+}
+
+void TaskLog::memoryDone(const string &root, const string &session,
+                         const string &id) {
+  // Without a "seq": those are the open TaskLog's to give.
+  const json event = {{"type", "memory_done"}, {"id", id}, {"at", now()}};
+  const auto path = logPath(root, session);
+  lock_guard one(appending);
+  if (filesystem::exists(path)) // the task may be deleted
+    appendStore(path, dumpSafe(event) + "\n", false);
+}
+
+void TaskLog::sentTo(const string &provider) {
+  flushText();
+  append({{"type", "sent"}, {"provider", provider}});
+}
+
+void TaskLog::disclosure(bool recalled) {
+  flushText();
+  append({{"type", "disclosure"}, {"recalled", recalled}});
 }
 
 void TaskLog::toolCall(const string &toolCallId, const string &title,
@@ -329,7 +442,8 @@ void TaskLog::toolCall(const string &toolCallId, const string &title,
 }
 
 void TaskLog::toolStatus(const string &toolCallId, const string &status,
-                         const json &passage, bool left) {
+                         const json &passage, bool left, bool keptOpen,
+                         bool pageChanged, bool openedCheck) {
   flushText();
   json event = {
       {"type", "tool_status"}, {"toolCallId", toolCallId}, {"status", status}};
@@ -337,6 +451,12 @@ void TaskLog::toolStatus(const string &toolCallId, const string &status,
     event["passage"] = passage;
   if (left)
     event["left"] = true;
+  if (keptOpen)
+    event["keptOpen"] = true;
+  if (pageChanged)
+    event["pageChanged"] = true;
+  else if (openedCheck)
+    event["openedCheck"] = true;
   append(std::move(event));
 }
 
@@ -358,12 +478,21 @@ void TaskLog::handBack(const string &text, const string &asked, const string &to
 }
 
 void TaskLog::toolStep(const string &toolCallId, const string &text,
-                       const string &status) {
+                       const string &status, bool uncertain, size_t step) {
   flushText();
   append({{"type", "tool_step"},
           {"toolCallId", toolCallId},
           {"text", text},
+          {"step", step},
+          {"uncertain", uncertain},
           {"status", status}});
+}
+
+void TaskLog::pageAction(const string &toolCallId, const string &line,
+                         bool starting, size_t step) {
+  flushText();
+  append({{"type", starting ? "action_start" : "action_end"},
+          {"toolCallId", toolCallId}, {"step", step}, {"text", line}});
 }
 
 void TaskLog::permissionOpen(const string &requestId,
@@ -381,11 +510,19 @@ void TaskLog::permissionClose(const string &requestId,
       {{"type", "permission_close"}, {"requestId", requestId}, {"outcome", outcome}});
 }
 
-void TaskLog::turnEnd(const string &stopReason, const string &tool) {
+void TaskLog::turnEnd(const string &stopReason, const string &tool,
+                      bool openedRequest, const string &company,
+                      const string &reason, bool notRemembered) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
     event["tool"] = tool;
+  if (openedRequest)
+    event["openedRequest"] = true;
+  if (notRemembered)
+    event["memory"] = false;
+  if (auto signIn = signInStop(reason, company); !signIn.is_null())
+    event["signIn"] = std::move(signIn);
   append(std::move(event));
 }
 
@@ -411,21 +548,7 @@ bool TaskLog::hasReceipt(const string &controlId) const {
 vector<json> TaskLog::readEvents() const {
   lock_guard lock(*guard);
   vector<json> events;
-  if (path.empty() || !filesystem::exists(path))
-    return events;
-  ifstream in(path);
-  string line;
-  bool first = true;
-  while (getline(in, line)) {
-    if (line.empty())
-      continue;
-    if (first) {
-      first = false;
-      continue;
-    }
-    json event;
-    if (parseLine(line, utf8Path(path), event, in.eof()))
-      events.push_back(std::move(event));
-  }
+  if (!path.empty() && filesystem::exists(path))
+    scan(path, [&](json &event) { events.push_back(std::move(event)); });
   return events;
 }

@@ -16,37 +16,51 @@ void Session::suggestionRequest(const json &id, const json &p) {
   try {
     if (!p.contains("action")) {
       require(p.empty());
+      json rows = json::array();
       try {
-        seedFirstDaySuggestions();
+        items.locked([&] {
+          seedFirstDaySuggestions();
+          rows = suggestions.list(SUGGESTION_LIMIT, items.identifiersLocked());
+        });
+      } catch (const ItemsUnreadable &) {
+        throw;
       } catch (const exception &) {
-        // A store that can't be written yet still lists; the seeds are
-        // offered on the next list.
+        // An unused, read-only directory can't even create the lock file.
+        // Keep offering nothing until the first seeds can be written.
+        if (items.everUsed() || suggestions.everUsed() || items.removalPending())
+          throw;
       }
-      result(id, {{"suggestions", suggestions.list(SUGGESTION_LIMIT)}});
+      result(id, {{"suggestions", std::move(rows)}});
       return;
     }
     const auto &action = p.at("action");
     require(p.size() == 2);
     auto target = p.at("id").get<string>();
-    if (action == "accept") {
-      // The suggestion stays listed until its item is on the list, so a
-      // failure loses nothing. If it can't then be taken off, the item goes
-      // again, or another try would add a second one.
+    require(action == "accept" || action == "dismiss");
+    json item;
+    items.locked([&] {
       auto fields = suggestions.fields(target);
-      auto item = items.add(fields);
-      try {
-        suggestions.remove(target);
-      } catch (...) {
-        items.remove(item.at("identifier"));
-        throw;
+      if (items.identifiersLocked().contains(target)) {
+        suggestions.pick(target);
+        // A successful accept tells the window to run the item. Never
+        // return that twice, even if the first pick didn't reach disk.
+        throw runtime_error("No such suggestion");
       }
-      describeItem(item);
-      result(id, {{"item", std::move(item)}});
+      if (action == "dismiss") {
+        suggestions.dismiss(target);
+        return;
+      }
+      item = items.addLocked(fields, target);
+      suggestions.pick(target);
+    });
+    if (action == "dismiss") {
+      result(id);
       return;
     }
-    require(action == "dismiss");
-    suggestions.dismiss(target);
-    result(id);
+    describeItem(item);
+    result(id, {{"item", std::move(item)}});
+  } catch (const NoSpace &) {
+    errorReply(id, -32603, {{"reason", "no_space"}});
   } catch (const SuggestionsUnreadable &) {
     errorReply(id, -32603, {{"reason", "suggestions_unreadable"}});
   } catch (const ItemsUnreadable &) {

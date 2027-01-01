@@ -60,6 +60,12 @@ std::string utf8Path(const std::filesystem::path &path) {
 }
 
 namespace {
+#ifdef _WIN32
+bool diskFull(DWORD error) {
+  return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL;
+}
+#endif
+
 // Another program, such as a virus scanner, can be reading a file, and Windows
 // won't replace or delete it until it's closed. Wait up to two seconds.
 void whenClosed(const std::function<void(std::error_code &)> &change) {
@@ -74,6 +80,8 @@ void whenClosed(const std::function<void(std::error_code &)> &change) {
     change(error);
   }
 #endif
+  if (error == std::errc::no_space_on_device)
+    throw NoSpace();
   if (error)
     throw std::runtime_error("Cannot change a stored file");
 }
@@ -110,17 +118,26 @@ void initializePlatform() {
 }
 
 // The process serves a single store. Keep the non-inherited lock until exit.
-void lockStore(const std::filesystem::path &directory) {
-  std::filesystem::create_directories(directory);
+void lockStore(const std::filesystem::path &directory,
+               const std::function<void()> &openStore) {
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error == std::errc::no_space_on_device)
+    throw NoSpace();
+  if (error)
+    throw std::runtime_error("Cannot create store directory");
   auto path = directory / "chats.json.lock";
 #ifdef _WIN32
   // A virus scanner can have it open for a moment too, so wait as whenClosed
   // does before calling it another process's.
+  HANDLE handle;
   for (int tries = 0;
-       CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                   OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                   nullptr) == INVALID_HANDLE_VALUE;
+       (handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
+                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                             nullptr)) == INVALID_HANDLE_VALUE;
        ++tries) {
+    if (diskFull(GetLastError()))
+      throw NoSpace();
     if (GetLastError() != ERROR_SHARING_VIOLATION)
       throw std::runtime_error("Cannot secure or lock chat store");
     if (tries == 40)
@@ -129,6 +146,8 @@ void lockStore(const std::filesystem::path &directory) {
   }
 #else
   int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0 && errno == ENOSPC)
+    throw NoSpace();
   if (fd < 0)
     throw std::runtime_error("Cannot open chat store lock");
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
@@ -139,6 +158,17 @@ void lockStore(const std::filesystem::path &directory) {
     throw std::runtime_error("Cannot lock chat store");
   }
 #endif
+  try {
+    if (openStore)
+      openStore();
+  } catch (...) {
+#ifdef _WIN32
+    CloseHandle(handle);
+#else
+    close(fd);
+#endif
+    throw;
+  }
 }
 
 // A stale temporary file can remain after a forced exit. Never follow it or
@@ -146,6 +176,11 @@ void lockStore(const std::filesystem::path &directory) {
 void saveStore(const std::filesystem::path &path, const std::string &data) {
   auto tmp = path;
   tmp += ".tmp";
+  prepareStore(tmp, data);
+  renameFile(tmp, path);
+}
+
+void prepareStore(const std::filesystem::path &tmp, const std::string &data) {
   removeFile(tmp);
 #ifdef _WIN32
   PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -155,31 +190,52 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
   HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, &attrs, CREATE_NEW,
                             FILE_ATTRIBUTE_NORMAL, nullptr);
+  const DWORD createError = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
   LocalFree(descriptor);
-  if (file == INVALID_HANDLE_VALUE)
+  if (file == INVALID_HANDLE_VALUE) {
+    if (diskFull(createError))
+      throw NoSpace();
     throw std::runtime_error("Cannot create chat file");
+  }
   DWORD written = 0;
   // Flushed to disk before the rename below: without it, a power loss
   // right after rename() can still leave the file it pointed at holding
   // only whatever the OS had actually written through by then - zero
   // bytes, on a bad day - even though rename() itself succeeded.
-  bool ok = data.size() <= MAXDWORD &&
-            WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
-                      &written, nullptr) &&
-            written == data.size() && FlushFileBuffers(file);
-  if (!CloseHandle(file) || !ok)
+  // A short write or an oversized buffer doesn't set the last error.
+  DWORD saveError = ERROR_SUCCESS;
+  if (data.size() > MAXDWORD)
+    saveError = ERROR_FILE_TOO_LARGE;
+  else if (!WriteFile(file, data.data(), static_cast<DWORD>(data.size()),
+                      &written, nullptr))
+    saveError = GetLastError();
+  else if (written != data.size())
+    saveError = ERROR_WRITE_FAULT;
+  else if (!FlushFileBuffers(file))
+    saveError = GetLastError();
+  const DWORD closeError = CloseHandle(file) ? ERROR_SUCCESS : GetLastError();
+  if (saveError || closeError) {
+    if (diskFull(saveError) || diskFull(closeError))
+      throw NoSpace();
     throw std::runtime_error("Cannot save chat");
+  }
 #else
   int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-  if (fd < 0)
+  if (fd < 0) {
+    if (errno == ENOSPC)
+      throw NoSpace();
     throw std::runtime_error("Cannot create chat file");
+  }
+  int writeError = 0;
   size_t pos = 0;
   while (pos < data.size()) {
     auto n = write(fd, data.data() + pos, data.size() - pos);
     if (n < 0 && errno == EINTR)
       continue;
-    if (n <= 0)
+    if (n <= 0) {
+      writeError = n < 0 ? errno : EIO;
       break;
+    }
     pos += n;
   }
   // See the Windows branch above: flushed before the rename below, not
@@ -187,12 +243,20 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
   // less than what this call reported as saved. fullSync, not a plain
   // fsync: on macOS, fsync alone can return before the drive's own
   // cache has actually written the data out.
-  bool ok = pos == data.size() && fullSync(fd);
-  if (close(fd) != 0 || !ok)
+  if (!writeError && !fullSync(fd))
+    writeError = errno;
+  const int closeError = close(fd) == 0 ? 0 : errno;
+  if (writeError || closeError) {
+    if (writeError == ENOSPC || closeError == ENOSPC)
+      throw NoSpace();
     throw std::runtime_error("Cannot save chat");
+  }
 #endif
+}
+
+void renameFile(const std::filesystem::path &from, const std::filesystem::path &path) {
   whenClosed([&](std::error_code &error) {
-    std::filesystem::rename(tmp, path, error);
+    std::filesystem::rename(from, path, error);
   });
 #ifndef _WIN32
   // The rename itself - the directory entry now pointing at this data,
@@ -212,7 +276,8 @@ void saveStore(const std::filesystem::path &path, const std::string &data) {
 // Unlike saveStore, this appends rather than replacing, so it can't use the
 // same create-new-then-rename trick: the file is opened (and created, with
 // owner-only permissions, if missing) and written to directly.
-void appendStore(const std::filesystem::path &path, const std::string &data) {
+void appendStore(const std::filesystem::path &path, const std::string &data,
+                 bool create) {
   std::filesystem::create_directories(path.parent_path());
 #ifdef _WIN32
   PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -222,8 +287,8 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
   HANDLE file =
       CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_READ_DATA,
-                 FILE_SHARE_READ, &attrs, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                 nullptr);
+                 FILE_SHARE_READ, &attrs, create ? OPEN_ALWAYS : OPEN_EXISTING,
+                 FILE_ATTRIBUTE_NORMAL, nullptr);
   LocalFree(descriptor);
   if (file == INVALID_HANDLE_VALUE)
     throw std::runtime_error("Cannot open task log");
@@ -268,7 +333,7 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
   // O_RDWR, not O_WRONLY: the newline guard below reads the file's last
   // byte back (pread fails with EBADF on a write-only descriptor).
   int fd = open(path.c_str(),
-               O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+               O_RDWR | (create ? O_CREAT : 0) | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (fd < 0)
     throw std::runtime_error("Cannot open task log");
   // A prior append that died mid-write can leave the file not ending in a
@@ -320,19 +385,95 @@ void appendStore(const std::filesystem::path &path, const std::string &data) {
 #endif
 }
 
-void withFileLock(const std::filesystem::path &directory,
-                  const std::function<void()> &critical) {
-  std::filesystem::create_directories(directory);
+void appendDiagnostic(const std::filesystem::path &path, std::string_view line) {
+  constexpr int cap = 16 * 1024;
+  if (line.empty() || line.size() >= cap)
+    return;
+  // Unlike appendStore, don't create a missing parent: the store may have
+  // been removed. Keep the size check and write under the same file lock.
+#ifdef _WIN32
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
+    return;
+  SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &attrs,
+                            OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  LocalFree(descriptor);
+  if (file == INVALID_HANDLE_VALUE)
+    return;
+  BY_HANDLE_FILE_INFORMATION info{};
+  OVERLAPPED at{};
+  if (GetFileType(file) == FILE_TYPE_DISK &&
+      GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1 &&
+      !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+      LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                 0, MAXDWORD, MAXDWORD, &at)) {
+    LARGE_INTEGER size{}, zero{};
+    if (GetFileSizeEx(file, &size)) {
+      const bool fits = size.QuadPart <= cap - static_cast<LONGLONG>(line.size());
+      if (SetFilePointerEx(file, zero, nullptr, fits ? FILE_END : FILE_BEGIN) &&
+          (fits || SetEndOfFile(file))) {
+        DWORD written;
+        WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+      }
+    }
+    UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &at);
+  }
+  CloseHandle(file);
+#else
+  int fd = open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW |
+                                 O_NONBLOCK | O_CLOEXEC, 0600);
+  if (fd < 0)
+    return;
+  struct stat info{};
+  // O_NONBLOCK avoids hanging on a FIFO; LOCK_NB avoids waiting on another
+  // writer while a failed turn still owes its reply.
+  if (flock(fd, LOCK_EX | LOCK_NB) == 0 && fstat(fd, &info) == 0 &&
+      S_ISREG(info.st_mode) && info.st_nlink == 1 && info.st_uid == geteuid() &&
+      ((info.st_mode & 0777) == 0600 || fchmod(fd, 0600) == 0) &&
+      (info.st_size <= cap - static_cast<off_t>(line.size()) || ftruncate(fd, 0) == 0)) {
+    while (!line.empty()) {
+      const auto n = write(fd, line.data(), line.size());
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        break;
+      line.remove_prefix(n);
+    }
+  }
+  close(fd); // unlocks after the last write
+#endif
+}
+
+bool withFileLock(const std::filesystem::path &directory,
+                  const std::function<void()> &critical, bool waits) {
+  // The first save may run out of space before there is a file to write.
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error == std::errc::no_space_on_device)
+    throw NoSpace();
+  if (error)
+    throw std::filesystem::filesystem_error("Cannot create store directory", directory, error);
   auto path = directory / "lock";
 #ifdef _WIN32
   HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE)
+  if (file == INVALID_HANDLE_VALUE) {
+    if (diskFull(GetLastError()))
+      throw NoSpace();
     throw std::runtime_error("Cannot lock preferences");
+  }
   OVERLAPPED ov{};
-  if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+  if (!LockFileEx(file,
+                  LOCKFILE_EXCLUSIVE_LOCK | (waits ? 0 : LOCKFILE_FAIL_IMMEDIATELY),
+                  0, MAXDWORD, MAXDWORD, &ov)) {
+    const bool taken = GetLastError() == ERROR_LOCK_VIOLATION;
     CloseHandle(file);
+    if (!waits && taken)
+      return false;
     throw std::runtime_error("Cannot lock preferences");
   }
   try {
@@ -347,9 +488,14 @@ void withFileLock(const std::filesystem::path &directory,
 #else
   int fd =
       open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-  if (fd < 0 || flock(fd, LOCK_EX) != 0) {
+  if (fd < 0 && errno == ENOSPC)
+    throw NoSpace();
+  if (fd < 0 || flock(fd, waits ? LOCK_EX : LOCK_EX | LOCK_NB) != 0) {
+    const bool taken = fd >= 0 && errno == EWOULDBLOCK;
     if (fd >= 0)
       close(fd);
+    if (!waits && taken)
+      return false;
     throw std::runtime_error("Cannot lock preferences");
   }
   try {
@@ -362,6 +508,7 @@ void withFileLock(const std::filesystem::path &directory,
   flock(fd, LOCK_UN);
   close(fd);
 #endif
+  return true;
 }
 
 MemoryState memoryState() {

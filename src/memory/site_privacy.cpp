@@ -10,6 +10,21 @@ using json = nlohmann::json;
 using Text = u32string;
 using View = u32string_view;
 
+bool knownRole(const string &role) {
+  static const set<string> roles{
+      "article", "button", "cell", "checkbox", "columnheader", "combobox", "gridcell", "heading", "img", "input",
+      "link", "listbox", "listitem", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row",
+      "rowheader", "searchbox", "select", "slider", "spinbutton", "summary", "switch", "tab", "textarea", "textbox",
+      "treeitem"};
+  return roles.contains(role);
+}
+
+bool ourBlank(const string &text) {
+  static const set<string> blanks{"{n}", "{name}", "{words}", "{text}", "{heading}", "{tool}", "{item}"};
+  return blanks.contains(text) ||
+         (text.size() > 2 && text.front() == '{' && text.back() == '}' && knownRole(text.substr(1, text.size() - 2)));
+}
+
 namespace {
 constexpr size_t mostSaid = 5000, mostTyped = 500;
 
@@ -192,6 +207,51 @@ Text withoutWhole(View text, const deque<string> &values) {
   return out;
 }
 
+// Some languages write no space between words.
+bool unspaced(View text) {
+  return any_of(text.begin(), text.end(), [](char32_t c) { return c >= 0x0E00; });
+}
+
+// What was chosen in a list is often an everyday word, so a short one counts
+// only as a whole word: "Men" isn't in "Women". A longer one counts anywhere, as
+// in "Portugal's", and so does one in a language without spaces.
+bool wholeOnly(View chosen) { return chosen.size() < 5 && !unspaced(chosen); }
+
+// Replaces those, the longest first. An entry can also be called "Name" or
+// "Button", and the blanks that are already here stay whole.
+Text withoutChosen(View text, const deque<string> &values) {
+  vector<Text> longest;
+  for (const auto &value : values)
+    longest.push_back(lower(codePoints(value)));
+  stable_sort(longest.begin(), longest.end(),
+              [](auto &a, auto &b) { return a.size() > b.size(); });
+  const auto folded = lower(Text(text));
+  Text out;
+  for (size_t i = 0; i < text.size();) {
+    if (text[i] == '{')
+      if (const auto end = text.find(U'}', i); end != View::npos) {
+        const auto name = utf8(text.substr(i, end + 1 - i));
+        if (ourBlank(name) || name == "{value}" || name == "{email}" || name == "{id}") {
+          out += text.substr(i, end + 1 - i);
+          i = end + 1;
+          continue;
+        }
+      }
+    const auto hit = find_if(longest.begin(), longest.end(), [&](const Text &v) {
+      const auto end = i + v.size();
+      return View(folded).substr(i).starts_with(v) &&
+             (!wholeOnly(v) || ((!i || !isWord(folded[i - 1])) && (end == folded.size() || !isWord(folded[end]))));
+    });
+    if (hit == longest.end()) {
+      out += text[i++];
+    } else {
+      out += U"{value}";
+      i += hit->size();
+    }
+  }
+  return out;
+}
+
 // Stricter than withoutEmails, which only costs a map some detail. Code is
 // full of "@": JSON-LD's '@type', XPath's @class, CSS's @media.
 bool holdsEmail(View text) {
@@ -214,7 +274,7 @@ bool holdsEmail(View text) {
 
 struct Generalizer {
   const PersonalTerms &terms;
-  vector<Text> typed, typedSlugs, ids;
+  vector<Text> typed, typedSlugs, typedShort, typedMarks, ids;
   set<Text> words;
 
   explicit Generalizer(const PersonalTerms &terms) : terms(terms) {
@@ -223,16 +283,40 @@ struct Generalizer {
       const auto name = slug(text);
       if (count_if(name.begin(), name.end(), isWord) >= 3)
         typedSlugs.push_back(name);
+      else { // "C++" is mostly marks, which a slug loses
+        typedMarks.push_back(text);
+        // "J D" is j-d and "#42" is 42, but only as words of their own.
+        const auto from = find_if(name.begin(), name.end(), isWord);
+        const auto to = find_if(name.rbegin(), name.rend(), isWord).base();
+        if (to - from > 1)
+          typedShort.emplace_back(from, to);
+      }
       typed.push_back(std::move(text));
     }
     longestFirst(typed);
+    for (const auto &value : terms.chosen) { // in an address
+      const auto text = lower(codePoints(value)), name = slug(text);
+      const auto from = find_if(name.begin(), name.end(), isWord);
+      const auto to = find_if(name.rbegin(), name.rend(), isWord).base();
+      if (unspaced(text) || to - from < 2)
+        typedMarks.push_back(text);
+      else if (wholeOnly(text) || count_if(name.begin(), name.end(), isWord) < 3)
+        typedShort.emplace_back(from, to);
+      else
+        typedSlugs.push_back(name);
+    }
   }
   static void longestFirst(vector<Text> &values) {
     stable_sort(values.begin(), values.end(),
                 [](auto &a, auto &b) { return a.size() > b.size(); });
   }
   bool holdsTyped(View text) const {
+    const auto plain = lower(Text(text));
+    if (any_of(typedMarks.begin(), typedMarks.end(), [&](const Text &t) { return plain.find(t) != Text::npos; }))
+      return true;
     const auto name = slug(text);
+    if (any_of(typedShort.begin(), typedShort.end(), [&](const Text &t) { return (U"-" + name + U"-").find(U"-" + t + U"-") != Text::npos; }))
+      return true;
     return any_of(typedSlugs.begin(), typedSlugs.end(), [&](const Text &t) {
       for (auto at = name.find(t); at != Text::npos; at = name.find(t, at + 1))
         if (hasAt(name, at, t))
@@ -381,7 +465,7 @@ struct Generalizer {
             [&](View run, bool word) {
               out += word && longNumber(run) ? View(U"{id}") : run;
             });
-    const auto text = without(std::move(out), typed, U"{value}");
+    const auto text = withoutChosen(without(std::move(out), typed, U"{value}"), terms.chosen);
     out.clear();
     eachRun(text, [&](View run, bool word) {
       const bool inBraces = !out.empty() && out.back() == '{';
@@ -500,6 +584,16 @@ set<u32string> wordsOf(const string &text) {
   return words;
 }
 
+set<u32string> everyWordOf(const string &text) {
+  set<Text> words;
+  for (const auto &spelled : {codePoints(text), foldText(text)}) // José is jose too
+    eachRun(spelled, [&](View run, bool word) {
+      if (word)
+        words.insert(lower(Text(run)));
+    });
+  return words;
+}
+
 void PersonalTerms::hear(const string &message) {
   for (auto &word : wordsOf(message)) {
     if (said.size() >= mostSaid)
@@ -515,6 +609,7 @@ void PersonalTerms::type(const string &value) {
   const auto text =
       value.substr(start, value.find_last_not_of(" \t\r\n") - start + 1);
   hear(text);
+  typedWords.merge(everyWordOf(text));
   // Shorter values ("11") would take the site's own words with them.
   if (codePoints(text).size() < 3 ||
       find(typed.begin(), typed.end(), text) != typed.end())
@@ -522,6 +617,24 @@ void PersonalTerms::type(const string &value) {
   typed.push_back(text);
   if (typed.size() > mostTyped)
     typed.pop_front();
+}
+
+void PersonalTerms::choose(const string &value) {
+  const auto start = value.find_first_not_of(" \t\r\n");
+  if (start == string::npos)
+    return;
+  const auto text =
+      value.substr(start, value.find_last_not_of(" \t\r\n") - start + 1);
+  // As with what's typed, "2" and "No" would take the site's own words along.
+  const auto plain = codePoints(text);
+  if (plain.size() < (unspaced(plain) ? 2 : 3))
+    return;
+  hear(text);
+  if (find(chosen.begin(), chosen.end(), text) != chosen.end())
+    return;
+  chosen.push_back(text);
+  if (chosen.size() > mostTyped)
+    chosen.pop_front();
 }
 
 // Entries in alongside are already saved. They aren't changed here, but what
@@ -591,7 +704,7 @@ static void strip(json &map, const PersonalTerms &terms, json *alongside) {
            eachRun(withoutEmails(value), [&](View run, bool word) {
              out += word && longNumber(run) ? View(U"{id}") : run;
            });
-           return withoutWhole(out, terms.typed);
+           return withoutChosen(withoutWhole(out, terms.typed), terms.chosen);
          });
        });
   for (auto key : {"name", "description"})
@@ -624,6 +737,8 @@ static void strip(json &map, const PersonalTerms &terms, json *alongside) {
   });
   eachStep([&](json &step, json *action) {
     change(&step, "section", id);
+    // Part of a tool's name isn't a name. Without all of it, only that one was used.
+    change(&step, "tool", [&](View value) { return g.plain(value) == value ? Text(value) : Text(U"{tool}"); });
     change(&step, "hint", text);
     change(member(&step, "x-skink"), "expect", text);
     for (auto key : {"name", "under"})
@@ -679,9 +794,10 @@ void generalizeMap(json &map, const PersonalTerms &terms, const json &stored) {
   // user's, so on its own it doesn't change what's already saved.
   auto old = fresh;
   old.said.clear();
-  erase_if(old.typed, [](const string &value) {
-    return value.find_first_of(" \t\r\n0123456789@") == string::npos;
-  });
+  for (auto *values : {&old.typed, &old.chosen})
+    erase_if(*values, [](const string &value) {
+      return value.find_first_of(" \t\r\n0123456789@") == string::npos;
+    });
   strip(map, fresh, &kept);
   strip(kept, old, nullptr);
   for (const auto &at : unchanged)
@@ -705,5 +821,6 @@ bool holdsPersonal(const json &value, const PersonalTerms &terms) {
   string all;
   strings(value, all);
   const auto text = codePoints(all);
-  return holdsEmail(text) || withoutWhole(text, terms.typed) != text;
+  return holdsEmail(text) || withoutWhole(text, terms.typed) != text ||
+         withoutChosen(text, terms.chosen) != text;
 }

@@ -1,6 +1,8 @@
 #include "memory/service.h"
 #include "agent/check.h"
 #include "platform/platform.h"
+#include "platform/text.h"
+#include <algorithm>
 #include <chrono>
 #include <set>
 using namespace std;
@@ -79,6 +81,8 @@ MemoryService::MemoryService(const atomic_bool &stop,
     require(required.empty());
   } catch (...) {
     close();
+    if (unreadable) // the pipe's thread is gone
+      throw MemoryUnreadable();
     throw;
   }
 }
@@ -103,6 +107,11 @@ void MemoryService::fail() {
 bool MemoryService::hasEnded() {
   lock_guard lock(guard);
   return ended;
+}
+
+bool MemoryService::isUnreadable() {
+  lock_guard lock(guard);
+  return unreadable;
 }
 
 bool MemoryService::isJudging() {
@@ -154,6 +163,12 @@ void MemoryService::run() {
       }
     }
   } catch (...) {
+    // skink-memory's CONTRACT.md: a store that's there and can't be read.
+    const bool cannotRead = !closing && child->exitCode() == 3;
+    {
+      lock_guard lock(guard);
+      unreadable = unreadable || cannotRead;
+    }
     fail();
   }
 }
@@ -170,6 +185,13 @@ void MemoryService::route(json message) {
     const auto found = calls.find(message.at("id").get<int>());
     if (found == calls.end())
       return;
+    // A read can fail after startup. Retire the connection rather than
+    // reporting its cached tools as proof that the store still works.
+    if (message.value(json::json_pointer("/result/isError"), json()) == true &&
+        message.value(json::json_pointer("/result/structuredContent/reason"),
+                      json()) == "unreadable") {
+      unreadable = ended = true;
+    }
     found->second->reply = std::move(message);
     if (judging == found->second)
       judging.reset();
@@ -196,26 +218,31 @@ json MemoryService::sample(Provider &judge, const json &params,
     append(role, item.at("content").at("text"));
   }
   require(!messages.empty());
+  // An online model may think for well over 1,000 tokens before it answers,
+  // and one that runs out has judged nothing: the message isn't saved.
   auto reply = judge.generate({inTurn ? "memory-turn" : "memory-behind",
-                               messages, {}, {}, false, &stop});
+                               messages, {}, {}, false, &stop, 4096});
   return {{"role", "assistant"},
           {"model", judge.id},
           {"stopReason", "endTurn"},
           {"content", {{"type", "text"}, {"text", reply.content}}}};
 }
 
-// During these the service may ask the AI in use to judge.
-static bool asksModel(const string &tool) {
+bool MemoryService::asksModel(const string &tool, const json &args) {
+  if (tool == "memory_forget" && args.contains("reason")) {
+    const auto reason = codePoints(args.at("reason").get_ref<const string &>());
+    return !ranges::all_of(reason, isSpace);
+  }
   return tool == "retain" || tool == "delete" || tool == "memory_edit";
 }
 
 json MemoryService::request(const string &method, json params,
                             chrono::milliseconds timeout,
-                            const atomic_bool &stop, Provider *judge,
+                            const atomic_bool &stop, const Judge *judge,
                             bool inTurn) {
   const string tool = params.value("name", "");
   const auto call = make_shared<Call>();
-  call->judges = judge && asksModel(tool);
+  call->judges = judge != nullptr;
   unique_lock lock(guard);
   // In short steps, because nothing announces that stop was set.
   while (call->judges && judging && !ended) {
@@ -275,7 +302,7 @@ json MemoryService::request(const string &method, json params,
     const auto asked = Clock::now();
     json answer;
     try {
-      answer = sample(*judge, question.at("params"), stop, inTurn);
+      answer = sample(judge->get(), question.at("params"), stop, inTurn);
     } catch (...) {
     }
     lock.lock();
@@ -291,23 +318,24 @@ json MemoryService::request(const string &method, json params,
   }
 }
 
-json MemoryService::call(Provider &judge, const atomic_bool &stop,
+json MemoryService::call(const Judge &judge, const atomic_bool &stop,
                          const string &tool, json args, json meta,
                          bool inTurn) {
+  // A plain forget needs neither a model nor the newer service arguments.
+  const bool asks = asksModel(tool, args);
+  if (tool == "memory_forget" && !asks)
+    args.erase("reason");
   // Memories from before passwords were looked for can hold one. The service
   // keeps those from an online model, to answer with or to judge with.
-  if (judge.id != "native" &&
-      (tool == "recall" || asksModel(tool)))
+  if (judge.online && (tool == "recall" || asks))
     args["checked_only"] = true;
   auto result =
       request("tools/call",
               {{"name", tool},
                {"arguments", std::move(args)},
                {"_meta", std::move(meta)}},
-              tool == "recall"
-                  ? 2500ms
-                  : (asksModel(tool) ? 300000ms : 5000ms),
-              stop, &judge, inTurn);
+              tool == "recall" ? 2500ms : (asks ? 300000ms : 5000ms),
+              stop, asks ? &judge : nullptr, inTurn);
   require(!result.value("isError", false));
   return result.at("structuredContent");
 }

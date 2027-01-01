@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 if hasattr(signal, "alarm"):
@@ -22,10 +23,10 @@ STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
 
 class Agent:
-    def __init__(self, store, source="local", binary=binary, client="acp"):
+    def __init__(self, store, source="local", binary=binary, client="acp", env=None):
         self.proc = subprocess.Popen(
             [binary, client, source, str(store)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env,
         )
         self.serial = 0
         if client == "gecko":
@@ -256,6 +257,20 @@ with tempfile.TemporaryDirectory() as root:
     assert json.loads(path.read_text(encoding="utf-8"))["items"][0]["later"] == {"a": 1}
 print("PASS (e) an unreadable list is reported and left alone")
 
+# A folder name outside the Windows code page must not mask the list error.
+with tempfile.TemporaryDirectory() as root:
+    store = Path(root) / "木🧺"
+    with Agent(store) as agent:
+        agent.item(action="add", text="precious")
+        assert texts(agent.items()) == ["precious"]
+    path = store / "items" / "items.json"
+    path.write_bytes(b"torn")
+    with Agent(store) as agent:
+        error = agent.refuse("skink/items")
+        assert error.get("data") == {"reason": "items_unreadable"}, error
+    assert path.read_bytes() == b"torn"
+print("PASS (e) the unreadable list error survives a non-ASCII path")
+
 # (f) A chat started with another provider stays readable and removable here,
 # and goes on here only once the client says the person agreed to share it.
 def hand_over(store, sid, foreign="codex-1", home="codex"):
@@ -266,6 +281,154 @@ def hand_over(store, sid, foreign="codex-1", home="codex"):
     log = store / "tasks" / f"{foreign}.jsonl"
     log.write_bytes((store / "tasks" / f"{sid}.jsonl").read_bytes())
     return store / home / "chats.json", log
+
+
+# A failed save of the list, or of another provider's missing sequence,
+# must leave the whole task intact and allow a retry in this process.
+for failure in ("sequence", "list"):
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root)
+        with Agent(store) as agent:
+            sid = agent.run(store, "hello")
+            if failure == "sequence":
+                chats, log = hand_over(store, sid)
+                sid = "codex-1"
+                blocked = chats.parent / "chat-sequence.tmp"
+            else:
+                chats = store / "chats.json"
+                log = store / "tasks" / f"{sid}.jsonl"
+                blocked = store / "items" / "items.json.tmp"
+            ident = agent.item(action="add", text="keep until removed")["identifier"]
+            agent.item(action="update", id=ident, sessionId=sid)
+            agent.call("skink/drafts", action="set", id=ident, text="not sent")
+            files = [chats, log, store / "items/items.json", store / "items/drafts.json"]
+            before = [file.read_bytes() for file in files]
+            blocked.mkdir()
+            (blocked / "stop").touch()
+            agent.call("_goose/unstable/providers/complete",
+                       messages=[{"role": "user", "text": "hello"}])
+            agent.refuse("skink/items", action="remove", id=ident)
+            assert [file.read_bytes() for file in files] == before
+            assert agent.items()[0]["sessionId"] == sid
+            (blocked / "stop").unlink()
+            blocked.rmdir()
+            agent.call("skink/items", action="remove", id=ident)
+            assert not agent.items() and not log.exists()
+            assert sid not in json.loads(chats.read_text(encoding="utf-8"))
+            assert ident not in agent.call("skink/drafts")["items"]
+            assert not (store / "items/removing").exists()
+            agent.call("session/new", cwd=str(store), mcpServers=[])
+
+
+# Interrupt removal of a branch that spans two providers. Two settings
+# processes can start together, before the chat provider opens its store.
+from concurrent.futures import ThreadPoolExecutor
+
+
+def restart(store):
+    with Agent(store, "--setup", real):
+        pass
+
+
+points = ["staging", "staged", "renaming", "before", "after", "cleanup", "full", "refused"]
+if os.name == "posix" and os.geteuid() != 0:
+    points.append("denied")
+for point in points:
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root)
+        env = dict(os.environ, SKINK_TEST_REMOVAL_CRASH=point)
+        with Agent(store, env=env) as agent:
+            keep = agent.item(action="add", text="keep")["identifier"]
+            top = agent.item(action="add", text="parent")["identifier"]
+            child = agent.item(action="add", parent=top, text="child")["identifier"]
+            sid = agent.run(store, "mine")
+            chats, log = hand_over(store, sid)
+            agent.item(action="update", id=top, sessionId=sid)
+            agent.item(action="update", id=child, sessionId="codex-1")
+            agent.call("skink/drafts", action="set", id=child, text="unsent")
+            files = [chats, log, store / "chats.json", store / "tasks" / f"{sid}.jsonl",
+                     store / "items/items.json", store / "items/drafts.json"]
+            before = [file.read_bytes() for file in files]
+            if point == "full":
+                error = agent.refuse("skink/items", action="remove", id=top)
+                assert error["data"] == {"reason": "no_space"}
+                assert (store / "items/removing/list").exists()
+                agent.call("skink/items", action="remove", id=top)
+            elif point == "refused":
+                agent.refuse("skink/items", action="remove", id=top)
+                assert (store / "items/removing/list").exists()
+                # Nothing was done with this one, and the reason says so.
+                error = agent.refuse("skink/items", action="update", id=keep, page=None)
+                assert error.get("data") == {"reason": "items_unreadable"}, error
+                agent.call("skink/items", action="remove", id=top)
+            elif point == "denied":
+                # The draft and both transcripts are already replaced when
+                # the first task log cannot be moved. Undo all three.
+                (store / "tasks").chmod(0o500)
+                try:
+                    agent.refuse("skink/items", action="remove", id=top)
+                finally:
+                    (store / "tasks").chmod(0o700)
+                assert [file.read_bytes() for file in files] == before
+                agent.call("skink/items", action="remove", id=top)
+            else:
+                other = dict(os.environ, SKINK_TEST_SECOND_STORE="1")
+                with Agent(store, env=other) as survivor:
+                    try:
+                        agent.reply("skink/items", action="remove", id=top)
+                    except AssertionError:
+                        pass
+                    assert agent.proc.wait(timeout=10) == 73, point
+                    if point == "before":
+                        survivor.call("skink/drafts", action="set", id=keep, text="later")
+                        expected = json.loads(before[-1])
+                        expected["items"][keep] = "later"
+                        assert json.loads(files[-1].read_bytes()) == expected
+                        before[-1] = files[-1].read_bytes()
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(restart, [store, store]))
+        for _ in range(2):
+            with Agent(store) as agent:
+                assert not (store / "items/removing").exists()
+                assert not list(store.rglob("*.tmp"))
+                if point in ("staging", "staged", "renaming", "before"):
+                    assert [file.read_bytes() for file in files] == before, point
+                    assert len(agent.items()) == 3
+                else:
+                    assert [item["identifier"] for item in agent.items()] == [keep]
+                    assert not agent.call("skink/drafts")["items"]
+                    assert not log.exists() and not files[3].exists()
+                    assert not json.loads(chats.read_bytes())
+                    assert sid not in json.loads(files[2].read_bytes())
+print("PASS removal survives failed writes, interrupted renames and concurrent recovery")
+
+
+# An agent that starts while another one is still finishing an interrupted
+# removal waits for it, however long that takes.
+if os.name == "posix":
+    import fcntl
+    import threading
+    with tempfile.TemporaryDirectory() as root:
+        store = Path(root)
+        with Agent(store, env=dict(os.environ, SKINK_TEST_REMOVAL_CRASH="staged")) as agent:
+            top = agent.item(action="add", text="kept")["identifier"]
+            try:
+                agent.reply("skink/items", action="remove", id=top)
+            except AssertionError:
+                pass
+            assert agent.proc.wait(timeout=10) == 73
+        with open(store / "items/lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            # A stalled recovery must not hang startup or open a partial store.
+            refused = subprocess.run([binary, "gecko", "local", str(store)], input="",
+                                     capture_output=True, text=True, timeout=6)
+            assert refused.returncode == 4 and refused.stdout.strip() == "skink-agent in use", refused
+            began = time.monotonic()
+            threading.Timer(1, fcntl.flock, (lock, fcntl.LOCK_UN)).start()
+            with Agent(store) as agent:
+                assert time.monotonic() - began > 0.9, "it didn't wait"
+                assert [item["identifier"] for item in agent.items()] == [top]
+    print("PASS a start waits for another agent's recovery")
 
 
 GATEWAY = "a" * 64
@@ -316,6 +479,29 @@ if os.name == "posix":
                 before = log.read_bytes()
                 agent.refuse("session/load", sessionId="codex-1", cwd=str(store), mcpServers=[])
                 assert log.read_bytes() == before, "a refused load wrote to the log"
+            with Agent(store, client="gecko") as agent:
+                ident = agent.item(action="add", text="hello")["identifier"]
+                agent.item(action="update", id=ident, sessionId="codex-1", page="https://example.org/")
+                agent.refuse("skink/items", action="update", id=ident, page=None, closedPage=True)
+                assert log.read_bytes() == before, "a refused close wrote to the log"
+                assert agent.items()[0]["page"] == "https://example.org/"
+                # The other process gives an item its chat just as it's closed.
+                ident = agent.item(action="add", text="later")["identifier"]
+                agent.item(action="update", id=ident, page="https://example.org/")
+                saved = store / "items" / "items.json"
+                with open(store / "items" / "lock", "r+") as listed:
+                    fcntl.flock(listed, fcntl.LOCK_EX)
+                    print(json.dumps({"jsonrpc": "2.0", "id": 900, "method": "skink/items", "params": {
+                        "action": "update", "id": ident, "page": None, "closedPage": True}}), file=agent.proc.stdin, flush=True)
+                    time.sleep(0.5)  # it's waiting for the list by now
+                    doc = json.loads(saved.read_text(encoding="utf-8"))
+                    first, last = doc["items"]
+                    last["sessionId"] = first.pop("sessionId")
+                    saved.write_text(json.dumps(doc), encoding="utf-8")
+                refused = json.loads(agent.proc.stdout.readline())
+                assert refused["id"] == 900 and "error" in refused, refused
+                assert log.read_bytes() == before, "wrote to a chat another process has"
+                assert agent.items()[1]["page"] == "https://example.org/"
 
 # A store that can't be opened, or a provider this build doesn't know, blocks
 # the whole removal rather than leaving a transcript behind.

@@ -3,9 +3,12 @@
 // permission timing (allow/deny/cancel) is exact, instead of depending on a
 // small real model's own, less predictable tool-calling.
 #include "providers/provider.h"
+#include "storage/items.h"
+#include "platform/platform.h"
 #include <cstdio>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -18,6 +21,10 @@ static const string kLong(200, '.');
 // test to compare against whatever the browser echoes back.
 static const string kPointText = "The exact line that answers the question.";
 static const string kLongPointText(8001, 'A');
+static void waitFor(const string &file) {
+  for (int tries = 0; tries < 2000 && !filesystem::exists(file); ++tries)
+    this_thread::sleep_for(10ms);
+}
 class Scripted final : public Provider {
 public:
   Scripted(const string &root, const atomic_bool &stop)
@@ -27,6 +34,28 @@ public:
     common_chat_msg reply;
     reply.role = "assistant";
     const auto &last = step.messages.back();
+    if (const auto *path = getenv("SKINK_TEST_SYSTEM_PROMPT")) {
+      if (step.messages.front().role == "system")
+        ofstream(path) << step.messages.front().content << '\n' << last.content;
+      else if (last.content.starts_with("An assistant was cut short") ||
+               last.content.starts_with("A user asked an assistant:") ||
+               last.content.starts_with("A user told an assistant to carry on")) {
+        common_chat_msg judgment;
+        judgment.role = "assistant";
+        judgment.content = last.content.starts_with("An assistant was cut short") ? "yes" : "no";
+        return judgment;
+      }
+    }
+    // Only room for the system and the original question. A quick control
+    // must still replan; a silent answer's extra reminder cannot fit.
+    for (const auto &message : step.messages) {
+      if (message.content.find("tiny-context") == string::npos)
+        continue;
+      if (step.messages.size() > 2)
+        throw ContextTooLong{};
+      if (last.content.find("silent") != string::npos)
+        return reply;
+    }
     // This turn's own request, even once "last" is a later tool result,
     // and even in a later turn with earlier ones still in history: only
     // "point-chain-please" chains a second tool call onto a search's result.
@@ -36,6 +65,12 @@ public:
         thisTurn = it->content;
         break;
       }
+    // Answers once the test makes this file, whatever the agent is doing.
+    if (thisTurn.find("gate-please") != string::npos) {
+      const string gate = getenv("SKINK_TEST_GATE");
+      ofstream(gate + ".reached") << "began";
+      waitFor(gate);
+    }
     if (last.role == "tool") {
       if (thisTurn.find("point-chain-please") != string::npos &&
           last.tool_name == "pages__test_page__search") {
@@ -156,5 +191,41 @@ public:
 };
 unique_ptr<Provider> selectProvider(const string &, const string &root,
                                     const atomic_bool &stop) {
+  Removal::checkpoint = [](const char *point) {
+    // The first to find an unfinished removal.
+    static atomic_bool found = false;
+    if (const char *pause = getenv("SKINK_TEST_UNDO_PAUSE");
+        pause && string(point) == "unfinished" && !found.exchange(true)) {
+      ofstream(string(pause) + ".reached") << point;
+      waitFor(pause);
+    }
+    if (const char *pause = getenv("SKINK_TEST_REMOVAL_PAUSE");
+        pause && string(point) == "staged") {
+      ofstream(string(pause) + ".reached") << point;
+      waitFor(pause);
+    }
+    const char *crash = getenv("SKINK_TEST_REMOVAL_CRASH");
+    if (!crash)
+      return;
+    if (string(point) == crash)
+      std::_Exit(73);
+    // The publish and both immediate attempts at undo run out of space.
+    // The next request can recover, without restarting the provider.
+    static int failures = 3;
+    if (string(crash) == "full" && failures &&
+        (string(point) == "before" || string(point) == "undo")) {
+      --failures;
+      throw NoSpace();
+    }
+    // The same, but refused, and at the next request too.
+    static int refusals = 4;
+    if (string(crash) == "refused" && refusals &&
+        (string(point) == "before" || string(point) == "undo")) {
+      --refusals;
+      throw runtime_error("refused");
+    }
+  };
+  if (getenv("SKINK_TEST_SECOND_STORE"))
+    return make_unique<Scripted>(root + "/second", stop);
   return make_unique<Scripted>(root, stop);
 }
