@@ -64,7 +64,7 @@ A runtime too old to have them doesn't name them in `connect`'s answer.
 
 `connect` is answered once the service works or can't start. Then its error's `data.reason` is `unreadable` if the person's memories are there and can't be read (the service exits with status 3 and changes nothing), or `start` for anything else.
 
-If a running service returns a tool error with `structuredContent.reason` set to `unreadable`, the agent drops that connection and checks again on the next start. Without a runtime, as during its download, there's no reason. After either, each message has the service tried again, but none waits for it.
+If a running service returns a tool error with `structuredContent.reason` set to `unreadable`, the agent drops that connection and checks again on the next start. Without a runtime, as during its download, there's no reason. After either, each message has the service tried again, but none waits for it. If Gecko gives the agent a runtime path that doesn't exist yet, the model gets the same not-ready note as during startup. The agent can't tell an unfinished download from a failed one; Gecko knows the download state.
 
 ## What the person sees
 

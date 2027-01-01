@@ -195,10 +195,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
                     model="stand-in", key="key-" + name)
 
     @contextmanager
-    def start(online=None, allowed="1", mode="gecko"):
+    def start(online=None, allowed="1", mode="gecko", runtime_path=True):
         """The local AI, or the online one named. allowed: the window says
         that online AIs may be given what Skink remembers."""
-        env = dict(os.environ, SKINK_MEMORY_RUNTIME=str(runtime))
+        env = dict(os.environ)
+        env.pop("SKINK_MEMORY_RUNTIME", None)
+        if runtime_path:
+            env["SKINK_MEMORY_RUNTIME"] = str(runtime)
         env.pop("SKINK_ONLINE_MEMORY", None)
         if allowed:
             env["SKINK_ONLINE_MEMORY"] = allowed
@@ -597,9 +600,49 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             assert len(server.requests) == 1 and "walnut" not in json.dumps(server.requests), (options, server.requests)
             assert facts() == before
 
+    starting = "memory of earlier chats isn't ready yet"
+    # The window knows where the runtime will be before it is downloaded. An
+    # enabled store may already contain memories from an earlier installation.
+    installed = runtime.with_name("installed")
+    question, known = "Which bowls do I like?", "I like walnut bowls."
+    runtime.rename(installed)
+    for excluded in (dict(allowed=None), dict(runtime_path=False)):
+        with start("first", **excluded) as rpc:
+            server.requests.clear()
+            say(rpc, question)
+            sent, = received("first")
+            assert starting not in json.dumps(sent) and known not in json.dumps(sent), sent
+    with start("first") as rpc:
+        assert rpc(CONTROL, action="status")[0]["result"]["enabled"]
+        # An absent runtime has no failure reason. The launcher doesn't send
+        # the download status to the agent, so failure looks the same until
+        # the runtime is installed. A service that fails to start is tested below.
+        assert rpc(CONTROL, action="connect")[0]["error"].get("data") is None
+        server.requests.clear()
+        say(rpc, question)
+        sent, = received("first")
+        assert starting in sent["messages"][-1]["content"], sent
+        assert known not in json.dumps(sent), sent
+        server.requests.clear()
+        say(rpc, question, typed=False)
+        sent, = received("first")
+        assert starting not in json.dumps(sent) and known not in json.dumps(sent)
+        assert "result" in rpc(CONTROL, action="disable")[0]
+        server.requests.clear()
+        say(rpc, question)
+        sent, = received("first")
+        assert starting not in json.dumps(sent) and known not in json.dumps(sent)
+        assert "result" in rpc(CONTROL, action="enable")[0]
+        installed.rename(runtime)
+        assert rpc(CONTROL, action="connect")[0]["result"]["tools"]
+        server.requests.clear()
+        say(rpc, question)
+        sent, = received("first")
+        assert known in json.dumps(sent) and starting not in json.dumps(sent), sent
+
     # Memory can take a minute to start. Messages go ahead meanwhile, and what
     # they said is saved afterwards, judged by the AI each was said to.
-    slow, starting = root / "memory/slow", "memory of earlier chats isn't ready yet"
+    slow = root / "memory/slow"
     slow.write_text("8")
     with start("first") as rpc:
         server.requests.clear()
