@@ -385,6 +385,66 @@ void appendStore(const std::filesystem::path &path, const std::string &data,
 #endif
 }
 
+void appendDiagnostic(const std::filesystem::path &path, std::string_view line) {
+  constexpr int cap = 16 * 1024;
+  if (line.empty() || line.size() >= cap)
+    return;
+  // Unlike appendStore, don't create a missing parent: the store may have
+  // been removed. Keep the size check and write under the same file lock.
+#ifdef _WIN32
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr))
+    return;
+  SECURITY_ATTRIBUTES attrs{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &attrs,
+                            OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  LocalFree(descriptor);
+  if (file == INVALID_HANDLE_VALUE)
+    return;
+  BY_HANDLE_FILE_INFORMATION info{};
+  OVERLAPPED at{};
+  if (GetFileType(file) == FILE_TYPE_DISK &&
+      GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1 &&
+      !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+      LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &at)) {
+    LARGE_INTEGER size{}, zero{};
+    if (GetFileSizeEx(file, &size)) {
+      const bool fits = size.QuadPart <= cap - static_cast<LONGLONG>(line.size());
+      if (SetFilePointerEx(file, zero, nullptr, fits ? FILE_END : FILE_BEGIN) &&
+          (fits || SetEndOfFile(file))) {
+        DWORD written;
+        WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+      }
+    }
+    UnlockFileEx(file, 0, MAXDWORD, MAXDWORD, &at);
+  }
+  CloseHandle(file);
+#else
+  int fd = open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW |
+                                 O_NONBLOCK | O_CLOEXEC, 0600);
+  if (fd < 0)
+    return;
+  struct stat info{};
+  // O_NONBLOCK avoids hanging if something put a FIFO where the log goes.
+  if (flock(fd, LOCK_EX) == 0 && fstat(fd, &info) == 0 &&
+      S_ISREG(info.st_mode) && info.st_nlink == 1 && info.st_uid == geteuid() &&
+      ((info.st_mode & 0777) == 0600 || fchmod(fd, 0600) == 0) &&
+      (info.st_size <= cap - static_cast<off_t>(line.size()) || ftruncate(fd, 0) == 0)) {
+    while (!line.empty()) {
+      const auto n = write(fd, line.data(), line.size());
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        break;
+      line.remove_prefix(n);
+    }
+  }
+  close(fd); // unlocks after the last write
+#endif
+}
+
 bool withFileLock(const std::filesystem::path &directory,
                   const std::function<void()> &critical, bool waits) {
   // The first save may run out of space before there is a file to write.

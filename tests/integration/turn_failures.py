@@ -5,6 +5,9 @@ shows the same note the live turn never streamed."""
 
 import json
 import os
+import re
+import shutil
+import stat
 import signal
 import subprocess
 import sys
@@ -135,11 +138,11 @@ class Fixture(BaseHTTPRequestHandler):
                                     "function": {"name": "pages__webpane_open",
                                                  "arguments": '{"url":"https://ok.exam' if prompt == "cutoff-in-call"
                                                  else '{"url":"https://ok.example/"}'}}]}, "length")
-        elif prompt == "break-tool":
+        elif prompt == "break-tool" or prompt.startswith("break-tool secret-words "):
             event({"tool_calls": [{"id": "call1", "index": 0,
                                     "function": {"name": "pages__webpane_open",
                                                  "arguments": "{}"}}]}, "tool_calls")
-        elif prompt == "succeed-then-fail":
+        elif prompt == "succeed-then-fail" or prompt.startswith("succeed-then-fail secret-words "):
             event({"tool_calls": [{"id": "call1", "index": 0,
                                     "function": {"name": "pages__webpane_open",
                                                  "arguments": '{"url":"https://ok.example/"}'}}]},
@@ -195,9 +198,8 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
     base = f"http://127.0.0.1:{server.server_port}"
     pages = {"name": "pages", "url": base + "/mcp",
              "headers": [{"name": "Authorization", "value": "Bearer " + PAGE}]}
-    with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
-        [sys.argv[1], "acp", "--gateway", store], stdin=-1, stdout=-1,
-        stderr=diagnostics, text=True
+    with subprocess.Popen(
+        [sys.argv[1], "acp", "--gateway", store], stdin=-1, stdout=-1, text=True
     ) as p:
         try:
             write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
@@ -241,20 +243,7 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                 assert offers == offered, (prompt, offers, offered)
                 return reply, "".join(t for _, t in live), "".join(t for _, t in again), offered
 
-            # Exact lines, not a blacklist: neither the successful turn nor
-            # cutoffs above log anything. The malformed page reply puts private
-            # bytes in a parser exception; the service has the question and key.
-            for prompt in ("status 503 private question https://private.example/",
-                           "break-tool", "succeed-then-fail"):
-                reply, _, _, _ = ended(prompt)
-                assert reply["error"]["data"] == {"reason": "turn_failed"}
-            diagnostics.seek(0)
-            assert diagnostics.read().splitlines() == [
-                b"skink-agent: turn failed kind=http stage=completion",
-                b"skink-agent: turn failed kind=json stage=tool",
-                b"skink-agent: turn failed kind=http stage=completion",
-            ]
-            tool_calls.clear()
+            assert not (Path(store) / "turn-errors.log").exists()
 
             # With nothing written there's nothing to go on from.
             silent = ("The AI ran out of room before it could answer. "
@@ -702,5 +691,74 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
             finally:
                 p.stdin.close()
                 p.wait(timeout=6)
+    # Exercise the installed-app transport and a fresh store, independently
+    # of the replay tests. Assert every byte except the shape of the UTC time.
+    with tempfile.TemporaryDirectory() as parent:
+        isolated = Path(parent) / "native"
+        log = isolated / "turn-errors.log"
+        timestamp = rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z "
+        expected = [b"kind=http stage=completion", b"kind=runtime stage=tool",
+                    b"kind=http stage=completion"]
+        private = "secret-words secret-name secret-account https://private.example/"
+        for restart in (False, True):
+            with tempfile.TemporaryFile() as stderr, subprocess.Popen(
+                [sys.argv[1], "gecko", "--gateway", str(isolated)],
+                stdin=-1, stdout=-1, stderr=stderr, text=True,
+            ) as p:
+                try:
+                    write(p, {"api": base + "/v1", "model": "test-model", "key": KEY})
+                    assert p.stdout.readline().startswith("skink-agent ")
+                    assert not log.exists()
+
+                    def ask(prompt):
+                        sid = rpc(p, "session/new", {
+                            "cwd": parent, "mcpServers": [pages],
+                        })[0]["result"]["sessionId"]
+                        return rpc(p, "session/prompt", {
+                            "sessionId": sid,
+                            "prompt": [{"type": "text", "text": prompt}],
+                        })[0]
+
+                    assert ask("ok")["result"]["stopReason"] == "end_turn"
+                    assert not log.exists()
+                    for prompt in ("status 503", "break-tool", "succeed-then-fail"):
+                        assert ask(prompt + " " + private)["error"]["data"] == {
+                            "reason": "turn_failed",
+                        }
+                    if not log.exists():
+                        raise AssertionError("failed turns did not create a diagnostic file")
+                    assert re.fullmatch(b"".join(timestamp + line + b"\n" for line in expected),
+                                        log.read_bytes()), "diagnostics must match the exact allowlist"
+                    stderr.seek(0)
+                    assert stderr.read().splitlines() == [
+                        b"skink-agent: turn failed " + line for line in expected
+                    ]
+                    if os.name != "nt":
+                        assert stat.S_IMODE(log.stat().st_mode) == 0o600
+                    if not restart:
+                        # Seed only valid-format entries near the cap; the next
+                        # failure must discard them rather than grow the file.
+                        old = b"2000-01-01T00:00:00Z kind=http stage=completion\n"
+                        log.write_bytes(old * (16384 // len(old)))
+                        assert ask("status 503 " + private)["error"]["data"] == {
+                            "reason": "turn_failed",
+                        }
+                        data = log.read_bytes()
+                        assert len(data) <= 16384 and old not in data
+                        assert re.fullmatch(timestamp + expected[0] + b"\n", data)
+                    else:
+                        # An unwritable log cannot change the protocol error.
+                        log.unlink()
+                        log.mkdir()
+                        assert ask("status 503 " + private)["error"]["data"] == {
+                            "reason": "turn_failed",
+                        }
+                        assert log.is_dir() and not list(log.iterdir())
+                finally:
+                    p.stdin.close()
+                    p.wait(timeout=6)
+            if not restart:
+                shutil.rmtree(isolated)
+                assert not log.exists()
     server.shutdown()
 print("PASS cut-off, failed and unsupported-content turns are recorded and never go silent")

@@ -12,6 +12,12 @@ A read against a store it can't actually write to (a read-only directory, say) s
 
 A document whose `version` is higher than this build understands throws too, for the same reason: this build has no way to know what it would be discarding. So does a file over 128 KB, whatever its version, checked before it is read: size alone never makes a document disposable.
 
+## Failed turns
+
+The agent writes failed-turn diagnostics to `STORE/turn-errors.log`. Each line has the UTC time, a fixed error kind, and a fixed step. It contains no exception messages, conversation or page text, URLs, names, identifiers, account details, or keys. The agent does not send this file or add its contents to messages or saved chats. It also prints the fixed kind and step to stderr.
+
+The file is owner-only on creation and starts over before it would grow beyond 16 KiB. Removing `STORE` removes the log; the next failure in a fresh store starts a new log. A diagnostic write that fails does not change the turn's reply.
+
 ## Writing files safely
 
 `chats.json`, `preferences.json`, `permissions.json` and the sequence counters alongside them are all written through the same helper: a `.tmp` file, flushed, then renamed into place, so a power loss can never leave the file a later start reads holding less than what the write that renamed it to that path actually reported as saved. "Flushed" on POSIX means `fcntl(F_FULLFSYNC)` on macOS, where a plain `fsync` can return before the drive's own cache has actually written the data out, falling back to `fsync` only when `F_FULLFSYNC` itself isn't supported on that filesystem at all (any other failure is this write's own, not silently answered with the weaker guarantee instead); elsewhere on POSIX it's `fsync` directly.

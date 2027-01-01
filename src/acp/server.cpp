@@ -558,7 +558,7 @@ void Session::serve(Provider *provider, const string &modelName) {
                 handedBack);
           });
         } catch (const system_error &) {
-          cerr << "skink-agent: turn failed kind=system stage=worker\n";
+          diagnoseTurn(storeRoot, TurnError::system, TurnStage::worker);
           // No thread to be had. Left as it is, nothing would ever run again.
           leaveLine(turn);
           turn.queued = false;
