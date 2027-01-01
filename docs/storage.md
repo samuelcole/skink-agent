@@ -16,7 +16,7 @@ A document whose `version` is higher than this build understands throws too, for
 
 The agent writes failed-turn diagnostics to `STORE/turn-errors.log`. Each line has the UTC time, a fixed error kind, and a fixed step. It contains no exception messages, conversation or page text, URLs, names, identifiers, account details, or keys. The agent does not send this file or add its contents to messages or saved chats. It also prints the fixed kind and step to stderr.
 
-The file is owner-only on creation and starts over before it would grow beyond 16 KiB. Removing `STORE` removes the log; the next failure in a fresh store starts a new log. A diagnostic write that fails does not change the turn's reply.
+The file is owner-only on creation and starts over before it would grow beyond 16 KiB. Removing `STORE` removes the log; the next failure in a fresh store starts a new log. If another writer holds the lock, the agent skips the entry rather than delaying the reply. A diagnostic write that fails does not change the reply.
 
 ## Writing files safely
 

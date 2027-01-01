@@ -408,7 +408,8 @@ void appendDiagnostic(const std::filesystem::path &path, std::string_view line) 
   if (GetFileType(file) == FILE_TYPE_DISK &&
       GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1 &&
       !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
-      LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &at)) {
+      LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                 0, MAXDWORD, MAXDWORD, &at)) {
     LARGE_INTEGER size{}, zero{};
     if (GetFileSizeEx(file, &size)) {
       const bool fits = size.QuadPart <= cap - static_cast<LONGLONG>(line.size());
@@ -427,8 +428,9 @@ void appendDiagnostic(const std::filesystem::path &path, std::string_view line) 
   if (fd < 0)
     return;
   struct stat info{};
-  // O_NONBLOCK avoids hanging if something put a FIFO where the log goes.
-  if (flock(fd, LOCK_EX) == 0 && fstat(fd, &info) == 0 &&
+  // O_NONBLOCK avoids hanging on a FIFO; LOCK_NB avoids waiting on another
+  // writer while a failed turn still owes its reply.
+  if (flock(fd, LOCK_EX | LOCK_NB) == 0 && fstat(fd, &info) == 0 &&
       S_ISREG(info.st_mode) && info.st_nlink == 1 && info.st_uid == geteuid() &&
       ((info.st_mode & 0777) == 0600 || fchmod(fd, 0600) == 0) &&
       (info.st_size <= cap - static_cast<off_t>(line.size()) || ftruncate(fd, 0) == 0)) {

@@ -747,6 +747,27 @@ with tempfile.TemporaryDirectory() as store, ThreadingHTTPServer(
                         assert len(data) <= 16384 and old not in data
                         assert re.fullmatch(timestamp + expected[0] + b"\n", data)
                     else:
+                        if os.name != "nt":
+                            import fcntl
+
+                            # Keep a second process's writer lock held while the
+                            # failed turn replies and other session work proceeds.
+                            before = log.read_bytes()
+                            with log.open("r+b") as locked:
+                                fcntl.flock(locked, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                watchdog = threading.Timer(5, p.kill)
+                                watchdog.start()
+                                try:
+                                    assert ask("status 503 " + private)["error"]["data"] == {
+                                        "reason": "turn_failed",
+                                    }
+                                    assert "sessions" in rpc(p, "session/list", {
+                                        "cwd": parent,
+                                    })[0]["result"]
+                                    assert ask("ok")["result"]["stopReason"] == "end_turn"
+                                finally:
+                                    watchdog.cancel()
+                            assert log.read_bytes() == before
                         # An unwritable log cannot change the protocol error.
                         log.unlink()
                         log.mkdir()
