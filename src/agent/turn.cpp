@@ -1,5 +1,6 @@
 #include "agent/check.h"
 #include "agent/session.h"
+#include "learning/site_tools.h"
 #include "providers/completion.h"
 #include "net/http.h"
 #include <cstdio>
@@ -1010,9 +1011,8 @@ string Session::afterUnchangedPress(Turn &turn, const string &answer) {
   return kept.empty() ? warning : kept + "\n\n" + warning;
 }
 
-// Whether a small model is about to use something that has nothing to do with
-// the request. Asked to press a button that isn't there, it took another one,
-// and then said it had worked. In doubt it goes on, and the person is asked.
+// Whether a small model thinks the step doesn't fit the request. That calls
+// for a separate question, even when the step could otherwise go ahead.
 bool Session::notAskedFor(Turn &turn, const LivePage &page,
                           const PageStep &step) {
   if (!turn.localTurn || !turn.judge)
@@ -1050,22 +1050,6 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
                      ".\nIs using that " + control +
                      " a step in doing what the user wants?",
                  true) == "no";
-}
-// Whether they want an answer and nothing done. It takes about a quarter of the
-// questions worded like orders ("Check when it opens") for things to do, so it
-// may only turn a refusal into a question, never save anyone a question.
-bool Session::onlyAsking(Turn &turn) {
-  if (!turn.onlyAsking) {
-    turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
-    turn.onlyAsking =
-        yesOrNo(turn, *turn.judge,
-                "The user, looking at a web page, says: " +
-                    json(siteText(turn.asked, 600)).dump() +
-                    "\nDo they want something changed, sent, bought, played or "
-                    "set for them, rather than only an answer in words?",
-                true) == "no";
-  }
-  return *turn.onlyAsking;
 }
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
@@ -1204,7 +1188,7 @@ void Session::pointAtAnswer(Attempt &attempt, Provider &provider,
   asked.push_back(note);
   try {
     auto reply = generate(turn, provider, asked,
-                          {page(turn, *it)->get_definition()});
+                          {page(turn, *it)->get_definition()}, {}, false, false);
     if (turn.stopped || reply.tool_calls.empty() ||
         reply.tool_calls.front().name != point)
       return;
@@ -1235,18 +1219,40 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
                                   const vector<common_chat_msg> &given,
                                   const vector<common_chat_tool> &tools,
                                   const ResponseCallback &chunk,
-                                  bool speakOnly) {
+                                  bool speakOnly, bool mayAnswer) {
   joinLine(turn);
   sendsWords(turn);
   const function<void(bool)> held = [&](bool waits) { showQueued(turn, waits); };
-  const auto allowed = withoutSavedTools(turn, given);
+  auto allowed = withoutSavedTools(turn, given);
+  // Providers see the whole retained conversation on each request. Insert
+  // standing context once in that copy, never in persisted chat history.
+  if (ranges::any_of(tools, [](const auto &tool) { return tool.name == kRunTool; })) {
+    if (!allowed)
+      allowed = given;
+    for (auto it = allowed->rbegin(); it != allowed->rend(); ++it)
+      if (it->role == "user") {
+        it->content.insert(0, standingTools(turn));
+        break;
+      }
+  }
   const auto &messages = allowed ? *allowed : given;
   for (;;) {
     require(!turn.stopped);
     try {
-      if (turn.localTurn && !turn.omittedTurns)
-        return provider.generate(
-            {turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
+      // Continue exactly the request the AI saw (after trimming and filtering),
+      // not a reconstruction from the store or a new selection of page text.
+      const auto capture = [&](const auto &sent, const auto &reply) {
+        if (mayAnswer && turn.siteTrace && turn.chat->mayContinue && siteAuthoringOn() &&
+            reply.tool_calls.empty() && !reply.content.empty()) {
+          turn.writingContext = sent;
+          turn.writingContext.push_back(reply);
+        }
+      };
+      if (turn.localTurn && !turn.omittedTurns) {
+        auto reply = provider.generate({turn.sid, messages, tools, chunk, speakOnly, &turn.stopped});
+        capture(messages, reply);
+        return reply;
+      }
       auto sent = messages;
       if (turn.omittedTurns) {
         const auto first = afterTurns(sent, turn.omittedTurns);
@@ -1264,6 +1270,7 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       if (turn.line)
         step.held = &held;
       auto reply = provider.generate(step);
+      capture(sent, reply);
       // A shortened completion can echo a call that already ran. Reject
       // that response before any of its calls enter the action loop. IDs
       // can be reused in other turns, and a fresh ID can mean another step.
@@ -1273,7 +1280,8 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
           for (const auto &past : current->tool_calls)
             for (const auto &call : reply.tool_calls)
               if (past.id == call.id && past.name == call.name)
-                require(json::parse(past.arguments) != json::parse(call.arguments));
+                require(!sameArguments(turn, call.name, json::parse(past.arguments),
+                                       json::parse(call.arguments)));
       }
       return reply;
     } catch (const ContextTooLong &) {
@@ -1464,6 +1472,20 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   // cleared active) must never fall into a catch below and close it again.
   Attempt attempt{turn};
   auto &turnEnded = attempt.ended;
+  // A cut answer unwinds the try block. Keep the decision about the user's
+  // words, not the answer, for both ways of finishing the turn.
+  bool keepWords = false;
+  auto retainTyped = [&](unique_lock<mutex> &lock) {
+    // Opening an address alone sent nothing to an AI; don't send it now.
+    if (!keepWords || !memoryEnabled || (turn.addressOnly && !turn.askedAI))
+      return;
+    lock.unlock();
+    try {
+      retainTurn(turn, judge, visible);
+    } catch (...) {
+    }
+    lock.lock();
+  };
   auto closeTurn = [&](const string &stopReason, const string &tool = "") {
     if (turnEnded)
       return;
@@ -1474,7 +1496,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     stopSaying(turn); // stopped or failed: not remembered, if not saved yet
     turn.guideSuffixes.clear(); // this Turn is reused, even after a stop
     turn.toolNotes.clear();
+    turn.indexedSites = false;
+    turn.siteIndex.clear();
     turn.siteTrace.reset();
+    turn.siteDrafts.clear();
+    turn.writingContext.clear();
     bool logged = true;
     {
       lock_guard<mutex> stream(taskStream);
@@ -1656,6 +1682,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     stage = "catalog";
     turn.catalog = turn.looks ? decltype(turn.catalog){} : tools(turn);
     stage = "prepare";
+    turn.initialAddress = turn.looks ? "" : turn.listedAddress;
     turn.keepPage = turn.openedRequest &&
                     (turn.keepPage || !turn.openPageHost.empty());
     turn.heldReminder.clear();
@@ -1737,8 +1764,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     const bool goesOn = means == "yes" && !corrected;
     const bool more =
         goesOn && !handedBack && asksMore(turn, provider, visible);
+    // Words that only mean "go on" say nothing worth remembering.
+    keepWords = typed && (!goesOn || more);
     if (goesOn && !more)
-      stopSaying(turn); // nothing worth remembering: see retainTurn below
+      stopSaying(turn);
     // Typed, it can ask for more as well: "go on, and check Sunday too". Then
     // it's part of the question. Only in a note, a small model passed over it.
     const string asked =
@@ -1971,8 +2000,6 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
     turn.emptyTold.clear();
-    turn.misfitTold.clear();
-    turn.onlyAsking.reset();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     turn.siteSearched = false;
     // Pressed for an earlier message and never looked at: this answer isn't
@@ -1991,6 +2018,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (turn.openedRequest)
       turn.typedOpened.push_back(requested.url);
     turn.chat->noteTyped(turn.typedNow);
+    turn.placesNow.clear();
+    if (userTyped && !handedBack)
+      notePlaces(visible, turn.placesNow);
     notePlaces(visible, turn.chat->typedPlaces);
     turn.unpointedRead = false;
     turn.sentBackPoint = false;
@@ -2821,6 +2851,30 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
     } else {
       next.at(userIndex).content = turn.looks ? said : question;
+      // Authoring is local bookkeeping, not a receipt to send in the next chat turn.
+      if (browserClient && !browserApprovals && turn.useSteps && siteAuthoringOn()) {
+        set<string> drafts;
+        auto kept = next.begin() + userIndex + 1;
+        for (auto it = kept; it != next.end(); ++it) {
+          if (it->role == "assistant" && !it->tool_calls.empty()) {
+            drafts.clear();
+            erase_if(it->tool_calls, [&](const auto &call) {
+              if (call.name != kSaveTool && call.name != kSaveTopic)
+                return false;
+              drafts.insert(call.id);
+              return true;
+            });
+            if (it->tool_calls.empty() && it->content.empty())
+              continue;
+          } else if (it->role == "tool" && drafts.contains(it->tool_call_id)) {
+            continue;
+          }
+          if (kept != it)
+            *kept = std::move(*it);
+          ++kept;
+        }
+        next.erase(kept, next.end());
+      }
       // Online chats keep tool results. A guide belongs to this turn only:
       // the person may forget it before the next one. Keep the page itself.
       for (size_t i = userIndex + 1; i < next.size(); ++i) {
@@ -2838,17 +2892,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     // Asked to say it isn't enough: Skink's own words may have ended the turn.
     if (turn.saysNoMemory && saysMemoryClosed(turn.said))
       chat.toldNoMemory = true;
-    // Words that only mean "go on" say nothing worth remembering. Those that
-    // only opened an address went to no AI, and don't go to one for this.
-    if (typed && memoryEnabled && (!goesOn || more) &&
-        !(turn.addressOnly && !turn.askedAI)) {
-      lock.unlock();
-      try {
-        retainTurn(turn, judge, visible);
-      } catch (...) {
-      }
-      lock.lock();
-    }
+    retainTyped(lock);
     optional<Lesson> taught;
     if (!stopsHere)
       try {
@@ -2874,7 +2918,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
   } catch (Truncated &) {
     plan.reset();
-    lock_guard lock(approval);
+    unique_lock lock(approval);
     bool cancelled = turn.stopped && !turn.left;
     // The client has its own handling for "cancelled". For "max_tokens",
     // closeTurn() says so in the chat. What was said is kept here, or there'd
@@ -2891,6 +2935,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                  noteForStopReason(reason, "", spoke) + alreadyDone(turn.done));
     } catch (...) {
     }
+    if (!turn.stopped)
+      retainTyped(lock);
     closeTurn(reason);
     const json reply = stopReply(reason); // the chat can go once it's inactive
     turn.active = false;

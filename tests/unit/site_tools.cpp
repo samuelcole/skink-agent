@@ -39,7 +39,7 @@ static void kept() {
   PersonalTerms terms;
   terms.hear("Where are the orders for Marlowe at the shop?");
 
-  // A word they said is refused wherever it is, and the reason doesn't repeat it.
+  // A word in the question alone no longer rules a tool out.
   auto tool = good;
   for (const auto &[key, value] : multimap<string, string>{{"code", "return find('marlowe')"}, {"code", "return {marlowe: 1}"},
                                                        {"name", "find_marlowe"}, {"description", "For Marlowe."}}) {
@@ -48,15 +48,16 @@ static void kept() {
     bad["description"] = "Looks up a past year.";
     bad["code"] = "return input.year";
     bad[key] = value;
-    const auto why = guides.keepTool(shop, bad, terms, yes);
-    require(!why.empty() && has(why, "arlowe") && guides.tools(shop).empty());
+    require(guides.checkTool(shop, bad, terms).problem.empty());
   }
-  // A memory's words too.
-  require(!guides.keepTool(shop, tool, {}, yes, {}, {"Ana's orders are late"}).empty());
   // The site's own name isn't theirs.
   tool["name"] = "shop_year";
   tool["description"] = "Looks up a past year.";
   tool["code"] = "return fetch('/shop/' + input.year)";
+  // A draft may have passed before this text was recalled. Check again at commit.
+  require(guides.checkTool(shop, tool, terms).problem.empty());
+  require(!guides.keepTool(shop, tool, terms, yes, {}, {"Looks up a past year."}).empty());
+  require(guides.tools(shop).empty());
   require(guides.keepTool(shop, tool, terms, yes).empty());
   auto saved = guides.tools(shop);
   require(saved.size() == 1 && saved[0].at("name") == "shop_year" && !saved[0].at("revision").get<string>().empty());
@@ -116,32 +117,25 @@ static void kept() {
   filesystem::remove_all(root);
 }
 
-// What someone wrote as a number stays out however the code spaces it.
-static void numbersStayOut() {
+// Unlike a topic, a tool only checks whole field values. Changing the spelling,
+// splitting digits into boxes or just saying the number is not caught.
+static void wholeValues() {
   const auto root = filesystem::temp_directory_path() / ("skink-numbers-" + to_string(random_device{}()));
   SiteGuides guides;
   guides.open(root.string());
   const string shop = "https://shop1800.example";
-  const auto yes = [](const string &) { return true; };
-  const auto why = [&](const PersonalTerms &terms, const string &code, const vector<string> &recalled = {}) {
+  const auto why = [&](const PersonalTerms &terms, const string &code) {
     auto tool = good;
     tool["code"] = code;
-    const auto said = guides.keepTool(shop, tool, terms, yes, guides.generation(), recalled);
-    require(said.empty() == !guides.tools(shop).empty());
-    guides.forget(shop);
-    return said;
+    return guides.checkTool(shop, tool, terms).problem;
   };
-  int missed = 0;
-  const auto refused = [&](const char *what, const string &wrote, const string &code) {
+  const auto refused = [&](const char *, const string &wrote, const string &code) {
     PersonalTerms typed, said;
     typed.type(wrote);
     said.hear("Use " + wrote + " please");
-    if (why(typed, code).empty())
-      ++missed, fprintf(stderr, "typed, saved: %s: %s\n", what, code.c_str());
-    if (why(said, code).empty())
-      ++missed, fprintf(stderr, "said, saved: %s: %s\n", what, code.c_str());
-    if (why({}, code, {"They wrote " + wrote}).empty())
-      ++missed, fprintf(stderr, "remembered, saved: %s: %s\n", what, code.c_str());
+    require(!why(typed, "return '" + wrote + "'").empty());
+    require(why(typed, code).empty());
+    require(why(said, "return '" + wrote + "'").empty());
   };
   refused("card", "4111 1111 1111 1111", "return pay('4111111111111111')");
   refused("card", "4111111111111111", "return pay('4111 1111 1111 1111')");
@@ -164,9 +158,9 @@ static void numbersStayOut() {
     terms.type("482 913");
     auto tool = good;
     tool["inputSchema"]["properties"]["year"]["default"] = 482913;
-    if (guides.keepTool(shop, tool, terms, yes, guides.generation()).empty())
-      ++missed, fprintf(stderr, "saved in a default\n");
-    guides.forget(shop);
+    require(guides.checkTool(shop, tool, terms).problem.empty());
+    terms.type("482913");
+    require(!guides.checkTool(shop, tool, terms).problem.empty());
   }
   // A card or a code typed one box at a time, even with the same digits twice.
   for (const auto &[boxes, code] : vector<pair<vector<string>, string>>{
@@ -176,8 +170,8 @@ static void numbersStayOut() {
     PersonalTerms terms;
     for (const auto &box : boxes)
       terms.type(box);
-    if (why(terms, code).empty())
-      ++missed, fprintf(stderr, "typed in boxes, saved: %s\n", code.c_str());
+    // The second example still has a whole 4111 field in it.
+    require(why(terms, code).empty() == (boxes.front() != "Ana"));
   }
   refused("code after letters", "PIN482913", "return enter('482-913')");
   refused("code between letters", "AB482913C", "return enter('482913')");
@@ -186,15 +180,13 @@ static void numbersStayOut() {
            {"José", "return find('jose')"}}) {
     PersonalTerms terms;
     terms.type(wrote);
-    if (why(terms, code).empty())
-      ++missed, fprintf(stderr, "typed, saved: %s\n", code.c_str());
+    require(why(terms, code).empty());
   }
   // Words that are in most code say nothing about anyone.
   for (const char *wrote : {"2 tickets in Paris", "What if I go", "ID", "2", "for this"}) {
     PersonalTerms terms;
     terms.type(wrote);
-    if (const auto said = why(terms, "for (const i in rows) if (i > 2) return new Map([[this.id, i]])"); !said.empty())
-      ++missed, fprintf(stderr, "refused after typing %s: %s\n", wrote, said.c_str());
+    require(why(terms, "for (const i in rows) if (i > 2) return new Map([[this.id, i]])").empty());
   }
   // Other numbers are how a site works, and the site's own name is no secret.
   PersonalTerms terms;
@@ -203,15 +195,13 @@ static void numbersStayOut() {
   for (const char *code : {"await wait(5000); return fetch('/api/v2/orders?limit=2500')",
                            "return fetch('https://shop1800.example/orders')",
                            "const id = 20260101; return rows.slice(0, 10)"})
-    if (const auto said = why(terms, code); !said.empty())
-      ++missed, fprintf(stderr, "refused: %s: %s\n", code, said.c_str());
-  require(missed == 0);
+    require(why(terms, code).empty());
   filesystem::remove_all(root);
 }
 
 int main() {
   kept();
-  numbersStayOut();
+  wholeValues();
   string why;
   const auto tool = parsed(json::object(), why);
   require(why.empty() && tool.at("description") == "Looks up your recent orders.");
@@ -229,17 +219,28 @@ int main() {
   require(!parsed({{"secret", "x"}, {"source", "publisher"}}, why).contains("secret"));
   require(parsed({{"source", "publisher"}}, why).at("source") == "learned");
 
-  // Nothing about the person, in any part, and the reason never repeats it.
+  // Check the name too, and schema keys and values before JSON escaping.
   PersonalTerms terms;
   terms.type("Quillfeather");
   for (const json &bad : {json{{"code", "return find('Quillfeather')"}}, json{{"description", "Finds quillfeather."}},
-                          json{{"code", "return 'ana@example.org'"}}, json{{"name", "quillfeather"}},
+                          json{{"code", "return 'ana@example.org'"}}, json{{"description", "Ask ana@example.org"}},
                           json{{"inputSchema", {{"type", "object"}, {"title", "Quillfeather"}}}},
                           json{{"inputSchema", {{"type", "object"}, {"properties", {{"Quillfeather", json::object()}}}}}}}) {
     require(parsed(bad, why, terms).is_null() && !why.empty());
     require(!has(why, "uillfeather") && !has(why, "ana@"));
   }
-  require(!parsed(json::object(), why, terms).is_null());
+  for (const string value : {"Red \"Quill\"", "Back\\slash", "First\nSecond"}) {
+    terms.type(value);
+    for (const json &schema : {json{{"type", "object"}, {"default", value}},
+                               json{{"type", "object"}, {"properties", {{value, json::object()}}}}}) {
+      require(!parsed({{"inputSchema", schema}}, why).is_null());
+      require(parsed({{"inputSchema", schema}}, why, terms).is_null());
+    }
+  }
+  require(parsed({{"name", "quillfeather"}}, why, terms).is_null());
+  terms.type("sea");
+  require(!parsed({{"code", "return search(input)"}}, why, terms).is_null());
+  require(parsed({{"code", "return 'SEA'"}}, why, terms).is_null());
 
   // Twelve a site. The thirteenth is refused, and none is dropped for it.
   json tools;

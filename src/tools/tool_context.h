@@ -327,15 +327,17 @@ inline std::string toolContext(const std::string &name,
 
 // Count the note when fitting columns, not after. A wide column repeating
 // the same identifier several times can otherwise crowd out the row number.
-inline std::string siteContext(const std::string &name, const std::string &text) {
+inline std::string siteContext(const std::string &name, const std::string &text,
+                               const std::string &observation = {}) {
   constexpr std::string_view note =
       "\n[Skink's note: The site's tool answered. That doesn't show "
       "that anything on the page changed. If the person asked for "
       "something to happen, say that you asked the site to do it "
       "and that you can't tell whether it worked, unless a later "
       "look at the page shows it. Go by what the page shows.]";
-  auto context = toolContext(name, text, "", kContextBytes - note.size());
+  auto context = toolContext(name, text, "", kContextBytes - note.size() - observation.size());
   context += note;
+  context += observation;
   return context;
 }
 

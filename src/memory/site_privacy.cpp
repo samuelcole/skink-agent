@@ -523,73 +523,7 @@ set<u32string> everyWordOf(const string &text) {
   return words;
 }
 
-// Digits with no letter between them, one group at a time. In what someone wrote
-// a group is a whole word, or six digits or more: the 1800 in shop1800 is part of
-// a name, and PIN482913 holds a code.
-static vector<vector<Text>> digitGroups(View text, bool wholeWords) {
-  vector<vector<Text>> out(1);
-  eachRun(text, [&](View run, bool word) {
-    if (!word)
-      return;
-    if (all(run, digit)) {
-      out.back().emplace_back(run);
-      return;
-    }
-    out.emplace_back();
-    for (size_t i = 0; i < run.size();) {
-      if (!digit(run[i])) {
-        if (!out.back().empty())
-          out.emplace_back();
-        ++i;
-        continue;
-      }
-      const size_t start = i;
-      while (i < run.size() && digit(run[i]))
-        ++i;
-      if (!wholeWords || i - start >= 6)
-        out.back().emplace_back(run.substr(start, i - start));
-    }
-  });
-  return out;
-}
-
-set<u32string> numbersIn(const string &text) {
-  constexpr size_t longest = 32; // a card number and what follows it
-  set<Text> numbers;
-  for (const auto &groups : digitGroups(foldText(text), true))
-    for (size_t from = 0; from < groups.size(); ++from) {
-      Text number;
-      for (size_t i = from; i < groups.size() && (i == from || number.size() + groups[i].size() <= longest); ++i)
-        if ((number += groups[i]).size() >= 4)
-          numbers.insert(number);
-    }
-  return numbers;
-}
-
-bool holdsNumber(const string &text, const set<u32string> &numbers) {
-  if (numbers.empty())
-    return false;
-  for (const auto &spelled : {text, percentDecoded(text)})
-    for (const auto &groups : digitGroups(foldText(spelled), false)) {
-      Text joined;
-      set<size_t> edges{0};
-      for (const auto &group : groups)
-        edges.insert((joined += group).size());
-      for (const auto &number : numbers)
-        for (size_t at = joined.find(number); at != Text::npos; at = joined.find(number, at + 1))
-          // A short one is also part of longer numbers that have nothing to do with it.
-          if (number.size() >= 6 || (edges.contains(at) && edges.contains(at + number.size())))
-            return true;
-    }
-  return false;
-}
-
 void PersonalTerms::hear(const string &message) {
-  for (auto &number : numbersIn(message)) {
-    if (numbers.size() >= mostSaid)
-      break;
-    numbers.insert(number);
-  }
   for (auto &word : wordsOf(message)) {
     if (said.size() >= mostSaid)
       break;
@@ -605,17 +539,6 @@ void PersonalTerms::type(const string &value) {
       value.substr(start, value.find_last_not_of(" \t\r\n") - start + 1);
   hear(text);
   typedWords.merge(everyWordOf(text));
-  // A card or a code can have a box for each part of it, or for each digit.
-  const auto plain = foldText(text);
-  if (any_of(plain.begin(), plain.end(), digit) &&
-      none_of(plain.begin(), plain.end(), [](char32_t c) { return isWord(c) && !digit(c); })) {
-    boxes += " " + text;
-    if (boxes.size() > 128)
-      boxes.erase(0, boxes.size() - 128);
-    numbers.merge(numbersIn(boxes));
-  } else {
-    boxes.clear();
-  }
   // Shorter values ("11") would take the site's own words with them.
   if (codePoints(text).size() < 3 ||
       find(typed.begin(), typed.end(), text) != typed.end())

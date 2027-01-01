@@ -110,12 +110,6 @@ public:
                                                                 : "No.";
         return reply;
       }
-      if (words.find("rather than only an answer in words?") != string::npos) {
-        reply.content = words.find("JUST ASKING") != string::npos ? "No."
-                        : words.find("NOT CLEAR") != string::npos ? "Perhaps."
-                                                                  : "Yes.";
-        return reply;
-      }
       if (words.find("say that this was done?") != string::npos) {
         reply.content = words.find("answered: \"OK\"") != string::npos ||
                                 words.find("RESERVED") != string::npos
@@ -182,6 +176,13 @@ public:
           args["actions"][0]["ref"] = button[2].str();
         }
         call.arguments = args.dump();
+        if (script[done].value("together", false)) {
+          const auto &next = script.at(done + 1);
+          auto &queued = reply.tool_calls.emplace_back();
+          queued.id = "scripted-" + to_string(done + 1);
+          queued.name = next.at("name");
+          queued.arguments = next.at("arguments").dump();
+        }
       } else {
         // Capture the input independently of any cleanup of the answer.
         if (const char *path = getenv("SKINK_TEST_LAST_TOOL")) {

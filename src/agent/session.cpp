@@ -244,7 +244,8 @@ string_view Session::replayTaskLocked(const string &key) {
   auto events = chat.task.readEvents();
   map<string, string> latestStatus, toolRequest, requestOutcome;
   map<string, json> stepLines; // toolCallId -> what became of its steps
-  set<string> keptOpen, changedPages;
+  set<string> keptOpen;
+  map<string, string> openSteps;
   set<string> leftSteps; // not taken: the person was using the page
   map<string, json> latestPassage;
   // Each event here already parsed as a well-formed object with a
@@ -277,9 +278,11 @@ string_view Session::replayTaskLocked(const string &key) {
       else
         keptOpen.erase(*toolCallId);
       if (*status == "failed" && eventField<bool>(e, "pageChanged", false))
-        changedPages.insert(*toolCallId);
+        openSteps[*toolCallId] = "changed";
+      else if (*status == "failed" && eventField<bool>(e, "openedCheck", false))
+        openSteps[*toolCallId] = "completed";
       else
-        changedPages.erase(*toolCallId);
+        openSteps.erase(*toolCallId);
       if (eventField<bool>(e, "left", false))
         leftSteps.insert(*toolCallId);
       else
@@ -427,9 +430,10 @@ string_view Session::replayTaskLocked(const string &key) {
                    {"status", status}};
       const bool left = leftSteps.contains(id);
       const bool kept = title == "pages__webpane_close" && keptOpen.contains(id);
-      const bool moved = title == "pages__webpane_open" && changedPages.contains(id);
-      const auto step = stepText(title, site, kept ? "kept" : left ? "left"
-                                               : moved ? "changed" : status);
+      // Only the wording changes. Replay the original HTTP outcome above.
+      const auto &stepStatus = title == "pages__webpane_open" && openSteps.contains(id)
+                                   ? openSteps.at(id) : status;
+      const auto step = stepText(title, site, kept ? "kept" : left ? "left" : stepStatus);
       if (!step.empty())
         call["_meta"]["skink"]["step"] = step;
       if (left)

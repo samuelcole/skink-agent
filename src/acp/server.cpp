@@ -236,8 +236,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(provider);
         draftRequest(id, p);
       } else if (m == "skink/site-episode") {
-        require(provider && browserClient && !browserApprovals && !severalTasks && siteLearningOn() &&
+        require(provider && browserClient && !browserApprovals && siteLearningOn() &&
                 environmentVariable("SKINK_SITE_EPISODES") == "1" && memoryEnabled && !memoryStopped);
+        // Concurrent tasks can record visits, not teach workflows from hand input.
+        if (severalTasks)
+          require(environmentVariable("SKINK_BROWSING_MEMORY") == "1" &&
+                  (p.at("action") == "start" || p.at("action") == "observe"));
         if (p.at("action") == "observe")
           observeVisit(*provider, id, p);
         else
@@ -512,6 +516,13 @@ void Session::serve(Provider *provider, const string &modelName) {
         turn.useSteps = siteLearningOn() && browserClient && !browserApprovals &&
                         memoryEnabled &&
                         p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
+        turn.writingContext.clear();
+        const string model = routed ? (turn.localTurn ? "" : p.at("route").at("model").get<string>()) : modelName;
+        if (!turn.useSteps || (!chat.writingAccount && !chat.history.empty()) ||
+            (chat.writingAccount && (chat.writingAccount != target->left || chat.writingModel != model)))
+          chat.mayContinue = false;
+        chat.writingModel = model;
+        chat.writingAccount = target->left;
         if (turn.useSteps && userTyped && !handedBack && !turn.retry && !looks)
           try {
             turn.siteTrace.emplace().generation = siteGuides.generation();

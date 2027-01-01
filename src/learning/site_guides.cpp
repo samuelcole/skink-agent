@@ -335,6 +335,19 @@ bool SiteGuides::names(const string &url) const try {
   return false; // a damaged file mustn't cost the person their answer
 }
 
+vector<string> SiteGuides::toolOrigins() const try {
+  vector<string> origins;
+  if (!folder.empty() && filesystem::exists(folder))
+    for (const auto &entry : filesystem::directory_iterator(folder))
+      if (entry.path().extension() == ".tools")
+        if (const auto origin = originFromFile(entry.path().stem().string()); publicSite(origin))
+          origins.push_back(origin);
+  sort(origins.begin(), origins.end());
+  return origins;
+} catch (...) {
+  return {};
+}
+
 json SiteGuides::list(const string &after) const {
   vector<string> origins;
   if (!folder.empty() && filesystem::exists(folder))

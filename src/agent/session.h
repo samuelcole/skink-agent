@@ -42,6 +42,8 @@ nlohmann::json guideTool();
 // What the window needs to run a listed tool that Skink wrote, or null for any
 // other tool. Only the agent sets it, never a site.
 nlohmann::json savedTool(const nlohmann::json &listed);
+// Whether the window holds this one to reading, so it needs no question.
+bool onlyReads(const nlohmann::json &saved);
 
 class Session {
   using json = nlohmann::json;
@@ -159,6 +161,7 @@ private:
     std::string listedHost;
     // The host and port exactly as listed: now, and at the model's last request.
     std::string listedAddress, shownAddress;
+    std::string initialAddress; // first catalog, before Skink navigates for this question
     bool localTurn = false;
     size_t priorTurns = 0, omittedTurns = 0;
     bool alternate = false; // its AI is alternateLocal
@@ -209,11 +212,6 @@ private:
     // Presses the AI has heard have an empty box beside them. Once is enough:
     // it may be meant to be empty.
     std::set<std::string> emptyTold;
-    // What a small model heard isn't what they asked for. Once: if it still
-    // means it, the person decides, however far it may go by itself.
-    std::set<std::string> misfitTold;
-    // Whether they clearly want only to know something. Asked at most once.
-    std::optional<bool> onlyAsking;
     // They asked for something to be done on the page, and a small model was
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
@@ -264,6 +262,7 @@ private:
     bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.
     std::vector<std::string> typedNow, typedOpened;
+    std::set<std::string> placesNow; // named in this message, not prior turns, memories or pages
     std::string asked; // the message being answered, as the person sees it
     // Repeated beside what a search led to. Empty if it's too long for that.
     std::string quotedQuestion;
@@ -312,10 +311,20 @@ private:
     std::atomic_bool learnStopped{false}; // optional question and, with several tasks, saved tools
     bool useSteps = false;              // learned guides, and the site's own, may be used
     std::optional<SiteTrace> siteTrace; // absent unless this turn may teach
+    struct SiteDraft {
+      std::string origin, topic;
+      json tool;
+    };
+    std::vector<SiteDraft> siteDrafts;
+    std::vector<std::string> siteSaveNames; // publisher names, including tools not offered
+    std::vector<common_chat_msg> writingContext; // exact final generation, never persisted
     std::string textSite;               // the last site whose own llms.txt was looked for
     bool savedToolsRun = false;         // the window can run tools Skink wrote
     // What this turn's AI was told of them: the site, and the words.
     std::vector<std::pair<std::string, std::string>> toolNotes;
+    // Bound to the exact saved definitions at the start of this question.
+    bool indexedSites = false;
+    std::vector<json> siteIndex;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
     std::set<std::string> visitSites; // observed origins shown this turn
@@ -556,17 +565,25 @@ private:
   // Adds the tools Skink wrote for the open site to the site's own.
   bool mayUseSavedTools(const Turn &turn, const std::string &origin) const;
   std::string savedToolNotes(Turn &turn, const std::string &site);
+  void indexSiteTools(Turn &turn);
+  std::string standingTools(const Turn &turn) const;
+  static bool expectedToolSite(const Turn &turn, const std::string &origin);
+  std::string runIndexedTool(Turn &turn, const json &args);
   std::optional<std::vector<common_chat_msg>> withoutSavedTools(const Turn &turn, const std::vector<common_chat_msg> &messages) const;
   bool savedToolStands(const Turn &turn, const json &saved) const;
   void addSavedTools(Turn &turn, const json &reply, const std::vector<std::string> &sites, json &list);
   std::string readGuide(Turn &turn, const json &args);
+  void addSiteSaves(Turn &turn, const std::vector<std::string> &sites, json &list);
+  std::string stageSiteSave(Turn &turn, const std::string &name, const std::string &origin, const json &args);
   // What a finished turn teaches. It's all copied out before the task ends, so
   // that learning touches nothing of a chat that may be used again meanwhile.
   struct Lesson {
     SiteTrace trace;
     PersonalTerms terms;
     std::vector<std::string> recalled;
-    std::string system, asked;
+    std::vector<Turn::SiteDraft> drafts;
+    std::vector<common_chat_msg> conversation;
+    common_chat_tool topic;
     // Set when the AI may also write a tool for the site that was open.
     std::string open;
     size_t longest = 0; // a tool's name
@@ -649,10 +666,12 @@ private:
            const std::vector<common_chat_msg> &messages,
            const std::vector<common_chat_tool> &tools,
            const agent_cpp::ResponseCallback &chunk = {},
-           bool speakOnly = false);
+           bool speakOnly = false, bool mayAnswer = true);
   void anticipate(Provider &, const json &);
   void discardPreview();
   static bool siteTool(const std::string &name);
+  bool offersObservation(const json &definition) const;
+  bool sameArguments(const Turn &, const std::string &name, json past, json next) const;
   ChatStore store;
   // The provider this process runs, and the stores of chats that others
   // started, opened when one is first needed. A chat stays in the store of
@@ -703,6 +722,11 @@ private:
     // fewer?"). Per task: a Session serves many at once, and one task's
     // words must never pick another's excerpt.
     std::string priorVisible;
+    // No continuation after switching AI, leaving its account or restoring
+    // history whose original recipients we can't establish.
+    bool mayContinue = true;
+    std::string writingModel;
+    std::shared_ptr<std::atomic_bool> writingAccount;
     // How far Skink set itself to go in this chat, by the site's origin, for
     // and what the person's settings for that site were then. Once they choose
     // something else, their choice counts and this doesn't: see actingLevel().
@@ -725,7 +749,6 @@ private:
     // since. If it looks the same, the press did nothing to see. Its size and
     // hash, so that no page's text is kept.
     std::pair<size_t, size_t> look{};
-    bool inParts = false; // the last look showed only part of the page
     std::string pressedSince;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
@@ -914,7 +937,6 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
-  bool onlyAsking(Turn &turn);
   bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
@@ -932,7 +954,13 @@ private:
                              const std::string &done = "");
   struct Page;
   std::unique_ptr<agent_cpp::Tool> page(Turn &turn, json definition);
-  std::string execute(Turn &turn, const std::string &name, const json &args);
+  struct ToolOpen {
+    std::string origin;
+    bool approved = false;
+  };
+  std::string execute(Turn &turn, const std::string &name, const json &args,
+                      const std::string &expectedEffect = {}, const json &indexed = nullptr,
+                      ToolOpen *opening = nullptr, bool approvedOpen = false);
   // Clicking and typing, and how far to go on a site. Used where the agent
   // does the asking; the old window and other clients keep their own gate.
   struct PageResult {

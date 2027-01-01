@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from memory_runtime import make_runtime
 
@@ -45,6 +46,51 @@ def until(check, what, seconds=LIMIT):
             return found
         time.sleep(0.01)
     raise AssertionError("never happened: " + what)
+
+
+def until_site_file(path, matches, what, seconds=LIMIT):
+    refused = None
+
+    def ready():
+        nonlocal refused
+        refused = None
+        try:
+            text = path.read_text()
+        except FileNotFoundError:
+            return False
+        except PermissionError as error:
+            # Windows can refuse a read while the agent replaces the file.
+            refused = error
+            return False
+        return matches(text)
+
+    try:
+        return until(ready, what, seconds)
+    except AssertionError as error:
+        if refused is not None:
+            raise AssertionError(f"{error}; permission denied reading {path}") from refused
+        raise
+
+
+def site_file_read_refusals():
+    guide = Path("site-guides/https-library.example.json")
+    refused = PermissionError(13, "Permission denied", str(guide))
+    with (patch.object(Path, "read_text", side_effect=[refused, "old", "saved"]) as read,
+          patch.object(time, "monotonic", side_effect=[0, 0, .01, .02]),
+          patch.object(time, "sleep")):
+        assert until_site_file(guide, lambda text: text == "saved", "guide saved", seconds=.03)
+        assert read.call_count == 3
+    with (patch.object(Path, "read_text", side_effect=refused) as read,
+          patch.object(time, "monotonic", side_effect=[0, 0, .01, .02, .03]),
+          patch.object(time, "sleep")):
+        try:
+            until_site_file(guide, lambda text: True, "guide saved", seconds=.03)
+        except AssertionError as error:
+            assert "guide saved" in str(error) and str(guide) in str(error), error
+            assert error.__cause__ is refused, error
+            assert read.call_count == 3
+        else:
+            raise AssertionError("a lasting read refusal did not fail")
 
 
 def piece(task, n):
@@ -168,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
             event({"content": "yes"}, "stop")
         elif what == "note":
             if server.gate("wait for disconnect").is_set():
-                self.connection.settimeout(LIMIT)
+                self.connection.settimeout(40)  # beyond the wait before we send Stop
                 try:
                     assert not self.connection.recv(1)
                 except ConnectionError:
@@ -176,7 +222,9 @@ class Handler(BaseHTTPRequestHandler):
                 server.gate("disconnected").set()
                 return
             server.gate("answer note").wait(LIMIT)
-            event({"content": "Topic: Branches\nThe timetable lists every branch."}, "stop")
+            call = {"name": "pages__webpane_map_save", "arguments": json.dumps({
+                "title": "Branches", "text": "The timetable lists every branch."})}
+            event({"tool_calls": [{"index": 0, "id": "topic", "type": "function", "function": call}]}, "tool_calls")
         elif what == "branches" and last["role"] == "user" and server.offers[-1]:
             call = {"name": "pages__library_example_page__branches", "arguments": "{}"}
             event({"tool_calls": [{"index": 0, "id": "saved", "type": "function", "function": call}]}, "tool_calls")
@@ -1236,8 +1284,8 @@ def learning_together():
         for prompt in prompts:
             client.ended(prompt)
         guide = Path(client.store, "site-guides/https-library.example.json")
-        until(lambda: guide.exists() and {"/hours", "/events"} <= {
-            s["url"] for s in json.loads(guide.read_text())["guide"]["sections"]}, "both routes saved")
+        until_site_file(guide, lambda text: {"/hours", "/events"} <= {
+            s["url"] for s in json.loads(text)["guide"]["sections"]}, "both routes saved")
 
 
 def saved_tools_only_when_idle():
@@ -1246,7 +1294,7 @@ def saved_tools_only_when_idle():
         folder = Path(client.store, "site-guides")
         folder.mkdir(exist_ok=True)
         tool = dict(name="branches", description="List the branches.", code="return window.branches;",
-                    inputSchema=dict(type="object", properties={}), readsOnly=True, destructive=False, revision="r1")
+                    inputSchema=dict(type="object", properties={}), readsOnly=False, destructive=False, revision="r1")
         (folder / "https-library.example.tools").write_text(json.dumps(dict(version=1, site="https://library.example", tools=[tool])))
         client.new("ann")
         client.new("bob")
@@ -1277,6 +1325,21 @@ def saved_tools_only_when_idle():
         client.answer(question)
         client.ended(interrupted)
         assert not server.used, "an old yes ran a saved tool after another task started"
+        # One that only reads asks nothing, and waits for the same.
+        (folder / "https-library.example.tools").write_text(json.dumps(dict(version=1, site="https://library.example", tools=[dict(tool, readsOnly=True)])))
+        client.seen.clear()
+        client.ended(ask())
+        assert server.offers[0] and server.used == [("ann", {})], (server.offers, server.used)
+        server.used.clear()
+        server.asked.clear()
+        server.gate("bob").clear()
+        busy = client.prompt("hold", "bob")
+        until(lambda: "bob" in server.asked, "the other task running again")
+        client.ended(ask())
+        assert not any(server.offers) and not server.used, "a tool that only reads ran alongside another task"
+        server.gate("bob").set()
+        client.ended(busy)
+        assert "session/request_permission" not in str(client.seen), client.seen
 
 
 def notes_only_when_idle():
@@ -1293,8 +1356,8 @@ def notes_only_when_idle():
         busy = client.prompt("hold", "bob")
         until(lambda: "bob" in server.asked, "other task running")
         visit()
-        until(lambda: guide.exists() and any(w["x-skink"]["runs"] == 2 for w in
-              json.loads(guide.read_text())["guide"]["workflows"]), "steps learned twice")
+        until_site_file(guide, lambda text: any(w["x-skink"]["runs"] == 2 for w in
+                        json.loads(text)["guide"]["workflows"]), "steps learned twice")
         asked = server.gate("asked for note")
         assert not asked.is_set()
         server.gate("bob").set()
@@ -1305,27 +1368,23 @@ def notes_only_when_idle():
         new = client.prompt("say", "bob")
         assert client.reply(new, seconds=4)["result"]["stopReason"] == "end_turn"
         assert "Branches" not in guide.read_text()
-        # Stop in another chat and the ten-second limit each end the
-        # optional request itself, without a new message to help them.
+        # An idle online request can outlive thirty seconds, but Stop in
+        # another chat still ends it immediately, even without a new message.
         server.gate("wait for disconnect").set()
         disconnected = server.gate("disconnected")
-        for cancel in (True, False):
-            asked.clear()
-            disconnected.clear()
-            visit()
-            assert asked.wait(5), "interrupted question never retried"
-            if cancel:
-                client.stop("bob")
-                assert disconnected.wait(4), "Stop did not end the idle question"
-            else:
-                assert not disconnected.wait(8), "question stopped early"
-                assert disconnected.wait(6), "question outlived its limit"
+        asked.clear()
+        disconnected.clear()
+        visit()
+        assert asked.wait(5), "interrupted question never retried"
+        assert not disconnected.wait(32), "idle online question was cut short"
+        client.stop("bob")
+        assert disconnected.wait(4), "Stop did not end the idle question"
         server.gate("wait for disconnect").clear()
         asked.clear()
         server.gate("answer note").set()
         visit()
         assert asked.wait(5), "interrupted question never retried"
-        until(lambda: "Branches" in guide.read_text(), "note saved")
+        until_site_file(guide, lambda text: "Branches" in text, "note saved")
 
 
 def looking_things_up():
@@ -1684,6 +1743,22 @@ def a_replaced_model_is_asked_nothing_more():
             assert {"ann", "bob"} <= {task for task, _, keeps in after if keeps}, (together, after)
 
 
+def quit_during_note():
+    with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+        server.opens = True
+        server.gate("ann").set()
+        server.gate("wait for disconnect").set()
+        for _ in range(2):
+            client.ended(client.prompt("visit", "ann", skinkTyped=True, privateBrowsing=False))
+        assert server.gate("asked for note").wait(5), "no question after the answer"
+        assert not server.gate("disconnected").wait(32), "writer stopped before quit"
+        client.proc.stdin.close()
+        assert server.gate("disconnected").wait(4), "quit left the question running"
+        assert client.proc.wait(timeout=5) == 0
+        guide = Path(client.store, "site-guides/https-library.example.json")
+        assert "Branches" not in guide.read_text()
+
+
 def sign_out_during_note():
     """The window has already received the answer and dropped the live turn."""
     with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
@@ -1696,7 +1771,7 @@ def sign_out_during_note():
         assert server.gate("asked for note").wait(5), "no question after the answer"
         disconnected = server.gate("disconnected")
         leave(client, server, "other")
-        assert not disconnected.wait(1), "leaving another account ended the question"
+        assert not disconnected.wait(32), "writer stopped before leaving its own account"
         leave(client, server, "one")
         assert disconnected.wait(4), "sign-out left the question running"
         client.ended(client.prompt("say", "cat"))
@@ -1704,12 +1779,29 @@ def sign_out_during_note():
         assert "workflows" in guide.read_text() and "Branches" not in guide.read_text()
 
 
-def on(client, server, task, account, what="say", typed=False, **meta):
+def no_writing_after_switch():
+    for switch in ("account", "model", "private"):
+        with remembering(more={"SKINK_SITE_LEARNING": "1", "SKINK_SITE_AUTHORING": "1"}) as (client, server):
+            server.opens = True
+            server.gate("ann").set()
+            server.gate("answer note").set()
+            client.ended(on(client, server, "ann", "other" if switch == "account" else "one",
+                            model="other" if switch == "model" else "stand-in", typed=True,
+                            privateBrowsing=switch == "private"))
+            for _ in range(2):
+                client.ended(on(client, server, "ann", "one", "visit", typed=True, privateBrowsing=False))
+            guide = Path(client.store, "site-guides/https-library.example.json")
+            until(lambda: guide.exists() and any(w["x-skink"]["runs"] == 2 for w in
+                  json.loads(guide.read_text())["guide"]["workflows"]), "steps learned twice")
+            assert not server.gate("asked for note").wait(0.5), switch
+
+
+def on(client, server, task, account, what="say", typed=False, model="stand-in", **meta):
     if task not in client.sessions:
         client.new(task)
     return client.begin("_skink/prompt", sessionId=client.sessions[task], _meta=dict(skinkTyped=typed, **meta),
                         prompt=[dict(type="text", text=f"{what} task-{task}")],
-                        route=dict(api=server.base + "/other/v1", model="stand-in", key="key-" + account, account=account))
+                        route=dict(api=server.base + "/other/v1", model=model, key="key-" + account, account=account))
 
 
 def leave(client, server, account):
@@ -2334,10 +2426,13 @@ for name, check in [
     ("a page check holds no place", a_page_check_holds_no_place),
     ("one AI for all", one_ai_for_all),
     ("replies keep their order", replies_keep_their_order),
+    ("site file read refusals", site_file_read_refusals),
     ("learning together", learning_together),
     ("saved tools only when idle", saved_tools_only_when_idle),
     ("notes only when idle", notes_only_when_idle),
     ("sign out during note", sign_out_during_note),
+    ("quit during note", quit_during_note),
+    ("no writing after switch", no_writing_after_switch),
     ("looking things up", looking_things_up),
     ("forget never waits long", forget_never_waits_long),
     ("forget passes an AI that hangs", forget_passes_an_ai_that_hangs),

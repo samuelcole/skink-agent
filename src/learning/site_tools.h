@@ -12,7 +12,9 @@
 // does. A tool is one the person is asked about on every run, unless the
 // window's own reader proves that it can only read.
 
+inline constexpr const char *kSaveTopic = "pages__webpane_map_save";
 inline constexpr const char *kSaveTool = "pages__webpane_tool_save";
+inline constexpr const char *kRunTool = "pages__webpane_tool_run";
 constexpr size_t kMostSavedTools = 12;
 // One that failed this often running isn't offered until it's mended.
 constexpr int kMostToolFailures = 3;
@@ -29,7 +31,8 @@ bool putSiteTool(nlohmann::json &tools, const nlohmann::json &tool);
 
 // What an AI sees of them until it runs one. The site's own tools come first,
 // and one of Skink's with the same name is left out. Empty if there are none.
-std::string siteToolIndex(const nlohmann::json &tools, const std::vector<std::string> &sites);
+std::string siteToolIndex(const nlohmann::json &tools, const std::vector<std::string> &sites, bool writing = false);
+std::string siteToolInputs(const nlohmann::json &tool);
 
 // Whether the site offers one with this name itself, so Skink's isn't used.
 bool siteHasTool(const std::vector<std::string> &sites, const std::string &name);

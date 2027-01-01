@@ -633,7 +633,7 @@ static void ownNote() {
   store.learn(visitTo(site), site.said);
   const auto learned = store.learn(visitTo(site), site.said).at(0);
   const auto id = learned.repeated;
-  require(learned.request.find("marlowe") == string::npos && learned.request.find("English") != string::npos);
+  require(learned.request.find("marlowe") == string::npos && learned.request.find("webpane_map_save") != string::npos);
   PersonalTerms terms;
   terms.hear(site.said);
   require(!store.guides.takeTopic(shop, id, "Messages\nMarlowe answers in the evening.", terms, anything).empty());
