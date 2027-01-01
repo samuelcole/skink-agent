@@ -26,6 +26,10 @@ Four more env-gated rendezvous, inert unless set, land a test deterministically 
 
 Each takes the path to an existing FIFO; the gated code blocks until a test opens it for writing and sends one byte. Every one of these is a plain blocking `fopen` in the thread that reached it, with whatever lock that thread already held going in still held across the whole wait - `taskStream` for the two inside the text-chunk callback and `closeTurn`, `approval` for the two inside `approve()`: a test that forgets to release a gate parks that lock, not just that one thread, for as long as the FIFO goes unwritten.
 
+### Try again and memory
+
+On macOS or Linux, run `SKINK_TEST_MEMORY_SOURCE=/path/to/skink-memory SKINK_TEST_MEMORY_PYTHON=/path/to/skink-memory/.venv/bin/python ctest --preset cpu -R '^retry-memory$'` after building `skink-agent`. Use a memory checkout with its runtime dependencies installed. It runs the real memory service with a scripted loopback AI, no model and a temporary store, and checks what is remembered when a failed message is retried after a correction, a "Forget …" or something unrelated, in both task modes and after a restart. Without both paths, CTest reports it as skipped.
+
 ### Local model tests
 
 `tests/integration/memory_fit.py` exercises the [local memory limits](local-model.md#local-memory-limits-and-backoff) (startup refusal in both modes, a lazy local-route refusal, idle unload and reload, earlier chats not piling up, a memory-session generation backing off under pressure, and refused memory saves and deletions) using the `SKINK_TEST_MEMORY_STATE` and `SKINK_TEST_IDLE_SECONDS` test-only overrides described there, never the real OS reading.
