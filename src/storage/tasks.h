@@ -174,6 +174,7 @@ public:
   // writers above, via the same per-log mutex). A line that fails to
   // parse is skipped (and counted to stderr), not thrown: one torn or
   // corrupt line must never make the rest of a log, or another session's
-  // own log, unreadable.
-  std::vector<json> readEvents() const;
+  // own log, unreadable. Strict readers instead refuse malformed, truncated
+  // or missing event lines rather than treating the remaining log as proof.
+  std::vector<json> readEvents(bool strict = false) const;
 };

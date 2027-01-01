@@ -40,6 +40,14 @@ A `session/load` that is not that same-process, currently-busy case can still fi
 
 `_skink/task` then reports `status: failed` for it, never `waiting` or `running`. A second load of the same session finds the turn already closed and writes nothing further. `session/list` reports that same `failed` status for an idle session whose log ends this way too, not only on an explicit load. A session whose own first turn has only just started - logged, but not yet committed to `chats.json` - already appears in `session/list` once its task log shows a `turn_start`; a session with no turn at all stays unlisted.
 
+`_skink/chat_provenance` (`{sessionId}`, new Gecko client only) returns
+`{priorUse: "online" | "local" | "unknown"}` for an idle, bound chat. It
+classifies the latest completed turn only when its log identifies the AI and
+shows an ordinary answer. A planned route or a recorded send attempt alone
+is not enough. An incomplete turn, ambiguous output (including tool turns),
+or a damaged or missing log yields `unknown`. This is a read, not permission
+to send anything. It returns no chat text, provider address, account, or model.
+
 An ordinary `session/load` reply can include `_meta.skinkLastAnswerProvider`: `local`, `codex` or `online` (a gateway). It describes the provider recorded with the last answer's replayed text, not the provider that started the task or the one that will answer next. It skips shortcut receipts and failure notes. It is absent when the latest answer lacks a known provider, matches a fixed Skink reply, or belongs to a turn with tool activity: the log doesn't always distinguish an AI's text from Skink's own reply. It exposes no provider address, account or model name and changes no routing or sharing rules.
 
 When Skink asks the person to pass a bot check or fill a protected field, the `agent_message_chunk` containing just that request (including any leading paragraph break) carries `update._meta.skink.needsEyes` with `{"reason":"bot_check"}` or `{"reason":"sign_in"}`. The words are ordinary text. A window may replace them with a way to see the page only if it can still identify the exact document that prompted the request in this session and turn. For `sign_in`, remember the document that supplied the protected field in `webpane_targets`: another page may have opened before the request arrives. The reason also covers codes and card fields. If the document changed or is uncertain, show the words, including after a restart without that page. Discard the cue on navigation, hand-back or a new turn. It never grants permission.

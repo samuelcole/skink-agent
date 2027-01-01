@@ -832,6 +832,8 @@ private:
   // taskStream (assumed already held by the caller): flush, snapshot and
   // emit as one atomic step relative to any live write.
   std::string_view replayTaskLocked(const std::string &key);
+  std::string_view chatProvenance(const std::string &key);
+  static bool fixedAnswer(std::string_view words);
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
   std::string_view replayTask(const std::string &key);

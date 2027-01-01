@@ -64,11 +64,16 @@ bool parseLine(const string &line, const string &path, json &out,
 // binary, or Windows would end some lines, or the file, elsewhere. header gets
 // the first line.
 void scan(const filesystem::path &path, const function<void(json &)> &each,
-          string *header = nullptr) {
+          string *header = nullptr, bool strict = false) {
   ifstream in(path, ios::binary);
+  if (strict)
+    require(in.is_open());
   const auto name = utf8Path(path);
   bool first = true;
+  int64_t seq = 0;
   for (string line; getline(in, line);) {
+    if (strict)
+      require(!in.eof() && !line.empty() && line != "\r");
     if (line.empty() || line == "\r")
       continue;
     if (exchange(first, false)) {
@@ -77,9 +82,15 @@ void scan(const filesystem::path &path, const function<void(json &)> &each,
       continue;
     }
     json event;
-    if (parseLine(line, name, event, in.eof()))
+    const bool parsed = parseLine(line, name, event, in.eof());
+    if (strict)
+      require(parsed && eventField<int64_t>(event, "seq", 0) == ++seq &&
+              event.at("seq").is_number_integer());
+    if (parsed)
       each(event);
   }
+  if (strict)
+    require(!first && in.eof() && !in.bad());
 }
 } // namespace
 
@@ -465,10 +476,10 @@ bool TaskLog::hasReceipt(const string &controlId) const {
   return !controlId.empty() && receiptIds.contains(controlId);
 }
 
-vector<json> TaskLog::readEvents() const {
+vector<json> TaskLog::readEvents(bool strict) const {
   lock_guard lock(*guard);
   vector<json> events;
   if (!path.empty() && filesystem::exists(path))
-    scan(path, [&](json &event) { events.push_back(std::move(event)); });
+    scan(path, [&](json &event) { events.push_back(std::move(event)); }, nullptr, strict);
   return events;
 }

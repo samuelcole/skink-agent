@@ -58,6 +58,7 @@ endfunction()
 agent_test(codex isolation)
 agent_test(codex-reuse codex_reuse)
 agent_test(gateway gateway)
+agent_test(chat-provenance gateway --chat-provenance)
 # Exercise the production timeouts once, not on every platform.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   agent_test(gateway-idle gateway --idle)

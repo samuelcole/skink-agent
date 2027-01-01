@@ -213,6 +213,9 @@ void Session::serve(Provider *provider, const string &modelName) {
           busy = true;
           startWork(std::move(rest));
         }
+      } else if (m == "_skink/chat_provenance") {
+        require(provider && browserClient && !browserApprovals && p.size() == 1);
+        result(id, {{"priorUse", chatProvenance(p.at("sessionId").get<string>())}});
       } else if (m == "_skink/leave") {
         // From the window, never a page. It carries no key and grants nothing.
         require(browserClient && p.size() == (p.contains("reason") ? 3 : 2));

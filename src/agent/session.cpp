@@ -63,6 +63,13 @@ string_view providerKind(string_view who) {
 }
 } // namespace
 
+bool Session::fixedAnswer(string_view words) {
+  return words == kNothingLeft || words == kActionFailed ||
+         words == kControlFailed || words == kAnswerTooLong ||
+         words == kActionNotDone || words == kCheckPageBeforeRetry ||
+         words == kNothingToAdd || words == kNoAnswerReply || words == "Stopped.";
+}
+
 static bool knownFailure(const string &reason) {
   return reason == "failed" || reason == "memory" || reason == "model_missing" ||
          reason == "model_refused" || reason == "context_too_long" ||
@@ -246,6 +253,60 @@ void Session::sendTask(const string &key, const TaskLog &log,
        {"params", {{"sessionId", key}, {"task", task}}}});
 }
 
+// A route is an intention, not proof. Only a completed, attributable answer
+// from the latest turn counts. Don't inherit earlier evidence after failure,
+// damage or a tool turn (whose text may come from Skink, not the provider).
+string_view Session::chatProvenance(const string &key) {
+  try {
+    lock_guard stream(taskStream);
+    if (occupied(key) || !live.contains(key))
+      return "unknown";
+    const auto events = live.at(key).task.readEvents(true);
+    auto it = find_if(events.rbegin(), events.rend(), [](const auto &event) {
+      return eventField<string>(event, "type", "") == "turn_start";
+    });
+    if (it == events.rend() || it->contains("controlId") || it->contains("echo") ||
+        it->contains("handedBack") || trimmed(eventField<string>(*it, "question", "")).empty())
+      return "unknown";
+    string who = eventField<string>(*it, "provider", "");
+    bool prepared = false, sent = false, finished = false;
+    string answer;
+    for (auto next = it.base(); next != events.end(); ++next) {
+      const auto &event = *next;
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "page_closed")
+        continue; // also recorded between turns
+      if (finished)
+        return "unknown";
+      if (type == "disclosure" && !prepared && answer.empty()) {
+        if (!requiredField<bool>(event, "recalled"))
+          return "unknown";
+        prepared = true;
+      } else if (type == "sent" && !sent && answer.empty()) {
+        const auto actual = eventField<string>(event, "provider", "");
+        if (actual.empty() || (!who.empty() && who != actual))
+          return "unknown";
+        who = actual;
+        sent = true;
+      } else if (type == "text" && prepared && !event.contains("needsEyes")) {
+        answer += eventField<string>(event, "text", "");
+      } else if (type == "turn_end" && eventField<string>(event, "stopReason", "") == "end_turn" &&
+                 !event.contains("tool") && !event.contains("openedRequest") && !event.contains("signIn")) {
+        finished = true;
+      } else {
+        return "unknown";
+      }
+    }
+    const auto words = trimmed(answer);
+    const auto kind = providerKind(who);
+    if (finished && !words.empty() && !fixedAnswer(words) && (kind == "online" || kind == "local"))
+      return kind;
+  } catch (...) {
+    // A log with a missing or unreadable line is no evidence of sharing.
+  }
+  return "unknown";
+}
+
 // Replays one session's task log as standard ACP session/updates only, in
 // the order the log recorded them: never chats.json turns, which are the
 // model's own, separate history. A tool's status is folded to whatever is
@@ -402,11 +463,7 @@ string_view Session::replayTaskLocked(const string &key) {
         if (const auto first = text->find_first_not_of(" \t\r\n"); first != string::npos) {
           const auto words = string_view(*text).substr(
               first, text->find_last_not_of(" \t\r\n") - first + 1);
-          if (words == kNothingLeft || words == kActionFailed ||
-              words == kControlFailed || words == kAnswerTooLong ||
-              words == kActionNotDone ||
-              words == kCheckPageBeforeRetry || words == kNothingToAdd ||
-              words == kNoAnswerReply || words == "Stopped.")
+          if (fixedAnswer(words))
             turnKind = {};
           noteAnswer();
         }

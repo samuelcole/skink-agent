@@ -622,6 +622,60 @@ def idle(server, store):
                 assert reply["result"]["stopReason"] == "cancelled" and elapsed < 5
 
 
+def chat_provenance(server, store):
+    api = f"http://127.0.0.1:{server.server_port}/v1"
+    method = "_skink/chat_provenance"
+
+    def kind(p, expected):
+        before = len(server.paths)
+        reply, chunks = rpc(p, method, {"sessionId": sid})
+        assert reply.get("result") == {"priorUse": expected}, reply
+        assert not chunks and len(server.paths) == before
+
+    def prompt(p, words):
+        return rpc(p, "session/prompt", {"sessionId": sid,
+                                          "prompt": [{"type": "text", "text": words}]})
+
+    with agent(api, store) as p:
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        kind(p, "unknown")  # creating a chat with an online default sends nothing
+        assert prompt(p, "world")[1] == "hello world"
+        kind(p, "online")
+    with agent(api, store) as p:
+        assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
+        kind(p, "online")
+        assert "error" in prompt(p, "unauthorized")[0]
+        kind(p, "unknown")  # do not inherit an older online answer
+        assert prompt(p, "world")[1] == "hello world"
+        kind(p, "online")
+
+    log = next(Path(store).rglob(f"{sid}.jsonl"))
+    original = log.read_text()
+    rows = original.splitlines()
+    latest = max(i for i, row in enumerate(rows) if json.loads(row).get("type") == "turn_start")
+    for damage, expected in (("bad line", "unknown"), ("sent without answer", "unknown"), ("local", "local")):
+        changed = rows[:]
+        start = json.loads(changed[latest])
+        if damage == "bad line":
+            changed += ["{\"type\":\"turn_st"]
+        elif damage == "sent without answer":
+            changed = changed[:latest + 1] + [json.dumps({"type": "sent", "provider": start["provider"],
+                                                         "seq": start["seq"] + 1})]
+        else:
+            for i in range(latest, len(changed)):
+                event = json.loads(changed[i])
+                if "provider" in event:
+                    event["provider"] = "native"
+                    changed[i] = json.dumps(event)
+        log.write_text("\n".join(changed) + "\n")
+        with agent(api, store) as p:
+            assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
+            kind(p, expected)
+    log.write_text(original)
+    with agent(api, store, mode="acp") as p:
+        assert "error" in rpc(p, method, {"sessionId": sid})[0]
+
+
 def exercise(server, store):
     base = f"http://127.0.0.1:{server.server_port}"
     mcp = {
@@ -796,6 +850,9 @@ with (
         server.new_ui = True
         if "--idle" in sys.argv:
             idle(server, store)
+            sys.exit(0)
+        if "--chat-provenance" in sys.argv:
+            chat_provenance(server, store)
             sys.exit(0)
         exercise(server, store)
         with tempfile.TemporaryDirectory() as other:
