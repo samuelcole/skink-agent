@@ -1640,7 +1640,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   }
   string text, playback;
   bool kept = false;
-  bool readAfterCheck = false, openedCheck = false;
+  bool readAfterCheck = false, savedCheck = false, openedCheck = false;
   bool failed = true, sentBack = false, unmade = false, left = false,
        called = false, ran = false, does = false;
   json done = {{"toolCallId", key}};
@@ -1718,8 +1718,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       return !ask() ||
              permissions.decide(*it) == Permissions::Decision::Refuse;
     };
-    const auto noteCheck = [&](const string &seen) {
-      if (const auto check = showsBotCheck(name, seen)) {
+    const auto noteCheck = [&](const string &seen, const string &savedPage = {}) {
+      if (const auto check = showsBotCheck(name, seen, savedPage)) {
         if (!*check) {
           noteBotCheck(turn.sid, false);
         } else {
@@ -1732,13 +1732,14 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
           if (name != "pages__webpane_act" && !alreadyWaiting && !chat.denied &&
               !turn.pageTaken && turn.terminalReply.empty() && checkMovedOn(turn)) {
             readAfterCheck = true;
+            savedCheck = !savedPage.empty();
             return;
           }
           // Only the person may pass it.
           chat.denied = true;
           turn.terminalReply = botCheckReply;
           turn.botCheckHandoff = true;
-          openedCheck = name == "pages__webpane_open";
+          openedCheck = name == "pages__webpane_open" || !savedPage.empty();
         }
       }
     };
@@ -2082,7 +2083,11 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
           }
         }
       }
-      noteCheck(text);
+      // The saved code's result is untrusted. Only the new browser host can
+      // report which page actually opened, outside the tool's text.
+      const json savedPage = !saved.is_null() && browserClient && !browserApprovals
+          ? r.value("/_meta/skink/savedToolPage"_json_pointer, json()) : json();
+      noteCheck(text, savedPage.is_object() ? savedPage.dump() : "");
       // Only the browser's tool list can route a frame, never a result.
       const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
                               [&](auto &t) { return t.at("name") == name; });
@@ -2156,10 +2161,9 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                   browserApprovals && siteTool(name)))
     return text;
   if (readAfterCheck) {
-    // The original open (often a 403) no longer describes what's shown.
-    // A different title doesn't tell us whether the new page loaded well.
-    return "The page changed. Read it with pages__webpane_read to see "
-           "what it shows now.";
+    // The check no longer describes what's shown. A different title doesn't
+    // tell us whether the new page loaded well; keep saved tool data anyway.
+    return botCheckMovedOnReply(savedCheck ? text : "");
   }
   // A refused or unverified action is terminal. The local model may
   // otherwise announce success or repeat the action after cancellation.
