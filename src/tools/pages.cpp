@@ -850,6 +850,14 @@ void Session::noteTypedIntoPage(Turn &turn, const json &args) {
         action.at("text").is_string())
       userWords[turn.sid].terms.type(action.at("text"));
 }
+// Nothing learned about a site may name it, wherever else it turns up.
+void Session::noteChosen(Turn &turn, const PageStep &step) {
+  if (step.act != "choose")
+    return;
+  lock_guard<mutex> guard(userWordsGuard);
+  for (const auto &name : {step.option, step.entry, step.group})
+    userWords[turn.sid].terms.choose(name);
+}
 string Session::refusal(Turn &turn, const string &name, const json &args) {
   const auto &chat = *turn.chat;
   if (asksForPerson(turn.sid) && actsOnPage(name))
@@ -949,19 +957,24 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   if (const string wrong = parseSteps(args, steps); !wrong.empty())
     return unmade(wrong);
   // Asked of the window, not of the model, which never sees this tool.
-  const auto look = [&](const json &refs) -> json {
+  const auto look = [&](const vector<PageStep> &at) -> json {
+    json refs = json::array(), options = json::array();
+    for (const auto &step : at) {
+      refs.push_back(step.ref);
+      options.push_back(step.act == "choose" ? json(step.option) : json());
+    }
+    json asked = {{"refs", refs}};
+    if (ranges::any_of(options, [](const json &one) { return one.is_string(); }))
+      asked["options"] = options;
     try {
       return mcp(turn, "tools/call",
                  {{"name", "webpane_targets"},
-                  {"arguments", {{"refs", refs}}}});
+                  {"arguments", asked}});
     } catch (...) {
       return nullptr;
     }
   };
-  json refs = json::array();
-  for (const auto &step : steps)
-    refs.push_back(step.ref);
-  const json found = look(refs);
+  const json found = look(steps);
   require(!turn.stopped);
   const auto page = livePage(found);
   if (!page)
@@ -1020,6 +1033,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("You never type into password or card fields. Leave that "
                   "action out, and ask the user to fill in the field "
                   "themselves.");
+  if (any_of(steps.begin(), steps.end(), tooLongEntry))
+    return unmade("The name of the list, entry or group is too long to show "
+                  "in a question in full. Leave that "
+                  "action out, and ask the user to choose it themselves.");
   auto &denied = turn.chat->deniedPresses;
   const auto sameAs = [&](const PageStep &step) {
     return [press = deniedPress(*page, step)](const DeniedPress &past) {
@@ -1056,14 +1073,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
   const auto lookAgain = [&](const PageStep &step) -> optional<PageStep> {
-    const json now = look(json::array({step.ref}));
+    const json now = look({step});
     const auto still = livePage(now);
     if (!still || still->origin != page->origin ||
         still->document != page->document)
       return nullopt;
     vector<PageStep> one = {step};
     one[0].alwaysAsks.clear();
-    if (!describeSteps(now, one).empty())
+    if (!describeSteps(now, one).empty() || tooLongEntry(one[0]))
       return nullopt;
     one[0].pressPage = still->pressPage;
     return one[0];
@@ -1097,7 +1114,8 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   // Says in the chat what became of a step, at once: a crash or a stop right
   // after it can't lose what was done.
   const string key = call.at("toolCallId");
-  const auto tellLine = [&](const string &line, StepEnd end) {
+  const auto tellLine = [&](const string &line, StepEnd end,
+                            const string &noted = "") {
     json shown = {{"toolCallId", key}, {"status", "in_progress"}};
     lock_guard<mutex> stream(taskStream);
     if (end == StepEnd::Doing) {
@@ -1109,12 +1127,12 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       turn.stepLines.push_back({{"text", line}, {"status", status}});
       // One that may have happened counts. One known not to have doesn't.
       if (end == StepEnd::Done || end == StepEnd::Unknown) {
-        turn.done.push_back(line);
+        turn.done.push_back(noted.empty() ? line : noted);
         turn.didStep = true;
       }
       try {
         if (auto &task = turn.chat->task; task.isOpen())
-          task.toolStep(key, line, status, end == StepEnd::Unknown,
+          task.toolStep(key, noted.empty() ? line : noted, status, end == StepEnd::Unknown,
                         turn.stepLines.size() - 1);
       } catch (...) {
         // The step has happened. Not being able to save a line about it, on a
@@ -1125,10 +1143,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       shown["_meta"]["skink"]["steps"] = turn.stepLines;
     update(turn.sid, "tool_call_update", shown);
   };
+  // Only the live step names the entry and group, not the saved task or later messages.
+  const auto noted = [](PageStep step, StepEnd end) {
+    step.entry.clear();
+    step.group.clear();
+    return stepLine(step, end);
+  };
   const auto tell = [&](const PageStep &step, StepEnd end) {
     if (turn.siteTrace && end == StepEnd::Done)
       turn.siteTrace->act(page->origin, step.act, step.role, step.name, step.under, step.key, step.text);
-    tellLine(stepLine(step, end), end);
+    tellLine(stepLine(step, end), end, noted(step, end));
   };
   constexpr const char *partly =
       "Skink did part of that, then stopped. Look at the page before going "
@@ -1141,14 +1165,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     out.leftOn = page->origin;
     out.leftNotice = skippedSteps(steps, from);
     for (size_t j = from; j < steps.size(); ++j)
-      out.leftSteps += (j == from ? "" : ", then ") + steps[j].words();
+      out.leftSteps += (j == from ? "" : ", then ") + steps[j].words(false);
   };
   const auto leaveUndone = [&](size_t from) {
     if (from >= steps.size())
       return;
     remaining(from);
     for (size_t j = from; j < steps.size(); ++j)
-      turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words();
+      turn.undoneSteps += (j == from ? "" : ", then ") + steps[j].words(false);
     turn.undoneShown = skippedSteps(steps, from);
     if (!turn.stopped)
       turn.chat->leftNotice.defer(turn.undoneShown);
@@ -1170,15 +1194,29 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   // Nobody would be asked about this press by itself: it goes ahead, or shares
   // one yes with others. So only the model's word says it's harmless, given
   // beside everything else it had to think about.
-  const auto secondLook = [&](PageStep &step) {
+  const auto secondLook = [&](PageStep &step, bool onOwn) {
     // At "Do it for me" plain words that send nothing just go in, also when
     // the AI isn't sure what typing them does.
     if (step.act == "type" && step.effect == "unsure" &&
-        step.alwaysAsks.empty() && levelNow() == ActingLevel::OnOwn)
+        step.alwaysAsks.empty() && onOwn)
       step.effect = "none";
+    // Some lists send their form as soon as something is chosen, and nothing
+    // on the page says so. The window says whether this is a list from the
+    // element itself, in role, never from what a page calls it.
+    if (step.act == "choose" && !alwaysAsks(step) && onOwn)
+      step.effect = "unsure";
+    // An arrow moves a closed list's own choice, and a click in one whose
+    // entries all show chooses the one under it: the same reason choose
+    // always asks. Unlike a click elsewhere, nothing here waits on the
+    // model's own word that it's harmless.
+    if (!alwaysAsks(step) && onOwn &&
+        ((step.act == "press" && step.key.starts_with("Arrow") &&
+          step.role == "combobox") ||
+         (step.act == "click" && step.role == "option")))
+      step.effect = "unsure";
     if (!alwaysAsks(step) &&
         (step.act == "click" || step.key == "Enter" || step.key == "Space") &&
-        (steps.size() > 1 || (levelNow() == ActingLevel::OnOwn && !turn.asksEachPress)) &&
+        (steps.size() > 1 || (onOwn && !turn.asksEachPress)) &&
         !surelyHarmless(turn, *page, step))
       step.effect = "unsure";
   };
@@ -1186,8 +1224,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   for (size_t i = 0; i < steps.size(); ++i) {
     auto &step = steps[i];
     const string n = "\n" + to_string(i + 1) + ". ";
+    // Use one level for both decisions: a raise between them must not skip
+    // both the individual question and the list question. Still check for a
+    // lower level before asking and before acting.
+    const bool onOwn = i < listEnd ? !listAsked
+                                   : ended.empty() && levelNow() == ActingLevel::OnOwn;
     if (ended.empty() && !(listAsked && i < listEnd))
-      secondLook(step);
+      secondLook(step, onOwn);
+    testGate("SKINK_TEST_GATE_AFTER_LOOK");
     const bool alone = alwaysAsks(step);
     // The person can change their mind between steps, or while a question is up.
     const auto lowered = [&](bool asked) {
@@ -1216,7 +1260,6 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       const bool starts = alone || i >= listEnd;
       if (starts)
         listStart = i;
-      const auto level = levelNow();
       if (starts && !lowered(true)) {
         vector<PageStep> shown;
         if (alone) {
@@ -1263,13 +1306,13 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           }
           shown = {step};
         } else {
-          listAsked = !level || *level < ActingLevel::OnOwn ||
+          listAsked = !onOwn ||
                       (turn.asksEachPress &&
                        any_of(steps.begin() + i, steps.end(),
                               [](const auto &s) { return s.act != "type"; }));
           for (listEnd = i; listEnd < steps.size(); ++listEnd) {
             if (listAsked && listEnd > i)
-              secondLook(steps[listEnd]);
+              secondLook(steps[listEnd], onOwn);
             if (alwaysAsks(steps[listEnd]))
               break;
             shown.push_back(steps[listEnd]);
@@ -1287,7 +1330,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
           if (permission == "replied") {
             string rest;
             for (size_t j = i; j < min(steps.size(), i + 10); ++j)
-              rest += (rest.empty() ? "" : ", then ") + steps[j].words();
+              rest += (rest.empty() ? "" : ", then ") + steps[j].words(false);
             out.text = repliedInstead(turn, rest + " on " + page->origin, report);
             return out;
           }
@@ -1321,6 +1364,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       continue;
     }
     noteTypedIntoPage(turn, {{"actions", json::array({step.request()})}});
+    noteChosen(turn, step);
     // It may happen even if the turn is stopped before saying so. What was left
     // to the person must never be offered again after that, not even as "the
     // rest of what you asked": going through the request again could do it twice.
@@ -1331,7 +1375,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         *undone = nullptr;
     tell(step, StepEnd::Doing);
     testGate("SKINK_TEST_GATE_ACT");
-    logPageAction(turn, key, stepLine(step, StepEnd::Unknown), true);
+    logPageAction(turn, key, noted(step, StepEnd::Unknown), true);
     json r;
     bool sent = true;
     json about = {{"origin", page->origin},
@@ -1407,8 +1451,9 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         confirmed.push_back(std::move(*press));
       }
       turn.movedOn = true;
-      // What's typed may not be in the next look, so it isn't compared.
-      if (step.act == "type")
+      // What's typed or chosen may not be in the next look, so it isn't
+      // compared. The window has checked it.
+      if (step.act == "type" || step.act == "choose")
         turn.chat->look = {};
       else
         turn.chat->pressedSince = quotedName(step);
