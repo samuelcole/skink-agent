@@ -97,7 +97,7 @@ struct Session::Attempt {
 
 namespace {
 
-bool listed(const json &catalog, string_view name) {
+bool listed(const json &catalog, const string &name) {
   return any_of(catalog.begin(), catalog.end(),
                 [&](const auto &t) { return t.at("name") == name; });
 }
