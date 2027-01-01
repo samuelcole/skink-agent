@@ -1264,10 +1264,8 @@ void Session::askToSend(Turn &turn) {
   require(!turn.stopped);
 }
 
-// Call just before anything with the turn's words goes to its AI.
-void Session::sendsWords(Turn &turn) {
-  askToSend(turn);
-  turn.askedAI = true;
+// Notes that the turn's AI has its words, if the log doesn't say so yet.
+void Session::logSent(Turn &turn) {
   if (const auto who = exchange(turn.unlogged, ""); !who.empty())
     try {
       lock_guard<mutex> stream(taskStream);
@@ -1276,6 +1274,13 @@ void Session::sendsWords(Turn &turn) {
     } catch (...) {
       // Not known to have had it, so the person is asked before it's found.
     }
+}
+
+// Call just before anything with the turn's words goes to its AI.
+void Session::sendsWords(Turn &turn) {
+  askToSend(turn);
+  turn.askedAI = true;
+  logSent(turn);
   if (!turn.saying || exchange(turn.sent, true))
     return;
   lock_guard guard(memoryGuard);

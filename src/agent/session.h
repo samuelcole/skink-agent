@@ -301,7 +301,7 @@ private:
     bool onlyOpening = false; // the turn asked to open an address, and no more
     bool addressOnly = false; // the same, and it stays so once it's opened
     bool askedAI = false;     // an AI was given something of this turn
-    std::string unlogged; // the AI it waits for: logged once it gets the words
+    std::string unlogged; // its AI, until the log says that has the words
     // It had to wait for an online AI, so the window is asked again before the
     // words go: see askToSend(). unsent: there was no yes, and they never went.
     bool asksToSend = false, unsent = false;
@@ -544,6 +544,7 @@ private:
                    const std::string &text);
   void askToSend(Turn &turn);
   void sendsWords(Turn &turn);
+  void logSent(Turn &turn);
   void stopSaying(Turn &turn);
   std::optional<std::vector<MemoryWork>>
   typedBefore(Turn &turn, std::unique_lock<std::mutex> &guard);

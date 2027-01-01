@@ -41,7 +41,7 @@ The agent reads the logs as it starts, and sends what has neither, oldest first 
 - Each goes only to the account it was said to, once that account is used again and to the model then chosen there, or to the model on this computer. An online AI without an account can't be told from another at the same address, so its messages wait for the model on this computer.
 - After seven days it's given up, and the client is told. The service forgets an `id` after eight.
 - Deleting a task drops what it has waiting, and so does turning memory off. Leaving an account gives up what waits for it.
-- A message that was still waiting for its turn with its AI isn't sent, and nor is one in a log from before this.
+- Only a message whose words had reached its AI is sent, which a `sent` line in the log says. One that was still waiting its turn isn't, nor an address that Skink was only opening, nor one in a log from before this.
 - After a power cut, the end of a log can be missing.
 
 ## Settings requests

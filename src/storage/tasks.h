@@ -127,7 +127,8 @@ public:
   // thread, and the task needn't be open. Never makes a log.
   static void memoryDone(const std::string &root, const std::string &session,
                          const std::string &id);
-  // For a turn that had to wait, and so started without saying its provider.
+  // That AI has the words now. For a turn that had to wait, and so started
+  // without saying its provider, and for what's to be remembered.
   void sentTo(const std::string &provider);
   void disclosure(bool recalled);
   void text(const std::string &chunk, const std::string &needsEyes = {});

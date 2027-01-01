@@ -374,8 +374,7 @@ vector<TaskLog::Unsaved> TaskLog::unsaved(const string &root) {
           const auto note = eventField<json>(event, "memory", nullptr);
           Unsaved one{session, eventField<string>(event, "question", ""),
                       eventField<string>(note, "id", ""),
-                      eventField<string>(note, "at", ""),
-                      eventField<string>(event, "provider", "")};
+                      eventField<string>(note, "at", ""), ""};
           open = !one.text.empty() && regex_match(one.id, id) && regex_match(one.at, at);
           if (open)
             found.push_back(std::move(one));
@@ -396,7 +395,8 @@ vector<TaskLog::Unsaved> TaskLog::unsaved(const string &root) {
     } catch (...) {
       // A log that can't be read keeps nobody else's message from being saved.
     }
-    // One that never reached its AI isn't sent to it now.
+    // One that never reached its AI isn't sent to it now. turn_start only says
+    // which AI it was meant for.
     for (auto &one : found)
       if (!one.provider.empty())
         all.push_back(std::move(one));

@@ -66,4 +66,4 @@ A chat with a first turn already started, but not yet committed to `chats.json` 
 
 ## Memory
 
-`turn_start` can have `memory` (`id` and `at`), `turn_end` can have `memory: false`, and a `memory_done` line names an `id`: see [What was typed before Skink closed](memory.md#what-was-typed-before-skink-closed). A `memory_done` line has no `seq` and can come anywhere after its `turn_start`, also while the task isn't open. Replay skips it, as an older agent does.
+`turn_start` can have `memory` (`id` and `at`), and then a `sent` line follows once its AI has the words, also if the turn didn't have to wait; `turn_end` can have `memory: false`, and a `memory_done` line names an `id`: see [What was typed before Skink closed](memory.md#what-was-typed-before-skink-closed). A `memory_done` line has no `seq` and can come anywhere after its `turn_start`, also while the task isn't open. Replay skips it, as an older agent does.

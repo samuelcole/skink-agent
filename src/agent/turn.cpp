@@ -1479,6 +1479,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (!keepWords || !memoryEnabled || (turn.addressOnly && !turn.askedAI))
       return;
     turn.noted = false; // from here on memory says when it's done
+    logSent(turn);      // it's asked what to keep, if nothing else
     lock.unlock();
     try {
       retainTurn(turn, judge, visible);
@@ -1591,9 +1592,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       const bool marked = userTyped && browserClient && !handedBack;
       // One that waits can be stopped before its AI is told anything. Then no
       // AI may count as knowing it: see saidTo().
-      turn.unlogged = turn.queued ? provider.who() : "";
       turn.asksToSend = turn.queued && !turn.localTurn;
       turn.noted = typed && memoryEnabled && remembered(visible);
+      // What's to be remembered needs the same: if Skink closes first, its
+      // words mustn't go to that AI the next time. See TaskLog::unsaved().
+      turn.unlogged = turn.queued || turn.noted ? provider.who() : "";
       chat.task.turnStart(visible, handedBack, turn.looks,
                           turn.queued ? "" : provider.who(), marked, priorTurns, replaces,
                           turn.noted ? json{{"id", turn.messageId}, {"at", turn.typedAt}}

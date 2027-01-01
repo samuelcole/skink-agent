@@ -79,6 +79,38 @@ class Online(BaseHTTPRequestHandler):
             pass
 
 
+class Pages(BaseHTTPRequestHandler):
+    """The browser's page tools. A page doesn't finish loading until the test ends."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        method = request["method"]
+        if "id" not in request:
+            self.send_response(202)
+            self.end_headers()
+            return
+        if method == "initialize":
+            result = dict(protocolVersion="2025-03-26", capabilities=dict(tools={}), serverInfo=dict(name="pages", version="1"))
+        elif method == "skink/page_used":
+            result = dict(used=False)
+        elif method == "tools/list":
+            result = dict(tools=[dict(name=name, description=name, inputSchema=dict(type="object", properties={}))
+                                 for name in ("webpane_open", "webpane_snapshot", "webpane_point")])
+        else:
+            self.server.opening.set()
+            self.server.loaded.wait(20)
+            result = dict(content=[dict(type="text", text="{}")])
+        try:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)).encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
 class Agent:
     def __init__(self, skink, account):
         self.skink, self.serial = skink, 0
@@ -140,8 +172,8 @@ class Agent:
     def memory(self, action, **params):
         return self.rpc("_skink/memory", action=action, **params)
 
-    def task(self):
-        return self.rpc("session/new", cwd=self.skink.tmp, mcpServers=[])["sessionId"]
+    def task(self, servers=()):
+        return self.rpc("session/new", cwd=self.skink.tmp, mcpServers=list(servers))["sessionId"]
 
     def start(self, text, account="first", sid=None):
         """Sends it, and doesn't wait for anything."""
@@ -456,6 +488,31 @@ def closed_while_answering(skink):
     agent.becomes()
 
 
+def closed_while_a_page_opens(skink):
+    """An address that only Skink itself was opening went to no AI, and still doesn't."""
+    pages = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
+    pages.daemon_threads = True
+    pages.opening, pages.loaded = threading.Event(), threading.Event()
+    threading.Thread(target=pages.serve_forever, daemon=True).start()
+    try:
+        agent = skink.agent
+        agent.say(CELLO)
+        sid = agent.task([dict(name="pages", url=f"http://127.0.0.1:{pages.server_port}/mcp",
+                               headers=[dict(name="Authorization", value="Bearer " + "a" * 64)])])
+        agent.start("Open https://private.example/reset?code=canary-7", sid=sid)
+        agent.pump(pages.opening.is_set, "the page to open")
+        assert not any("canary-7" in chat for _, chat in skink.ai.chats), skink.ai.chats
+        threading.Timer(.5, pages.loaded.set).start()  # quitting waits for it
+        skink.close()
+        agent = skink.open()
+        agent.becomes(CELLO)
+        assert not skink.ai.judged and not agent.notices, skink.ai.judged
+    finally:
+        pages.loaded.set()
+        pages.shutdown()
+        pages.server_close()
+
+
 def tried_again(skink):
     """A question cut off by a crash is replaced by its next try, as ever, also
     once its words are saved. Quitting counts as a stop, and its question stays."""
@@ -573,7 +630,7 @@ def damaged_note(skink):
 # Each runs with one task at a time and with several, and both quits and kills.
 CASES = [remembers, forgets_by_name, forgets, slow_memory_keeps_order, forgotten_before_the_next_question,
          only_once, later_remember_stands, later_forget_stands, clock_set_back, turned_off_and_on,
-         said_while_off, turned_on_again_while_on, stopped, closed_while_answering, tried_again, task_deleted, task_deleted_in_line,
+         said_while_off, turned_on_again_while_on, stopped, closed_while_answering, closed_while_a_page_opens, tried_again, task_deleted, task_deleted_in_line,
          several_tasks, signed_out, signed_out_without_its_address, waited_too_long, log_from_before, damaged_note]
 
 
