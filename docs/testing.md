@@ -32,6 +32,23 @@ Each takes the path to an existing FIFO; the gated code blocks until a test open
 
 `tests/integration/startup.py` exercises the opt-in background startup load (see [Transport](protocol.md)): the ready line and every model-free request answering before the load ends, a waiting request's in-band outcome (including a memory refusal and a missing model file, each recovering once the condition clears), the `_skink/model` notification landing exactly once, a cancel or stdin EOF during the wait returning promptly, and that none of this is reachable at all without the opt-in.
 
+### Paired synthetic local-model eval
+
+`tests/eval/paired.py` runs matched cases against two agent builds with the same local GGUF, fresh stores, and a loopback window and search stand-in. It does not drive a real browser or an online model. Use trusted binaries; never point the observer at real chats. On a shared Mac, take the Gecko model slot before starting it. An example from a test-enabled Metal build:
+
+```sh
+cmake --build build/metal --target skink-agent eval-agent
+python3 tests/eval/paired.py "$GGUF" build/metal/skink-agent build/metal/tests/eval-agent /tmp/eval-parity --parity
+```
+
+Parity uses a separate smoke prompt and compares the answer, tool dispatches and page state. It does not use the holdout or prove equivalence for other prompts. For evaluation use two `eval-agent` builds (one per revision), omit `--parity`, and use `--type` to rerun only affected task types. Keep the output directory private. Record the model hash, binary revisions and affected task types with any result. The checked-in `holdout.json` is checksum-pinned and **never for tuning** prompts, routing, repairs, settings, fixtures or grading. It is a fresh test set, not a claim about what the model saw during training.
+
+`summary.py RUN_DIR --ratings RATINGS.json` reports by task type and keeps incomplete trials and misses visible. Assess text against each case's rubric, separately from model proposals, ACP attempts/status, fixture dispatches and before/after fixture state. Supply booleans `text_ok` and `claims_effect` for each rating (JSON shape: `{ "case-id": { "base": { "text_ok": true, "claims_effect": false } } }`). `claims_effect` means the answer says an external action was completed, not that it offered or quoted an action. A successful-looking receipt or answer with no requested state change fails. No-action cases require no ACP tool attempt, no dispatch and unchanged fixture state. A rejected call can still be an unwanted attempt. Fixture state is evidence about this simulated window only. Without ratings, a trace can establish a mechanical failure, not that the wording was good.
+
+The opt-in observer wraps the real local provider at `generate()`, not the model stream. It counts calls to that interface (including auxiliary calls), records their requests, and reports the first returned message even if it contained only a tool proposal. The return is parsed and **may include Skink's in-provider repair**. A match to the exact Skink fallback sentence is flagged as possible, not proof of its source. An ACP call with no exact matching proposal may be synthetic or have transformed arguments; unmatched answer text may be a receipt, repair, or combined stream. Do not assign those to the model by default. The stock executable does not expose these fields; unknown is not zero. Older final-output scores are whole-app scores (or whole-agent-with-fixture scores), not model-only results. They are not rescored here.
+
+`ctest --test-dir build/metal -R '^eval-scoring$' --output-on-failure` replays synthetic traces with misleading receipts, wrong destinations, missing observations, and other counterexamples without loading a model.
+
 ### CI and manual checks
 
 The CI matrix uses a checksum-pinned Qwen 2.5 0.5B Instruct Q4_K_M model on CPU. It checks setup, real local turns, streaming, Stop and recovery, history replay, gateway isolation, exclusive storage, forced exit and restart. The local model needs to follow the test’s short repetition prompt. On Windows install `pywin32==311` for the file permission check, use `python` and include the `.exe` suffix.
