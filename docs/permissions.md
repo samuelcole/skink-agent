@@ -17,6 +17,12 @@ The press needs its own yes even at “Do it for me”, and the usual checks aga
 
 A Gecko client marks a message the user typed with `_meta.skinkTyped`. Without the mark, its words may not go to a page if they match a memory.
 
+## Spoken commands
+
+Gecko's new window marks a message the person spoke with `_meta.skinkSpoken: true`, beside `skinkTyped`. For that one turn, a local or online model may use `browser_control`, the page's own scrolling, zoom, history and playback. Typed messages, Try again, Hand back, questions about a page, plain ACP clients and the next message never get it, and a mark that isn't exactly `true` counts as none. The window must set the mark only for words it heard itself, for one message, and never pass one on from a page. The old window is unchanged: its local model has `browser_control` for any message, and the mark does nothing.
+
+The window lists the tool with `_meta.skink.origin`. Without an origin, or with the site at “You drive”, nothing is done. **Play asks every time**, whatever the site's setting: the question's `toolCall._meta.skink.ask` is `{"kind": "control", "browser": {"origin", "action": "play"}}`, and only after a yes does the call carry `_meta.skink.approved: true`. The window must refuse Play without it, so an older agent can't start anything, and must refuse every control once the page it was listed for is gone, also while the question is up.
+
 ## Portable site permissions
 
 Keep `STORE/permissions/grants.json` with Skink when moving machines. Providers and ACP clients using that store share explicit site access, site defaults and tool approvals. Per-chat control, temporary access and user gestures stay with the client. A grant does not connect a new service or transfer sign-in state.

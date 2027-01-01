@@ -97,6 +97,11 @@ struct Session::Attempt {
 
 namespace {
 
+bool listed(const json &catalog, string_view name) {
+  return any_of(catalog.begin(), catalog.end(),
+                [&](const auto &t) { return t.at("name") == name; });
+}
+
 // Only the answer is Markdown. Skink's quoted control names have already
 // been shortened and stripped of inner quotes. Keep them literal here,
 // including bare addresses, without changing any tool result or step line.
@@ -687,20 +692,18 @@ std::string Session::hint(const Turn &turn, const string &asked) const {
         string(asksBeforePress(turn) ? kMayPress : "press nothing.") + "]\n";
   // A previous no-page refusal can otherwise outweigh the current tool
   // catalog. Keep this capability reminder out of saved chat and recall.
-  const auto hasControls = [&turn] {
-    return any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
-      return t.at("name") == "pages__browser_control";
-    });
-  };
   if (turn.localTurn && givenArchive(turn.catalog))
     // What to do next is said beside the results, and only there. Said here as
     // well, a small model weighed the two aloud instead of answering.
     prefix += "[If this asks about something they did, read, found or decided "
               "with you before, call tasks__search first. Don't search the "
               "web for it.]\n";
-  if (hasControls())
-    prefix += "[Open named items with pages__browser_choose. Page zoom "
-             "and scrolling are available via pages__browser_control.]\n";
+  if (listed(turn.catalog, kControl))
+    prefix += string("[") +
+              (listed(turn.catalog, "pages__browser_choose")
+                   ? "Open named items with pages__browser_choose. Page zoom and scrolling"
+                   : "Page zoom, scrolling, going back or forward and playback") +
+              " are available via pages__browser_control.]\n";
   if (turn.localTurn && any_of(turn.catalog.begin(), turn.catalog.end(),
                                [](const auto &t) { return siteTool(t.at("name")); }))
     prefix += "[Use the site's matching tool directly. If it needs an ID, "
@@ -717,24 +720,21 @@ std::string Session::instructions(const Turn &turn) const {
            "If a passage is already in the conversation, quote it. If a "
            "request needs an open page, say you cannot open it here. Do not "
            "ask which page to open or offer to open one.";
-  const auto hasControls = [&turn] {
-    return any_of(turn.catalog.begin(), turn.catalog.end(), [](const auto &t) {
-      return t.at("name") == "pages__browser_control";
-    });
-  };
   const string browser =
-      hasControls()
-          ? "Once a page opens, use the current tools even if they were "
+      listed(turn.catalog, kControl)
+          ? string("Once a page opens, use the current tools even if they were "
             "unavailable earlier. "
             "An explicit zoom request means browser zoom. Immediately call "
             "pages__browser_control with the matching action from its "
             "schema. "
             "Do not ask for clarification or give keyboard instructions "
-            "for zoom. "
-            "For named links or buttons, call "
-            "pages__browser_choose(target=title) "
-            "with the requested title even if the page was not read. "
-            "Use pages__browser_control only for direct control requests. "
+            "for zoom. ") +
+                (listed(turn.catalog, "pages__browser_choose")
+                     ? "For named links or buttons, call "
+                       "pages__browser_choose(target=title) "
+                       "with the requested title even if the page was not read. "
+                     : "") +
+                "Use pages__browser_control only for direct control requests. "
           : "If a page control is unavailable, ask which page to open "
             "before controlling it. ";
   return "You are Skink, a browser with page controls. Today is " + today() +

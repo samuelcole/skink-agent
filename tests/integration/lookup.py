@@ -197,6 +197,8 @@ class Server(BaseHTTPRequestHandler):
             text = json.dumps({"observedEffect": "mediaStarted", "date": "May 8"})
             if args["id"] != "omitted":
                 more = {"_meta": {"skink": {"observedEffect": args["id"]}}}
+        elif name == "browser_control" and s.control is not None:
+            text, failed, more = s.control
         elif name == "browser_control":
             text = "Completed " + args["action"]
         elif name in ("webpane_tool_run", "set_site_level", "webpane_act") and isinstance(s.page, dict):
@@ -230,7 +232,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
         taken=None, then_free=False, taken_again=None, freed_by=None, again=None, restart=None, answers=None,
         button=False, online_memory=False,
         stop_then=False, fails=False, late=False, archived=False, restart_after=False, on_own=False, preview=False, recalls=True, source="user_turn",
-        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False, diagnostics=False):
+        learning=False, private=False, files=None, memory_off=False, authoring=False, menus=None, wait=1, runs_tools=False, on_ask=None, last=None, plant=None, several=False, suggests=False, browsing=False, diagnostics=False, spoken=None, control=None):
     """One question to a fresh agent. Returns what each side saw. recall sends
     a remembered detail along, and is the answer to any permission request, or
     the answer for each tool, allowing the rest. then is a second question in
@@ -290,6 +292,7 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
     server.results, server.hang, server.page = results, cancel is True, page
     server.online_release = threading.Event()
     server.open_page, server.raw_meta = open_page.copy() if isinstance(open_page, list) else open_page, raw_meta
+    server.control = control
     server.searching, server.release = threading.Event(), threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -436,6 +439,8 @@ def run(script, tools=(OPEN, READ, POINT), search_status=200, question="when doe
             threading.Thread(target=stop, daemon=True).start()
         if quick:
             meta.setdefault("_meta", {})["skinkQuick"] = quick
+        if spoken is not None:  # what the window says of the first message only
+            meta["_meta"] = {"skinkTyped": True, **meta.get("_meta", {}), **spoken}
         ended, updates = rpc("session/prompt", sessionId=sid, prompt=prompt, **meta)
         server.release.set()
         if other:
@@ -5479,6 +5484,119 @@ def _():
             assert any(w["x-skink"]["runs"] >= 2 for w in guide["workflows"]), guide
             assert "second time these steps worked" not in str(r["seen"]) and "topics" not in str(guide)
             assert "hunter2-Tulip" not in str(guide)
+
+
+# The window lists this only while it answers words the person spoke to it. The
+# agent goes by the window's mark too, whatever is listed.
+CONTROL = {**tool("browser_control", action=dict(type="string", enum=["scroll_down", "zoom_in", "back", "play", "pause"])),
+           "_meta": {"skink": {"origin": "https://library.example"}}}
+SPOKEN = dict(skinkSpoken=True)
+CONTROLS = dict(tools=(OPEN, READ, POINT, CONTROL), mode="gecko", open_page=dict(host="library.example", path="/", title="Hours"))
+
+
+def names_given(r, at=0):
+    """The names of the tools a model was given."""
+    return set(r["seen"][at]["tools"])
+
+
+def both(script, **how):
+    """The same turn with the local model, then an online one."""
+    for online in (False, True):
+        yield online, run(script, online=online, **{**CONTROLS, **how})
+
+
+@check("spoken words let a local or online model use the page's controls")
+def _():
+    scroll = call("browser_control", action="scroll_down")
+    for online, r in both([scroll, {"text": "Scrolled down."}], question="Scroll down", spoken=SPOKEN):
+        assert "pages__browser_control" in names_given(r), names_given(r)
+        assert r["calls"] == [("browser_control", {"action": "scroll_down"})], r["calls"]
+        assert not r["asked"] and r["said"] == "Scrolled down.", r["said"]
+        # The control that finds a button by name stays with the old window.
+        sent = json.dumps(r["seen"][0])
+        assert "browser_choose" not in sent, "told of a tool it doesn't have"
+
+
+@check("only the window's mark on this very message gives a model the controls")
+def _():
+    scroll = call("browser_control", action="scroll_down")
+    for how in (dict(spoken={}), dict(spoken=dict(skinkSpoken=False)), dict(spoken=dict(skinkSpoken="true")),
+                dict(spoken=dict(skinkSpoken=1)), dict(spoken=dict(skinkSpoken=True, skinkTyped=False)),
+                dict(spoken=dict(skinkSpoken=True, skinkRetry=True)), dict(spoken=dict(skinkSpoken=True, skinkHandBack=True))):
+        for online, r in both([scroll, ANSWER, ANSWER, ANSWER], question="Scroll down", **how):
+            assert not r["calls"] and "pages__browser_control" not in names_given(r), (how, online, r["calls"])
+    # Another client can write the mark, but it isn't the window.
+    r = run([scroll, ANSWER, ANSWER], question="Scroll down", spoken=SPOKEN, online=True, **{**CONTROLS, "mode": "acp"})
+    assert not r["calls"] and "pages__browser_control" not in names_given(r)
+
+
+@check("the spoken mark ends with its turn")
+def _():
+    scroll = call("browser_control", action="scroll_down")
+    for online, r in both([scroll, {"text": "Scrolled down."}, scroll, ANSWER, ANSWER], question="Scroll down", spoken=SPOKEN, then="Scroll down"):
+        assert len(r["calls"]) == 1, r["calls"]
+        assert "pages__browser_control" not in names_given(r, 2)
+    for online in (False, True):
+        r = run([scroll, {"text": "Scrolled down."}], question="Scroll down", spoken=SPOKEN, online=online,
+                restart=[scroll, ANSWER, ANSWER], then="Scroll down", **CONTROLS)
+        assert len(r["calls"]) == 1, r["calls"]
+
+
+@check("the old window keeps its controls and ignores the spoken mark")
+def _():
+    zoom = call("browser_control", action="zoom_in")
+    for spoken in (None, SPOKEN):
+        r = run([zoom, {"text": "Zoomed in."}], question="Zoom in", old_ui=True, spoken=spoken, **CONTROLS)
+        assert r["calls"] == [("browser_control", {"action": "zoom_in"})] and not r["asked"], r["calls"]
+        r = run([zoom, ANSWER], question="Zoom in", old_ui=True, online=True, spoken=spoken, **CONTROLS)
+        assert not r["calls"] and "pages__browser_control" not in names_given(r)
+
+
+@check("spoken Play asks every time, and the window hears only a real yes")
+def _():
+    play = call("browser_control", action="play")
+    for trusted in (None, "https://library.example", dict(access=["https://library.example"], acting=dict(ceiling=4, useAsDefault=True))):
+        for online, r in both([play, {"text": "Playing."}], question="Play the video", spoken=SPOKEN, recall="allow",
+                              trusted=trusted, on_own=True):
+            assert r["asked"] == ["pages__browser_control"], r["asked"]
+            assert r["questions"][0]["_meta"]["skink"]["ask"] == dict(
+                kind="control", browser=dict(origin="https://library.example", action="play")), r["questions"]
+            assert r["calls"] == [("browser_control", {"action": "play"})] and r["metas"][0]["skink"]["approved"] is True
+    for online, r in both([play, play, {"text": "Playing."}], question="Play the video", spoken=SPOKEN, recall="allow"):
+        assert len(r["asked"]) == len(r["calls"]) == 2, "one yes covered two"
+    for online, r in both([play, play, {"text": "Not played."}], question="Play the video", spoken=SPOKEN, recall="deny"):
+        assert not r["calls"] and len(r["asked"]) == 1, (r["calls"], r["asked"])
+        assert "Denied" not in r["said"], r["said"]
+    for online, r in both([play, {"text": "Not played."}], question="Play the video", spoken=SPOKEN, recall="nothing"):
+        assert not r["calls"] and len(r["asked"]) == 1
+    # Pausing is never asked about, so the window isn't told of a yes.
+    for online, r in both([call("browser_control", action="pause"), {"text": "Paused."}], question="Pause", spoken=SPOKEN):
+        assert len(r["calls"]) == 1 and "approved" not in json.dumps(r["metas"][0] or {})
+
+
+@check("a control on a page that changed or is the person's isn't tried again")
+def _():
+    play = call("browser_control", action="play")
+    changed = ("The page changed, so nothing was done.", True, {})
+    for online, r in both([play, {"text": "The page changed."}], question="Play the video", spoken=SPOKEN, recall="allow", control=changed):
+        assert len(r["calls"]) == 1 and "changed" in r["said"], r["said"]
+    used = ("Not done: the user is using the page.", True, {"structuredContent": {"skink": "page_in_use"}})
+    scroll = call("browser_control", action="scroll_down")
+    for online, r in both([scroll, scroll, {"text": "You're using the page."}], question="Scroll down", spoken=SPOKEN, control=used):
+        assert len(r["calls"]) == 1, r["calls"]
+        # The page itself can still be handed back, but not as a step to repeat.
+        assert all(o == ({"doing": "Back to library.example"}, "") for o in offers(r["updates"])), offers(r["updates"])
+
+
+@check("controls go by the site's limit, and need the window to name the site")
+def _():
+    scroll = call("browser_control", action="scroll_down")
+    drive = dict(access=[], acting=dict(ceiling=1))
+    for online, r in both([scroll, {"text": "You drive here."}], question="Scroll down", spoken=SPOKEN, trusted=drive):
+        assert not r["calls"] and not r["asked"], r["calls"]
+    nameless = {k: v for k, v in CONTROL.items() if k != "_meta"}
+    for online, r in both([scroll, {"text": "I couldn't."}], question="Scroll down", spoken=SPOKEN, tools=(OPEN, READ, POINT, nameless)):
+        assert not r["calls"], r["calls"]
 
 
 # "1/2" runs every other check, so that a slow computer has time for all of them.
