@@ -7,6 +7,14 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
+// No diagnostic input comes from a turn except these closed sets.
+enum class TurnError {
+  unknown, memory, modelMissing, context, refused, signedOut, http, emptyReply,
+  noSpace, jsonError, system, runtime, logic, allocation
+};
+enum class TurnStage { worker, start, prepare, catalog, completion, tool, save, reply };
+void diagnoseTurn(const std::string &root, TurnError kind, TurnStage stage) noexcept;
+
 // Tasks run side by side and share it, so it locks itself. A change is on disk
 // before it returns.
 class ChatStore {

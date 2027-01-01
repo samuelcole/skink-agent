@@ -4,6 +4,7 @@
 #include "platform/platform.h"
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <limits>
@@ -25,6 +26,25 @@ static string now() {
   strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
   return stamp;
 }
+void diagnoseTurn(const string &root, TurnError kind, TurnStage stage) noexcept {
+  static constexpr const char *kinds[] = {
+      "unknown", "memory", "model_missing", "context_too_long", "refused",
+      "signed_out", "http", "empty_reply", "no_space", "json", "system",
+      "runtime", "logic", "allocation"};
+  static constexpr const char *stages[] = {
+      "worker", "start", "prepare", "catalog", "completion", "tool", "save", "reply"};
+  static_assert(size(kinds) == size_t(TurnError::allocation) + 1);
+  static_assert(size(stages) == size_t(TurnStage::reply) + 1);
+  const auto error = kinds[size_t(kind)], step = stages[size_t(stage)];
+  fprintf(stderr, "skink-agent: turn failed kind=%s stage=%s\n", error, step);
+  try {
+    appendDiagnostic(nativePath(root) / "turn-errors.log",
+                     now() + " kind=" + error + " stage=" + step + "\n");
+  } catch (...) {
+    // A failed diagnostic write must not suppress the original reply.
+  }
+}
+
 json ChatStore::info(const string &key, const json &defaults) const {
   lock_guard lock(guard);
   const auto &entry = sessions.at(key);

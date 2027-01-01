@@ -39,6 +39,10 @@ void prepareStore(const std::filesystem::path &tmp, const std::string &data);
 void appendStore(const std::filesystem::path &path, const std::string &line,
                  bool create = true);
 
+// Best-effort private diagnostic. Lock the file itself across processes and
+// start it over before appending would exceed 16 KiB.
+void appendDiagnostic(const std::filesystem::path &path, std::string_view line);
+
 // Runs critical() while holding an exclusive, cross-process file lock on
 // "lock" inside directory, releasing it before returning (or on throw).
 // Unlike lockStore (held for the process's whole lifetime), this is safe to
