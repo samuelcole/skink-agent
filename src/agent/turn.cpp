@@ -1128,15 +1128,35 @@ bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
                  true) == "no";
 }
 // Whether an answer gives what was asked for. In doubt it does, so that nothing
-// is searched for needlessly.
-bool Session::givesIt(Turn &turn, Provider &provider, const string &asked,
-                      const string &answer) {
-  return asked.empty() || asked.size() > 4000 ||
-         yesOrNo(turn, provider,
-                 "A user asked:\n" + asked + "\n\nThey got this answer:\n" +
-                     answer.substr(0, 4000) +
-                     "\n\nDoes the answer give the user what they asked for?",
-                 true) != "no";
+// is searched for needlessly. The page goes along: a small model that took
+// "tutor wanted" for a tutor says so in an answer that looks fine by itself.
+// It can't compare who wants what in one question, so each side is asked apart.
+Session::Gives Session::givesIt(Turn &turn, Provider &provider,
+                                const string &asked, const string &answer,
+                                const string &page) {
+  if (asked.empty() || asked.size() > 4000)
+    return Gives::yes;
+  if (yesOrNo(turn, provider,
+              "A user asked:\n" + asked + "\n\nThis page was opened for them:\n" +
+                  page + "\n\nThey got this answer:\n" +
+                  excerpt_detail::utf8SafeCut(answer, 4000) +
+                  "\n\nIs the user's question answered, whether the news is "
+                  "good or bad?",
+              true) == "no")
+    return Gives::no;
+  // An advert says what it is near the top.
+  return yesOrNo(turn, provider,
+                 "Here is a web page:\n" + excerpt_detail::utf8SafeCut(page, 3000) +
+                     "\n\nIs the writer of this page asking for something, "
+                     "rather than offering it or giving information?",
+                 true) == "yes" &&
+                 yesOrNo(turn, provider,
+                         "A user asked:\n" + asked +
+                             "\n\nIs the user offering or selling something, "
+                             "or looking for work?",
+                         true) == "no"
+             ? Gives::wanted
+             : Gives::yes;
 }
 // What's left of a request once the step that was left has been tried.
 json Session::unnamed(const json &step) {
@@ -1232,22 +1252,28 @@ bool Session::shownBefore(const Turn &turn) {
 }
 // Which page the answer comes from, decided once, before it's shown: the same
 // choice picks the words, what's pointed at and the page that stays open. It's
-// the first page if the other was never read, or if the passage the model
-// meant is only there. Its new words may still be the right ones then: the
-// first answer was put aside because it didn't give what was asked.
+// the first page if the other was never read, if the passage the model meant is
+// only there, or if the other doesn't give what was asked either: the first
+// answer may have been put aside by mistake. An advert from someone looking for
+// the same thing never comes back that way. With the passage on the first page,
+// the new words may still be the right ones.
 common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
                                       const string &asked, common_chat_msg got,
                                       bool usable) {
+  auto &before = turn.before;
   const bool there = shownBefore(turn);
-  turn.before.shows = !turn.before.read || there;
-  if (!turn.before.shows)
+  before.shows = !before.read || there;
+  // Nothing to judge: what's said next is asked for again.
+  if (!before.shows && (!usable || before.wanted))
     return got;
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
-  if (!turn.before.read || !usable ||
-      !givesIt(turn, provider, asked, got.content)) {
-    got.content = turn.before.answer;
+  if (!before.read || !usable ||
+      givesIt(turn, provider, asked, got.content,
+              there ? before.text : turn.loaded.text) != Gives::yes) {
+    before.shows = true;
+    got.content = before.answer;
     // "It doesn't say" beside a highlighted passage would contradict itself.
-    turn.before.missed.clear();
+    before.missed.clear();
   }
   return got;
 }
@@ -2590,8 +2616,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   got.content != noToolSummaryReply(sent.back())) {
                 const auto others = unopened(turn.searchText, messages);
                 turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
-                if (!others.empty() &&
-                    !givesIt(turn, provider, asked, got.content)) {
+                const auto gives =
+                    others.empty() ? Gives::yes
+                                   : givesIt(turn, provider, asked, got.content,
+                                             turn.loaded.text);
+                if (gives != Gives::yes) {
                   turn.triedAnother = true;
                   try {
                     json list = json::array();
@@ -2639,6 +2668,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                       turn.before.text = turn.loaded.text;
                       turn.before.answer = got.content;
                       turn.before.said = turn.said.size();
+                      turn.before.wanted = gives == Gives::wanted;
                       got = std::move(next);
                       got.content.clear();
                       // Whatever else the call holds never leaves.

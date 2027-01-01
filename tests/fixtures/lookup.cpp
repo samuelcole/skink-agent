@@ -7,6 +7,7 @@
 // SKINK_TEST_ONLINE makes it stand in for an online model.
 #include "providers/completion.h"
 #include "providers/provider.h"
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <thread>
@@ -25,15 +26,19 @@ public:
   }
   string start() override { return "fixture"; }
   common_chat_msg generate(const Generation &step) override {
-    // Skink asks whether an answer gives what was asked. A reply with "gives"
-    // in it is for that question alone. Without one, it's yes, and not noted.
-    if (step.messages.back().content.find("give the user what they asked for?") !=
-            string::npos &&
-        !(next < script.size() && script.at(next).contains("gives"))) {
-      common_chat_msg yes;
-      yes.content = "yes";
-      return yes;
-    }
+    // What Skink asks about an answer and its page. A reply with the question's
+    // own key in it is for that question alone. Without one it gets the usual
+    // answer, and isn't noted.
+    for (const auto &[words, key, usual] :
+         {array{"Is the user's question answered", "gives", "yes"},
+          array{"Is the writer of this page asking", "wanted", "no"},
+          array{"Is the user offering or selling", "offers", "no"}})
+      if (step.messages.back().content.find(words) != string::npos &&
+          !(next < script.size() && script.at(next).contains(key))) {
+        common_chat_msg reply;
+        reply.content = usual;
+        return reply;
+      }
     json seen = {{"messages", json::array()}, {"tools", json::array()}};
     for (const auto &m : step.messages)
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});

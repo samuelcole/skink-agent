@@ -1010,6 +1010,7 @@ def _():
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, FOUND, ANSWER], results=TWO)
     assert r["said"] == ANSWER["text"] and opened(r) == [NEWS["args"]["url"], GOOD["args"]["url"]], (r["said"], r["calls"])
     judged, asked = r["seen"][4], r["seen"][5]
+    assert "closes at 8 p.m. on Tuesday" in judged["messages"][0]["content"], judged
     assert len(judged["messages"]) == 1 and NOT_THERE["text"] in judged["messages"][0]["content"] and not judged["tools"], judged
     note = asked["messages"][-1]["content"]
     # Only what isn't open yet, and only opening is offered.
@@ -1029,10 +1030,41 @@ def _():
         assert r["said"] == NOT_THERE["text"] and opened(r) == [NEWS["args"]["url"]], (gives, r["said"], r["calls"])
 
 
+@check("a right answer put aside by mistake comes back when the other page doesn't give one")
+def _():
+    first, second = NEWS["args"]["url"], GOOD["args"]["url"]
+    pages = {first: "Kitchen 11:30 to 2:30", second: "Friendly, with a sunny yard."}
+    right, lost = {"text": "No, the kitchen closes at 2:30."}, {"text": "I couldn't find out."}
+    r = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, lost, NOT_GIVEN], results=TWO, page=pages)
+    assert r["said"] == right["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
+    # Each answer is judged beside the page it came from.
+    judged = [s["messages"][0]["content"] for s in r["seen"] if "question answered" in s["messages"][0]["content"]]
+    assert len(judged) == 2 and pages[first] in judged[0] and right["text"] in judged[0], judged
+    assert pages[second] in judged[1] and lost["text"] in judged[1] and pages[first] not in judged[1], judged
+
+
+@check("an advert from someone who wants the same thing isn't the answer")
+def _():
+    first, second = NEWS["args"]["url"], GOOD["args"]["url"]
+    pages = {first: "Tutor wanted for my son, $25", second: "Lessons from $35"}
+    advert, found = {"text": "A tutor is available for $25."}, {"text": "Lessons cost $35."}
+    gives, wanted, seeks = {"gives": 1, "text": "yes"}, {"wanted": 1, "text": "Yes."}, {"offers": 1, "text": "No."}
+    r = run([*FIRST, advert, gives, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
+    assert r["said"] == found["text"] and opened(r) == [first, second], (r["said"], r["calls"])
+    # It doesn't come back when the other page has nothing.
+    r = run([*FIRST, advert, gives, wanted, seeks, GOOD, READ_IT, NOT_THERE, NOT_GIVEN], results=TWO, page=pages)
+    assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second], (r["said"], r["calls"])
+    # For someone with lessons to give, it's just what they asked for.
+    r = run([*FIRST, advert, gives, wanted, {"offers": 1, "text": "Yes."}, GOOD], results=TWO, page=pages)
+    assert r["said"] == advert["text"] and opened(r) == [first], (r["said"], r["calls"])
+
+
 @check("another result is tried once a message, and never the same page again")
 def _():
-    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, NOT_THERE, NOT_GIVEN, NEWS, ANSWER], results=TWO)
-    assert r["said"] == NOT_THERE["text"] and len(opened(r)) == 2, (r["said"], r["calls"])
+    # Neither page gives it, so the first answer stays, beside its own page.
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, {"text": "Nor does this one."}, NOT_GIVEN, NEWS, ANSWER], results=TWO)
+    first, second = NEWS["args"]["url"], GOOD["args"]["url"]
+    assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
     # The only other result is the page it has open, written another way.
     same = [TWO[0], dict(TWO[0], url=TWO[0]["url"] + "/#top")]
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, NEWS, ANSWER], results=same)

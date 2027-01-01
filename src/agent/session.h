@@ -284,6 +284,7 @@ private:
       bool over = false;  // it didn't open, or wants a person: answer stands
       bool lost = false;  // nothing else loaded, and this one may be gone
       bool shows = false; // the answer given is from this page, not the other
+      bool wanted = false; // it's from someone looking for the same thing
     } before;
     // The window stopped saying what it offers, so nothing more is done.
     bool toolsLost = false;
@@ -894,8 +895,10 @@ private:
   void pageClosed(const std::string &key);
   void endResumed(Turn &turn);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
-  bool givesIt(Turn &turn, Provider &provider, const std::string &asked,
-               const std::string &answer);
+  // wanted: the page is an advert from someone looking for the same thing.
+  enum class Gives { yes, no, wanted };
+  Gives givesIt(Turn &turn, Provider &provider, const std::string &asked,
+                const std::string &answer, const std::string &page);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
   bool pageUsed(Turn &turn, bool reporting = false);
