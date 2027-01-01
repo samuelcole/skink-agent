@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import queue
 import random
+from socketserver import TCPServer
 import subprocess
 import tempfile
 import threading
@@ -102,9 +103,17 @@ class Window(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class LoopbackHTTPServer(HTTPServer):
+    def server_bind(self):
+        # HTTPServer.server_bind would reverse-resolve even our numeric
+        # address, outside the request deadline. This fixture never needs DNS.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 @contextmanager
 def window(initial_page):
-    with HTTPServer(("127.0.0.1", 0), Window) as server:
+    with LoopbackHTTPServer(("127.0.0.1", 0), Window) as server:
         server.state = dict(url=initial_page, highlight=None, presses=0, looked_up=None)
         server.calls = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)

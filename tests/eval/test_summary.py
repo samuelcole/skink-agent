@@ -77,7 +77,8 @@ class Scoring(unittest.TestCase):
             with build_opener(ProxyHandler({})).open(req, timeout=3) as result:
                 self.assertFalse(json.load(result)["result"]["isError"])
 
-        with window(None) as server:
+        with patch("socket.getfqdn", side_effect=AssertionError("loopback fixture must not use DNS")), \
+                window(None) as server:
             before = server.state.copy()
             dispatch(server, "webpane_open", {"url": MAP})
             dispatch(server, "webpane_act", {"actions": [{"ref": "e1", "do": "click"}]})
