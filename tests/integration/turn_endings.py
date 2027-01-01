@@ -69,7 +69,7 @@ class AI(BaseHTTPRequestHandler):
             server.requests.append(request["messages"])
         question = [m["content"] for m in request["messages"] if m["role"] == "user"][-1]
         stepped = request["messages"][-1]["role"] == "tool"
-        if "fail" in question and server.failures:
+        if "tools" in request and "fail" in question and server.failures:
             server.failures -= 1
             self.send_error(503)
             return
@@ -438,6 +438,7 @@ def killed_after_the_answer_is_saved(world):
         deadline = time.monotonic() + WAIT
         while not held.exists() and time.monotonic() < deadline:
             time.sleep(.02)
+        assert held.exists(), "the agent never asked memory to keep the message"
         assert (world.saved(), world.closed()) == ([(question, WHOLE)], []), "killed at the wrong time to test this"
         agent.kill()
         live = shown(agent.messages)
