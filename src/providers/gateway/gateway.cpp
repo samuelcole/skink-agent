@@ -2,6 +2,7 @@
 #include "providers/completion.h"
 #include "providers/provider.h"
 #include <algorithm>
+#include <cstdlib>
 #include <hash/hash.h>
 #include <iostream>
 #include <regex>
@@ -21,6 +22,17 @@ string gatewayRequestApi(const string &api) {
   return api == "https://otari.ai/api/v1" || api == "https://otari.ai/v1"
              ? "https://api.otari.ai/api/v1"
              : api;
+}
+static bool officialOtari(const string &api) {
+  if (api == "https://api.otari.ai/api/v1" || api == "https://eu.api.otari.ai/api/v1")
+    return true;
+  // The packaged headless harness uses the same loopback-only exception as
+  // the browser. Never let a remote custom service attest these facts.
+  const auto *fixture = getenv("SKINK_TEST_OTARI");
+  if (!fixture || !api.starts_with("http://127.0.0.1:"))
+    return false;
+  const string expected(fixture);
+  return api == expected + "/v1" || api == expected + "/api/v1";
 }
 // How often one step is asked, and the seconds that are worth waiting between.
 constexpr int kTries = 5;
@@ -48,7 +60,8 @@ public:
       try {
         require(!*left);
         return chatCompletion(step, stop, api + "/chat/completions", model, key,
-                              nullptr, false, &omitTemperature, left.get());
+                              nullptr, false, &omitTemperature, left.get(),
+                              officialOtari(api));
       } catch (const Refused &refused) {
         const long wait =
             refused.retryAfter ? refused.retryAfter : 1L << (tries - 1);

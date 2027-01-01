@@ -826,7 +826,11 @@ string Session::askAlone(Turn &turn, Provider &provider,
   } join{done, clock};
   string said;
   try {
-    said = provider.generate({turn.sid, {asked}, {}, {}, false, &over}).content;
+    const auto track = watchOtari(turn);
+    const vector<common_chat_msg> messages{asked};
+    Generation step{turn.sid, messages, {}, {}, false, &over};
+    step.otari = turn.aiSnapshot.is_object() ? &track : nullptr;
+    said = provider.generate(step).content;
   } catch (const ModelMissing &) {
     throw;
   } catch (const MemoryRefusal &) {
@@ -1264,7 +1268,9 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       }
       if (!turn.localTurn)
         dropOldLooks(sent);
+      const auto track = watchOtari(turn);
       Generation step{turn.sid, sent, tools, chunk, speakOnly, &turn.stopped};
+      step.otari = turn.aiSnapshot.is_object() ? &track : nullptr;
       if (turn.line)
         step.held = &held;
       auto reply = provider.generate(step);
@@ -1454,6 +1460,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
   turn.lastToolName.clear();
   turn.saying = turn.sent = turn.addressOnly = turn.askedAI = false;
   turn.noted = false;
+  turn.otariWriteFailed = false;
   turn.asksToSend = turn.unsent = false;
   turn.said.clear();
   turn.done.clear();
@@ -1511,7 +1518,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         chat.task.turnEnd(stopReason, tool, failedOpenRequest, provider.company,
                           stopReason == "signed_out" ? turn.left.value_or(stopReason)
                                                      : stopReason,
-                          turn.noted && !turn.closing);
+                          turn.noted && !turn.closing, turn.otariWriteFailed);
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
@@ -2919,6 +2926,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       } catch (...) {
         // The answer stands, and a later turn can still teach this.
       }
+    const bool watchLesson = taught.has_value() && turn.aiSnapshot.is_object() && !turn.localTurn;
+    if (watchLesson)
+      try {
+        lock_guard stream(taskStream);
+        chat.task.otariLesson(true);
+      } catch (...) {
+        turn.otariWriteFailed = true;
+      }
     const string ending = stopsHere ? "max_turn_requests" : "end_turn";
     closeTurn(ending);
     turn.active = false;
@@ -2933,6 +2948,10 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     if (taught)
       try {
         learnSites(turn, *taught, provider);
+        if (watchLesson && !turn.otariWriteFailed) {
+          lock_guard stream(taskStream);
+          chat.task.otariLesson(false);
+        }
       } catch (...) {
       }
   } catch (Truncated &) {

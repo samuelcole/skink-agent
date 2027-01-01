@@ -146,12 +146,17 @@ class Fixture(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        for name, value in getattr(self.server, "otari_headers", []):
+            self.send_header(name, value)
         self.end_headers()
 
         def event(delta, finish=None):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
+        if text == "cut the stream":
+            event({"content": "Partial answer."})
+            return
         if text == "before silence" or (prompt["role"] == "tool" and hasattr(self.server, "steps")):
             if self.server.steps:
                 words, tool, args = self.server.steps.pop(0)
@@ -757,6 +762,87 @@ def chat_provenance(server, store):
                                           "_meta": {"skinkAI": quick}})[1] == "hello world"
         log = next(Path(store).rglob(f"{sid}.jsonl"))
         assert not any("ai" in json.loads(row) for row in log.read_text().splitlines())
+
+    # An official-route stand-in must leave response facts in the local task,
+    # not only the model selection facts that were known before it answered.
+    # The identical response from a custom server must not attest anything.
+    provider_header, paid_header = "Otari-Provider", "Otari-Deployment-Paid"
+    paid = [(provider_header, "fireworks"), (paid_header, "true"),
+            ("Otari-Attempt-Count", "1"), ("Otari-Fallback", "false")]
+    previous = os.environ.pop("SKINK_TEST_OTARI", None)
+    try:
+        for case, headers, hosted, proven in (
+            ("custom", paid, None, False),
+            ("listed", paid, "yes", True),
+            ("own key", [(paid_header, "false"), paid[0], *paid[2:]], "no", False),
+            ("missing", [], "unknown", False),
+            ("contradictory", [*paid, (paid_header, "false")], "unknown", False),
+            ("unlisted", [(provider_header, "unknown-hosted"), *paid[1:]], "yes", False),
+            ("routed retry", [*paid[:2], ("Otari-Attempt-Count", "2"), ("Otari-Fallback", "true")], "yes", False),
+        ):
+            if case != "custom":
+                os.environ["SKINK_TEST_OTARI"] = api.removesuffix("/v1")
+            server.otari_headers = headers
+            with agent(api, store, account="first-account") as p:
+                sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+                assert rpc(p, "session/prompt", {"sessionId": sid,
+                           "prompt": [{"type": "text", "text": "world"}],
+                           "_meta": {"skinkAI": quick}})[1] == "hello world"
+                crossing = rpc(p, method, {"sessionId": sid, "account": "first-account", "target": target})[0]["result"]
+                assert crossing["retentionCrossing"] == "fromZero", (case, crossing)
+                assert (crossing.get("priorOtariNoTraining") is True) == proven, (case, crossing)
+            log = next(Path(store).rglob(f"{sid}.jsonl"))
+            results = [row for line in log.read_text().splitlines()
+                       if (row := json.loads(line))["type"] == "otari_result"]
+            assert [result["hosted"] for result in results] == ([] if hosted is None else [hosted]), (case, results)
+            if not proven:
+                continue
+            assert results[0]["provider"] == "fireworks", results
+            if old := os.environ.get("SKINK_TEST_R6_AGENT"):
+                with agent(api, store, account="first-account", binary=old) as p:
+                    reply, chunks = rpc(p, "session/load", {"sessionId": sid, "cwd": store})
+                    assert "result" in reply and "hello world" in chunks, (reply, chunks)
+            with agent(api, store, account="first-account") as p:
+                assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
+                def hosted_crossing():
+                    return rpc(p, method, {"sessionId": sid, "account": "first-account", "target": target})[0]["result"]
+                assert hosted_crossing().get("priorOtariNoTraining") is True
+                original = log.read_text()
+                head, *tail = original.splitlines()
+                prior = [{"type": "turn_start", "question": "An older queued turn"},
+                         {"type": "text", "text": "An older answer"},
+                         {"type": "turn_end", "stopReason": "end_turn"}]
+                events = prior + [json.loads(row) for row in tail]
+                log.write_text(head + "\n" + "\n".join(json.dumps(dict(event, seq=i))
+                               for i, event in enumerate(events, 1)) + "\n")
+                assert hosted_crossing() == {"priorUse": "online", "retentionCrossing": "fromZero"}
+                log.write_text(original)
+                server.otari_headers = [(provider_header, "deepinfra"), *paid[1:]]
+                def say_again(words):
+                    return rpc(p, "session/prompt", {"sessionId": sid,
+                               "prompt": [{"type": "text", "text": words}], "_meta": {"skinkAI": quick}})
+                assert say_again("two hosted providers")[1] == "hello two hosted providers"
+                assert hosted_crossing().get("priorOtariNoTraining") is True
+                server.otari_headers = [(paid_header, "false"), paid[0], *paid[2:]]
+                assert say_again("mixed keys")[1] == "hello mixed keys"
+                assert "priorOtariNoTraining" not in hosted_crossing()
+                sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+                server.otari_headers = paid
+                assert say_again("before the cut")[1] == "hello before the cut"
+                assert hosted_crossing().get("priorOtariNoTraining") is True
+                say_again("cut the stream")
+                assert "priorOtariNoTraining" not in hosted_crossing()
+                assert say_again("after an interrupted send")[1] == "hello after an interrupted send"
+                assert "priorOtariNoTraining" not in hosted_crossing()
+                rows = [json.loads(line) for line in next(Path(store).rglob(f"{sid}.jsonl")).read_text().splitlines()]
+                attempts = {row["id"] for row in rows if row["type"] == "otari_attempt"}
+                answered = {row["id"] for row in rows if row["type"] == "otari_result"}
+                assert len(attempts - answered) == 1, (attempts, answered)
+    finally:
+        del server.otari_headers
+        os.environ.pop("SKINK_TEST_OTARI", None)
+        if previous is not None:
+            os.environ["SKINK_TEST_OTARI"] = previous
 
     if old := os.environ.get("SKINK_TEST_R6_AGENT"):
         with agent(api, store, account="first-account") as p:

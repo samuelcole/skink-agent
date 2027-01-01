@@ -131,6 +131,14 @@ public:
   // That AI has the words now. For a turn that had to wait, and so started
   // without saying its provider, and for what's to be remembered.
   void sentTo(const std::string &provider, const json &ai = nullptr);
+  void otariAttempt(const std::string &id);
+  void otariLesson(bool pending) {
+    append({{"type", pending ? "otari_lesson_pending" : "otari_lesson_done"}});
+  }
+  void otariResult(const std::string &id, const std::string &provider,
+                   const char *hosted, bool singleAttempt);
+  static void otariMemory(const std::string &root, const std::string &session,
+                          json facts);
   void disclosure(bool recalled);
   void text(const std::string &chunk, const std::string &needsEyes = {});
   void flushText();
@@ -176,7 +184,8 @@ public:
   // notRemembered: what turnStart() said is to be remembered won't be.
   void turnEnd(const std::string &stopReason, const std::string &tool = "",
                bool openedRequest = false, const std::string &company = "",
-               const std::string &reason = "", bool notRemembered = false);
+               const std::string &reason = "", bool notRemembered = false,
+               bool otariUncertain = false);
   // A shortcut or offline-import receipt: a real thing that happened,
   // logged the same shape run() logs a turn, but never echoed live and
   // tagged with controlId so a later load can tell whether this exact
@@ -192,5 +201,5 @@ public:
   // corrupt line must never make the rest of a log, or another session's
   // own log, unreadable. Strict readers instead refuse malformed, truncated
   // or missing event lines rather than treating the remaining log as proof.
-  std::vector<json> readEvents(bool strict = false) const;
+  std::vector<json> readEvents(bool strict = false, bool includeDetachedOtari = false) const;
 };

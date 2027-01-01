@@ -218,8 +218,12 @@ void Session::serve(Provider *provider, const string &modelName) {
         const string key = p.at("sessionId"), account = p.at("account");
         require(!account.empty() && account.size() <= 256);
         json classified = {{"priorUse", chatProvenance(key, account)}};
-        if (p.contains("target"))
-          classified["retentionCrossing"] = retentionCrossing(key, p.at("target"));
+        if (p.contains("target")) {
+          const auto crossing = retentionCrossing(key, p.at("target"));
+          classified["retentionCrossing"] = crossing;
+          if (crossing == "fromZero" && priorOtariNoTraining(key))
+            classified["priorOtariNoTraining"] = true;
+        }
         result(id, std::move(classified));
       } else if (m == "_skink/leave") {
         // From the window, never a page. It carries no key and grants nothing.

@@ -48,15 +48,19 @@ show an ordinary answer. An online result also requires that exact account
 in the log: a choice or a send attempt alone isn't proof. An incomplete turn,
 ambiguous output (including tool turns), or a damaged or missing log yields
 `unknown`. With optional `target: {account, connection, model, servingProvider?, zeroRetention}`,
-there is one additional classification, `retentionCrossing`: `none`, `fromZero`,
+there is a `retentionCrossing` classification: `none`, `fromZero`,
 `possiblyFromZero`, or `unknown`. It considers every possible recipient after
 an ordinary completed answer from an AI known to keep data, not just the latest
 saved intention or attempt. `fromZero` needs an ordinary answer from a checked
 zero-retention offering. An attempt to that offering alone is `possiblyFromZero`.
 Legacy rows may be unknown; continuing the same legacy account does not by
 itself cross a boundary. A checked zero-retention target is not a retention
-crossing. This is a read, not permission to send. Neither reply contains text,
-provider addresses, accounts, or models.
+crossing. With `fromZero`, `priorOtariNoTraining: true` may also be present.
+It says the task log can account for every prior relevant Otari request and
+match it to a documented hosted provider that does not train on messages.
+Absent means the window must not make that claim. It never changes when to
+ask. This is a read, not permission to send. Neither reply contains text,
+serving-provider names, addresses, accounts, or models.
 
 Gecko chrome can attach `_meta.skinkAI` to either of its prompt methods. It
 contains `{connection, model, servingProvider?, zeroRetention}`. `connection`
