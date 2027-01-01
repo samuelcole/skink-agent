@@ -67,6 +67,9 @@ class Online(BaseHTTPRequestHandler):
             answer = json.dumps(dict(relationship="conflict", canonical_id=newest, reasoning="scripted"))
         else:
             server.chats.append((name, json.dumps(messages)))
+        if server.fails and not judging:
+            self.send_error(500)
+            return
         # Held: no answer until the test is done with it, or the agent hangs up.
         (server.judge if judging else server.chat).wait(20)
         delta = dict(choices=[dict(index=0, delta=dict(content=answer), finish_reason="stop")])
@@ -234,7 +237,7 @@ class Skink:
         self.several, self.kill = several, kill
         self.ai = ThreadingHTTPServer(("127.0.0.1", 0), Online)
         self.ai.daemon_threads = True
-        self.ai.judged, self.ai.chats = [], []
+        self.ai.judged, self.ai.chats, self.ai.fails = [], [], False
         self.ai.judge, self.ai.chat = threading.Event(), threading.Event()
         self.ai.judge.set()
         self.ai.chat.set()
@@ -530,6 +533,72 @@ def tried_again(skink):
     assert [json.loads(line).get("retry", False) for line in starts] == [False, skink.kill], starts
 
 
+def try_again(skink, *since, after, restarted=False, at_once=False):
+    """A message fails, other things are said, and it's tried again just before
+    Skink closes. It's saved as of its first try, so what was said since stands."""
+    agent = skink.agent
+    sid = agent.task()
+    if at_once:  # said in the same second as the first try, and before it
+        time.sleep(1.05 - time.time() % 1)
+        for text in since:
+            agent.say(text)
+    skink.ai.fails = True
+    _, asked = agent.start(PORTO, sid=sid)
+    agent.pump(lambda: asked in agent.replies, "the first try to fail")
+    skink.ai.fails = False
+    if not at_once:
+        for text in since:
+            time.sleep(1.02 - time.time() % 1)  # the log has whole seconds
+            agent.say(text)
+    time.sleep(1.02 - time.time() % 1)
+    if restarted:
+        skink.close()
+        agent = skink.open()
+        agent.rpc("session/load", sessionId=sid, cwd=skink.tmp, mcpServers=[])
+    skink.ai.judged.clear()
+    skink.ai.judge.clear()
+    agent.ask("_skink/prompt", sessionId=sid, route=skink.route("first"),
+              prompt=[dict(type="text", text=PORTO)], _meta=dict(skinkTyped=True, skinkRetry=True))
+    agent.pump(lambda: ("first", PORTO) in skink.ai.judged, "its AI to be asked what to keep")
+    starts = [json.loads(line) for line in (skink.root / f"store/tasks/{sid}.jsonl").read_text().splitlines()
+              if '"turn_start"' in line]
+    assert [start.get("retry", False) for start in starts] == [False, True], starts
+    skink.close()
+    agent = skink.open()
+    agent.becomes(*after)
+    assert ("first", PORTO) in skink.ai.judged and not agent.notices, skink.ai.judged
+    assert starts[1]["memory"]["at"] == starts[0]["memory"]["at"], starts
+
+
+def tried_again_after_a_correction(skink):
+    try_again(skink, LEEDS, after=[LEEDS])
+
+
+def tried_again_after_a_forget(skink):
+    try_again(skink, LEEDS, FORGET_SISTER, after=[])
+
+
+def tried_again_after_something_else(skink):
+    try_again(skink, CELLO, after=[CELLO, PORTO])
+
+
+def tried_again_after_a_correction_and_a_restart(skink):
+    try_again(skink, LEEDS, after=[LEEDS], restarted=True)
+
+
+def tried_again_after_a_forget_and_a_restart(skink):
+    try_again(skink, LEEDS, FORGET_SISTER, after=[], restarted=True)
+
+
+def tried_again_after_something_else_and_a_restart(skink):
+    try_again(skink, CELLO, after=[CELLO, PORTO], restarted=True)
+
+
+def tried_again_as_the_newer_of_one_second(skink):
+    """What was said just before the first try, in the same second, is older."""
+    try_again(skink, LEEDS, after=[PORTO], restarted=True, at_once=True)
+
+
 def task_deleted(skink, taken_up=False):
     agent = skink.agent
     agent.say(CELLO)
@@ -630,7 +699,11 @@ def damaged_note(skink):
 # Each runs with one task at a time and with several, and both quits and kills.
 CASES = [remembers, forgets_by_name, forgets, slow_memory_keeps_order, forgotten_before_the_next_question,
          only_once, later_remember_stands, later_forget_stands, clock_set_back, turned_off_and_on,
-         said_while_off, turned_on_again_while_on, stopped, closed_while_answering, closed_while_a_page_opens, tried_again, task_deleted, task_deleted_in_line,
+         said_while_off, turned_on_again_while_on, stopped, closed_while_answering, closed_while_a_page_opens, tried_again,
+         tried_again_after_a_correction, tried_again_after_a_forget, tried_again_after_something_else,
+         tried_again_after_a_correction_and_a_restart, tried_again_after_a_forget_and_a_restart,
+         tried_again_after_something_else_and_a_restart, tried_again_as_the_newer_of_one_second,
+         task_deleted, task_deleted_in_line,
          several_tasks, signed_out, signed_out_without_its_address, waited_too_long, log_from_before, damaged_note]
 
 
