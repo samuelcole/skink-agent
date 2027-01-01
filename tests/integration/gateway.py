@@ -276,7 +276,7 @@ def rpc(p, method, params, allow=False, cancel=False):
 
 
 @contextmanager
-def agent(api, store, key=KEY, mode="gecko"):
+def agent(api, store, key=KEY, mode="gecko", account=None):
     with subprocess.Popen(
         [sys.argv[1], mode, "--gateway", store],
         stdin=-1,
@@ -285,7 +285,10 @@ def agent(api, store, key=KEY, mode="gecko"):
         text=True,
     ) as p:
         try:
-            write(p, {"api": api, "model": "test-model", "key": key})
+            gateway = {"api": api, "model": "test-model", "key": key}
+            if account is not None:
+                gateway["account"] = account
+            write(p, gateway)
             if mode == "gecko":
                 assert p.stdout.readline() == "skink-agent 0.2.0\n"
             yield p
@@ -626,9 +629,9 @@ def chat_provenance(server, store):
     api = f"http://127.0.0.1:{server.server_port}/v1"
     method = "_skink/chat_provenance"
 
-    def kind(p, expected):
+    def kind(p, expected, account="first-account"):
         before = len(server.paths)
-        reply, chunks = rpc(p, method, {"sessionId": sid})
+        reply, chunks = rpc(p, method, {"sessionId": sid, "account": account})
         assert reply.get("result") == {"priorUse": expected}, reply
         assert not chunks and len(server.paths) == before
 
@@ -636,12 +639,13 @@ def chat_provenance(server, store):
         return rpc(p, "session/prompt", {"sessionId": sid,
                                           "prompt": [{"type": "text", "text": words}]})
 
-    with agent(api, store) as p:
+    with agent(api, store, account="first-account") as p:
         sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
         kind(p, "unknown")  # creating a chat with an online default sends nothing
         assert prompt(p, "world")[1] == "hello world"
         kind(p, "online")
-    with agent(api, store) as p:
+        kind(p, "unknown", "different-account")
+    with agent(api, store, account="first-account") as p:
         assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
         kind(p, "online")
         assert "error" in prompt(p, "unauthorized")[0]
@@ -673,7 +677,7 @@ def chat_provenance(server, store):
             kind(p, expected)
     log.write_text(original)
     with agent(api, store, mode="acp") as p:
-        assert "error" in rpc(p, method, {"sessionId": sid})[0]
+        assert "error" in rpc(p, method, {"sessionId": sid, "account": "first-account"})[0]
 
 
 def exercise(server, store):

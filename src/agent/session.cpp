@@ -256,7 +256,7 @@ void Session::sendTask(const string &key, const TaskLog &log,
 // A route is an intention, not proof. Only a completed, attributable answer
 // from the latest turn counts. Don't inherit earlier evidence after failure,
 // damage or a tool turn (whose text may come from Skink, not the provider).
-string_view Session::chatProvenance(const string &key) {
+string_view Session::chatProvenance(const string &key, const string &account) {
   try {
     lock_guard stream(taskStream);
     if (occupied(key) || !live.contains(key))
@@ -299,7 +299,15 @@ string_view Session::chatProvenance(const string &key) {
     }
     const auto words = trimmed(answer);
     const auto kind = providerKind(who);
-    if (finished && !words.empty() && !fixedAnswer(words) && (kind == "online" || kind == "local"))
+    if (!finished || words.empty() || fixedAnswer(words))
+      return "unknown";
+    if (kind == "local")
+      return kind;
+    // Verify the account already in the browser's route. It may have
+    // changed that route without sending a message. Never report which
+    // account actually ran, and don't treat an old log without one as proof.
+    const auto slash = who.find('/');
+    if (kind == "online" && slash != string::npos && string_view(who).substr(slash + 1) == account)
       return kind;
   } catch (...) {
     // A log with a missing or unreadable line is no evidence of sharing.
