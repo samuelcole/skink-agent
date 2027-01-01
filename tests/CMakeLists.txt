@@ -126,6 +126,14 @@ target_link_libraries(completion-test PRIVATE skink-core)
 add_dependencies(agent-tests completion-test)
 add_test(NAME completion COMMAND completion-test)
 
+# Opt-in local-model observer; not installed or part of the shipped agent.
+add_executable(eval-agent EXCLUDE_FROM_ALL ../src/main.cpp fixtures/eval.cpp)
+target_link_libraries(eval-agent PRIVATE skink-core CURL::libcurl)
+add_dependencies(agent-tests eval-agent)
+add_test(NAME eval-scoring COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/eval/test_summary.py")
+set_tests_properties(eval-scoring PROPERTIES TIMEOUT 30)
+
 add_executable(memory-agent ../src/main.cpp fixtures/memory.cpp)
 target_link_libraries(memory-agent PRIVATE skink-core CURL::libcurl)
 add_dependencies(agent-tests memory-agent)
@@ -161,6 +169,9 @@ add_test(NAME memory-sharing COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_sharing.py"
   "$<TARGET_FILE:memory-service-test>")
 set_tests_properties(memory-sharing PROPERTIES TIMEOUT 120)
+add_test(NAME retry-memory COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/retry_memory.py" "$<TARGET_FILE:skink-agent>")
+set_tests_properties(retry-memory PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 add_executable(site-guides-test unit/site_guides.cpp)
 target_link_libraries(site-guides-test PRIVATE skink-core)
 add_dependencies(agent-tests site-guides-test)

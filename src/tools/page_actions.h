@@ -25,7 +25,7 @@ struct PageStep {
   // What the model thinks doing it will do. Shown only when it isn't sure.
   std::string guess;
   // From the window, never the model. Empty until describeSteps().
-  std::string role, name, under;
+  std::string role, name, under, pressPage, pressContext;
   // Whether role came from a real <select>, never from a page's own role on
   // something else: a div with role="listbox" reads that role too, but isn't
   // one and can't be chosen in by name.
@@ -33,6 +33,8 @@ struct PageStep {
   std::vector<std::string> alwaysAsks;
   // A small model couldn't say it has to do with what they asked for.
   bool doubted = false;
+  // Display only: this task already clicked this button.
+  bool repeat = false;
   // The boxes beside a button that have nothing in them, by name.
   std::vector<std::string> empty;
   std::string around; // the words on the page beside it
@@ -53,8 +55,16 @@ struct PageStep {
 std::string parseSteps(const nlohmann::json &args, std::vector<PageStep> &steps);
 
 struct LivePage {
-  std::string origin, document;
+  std::string origin, document, pressPage;
 };
+
+struct ButtonPress {
+  std::string origin, page, name, under, context;
+  int alike;
+  bool operator==(const ButtonPress &) const = default;
+};
+// No identity from a ref, an ordinal alone, or text clipped for display.
+std::optional<ButtonPress> buttonPress(const LivePage &page, const PageStep &step);
 // The window's answer to webpane_targets, or nothing if it doesn't name a page.
 std::optional<LivePage> livePage(const nlohmann::json &result);
 // Adds what the window says each element is and why it always asks. Returns

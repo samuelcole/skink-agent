@@ -67,6 +67,8 @@ Steps then go to `webpane_act` one at a time, with `_meta.skink` holding `origin
 
 The agent also looks again just before each step, and the limit is read again, and the first step that doesn't happen ends the batch. An answer with `structuredContent.skink` goes to the model as it is, followed by the steps already done. The new level a `set_site_level` call reports in `_meta.skink.level` is live only: the task record doesn't keep it.
 
+A question about a button can say the task already pressed it. The agent keeps a bounded, in-memory record only after a confirmed click. It matches the browser's opaque page key and the control's name and context, not snapshot refs or row order. For a button that is the only one with its name, match only if its main section or page body fits uncut and contains something that distinguishes it. The browser returns opaque keys for the page and that context privately with the target lookup and successful click; the agent sends only a per-step flag in a question it would already ask. The record and key go neither to a model nor to the task log. If the match is unclear or the agent has restarted, the ordinary question remains. Nothing about when to ask or what a yes covers changes.
+
 ### Reporting what happened
 
 What the agent knows, it says itself instead of leaving it to the model:

@@ -14,6 +14,7 @@
 #include "storage/store.h"
 #include "storage/suggestions.h"
 #include "storage/tasks.h"
+#include "tools/page_actions.h"
 #include "tools/tool_context.h"
 #include <chrono>
 #include <condition_variable>
@@ -166,7 +167,8 @@ private:
     size_t priorTurns = 0, omittedTurns = 0;
     bool alternate = false; // its AI is alternateLocal
     unsigned long order = 0;  // its message's place in line: see newestMemory
-    std::string typedAt;      // when it came
+    std::string typedAt;      // when it came, or a retry's first try did
+    bool late = false;        // so memory takes it as said back then
     std::string messageId;    // its random ID for the memory service
     // The request this turn waits on, and its answer. Under approval.
     std::string pending;
@@ -204,7 +206,10 @@ private:
     // there. A small one said a message was sent when it had only been typed.
     std::string undoneSteps;
     SkippedSteps undoneShown;
-    bool movedOn = false; // something was done on a page since the last request
+    bool movedOn = false; // an action worked or a lookup found something new
+    // In this turn only; never saved to the chat or sent to the model.
+    std::set<std::string> lookupAddresses;
+    std::set<std::pair<size_t, size_t>> lookupBodies; // size and hash, not page text
     // First message of an online answer streamed alongside page actions.
     std::optional<size_t> answerAt;
     // Password, code and card fields the AI wanted to type in, by name.
@@ -657,6 +662,7 @@ private:
   static bool replacesFailure(const std::vector<json> &events, size_t end,
                               const std::string &question, size_t prior);
   static std::optional<size_t> retriedTurn(const std::vector<json> &events, size_t i);
+  static std::string firstAsked(const std::vector<json> &events);
   std::optional<Preview> preview;
   // The chat last prompted: a preview is only made for that one.
   std::string catalogSession;
@@ -709,6 +715,9 @@ private:
     TaskLog task;
     // Physical indices in chats.json, which keeps every attempt for recovery.
     std::set<size_t> superseded;
+    // The last question's index there, and its typedAt, for a retry of it.
+    std::optional<size_t> askedTurn;
+    std::string askedAt;
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
@@ -750,6 +759,8 @@ private:
     // hash, so that no page's text is kept.
     std::pair<size_t, size_t> look{};
     std::string pressedSince;
+    // For wording the next question only. Never saved or given to a model.
+    std::deque<ButtonPress> confirmedPresses;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
     // How often the person closed the task's last page. A step that was left

@@ -1,2 +1,6 @@
 # Count the agent and examples, not the test suite, in GitHub's language breakdown.
 tests/** -linguist-detectable
+
+# The frozen holdout is hashed as bytes, including line endings.
+tests/eval/holdout.json text eol=lf
+tests/eval/holdout.sha256 text eol=lf
