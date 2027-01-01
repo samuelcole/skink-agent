@@ -122,6 +122,20 @@ optional<size_t> Session::retriedTurn(const vector<json> &events, size_t i) {
   return prior - 1;
 }
 
+// When the last question was first asked, before any retries of it. The log has
+// that to the second.
+string Session::firstAsked(const vector<json> &events) {
+  auto i = events.size();
+  const auto previousStart = [&] {
+    while (i && events[--i].at("type") != "turn_start")
+      ;
+  };
+  previousStart();
+  while (i && retriedTurn(events, i))
+    previousStart();
+  return i < events.size() ? eventField<string>(events[i], "at", "") : "";
+}
+
 string Session::taskStatusForStopReason(const string &stopReason) {
   if (stopReason == "cancelled")
     return "cancelled";
@@ -902,6 +916,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     bound.raisesDenied = std::move(open->second.raisesDenied);
     bound.leftNotice = open->second.leftNotice;
     bound.toldNoMemory = open->second.toldNoMemory;
+    bound.confirmedPresses = std::move(open->second.confirmedPresses);
     // Keep the stronger passage refusal alongside the live word exception.
     bound.recalledTexts = std::move(open->second.recalledTexts);
     bound.searchWords = std::move(open->second.searchWords);

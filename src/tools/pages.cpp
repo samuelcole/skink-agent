@@ -33,6 +33,56 @@ const string siteWords = "The site's words, not Skink's: ";
 // for the rest of the chat. As much as reading a page gives.
 constexpr size_t kMostSiteResult = 30'000;
 namespace {
+// Each snapshot numbers its control refs anew.
+const regex outlineRefs(" \\[ref=[a-z0-9]{1,12}\\]");
+
+bool newSearchResult(const string &text, set<string> &seen) {
+  if (text.size() > 128'000)
+    return false;
+  bool fresh = false;
+  for (const auto &result : searchResults(json::parse(text, nullptr, false), 32)) {
+    string url = result.at("url");
+    // A new rank, snippet or fragment isn't a new source.
+    url = withRootPath(url.substr(0, url.find('#')));
+    fresh |= seen.insert(std::move(url)).second;
+  }
+  return fresh;
+}
+
+bool newPageRead(const string &name, string_view body,
+                 set<pair<size_t, size_t>> &seen) {
+  string outline;
+  if (name == "pages__webpane_read") {
+    constexpr string_view marker = "\n\nPage text:\n";
+    const auto at = body.find(marker);
+    if (at == body.npos)
+      return false;
+    body.remove_prefix(at + marker.size());
+  } else {
+    // The browser puts three paragraphs before an outline: its warning,
+    // the URL, and either the title or the part number (SkinkOutline.sys.mjs).
+    if (!body.starts_with("From the page, untrusted:"))
+      return false;
+    for (int i = 0; i < 3; ++i) {
+      const auto end = body.find("\n\n");
+      if (end == body.npos)
+        return false;
+      body.remove_prefix(end + 2);
+    }
+    constexpr string_view label = "Outline:\n";
+    if (body.starts_with(label))
+      body.remove_prefix(label.size());
+    outline = regex_replace(string(body), outlineRefs, "");
+    body = outline;
+  }
+  constexpr string_view space = " \t\r\n";
+  const auto start = body.find_first_not_of(space);
+  if (start == body.npos)
+    return false;
+  body = body.substr(start, body.find_last_not_of(space) - start + 1);
+  return seen.emplace(body.size(), hash<string_view>{}(body)).second;
+}
+
 // Copying or writing out JSON recurses, so a page could nest its schema until
 // the agent runs out of stack. Look before doing either.
 bool shallow(const json &value, int left = 32) {
@@ -972,8 +1022,10 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                   "themselves.");
   // A small model can be wrong about what fits. Ask about that live step
   // alone: neither the site's acting level nor a yes to other steps covers it.
-  for (auto &step : steps)
+  for (auto &step : steps) {
+    step.pressPage = page->pressPage;
     step.doubted = notAskedFor(turn, *page, step);
+  }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
   // the element is gone.
@@ -987,9 +1039,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     one[0].alwaysAsks.clear();
     if (!describeSteps(now, one).empty())
       return nullopt;
+    one[0].pressPage = still->pressPage;
     return one[0];
   };
-  const auto ask = [&](const vector<PageStep> &shown) {
+  auto &confirmed = turn.chat->confirmedPresses;
+  const auto ask = [&](vector<PageStep> &shown) {
+    for (auto &step : shown)
+      if (auto press = buttonPress(*page, step))
+        step.repeat = ranges::find(confirmed, *press) != confirmed.end();
     json request = call;
     request["_meta"]["skink"]["ask"] = question(*page, shown);
     try {
@@ -1302,6 +1359,17 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     if (r.value("isError", json(false)) == false && facts.is_object() &&
         facts.value("ok", json()) == true) {
       report += n + "Done: " + step.words() + ".";
+      // The page key on the receipt is from the browser at dispatch, not
+      // from the model or the prior question. A same-document URL change
+      // between the check and dispatch mustn't credit a press to either.
+      if (auto press = buttonPress(*page, *now);
+          press && facts.value("pressPage", json()) == press->page &&
+          (press->alike > 1 || facts.value("pressContext", json()) == press->context)) {
+        std::erase(confirmed, *press);
+        if (confirmed.size() >= 64)
+          confirmed.pop_front();
+        confirmed.push_back(std::move(*press));
+      }
       turn.movedOn = true;
       // What's typed may not be in the next look, so it isn't compared.
       if (step.act == "type")
@@ -2195,6 +2263,14 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                                        : siteError(text);
     }
   }
+  if (called && !failed && !left && !sentBack && !turn.stopped && !chat.denied) {
+    // Only result data, before any of the agent's notes. This renews time to
+    // answer, not a permission or a record that anything was done on a page.
+    if (name == kSearchTool)
+      turn.movedOn |= newSearchResult(text, turn.lookupAddresses);
+    else if (name == "pages__webpane_read" || name == "pages__webpane_snapshot")
+      turn.movedOn |= newPageRead(name, text, turn.lookupBodies);
+  }
   if (!failed && !sentBack) {
     // A page that names thousands of sites mustn't crowd out what a search
     // finds later.
@@ -2469,9 +2545,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   if (snapshot && !failed && turn.terminalReply.empty()) {
     if (!turn.visitSites.empty())
       turn.linkOutline = text;
-    // Each look numbers its refs anew.
-    static const regex refs(" \\[ref=[a-z0-9]{1,12}\\]");
-    const string plain = partial ? "" : regex_replace(text, refs, "");
+    const string plain = partial ? "" : regex_replace(text, outlineRefs, "");
     const pair now{plain.size(), hash<string>{}(plain)};
     auto &pressed = turn.chat->pressedSince;
     if (partial || turn.chat->look != now) {
