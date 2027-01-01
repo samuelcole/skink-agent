@@ -134,14 +134,17 @@ class Chat:
         assert "result" in reply, reply
         self.sid = sid or reply["result"]["sessionId"]
 
-    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go.", typed=False, private=None):
+    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go.", typed=False, private=None, says=None):
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
         self.asked, self.said, self.updates, self.answer, self.on_ask, self.lines = [], [], [], answer, on_ask, []
         self.worded = getattr(self, "worded", [])
         self.reply = ""
-        script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
+        script = [dict(name="pages__" + name, arguments=args) for name, args in calls]
+        if says:
+            script[-1]["answer"] = says
+        script = json.dumps(script)
         meta = dict(_meta=dict(skinkTyped=True)) if typed else {}
         if private is not None:
             meta.setdefault("_meta", {})["privateBrowsing"] = private
@@ -1986,8 +1989,23 @@ def a_denied_button_waits_to_be_asked_for():
         c.window.shows = dict(host="library.example", path="/", title="Library")
         c.window.targets = dict(e1=row("Blue tent", 1), e3=row("Red tent", 2))
         c.act(NEXT, answer="deny")
-        assert c.act(NEXT, words="TAKE IT OUT, the red one.") == [] and not c.asked, c.asked
-        assert c.reply == "Nothing was pressed. Skink picked “Remove” next to “Blue tent”, but you said no to that one earlier. If you've changed your mind, ask for it again.", c.reply
+        held = "Nothing was pressed. Skink picked “Remove” next to “Blue tent”, but you said no to that one earlier. If you've changed your mind, ask for it again."
+        for words, says, shown in (
+            ("TAKE IT OUT, the red one.", "The blue tent IS GONE.", held),  # says it was done
+            ("PLEASE DO the red one.", "There's no button for that.", held),  # asked for a press
+            ("TAKE IT OUT of this page and into a poem.", "Open until five.", "Open until five."),  # asked for words
+        ):
+            assert c.act(NEXT, words=words, says=says) == [] and not c.asked, c.asked
+            assert c.reply == shown, (words, c.reply)
+        # A page opened or searched for them since is what the answer is about.
+        press = ("webpane_act", dict(actions=[NEXT]))
+        for first, then in (((press,), dict(url=ORIGIN + "/hours")), ((press,), dict(url=ORIGIN, search="ferns")),
+                            ((), dict(url=ORIGIN, search="ferns"))):
+            c.window.searches = True
+            led = dict(content=[dict(type="text", text=json.dumps(dict(url=ORIGIN + "/s", note="This is where the site's own search led.")))])
+            c.window.results = [led] if "search" in then else []
+            c.do(*first, ("webpane_open", then), *(() if first else (press,)), words="PLEASE DO TAKE IT OUT.", says="Open until five.")
+            assert c.reply == "Open until five." and not c.asked, (first, then, c.reply)
         # A question keeps its answer, and so does a later message.
         assert c.act(NEXT) == [] and c.reply == "OK", c.reply
         assert c.do(words="TAKE IT OUT, the red one.") == [] and "said no" not in c.reply, c.reply

@@ -2614,6 +2614,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     turn.chat->look = {}; // another page now
     turn.chat->pressedSince.clear();
     turn.changedNothing.clear();
+    turn.heldBack.clear(); // the answer is about this page
     turn.unseenStep = false;
   }
   // Only a look at the whole page shows whether a press changed it. A long page

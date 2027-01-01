@@ -972,7 +972,7 @@ private:
   bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
-  bool tellsItToAct(Turn &turn);
+  bool claimsAPress(Turn &turn, const std::string &answer);
   bool saysItIsDone(Turn &turn, const std::string &answer);
   bool onlyTheSearch(Turn &turn, const std::string &answer);
   std::string afterUnchangedPress(Turn &turn, const std::string &answer);

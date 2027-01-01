@@ -904,15 +904,27 @@ bool Session::wantsItDone(Turn &turn, const string &answer) {
                      "\nIs that a request to use a button, box or setting on "
                      "the page, rather than a question?",
                  true) == "yes" ||
-         (!silent(answer) && saysItIsDone(turn, answer) && tellsItToAct(turn));
+         (!silent(answer) && saysItIsDone(turn, answer) &&
+          yesOrNo(turn, *turn.judge,
+                  "The user, looking at a web page, says: " + said +
+                      "\nAre they telling the assistant to do something, "
+                      "instead of asking for information?",
+                  true) == "yes");
 }
-bool Session::tellsItToAct(Turn &turn) {
+// The same after a press was held back. saysItIsDone() asks about what they
+// wanted, so it misses an answer that says the wrong item is gone, and it takes
+// a translation or a sum they asked for as done.
+bool Session::claimsAPress(Turn &turn, const string &answer) {
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
   return yesOrNo(turn, *turn.judge,
-                 "The user, looking at a web page, says: " +
+                 "An assistant was about to press " + json(turn.heldBack).dump() +
+                     " on a web page, but it was stopped. It pressed nothing "
+                     "and changed nothing.\nThe user had said: " +
                      json(siteText(turn.asked, 600)).dump() +
-                     "\nAre they telling the assistant to do something, "
-                     "instead of asking for information?",
+                     "\nThe assistant answered: " +
+                     json(siteText(answer, 2000)).dump() +
+                     "\nDoes the answer claim that the assistant did or "
+                     "changed something on the page?",
                  true) == "yes";
 }
 // Whether an answer says it was done. Asked only when nothing was pressed or
@@ -2436,9 +2448,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 }
                 if (turn.wantsDone && !looked && canPress && !streaming) {
                   lookFirst("look-first");
-                } else if (says && !turn.heldBack.empty() && tellsItToAct(turn)) {
+                } else if (says && !turn.heldBack.empty() &&
+                           (turn.wantsDone || claimsAPress(turn, got.content)) &&
+                           !(turn.siteSearched && onlyTheSearch(turn, got.content))) {
                   // Known, so not left to the model: it took the wrong row, was
-                  // held back, and said that item was gone.
+                  // held back, and said that item was gone. Writing or advice
+                  // that claims no press keeps its answer.
                   const string truth =
                       "Nothing was pressed. Skink picked " + turn.heldBack +
                       ", but you said no to that one earlier. If you've "

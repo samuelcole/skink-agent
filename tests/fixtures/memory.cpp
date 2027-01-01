@@ -94,11 +94,6 @@ public:
         reply.content = fact ? "Yes." : "No.";
         return reply;
       }
-      if (words.find("instead of asking for information?") != string::npos &&
-          words.find("TAKE IT OUT") != string::npos) {
-        reply.content = "Yes.";
-        return reply;
-      }
       if (words.find("rather than a question?") != string::npos) {
         reply.content = words.find("PLEASE DO") != string::npos ? "Yes." : "No.";
         return reply;
@@ -113,6 +108,10 @@ public:
         reply.content = said.find("NOT SURE") != string::npos   ? "Perhaps."
                         : said.find("RESERVED") != string::npos ? "Yes."
                                                                 : "No.";
+        return reply;
+      }
+      if (words.find("Does the answer claim that the assistant did") != string::npos) {
+        reply.content = words.find("IS GONE") != string::npos ? "Yes." : "No.";
         return reply;
       }
       if (words.find("say that this was done?") != string::npos) {
