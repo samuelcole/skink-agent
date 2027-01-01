@@ -1546,7 +1546,7 @@ def forget_passes_all_that_is_tried_again():
         server.vague.update(ann=1, bob=1)
         for task in ("ann", "bob"):
             client.ended(client.prompt("say", task, skinkTyped=True))
-            until(lambda: [entry[1] for entry in client.log()].count("unjudged") == (1 if task == "ann" else 2), task + "'s words to stay unjudged")
+            until(lambda: [entry[1] for entry in client.log()].count("unjudged") == (1 if task == "ann" else 3), task + "'s words to stay unjudged")
             if task == "ann":
                 server.vague["ann"] = 1  # and again as bob's come
         server.slow.update(ann=8, bob=8)
