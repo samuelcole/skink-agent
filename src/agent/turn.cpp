@@ -2440,9 +2440,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   // Known, so not left to the model: it took the wrong row, was
                   // held back, and said that item was gone.
                   const string truth =
-                      "Skink didn't press " + turn.heldBack +
-                      ", because you said no to it earlier. If you want it "
-                      "pressed, ask for it.";
+                      "Nothing was pressed. Skink picked " + turn.heldBack +
+                      ", but you said no to that one earlier. If you've "
+                      "changed your mind, ask for it again.";
                   if (streaming)
                     chunk("\n\n" + truth); // already on screen
                   got.content = streaming ? got.content + "\n\n" + truth : truth;

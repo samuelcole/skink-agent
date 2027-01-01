@@ -1987,7 +1987,7 @@ def a_denied_button_waits_to_be_asked_for():
         c.window.targets = dict(e1=row("Blue tent", 1), e3=row("Red tent", 2))
         c.act(NEXT, answer="deny")
         assert c.act(NEXT, words="TAKE IT OUT, the red one.") == [] and not c.asked, c.asked
-        assert c.reply == "Skink didn't press “Remove” next to “Blue tent”, because you said no to it earlier. If you want it pressed, ask for it.", c.reply
+        assert c.reply == "Nothing was pressed. Skink picked “Remove” next to “Blue tent”, but you said no to that one earlier. If you've changed your mind, ask for it again.", c.reply
         # A question keeps its answer, and so does a later message.
         assert c.act(NEXT) == [] and c.reply == "OK", c.reply
         assert c.do(words="TAKE IT OUT, the red one.") == [] and "said no" not in c.reply, c.reply
