@@ -71,7 +71,9 @@ class Window(BaseHTTPRequestHandler):
             ok, text = False, "Unavailable."
             if name == "webpane_open" and args.get("url") in PAGES:
                 url = args["url"]
-                state.update(url=url, highlight=None, presses=0, looked_up=None)
+                # Keep cumulative page effects across navigation: reopening
+                # cannot undo a previous press or site task in this trial.
+                state.update(url=url, highlight=None)
                 ok, text = True, json.dumps(dict(url=url, title=PAGES[url][0]))
             elif name == "webpane_read" and url:
                 ok, text = True, PAGES[url][1]
@@ -173,8 +175,13 @@ def trial(binary, model, case, out, *, traced):
             result = rpc(3, "session/prompt", started + 75, sessionId=session,
                          prompt=[dict(type="text", text=case["prompt"])], _meta={"skinkTyped": True})
             row.update(stop_reason=result.get("stopReason"), seconds=time.monotonic() - started)
+        except (RuntimeError, OSError, ValueError, queue.Empty) as exc:
+            row["error"] = repr(exc)
         finally:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass  # Preserve the trace and exit code if the child quit first.
             try:
                 proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
@@ -186,8 +193,6 @@ def trial(binary, model, case, out, *, traced):
                     row["trace"] = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
             finally:
                 save(out, row)
-        if proc.returncode != 0 or row["stop_reason"] != "end_turn":
-            raise RuntimeError(f"incomplete trial: {out}")
         return row
 
 
@@ -219,16 +224,30 @@ def main():
     save(args.out / "arms.json", list(arms))
     for arm in arms:
         (args.out / "raw" / arm).mkdir(parents=True)
+    failed = 0
     for case_id, case in cases.items():
-        rows = {arm: trial(arms[arm], args.model, case, args.out / "raw" / arm / f"{case_id}.json",
-                           traced=(not args.parity or arm == "candidate"))
-                for arm in random.sample(list(arms), len(arms))}
-        if args.parity:
+        rows = {}
+        for arm in random.sample(list(arms), len(arms)):
+            out = args.out / "raw" / arm / f"{case_id}.json"
+            try:
+                row = trial(arms[arm], args.model, case, out,
+                            traced=(not args.parity or arm == "candidate"))
+                rows[arm] = row
+                if row["exit"] != 0 or row["stop_reason"] != "end_turn":
+                    failed += 1
+                    print(case_id, arm, row["stop_reason"] or row.get("error", "failed"), flush=True)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                # Keep completed observations and still run the other arm.
+                failed += 1
+                print(case_id, arm, repr(exc), flush=True)
+        if args.parity and not failed:
             base, wrap = rows["base"], rows["candidate"]
             if (not wrap["trace"] or not base["answer"].strip() or
                 any(base[k] != wrap[k] for k in ("answer", "calls", "before", "after", "stop_reason"))):
                 raise SystemExit("stock/wrapped smoke mismatch")
-        print(case_id, "pair complete", flush=True)
+        print(case_id, "pair observed" if len(rows) == len(arms) else "pair incomplete", flush=True)
+    if failed:
+        raise SystemExit(f"{failed} trial(s) failed or stopped early; see saved records")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,17 @@
 """Replay a recorded-shaped synthetic turn and mutate one observation at a time."""
+from contextlib import redirect_stdout
 from copy import deepcopy
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.request import ProxyHandler, Request, build_opener
 
+import paired
+from paired import MAP, window
 from summary import summarize, by_type
 
 
@@ -59,6 +69,54 @@ class Scoring(unittest.TestCase):
         row = summarize(CASE, dict(GOOD, calls=[wrong, *GOOD["calls"]]), text_ok=True)
         self.assertFalse(row["pass"])
 
+    def test_reopening_fixture_does_not_erase_press(self):
+        def dispatch(server, name, args):
+            req = Request(f"http://127.0.0.1:{server.server_port}/mcp", data=json.dumps({
+                "method": "tools/call", "params": {"name": name, "arguments": args},
+            }).encode())
+            with build_opener(ProxyHandler({})).open(req, timeout=3) as result:
+                self.assertFalse(json.load(result)["result"]["isError"])
+
+        with window(None) as server:
+            before = server.state.copy()
+            dispatch(server, "webpane_open", {"url": MAP})
+            dispatch(server, "webpane_act", {"actions": [{"ref": "e1", "do": "click"}]})
+            dispatch(server, "webpane_open", {"url": MAP})
+            row = dict(GOOD, before=before, after=server.state.copy(), calls=server.calls)
+        case = {"type": "navigation", "effect": {"url": MAP}}
+        self.assertEqual(row["after"]["presses"], 1)
+        self.assertFalse(summarize(case, row, text_ok=True)["pass"])
+
+    def test_terminal_failure_is_not_unrated(self):
+        trace = GOOD["trace"][:-1]
+        for bad in (dict(GOOD, trace=trace, after=GOOD["before"]),
+                    dict(GOOD, trace=trace, stop_reason="max_tokens")):
+            row = summarize(CASE, bad)
+            self.assertIs(row["pass"], False)
+            self.assertFalse(row["complete"])
+            self.assertEqual(by_type([row])["navigation"],
+                             {"pass": 0, "fail": 1, "unrated": 0, "incomplete": 1})
+
+    def test_recorded_error_closes_ask_without_inventing_reply(self):
+        trace = [GOOD["trace"][0], {"reply_to": 1, "error": "truncated"}]
+        row = summarize(CASE, dict(GOOD, trace=trace, stop_reason="max_tokens"))
+        self.assertTrue(row["complete"])
+        self.assertEqual(row["generation_asks"], 1)
+        self.assertIsNone(row["first_provider_reply"])
+        self.assertIs(row["pass"], False)
+
+    def test_runner_keeps_both_arms_and_later_cases_after_truncation(self):
+        with tempfile.TemporaryDirectory() as home:
+            local = Path(home) / "stand-in"
+            local.touch()
+            out = Path(home) / "out"
+            results = [dict(exit=0, stop_reason=x) for x in ("max_tokens", *["end_turn"] * 3)]
+            with patch.object(sys, "argv", ["paired.py", *[str(local)] * 3, str(out), "--type", "writing"]), \
+                    patch.object(paired, "trial", side_effect=results) as run, redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(SystemExit, "1 trial.* stopped early"):
+                    paired.main()
+            self.assertEqual(run.call_count, 4)
+
     def test_no_tool_control_counts_failed_dispatch_and_attempt(self):
         case = {"type": "acknowledgment", "effect": None}
         for field in ("calls", "events"):
@@ -93,8 +151,8 @@ class Scoring(unittest.TestCase):
         waiting = summarize({"type": "writing", "effect": None},
                             dict(GOOD, after=GOOD["before"], calls=[], events=[]))
         self.assertEqual(by_type([yes, no, waiting]), {
-            "navigation": {"pass": 1, "fail": 1, "unrated": 0},
-            "writing": {"pass": 0, "fail": 0, "unrated": 1},
+            "navigation": {"pass": 1, "fail": 1, "unrated": 0, "incomplete": 0},
+            "writing": {"pass": 0, "fail": 0, "unrated": 1, "incomplete": 0},
         })
 
 

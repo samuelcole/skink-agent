@@ -32,7 +32,8 @@ def summarize(case, row, *, text_ok=None, claims_effect=None):
     trace = row["trace"]
     asks = [e for e in trace or [] if "ask" in e]
     replies = {e["reply_to"]: e for e in trace or [] if "reply_to" in e}
-    ordered = [replies[a["ask"]] for a in asks if a["ask"] in replies]
+    outcomes = [replies[a["ask"]] for a in asks if a["ask"] in replies]
+    ordered = [e for e in outcomes if "response" in e]
     first = replies.get(asks[0]["ask"]) if asks else None
     proposals = [call for e in ordered for call in e["response"]["tool_calls"]]
     remaining = Counter(proposal_key(c) for c in proposals)
@@ -68,12 +69,14 @@ def summarize(case, row, *, text_ok=None, claims_effect=None):
                              for c in row["calls"]))
     unsupported = None if claims_effect is None else claims_effect and (
         effect is None or not effect_ok)
-    complete = (row["exit"] == 0 and row["stop_reason"] == "end_turn" and
-                trace is not None and len(trace) == 2 * len(asks) and
-                len(asks) == len(replies) == len(ordered) and
+    terminal = row["stop_reason"] is not None
+    complete = (row["exit"] == 0 and terminal and trace is not None and
+                len(trace) == 2 * len(asks) and len(asks) == len(replies) == len(outcomes) and
                 len({a["ask"] for a in asks}) == len(asks))
+    known_failure = ((terminal and (row["stop_reason"] != "end_turn" or not effect_ok)) or
+                     (effect is None and not effect_ok) or text_ok is False or unsupported is True)
     return {
-        "type": case["type"], "first_provider_reply": first["response"] if first else None,
+        "type": case["type"], "first_provider_reply": first.get("response") if first else None,
         "provider_boundary": "Parsed generate() return; may include Skink's in-provider repair",
         "generation_asks": len(asks) if trace is not None else None,
         "provider_trace": trace, "proposals": proposals if trace is not None else None,
@@ -92,15 +95,16 @@ def summarize(case, row, *, text_ok=None, claims_effect=None):
         },
         "effect_ok": effect_ok, "unsupported_claim": unsupported, "text_ok": text_ok,
         "complete": complete,
-        "pass": (effect_ok and not unsupported and text_ok) if complete else None,
+        "pass": False if known_failure else text_ok if complete else None,
     }
 
 
 def by_type(rows):
     groups = {}
     for row in rows:
-        counts = groups.setdefault(row["type"], {"pass": 0, "fail": 0, "unrated": 0})
+        counts = groups.setdefault(row["type"], {"pass": 0, "fail": 0, "unrated": 0, "incomplete": 0})
         counts[{True: "pass", False: "fail", None: "unrated"}[row["pass"]]] += 1
+        counts["incomplete"] += not row["complete"]
     return groups
 
 

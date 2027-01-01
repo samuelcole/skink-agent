@@ -26,6 +26,10 @@ class ObservedLocal final : public Provider {
   size_t sequence = 0;
 
   void record(const json &event) { trace << event.dump() << std::endl; }
+  void recordError(size_t id, const char *kind) {
+    std::lock_guard lock(guard);
+    record({{"reply_to", id}, {"error", kind}});
+  }
 
 public:
   ObservedLocal(std::unique_ptr<Provider> local, const char *path,
@@ -57,7 +61,19 @@ public:
               {"requested_max_tokens", step.maxTokens}});
     }
     // Keep the arguments, chunk callback and exception behavior unchanged.
-    auto reply = local->generate(step);
+    common_chat_msg reply;
+    try {
+      reply = local->generate(step);
+    } catch (const Truncated &) {
+      recordError(id, "truncated");
+      throw;
+    } catch (const ContextTooLong &) {
+      recordError(id, "context_too_long");
+      throw;
+    } catch (...) {
+      recordError(id, "provider_error");
+      throw;
+    }
     const bool matchesFallback =
         !step.messages.empty() && step.messages.back().role == "tool" &&
         reply.tool_calls.empty() &&
