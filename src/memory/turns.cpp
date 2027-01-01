@@ -719,6 +719,7 @@ void Session::takePlace(Turn &turn) {
   lock_guard guard(memoryGuard);
   turn.order = ++memoryOrder;
   turn.typedAt = nextTime();
+  turn.late = false;
   turn.messageId = newTurnId();
 }
 
@@ -1229,6 +1230,7 @@ Session::MemoryWork Session::saveFor(const Turn &turn, shared_ptr<Provider> judg
                    {"site", nullptr},
                    {"fragment", nullptr}}};
   save.order = turn.order;
+  save.late = turn.late;
   save.turn = turn.messageId;
   return save;
 }

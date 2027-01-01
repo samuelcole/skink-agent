@@ -1606,7 +1606,17 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       if (replaces) {
         chat.superseded.insert(priorTurns - 1);
         chat.history.resize(chat.history.size() - 2);
+        // Pressing Try again isn't saying it again: what was corrected or
+        // forgotten since the first try stays so. It keeps its place in line.
+        const auto first = chat.askedTurn == priorTurns - 1 ? chat.askedAt
+                                                            : firstAsked(previous);
+        if (!first.empty()) {
+          turn.typedAt = first;
+          turn.late = true;
+        }
       }
+      chat.askedTurn = priorTurns;
+      chat.askedAt = turn.typedAt;
       if (!visible.empty() || turn.looks)
         // Pressing "Hand back" said nothing: a new turn, with no words.
         sayQuestion(turn.sid, handedBack ? "" : visible, marked, replaces);
