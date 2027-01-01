@@ -5512,6 +5512,7 @@ def _():
         assert "pages__browser_control" in names_given(r), names_given(r)
         assert r["calls"] == [("browser_control", {"action": "scroll_down"})], r["calls"]
         assert not r["asked"] and r["said"] == "Scrolled down.", r["said"]
+        assert r["steps"] == ["Controlled the page"], r["steps"]
         # The control that finds a button by name stays with the old window.
         sent = json.dumps(r["seen"][0])
         assert "browser_choose" not in sent, "told of a tool it doesn't have"
