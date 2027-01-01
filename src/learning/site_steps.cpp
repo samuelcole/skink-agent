@@ -55,6 +55,19 @@ string addressToSave(const string &path, const PersonalTerms &typed) {
   return section.value("url", section.value("urlPattern", path));
 }
 
+// A step's name without what was chosen in a list. The task's id is saved too,
+// and made from the whole name it could be matched against a list of countries.
+string withoutEntries(const json &action, const PersonalTerms &typed) {
+  if (typed.chosen.empty())
+    return action.at("name");
+  PersonalTerms chosen;
+  chosen.chosen = typed.chosen;
+  json map;
+  map["workflows"] = json::array({{{"steps", json::array({{{"x-skink", {{"action", action}}}}})}}});
+  generalizeMap(map, chosen);
+  return map.at("/workflows/0/steps/0/x-skink/action/name"_json_pointer);
+}
+
 vector<string> partsOf(const string &path) {
   vector<string> parts{""};
   for (const char c : path.substr(0, path.find('?')))
@@ -115,24 +128,6 @@ struct Own {
     });
   }
 };
-
-// A page can write any role it likes. These say nothing about anyone.
-bool knownRole(const string &role) {
-  static const set<string> roles{
-      "article", "button", "cell", "checkbox", "columnheader", "combobox", "gridcell", "heading", "img", "input",
-      "link", "listbox", "listitem", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row",
-      "rowheader", "searchbox", "select", "slider", "spinbutton", "summary", "switch", "tab", "textarea", "textbox",
-      "treeitem"};
-  return roles.contains(role);
-}
-
-// A part this file leaves blank, whole. Text a page wrote that only looks like
-// one, as in "Select {Li}", isn't.
-bool ourBlank(const string &text) {
-  static const set<string> blanks{"{n}", "{name}", "{words}", "{text}", "{heading}", "{tool}", "{item}"};
-  return blanks.contains(text) ||
-         (text.size() > 2 && text.front() == '{' && text.back() == '}' && knownRole(text.substr(1, text.size() - 2)));
-}
 
 // Controls are named by the site's interface. Anything else (a link, a list
 // item, a cell) is named by the page's content, which on a signed-in page is
@@ -518,6 +513,12 @@ json induce(const SiteTrace &trace, const string &origin, const PersonalTerms &t
     identity.push_back(step);
     if (!saved.empty())
       identity.back()["action"]["url"] = saved;
+    if (action.contains("name")) {
+      const json name = withoutEntries(action, typed);
+      // With another entry it can be another task, so it doesn't count as again.
+      hidden = hidden || name != action.at("name");
+      identity.back()["action"]["name"] = name;
+    }
     if (!entry.under.empty())
       step["action"]["under"] = "{heading}";
     steps.push_back(step);

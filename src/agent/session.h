@@ -814,6 +814,7 @@ private:
   void noteUserWords(const std::string &key, const std::string &visible,
                      bool typed);
   void noteTypedIntoPage(Turn &turn, const json &args);
+  void noteChosen(Turn &turn, const PageStep &step);
   // Why a call must not run whatever anyone approves, or empty.
   std::string refusal(Turn &turn, const std::string &name, const json &args);
   // Strips what's about the user from a site's saved map or tool.
