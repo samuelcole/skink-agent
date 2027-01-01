@@ -28,7 +28,7 @@ Each takes the path to an existing FIFO; the gated code blocks until a test open
 
 ### How a turn ends
 
-`tests/integration/turn_endings.py` (`ctest --preset cpu -R '^turn-endings$'`) covers five endings: Stop after the first words, Stop after a page step, Try again twice, and the agent killed just before and just after the answer is saved. Each test checks four sides on their own: what the client is sent, what a reload replays, what the next request to the AI holds, and how many presses the page was sent. It compares what each side means, never raw messages. The stand-in AI and memory service hold their replies, so each Stop or kill lands at a known point, on every system. It uses no model.
+`tests/integration/turn_endings.py` (`ctest --preset cpu -R '^turn-endings$'`) covers five endings: Stop after the first words, Stop after a page step, Try again twice, and the agent killed just before and just after the answer is saved. Each test checks four sides on their own: what the client is sent, what a reload replays, what the next request to the AI holds, and how many presses the page was sent. It compares what each side means, never raw messages. The stand-in AI and memory service hold their replies, so each Stop or kill lands at a known point, on every system. It uses no model. One expectation is a known gap, marked in the test: after a kill just after the save, a reload shows the failure note and not the saved answer. Change it with the fix.
 
 ### Try again and memory
 

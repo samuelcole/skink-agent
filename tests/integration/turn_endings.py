@@ -65,7 +65,8 @@ class AI(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server = self.server
-        server.requests.append(request["messages"])
+        if "tools" in request:  # not one of Skink's own questions beside the turn
+            server.requests.append(request["messages"])
         question = [m["content"] for m in request["messages"] if m["role"] == "user"][-1]
         stepped = request["messages"][-1]["role"] == "tool"
         if "fail" in question and server.failures:
@@ -76,7 +77,9 @@ class AI(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            if "step" in question and not stepped:
+            if "tools" not in request:
+                self.say({"content": "OK"}, "stop")
+            elif "step" in question and not stepped:
                 self.say({"tool_calls": [{"index": 0, "id": "call1", "function": {
                     "name": ACT, "arguments": json.dumps(PRESS)}}]}, "tool_calls")
             elif "hold first words" in question:
@@ -184,7 +187,7 @@ class World:
 class Agent:
     def __init__(self, world):
         self.world, self.messages, self.serial = world, [], 0
-        self.news, self.gone = threading.Condition(), False
+        self.news, self.gone, self.writing = threading.Condition(), False, threading.Lock()
         self.proc = subprocess.Popen([sys.argv[1], "gecko", "--gateway", str(world.store)], env=world.env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.write({"api": f"http://127.0.0.1:{world.ai.server_port}/v1", "model": "test-model",
@@ -196,7 +199,9 @@ class Agent:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, wrong, *_):
+        if wrong:
+            self.proc.kill()  # what went wrong is what to report
         if self.proc.poll() is None:
             self.proc.stdin.close()
             try:
@@ -223,7 +228,8 @@ class Agent:
             self.news.notify_all()
 
     def write(self, message):
-        print(json.dumps(message), file=self.proc.stdin, flush=True)
+        with self.writing:  # the reader answers questions
+            print(json.dumps(message), file=self.proc.stdin, flush=True)
 
     def send(self, method, **params):
         self.serial += 1
@@ -324,6 +330,7 @@ def check(**sides):
     assert not wrong, "\n" + "\n".join(wrong)
 
 
+NEXT = [("user", "next"), ("agent", "Next.")]
 PRESSED = [{"ref": "e1", "do": "click"}]
 STEP = ("step", ACT, "completed")
 DID = "\n(done on pages: Clicked \u201cNext\u201d)"
@@ -331,6 +338,7 @@ DID = "\n(done on pages: Clicked \u201cNext\u201d)"
 
 def stop_after_the_first_words(world):
     question = "hold first words"
+    talk = [("user", question), ("assistant", CANCELLED), ("user", "next")]
     with Agent(world) as agent:
         agent.new()
         prompt = agent.prompt(question)
@@ -338,17 +346,21 @@ def stop_after_the_first_words(world):
         agent.ask("session/cancel", sessionId=world.sid)
         reply = agent.reply(prompt)
         live = shown(agent.messages)
+        request_before_restart = next_request(world, agent)
     replay, request = after_restart(world)
     check(
         reply=(reply.get("result"), {"stopReason": "cancelled"}),
         live=(live, ([("user", question), ("agent", FIRST)], ("cancelled", "cancelled"))),
-        replay=(replay, ([("user", question), ("agent", FIRST + "\n\n" + CANCELLED)], ("cancelled", "cancelled"))),
-        request=(request, [("user", question), ("assistant", CANCELLED), ("user", "next")]),
+        replay=(replay, ([("user", question), ("agent", FIRST + "\n\n" + CANCELLED), *NEXT], ("idle", "end_turn"))),
+        # The AI isn't told its own unfinished words, only that it was stopped.
+        request_before_restart=(request_before_restart, talk),
+        request=(request, talk + [("assistant", "Next."), ("user", "next")]),
         presses=(world.pages.presses, []))
 
 
 def stop_after_a_step(world):
     question = "step, then hold after"
+    talk = [("user", question), ("assistant", CANCELLED + DID), ("user", "next")]
     with Agent(world) as agent:
         agent.new()
         prompt = agent.prompt(question)
@@ -356,12 +368,14 @@ def stop_after_a_step(world):
         agent.ask("session/cancel", sessionId=world.sid)
         reply = agent.reply(prompt)
         live = shown(agent.messages)
+        request_before_restart = next_request(world, agent)
     replay, request = after_restart(world)
     check(
         reply=(reply.get("result"), {"stopReason": "cancelled"}),
         live=(live, ([("user", question), STEP], ("cancelled", "cancelled"))),
-        replay=(replay, ([("user", question), STEP, ("agent", CANCELLED)], ("cancelled", "cancelled"))),
-        request=(request, [("user", question), ("assistant", CANCELLED + DID), ("user", "next")]),
+        replay=(replay, ([("user", question), STEP, ("agent", CANCELLED), *NEXT], ("idle", "end_turn"))),
+        request_before_restart=(request_before_restart, talk),
+        request=(request, talk + [("assistant", "Next."), ("user", "next")]),
         presses=(world.pages.presses, PRESSED))
 
 
@@ -385,10 +399,11 @@ def try_again_twice(world):
     check(
         replies=(replies, [{"reason": "turn_failed"}] * 2 + ["end_turn"]),
         live=(live, (answered, ("idle", "end_turn"))),
-        replay=(replay, (answered + [("user", "next"), ("agent", "Next.")], ("idle", "end_turn"))),
+        replay=(replay, (answered + NEXT, ("idle", "end_turn"))),
         each_try=(asked, [[("user", question)]] * 3),
         # In the same process an online AI's own steps stay in the conversation.
-        request_before_restart=([m for m in request_before_restart if m[0] in ("user", "assistant")], talk),
+        request_before_restart=([m for m in request_before_restart if m[0] != "tool"],
+                                [talk[0], ("call", ACT), *talk[1:]]),
         request=(request, talk + [("assistant", "Next."), ("user", "next")]),
         presses=(world.pages.presses, PRESSED))
 
@@ -431,8 +446,8 @@ def killed_after_the_answer_is_saved(world):
     check(
         live=(live, ([("user", question), STEP, ("agent", WHOLE)], ("running", None))),
         # A known gap: the answer is saved and the AI is told it, but the person
-        # sees the note for any turn a crash interrupted. This is what the agent
-        # does today, not what it should do. Change it with the fix.
+        # sees only the note for any turn a crash interrupted, not the answer. This
+        # is what the agent does today, not what it should do. Change it with the fix.
         replay=(replay, ([("user", question), STEP, ("agent", FAILED)], ("failed", "failed"))),
         request=(request, [("user", question), ("assistant", WHOLE), ("user", "next")]),
         presses=(world.pages.presses, PRESSED))
