@@ -117,6 +117,10 @@ public:
                             : "No.";
         return reply;
       }
+      if (words.find("to be pressed after all?") != string::npos) {
+        reply.content = words.find("AFTER ALL PLEASE") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
       if (words.find("a step in doing what the user wants?") != string::npos) {
         reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
         return reply;

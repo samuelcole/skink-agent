@@ -761,6 +761,9 @@ private:
     std::string pressedSince;
     // For wording the next question only. Never saved or given to a model.
     std::deque<ButtonPress> confirmedPresses;
+    // What the person pressed Deny for in this task. The local model's later
+    // tries don't bring the question back unless they ask for it. Never saved.
+    std::deque<DeniedPress> deniedPresses;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
     // How often the person closed the task's last page. A step that was left
@@ -948,6 +951,7 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool stillDenied(Turn &turn, const LivePage &page, const PageStep &step);
   bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);

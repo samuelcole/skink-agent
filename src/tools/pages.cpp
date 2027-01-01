@@ -1022,9 +1022,27 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
                   "themselves.");
   // A small model can be wrong about what fits. Ask about that live step
   // alone: neither the site's acting level nor a yes to other steps covers it.
+  auto &denied = turn.chat->deniedPresses;
+  const auto sameAs = [&](const PageStep &step) {
+    return [press = deniedPress(*page, step)](const DeniedPress &past) {
+      return press && past.same(*press);
+    };
+  };
   for (auto &step : steps) {
     step.pressPage = page->pressPage;
-    step.doubted = notAskedFor(turn, *page, step);
+    const bool refused = turn.localTurn && turn.judge &&
+                         ranges::any_of(denied, sameAs(step));
+    if (refused && stillDenied(turn, *page, step)) {
+      require(!turn.stopped);
+      return unmade("The user said no to pressing " + quotedName(step) +
+                    " earlier, and this message doesn't ask for it, so they "
+                    "weren't asked again. Don't try it again now. Answer their "
+                    "message from what you have. Only if what they want is "
+                    "behind that " + siteText(step.role, 40) +
+                    ", say so, and that they can ask you to press it.");
+    }
+    // Asking for it after a no brings the question back, never the press.
+    step.doubted = refused || notAskedFor(turn, *page, step);
   }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
@@ -1056,6 +1074,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         throw;
       permission = "expired"; // the steps before it still have to be told
     }
+    if (permission == "denied" || permission == "allowed")
+      for (const auto &step : shown) {
+        std::erase_if(denied, sameAs(step));
+        auto press = deniedPress(*page, step);
+        if (permission == "allowed" || !press)
+          continue;
+        if (denied.size() >= 64)
+          denied.pop_front();
+        denied.push_back(std::move(*press));
+      }
     return permission == "allowed";
   };
   // Says in the chat what became of a step, at once: a crash or a stop right

@@ -1049,6 +1049,25 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
                      " a step in doing what the user wants?",
                  true) == "no";
 }
+// Whether their no to this button still stands: nothing in the new message asks
+// for it. A question the button would help with doesn't. In doubt, they're asked.
+bool Session::stillDenied(Turn &turn, const LivePage &page,
+                          const PageStep &step) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  const auto quoted = [](const string &text, size_t most) {
+    return json(siteText(text, most)).dump();
+  };
+  return yesOrNo(turn, *turn.judge,
+                 "An assistant asked the user if it could press the " +
+                     siteText(step.role, 40) + " " + quoted(step.name, 256) +
+                     " under " +
+                     quoted(step.under.empty() ? siteOf(page.origin) : step.under, 160) +
+                     " on a web page. The user said no, so it wasn't pressed.\n"
+                     "Then the user wrote: " + quoted(turn.asked, 600) +
+                     "\nAre they now asking for that " + siteText(step.role, 40) +
+                     " to be pressed after all?",
+                 true) == "no";
+}
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
                           const string &asked) {
