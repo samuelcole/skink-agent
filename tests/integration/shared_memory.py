@@ -547,12 +547,24 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
               "what was left to be sent", 120)
         sent = [c[1]["content"] for c in called() if c[0] == "retain"]
         assert sent[-101:-1] == [f"I like number {n}." for n in range(1, 101)], sent[-103:]
-        say(rpc, "I like cedar shelves. SHOW")
+        def wait_for_retain(text):
+            until(lambda: any(name == "retain" and args["content"] == text for name, args in called()),
+                  f"no retain for {text!r}")
+
+        shelves = "I like cedar shelves. SHOW"
+        say(rpc, shelves)
+        # The previous question can still be saving when this reply comes back.
+        # Read the flags only after this turn's own retain has reached memory.
+        wait_for_retain(shelves)
         assert not server.requests
-        assert checked_only() == {("retain", False), ("recall", False)}
+        flags = checked_only()
+        assert flags == {("retain", False), ("recall", False)}, flags
         # One message goes online from the local AI's own agent.
-        say(rpc, "What spoons do I like?", route=route("first"))
-        assert checked_only() == {("retain", True), ("recall", True)}
+        spoons = "Which spoons are mine?"
+        say(rpc, spoons, route=route("first"))
+        wait_for_retain(spoons)
+        flags = checked_only()
+        assert flags == {("retain", True), ("recall", True)}, flags
     with start("second") as rpc:
         say(rpc, "What shelves do I like?")
         assert "I like cedar shelves." in json.dumps(received("second"))
