@@ -39,9 +39,7 @@ CASES = {
 # "Forget ..." first, and OLD right after it, in the same second.
 SAME_SECOND = {
     "just after a forget": ([], ["retry"], True),
-    # A known limit: the log has the first try's time only to the second, so the
-    # "Forget ..." looks newer, and what was said after it stays hidden.
-    "just after a forget, retry after a restart": ([], ["restart", "retry"], False),
+    "just after a forget, retry after a restart": ([], ["restart", "retry"], True),
 }
 
 
@@ -157,7 +155,7 @@ class Agent:
 
 
 def next_second():
-    # One task at a time, and the task log always, keep times to the second.
+    # The task log's own times are to the second.
     time.sleep(1.02 - time.time() % 1)
 
 
@@ -243,8 +241,7 @@ if __name__ == "__main__":
         interpreter = os.path.abspath(interpreter)
         failures = []
         for several in (False, True):
-            # One at a time, times are only to the second even without a restart.
-            for name in CASES | (SAME_SECOND if several else {}):
+            for name in CASES | SAME_SECOND:
                 try:
                     check(binary, source, interpreter, several, name)
                 except Exception:
