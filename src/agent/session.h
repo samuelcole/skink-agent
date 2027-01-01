@@ -458,6 +458,7 @@ private:
   void findLeftOver();
   void takeUp(const std::shared_ptr<Provider> &judge);
   void dropLeftOver(const std::string &chat);
+  void forgetLeftOver(const std::string &who); // or how the who() of several ends
   void memoryIsDone(const MemoryWork &work);
   std::mutex memoryGuard;
   std::condition_variable memoryChanged;

@@ -866,6 +866,16 @@ void Session::takeUp(const shared_ptr<Provider> &judge) {
     send({{"method", "_skink/memory"}, {"params", {{"memorySaveFailed", true}}}});
 }
 
+void Session::forgetLeftOver(const string &who) {
+  lock_guard guard(memoryGuard);
+  erase_if(leftOver, [&](const auto &one) {
+    if (!one.first.ends_with(who))
+      return false;
+    giveUp(one.second);
+    return true;
+  });
+}
+
 // Their task is being deleted.
 void Session::dropLeftOver(const string &chat) {
   const auto its = [&](const MemoryWork &work) {
@@ -1592,13 +1602,8 @@ void Session::forgetJudge(const string &who) {
     };
     erase_if(unjudged, lost);
     erase_if(memoryWork, lost);
-    erase_if(leftOver, [&](const auto &one) {
-      if (one.first != who)
-        return false;
-      giveUp(one.second);
-      return true;
-    });
   }
+  forgetLeftOver(who);
   memoryChanged.notify_all();
 }
 

@@ -511,6 +511,23 @@ def several_tasks(skink):
     assert [said for _, said in skink.ai.judged] == [CELLO, FORGET_SISTER], skink.ai.judged
 
 
+def signed_out(skink, named=True):
+    """Signing in to the same account again later doesn't bring it back."""
+    skink.ai.judge.clear()
+    skink.agent.reply_on_screen(PORTO, "second")
+    skink.close()
+    agent = skink.open()
+    agent.rpc("_skink/leave", api=skink.route("second")["api"] if named else "", account="second")
+    agent.say(HELLO, "second")
+    agent.becomes()
+    assert ("second", PORTO) not in skink.ai.judged, skink.ai.judged
+    assert agent.notices == 1, agent.notices
+
+
+def signed_out_without_its_address(skink):
+    signed_out(skink, named=False)
+
+
 def waited_too_long(skink):
     """After a week it's dropped, and the person is told."""
     skink.ai.judge.clear()
@@ -557,7 +574,7 @@ def damaged_note(skink):
 CASES = [remembers, forgets_by_name, forgets, slow_memory_keeps_order, forgotten_before_the_next_question,
          only_once, later_remember_stands, later_forget_stands, clock_set_back, turned_off_and_on,
          said_while_off, turned_on_again_while_on, stopped, closed_while_answering, tried_again, task_deleted, task_deleted_in_line,
-         several_tasks, waited_too_long, log_from_before, damaged_note]
+         several_tasks, signed_out, signed_out_without_its_address, waited_too_long, log_from_before, damaged_note]
 
 
 def check(case, several, kill, *paths):

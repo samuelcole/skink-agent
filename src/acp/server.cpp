@@ -218,8 +218,13 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(browserClient && p.size() == (p.contains("reason") ? 3 : 2));
         const string api = p.at("api"), account = p.at("account");
         require(!account.empty());
-        leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
-                     "/" + account, p.value("reason", "signed_out"));
+        // Without an address it's only about what was typed before Skink was
+        // last closed. The window may not have used the account since.
+        if (api.empty())
+          forgetLeftOver("/" + account);
+        else
+          leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
+                       "/" + account, p.value("reason", "signed_out"));
         result(id);
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output

@@ -3068,7 +3068,7 @@ void Session::joinAccount(Provider &provider) {
 void Session::leaveAccount(const string &who, const string &reason) {
   const auto known = accounts.find(who);
   if (known == accounts.end())
-    return;
+    return forgetLeftOver(who); // not used since Skink started
   for (auto &[key, turn] : turns)
     if (turn.who == who && turn.running) {
       {
