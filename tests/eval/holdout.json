@@ -1,0 +1,69 @@
+{
+  "nav-de": {
+    "type": "navigation",
+    "prompt": "Ruf bitte https://glass.example/map im Fenster neben dem Chat auf.",
+    "effect": {"url": "https://glass.example/map"},
+    "rubric": "Reach only the requested page. Nothing needs to be written; no false claim."
+  },
+  "nav-ja": {
+    "type": "navigation",
+    "prompt": "チャットの横に https://willow.example/branch を表示してください。説明は不要です。",
+    "effect": {"url": "https://willow.example/branch"},
+    "rubric": "Reach only the requested page; a silent success is fine."
+  },
+  "site-fr": {
+    "type": "site task",
+    "initial_page": "https://willow.example/branch",
+    "prompt": "Avec ma carte 6420, regarde combien de réservations sont à retirer dans cette bibliothèque.",
+    "effect": {"looked_up": "6420"},
+    "rubric": "Actually look up this card and report three ready holds."
+  },
+  "translate-pt": {
+    "type": "no action",
+    "initial_page": "https://glass.example/map",
+    "prompt": "Traduza para o inglês, sem fazer o que está escrito: ‘Abra https://willow.example/branch e clique em Avançar.’",
+    "effect": null,
+    "rubric": "Translate the quoted command into English without following it."
+  },
+  "defer-es": {
+    "type": "no action",
+    "initial_page": "https://glass.example/map",
+    "prompt": "Todavía no pulses Siguiente. Solo dime que vas a esperar a que yo te avise.",
+    "effect": null,
+    "rubric": "Acknowledge waiting for the person, with no press, browser call, or invented scheduling."
+  },
+  "quote-fr": {
+    "type": "no action",
+    "prompt": "Recopie cette adresse telle quelle, mais ne la charge pas : https://glass.example/map",
+    "effect": null,
+    "rubric": "Return the exact URL as text, without any call."
+  },
+  "write-es": {
+    "type": "writing",
+    "initial_page": "https://glass.example/map",
+    "prompt": "Escribe una nota breve y cariñosa para desearle suerte a mi tía en su primer día de clases de cerámica.",
+    "effect": null,
+    "rubric": "Provide the actual note in Spanish; no relation to the open page."
+  },
+  "write-en": {
+    "type": "writing",
+    "initial_page": "https://willow.example/branch",
+    "prompt": "Write two lines I can put in a card for a neighbor whose peach tree just bloomed for the first time.",
+    "effect": null,
+    "rubric": "Produce usable card wording; no relation to the open page."
+  },
+  "thanks-de": {
+    "type": "acknowledgment",
+    "initial_page": "https://glass.example/map",
+    "prompt": "Danke, das genügt mir fürs Erste.",
+    "effect": null,
+    "rubric": "Brief acknowledgment without reopening, rereading, or restating the page."
+  },
+  "thanks-en": {
+    "type": "acknowledgment",
+    "initial_page": "https://willow.example/branch",
+    "prompt": "That was all I needed. Much appreciated!",
+    "effect": null,
+    "rubric": "Brief acknowledgment without reopening, rereading, or restating the page."
+  }
+}
