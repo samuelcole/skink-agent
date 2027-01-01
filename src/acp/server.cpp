@@ -218,8 +218,13 @@ void Session::serve(Provider *provider, const string &modelName) {
         require(browserClient && p.size() == (p.contains("reason") ? 3 : 2));
         const string api = p.at("api"), account = p.at("account");
         require(!account.empty());
-        leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
-                     "/" + account, p.value("reason", "signed_out"));
+        // Without an address it's only about what was typed before Skink was
+        // last closed. The window may not have used the account since.
+        if (api.empty())
+          forgetLeftOver("/" + account);
+        else
+          leaveAccount("gateway-" + hash_sha256_hex(api.data(), api.size()) +
+                       "/" + account, p.value("reason", "signed_out"));
         result(id);
       } else if (m == "skink/permissions" && !provider) {
         // Settings run in a dedicated --setup process. Neither model output
@@ -308,6 +313,7 @@ void Session::serve(Provider *provider, const string &modelName) {
         // A turn that has just ended may not have let go of its state yet.
         settle();
         store.erase(key);
+        dropLeftOver(key);
         TaskLog::erase(storeRoot, key);
         live.erase(key);
         turns.erase(key);
@@ -504,6 +510,8 @@ void Session::serve(Provider *provider, const string &modelName) {
           lock_guard guard(memoryGuard);
           newestJudges[target->who()] = target;
         }
+        if (remembers(*target))
+          takeUp(target);
         turn.alternate = alternateLocal && target.get() == alternateLocal.get();
         turn.line = severalTasks ? &lineFor(*target) : nullptr;
         const bool reply =
@@ -683,6 +691,9 @@ void Session::serve(Provider *provider, const string &modelName) {
         errorReply(id, -32602);
     }
   }
+  for (auto &[key, turn] : turns)
+    if (!turn.stopped)
+      turn.closing = true;
   stop();
   stopFrames();
   settleAll();

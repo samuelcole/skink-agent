@@ -537,6 +537,13 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         server.requests.clear()
         answer = say(rpc, "What do I like? SHOW")[1]
         assert "I like cork." in answer and "I like felt." in answer
+        # It also sends what the last agent was closed with, in order and without
+        # the one given up. That can take a while. This service refuses what's
+        # late, unless it's a Forget.
+        until(lambda: any(name == "retain" and given["content"] == "What do I like? SHOW" for name, given in called()),
+              "what was left to be sent", 120)
+        sent = [c[1]["content"] for c in called() if c[0] == "retain"]
+        assert sent[-101:-1] == [f"I like number {n}." for n in range(1, 101)], sent[-103:]
         say(rpc, "I like cedar shelves. SHOW")
         assert not server.requests
         assert checked_only() == {("retain", False), ("recall", False)}
