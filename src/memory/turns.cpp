@@ -944,7 +944,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   require(remembers(provider));
   const bool tooLong = characters(text) > 1000;
   const auto deadline = chrono::steady_clock::now() + 2s;
-  bool late = false, gaveWay = false, failed = false;
+  bool late = false, gaveWay = false, failed = false, notConnected = false;
   currentMemory(); // one that has ended is started again
   {
     unique_lock guard(memoryGuard);
@@ -976,6 +976,7 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
     }
     late = memoryStarting;
     failed = !memoryFailed.empty();
+    notConnected = memoryTools.is_null();
   }
   require(!turn.stopped);
   if (gaveWay) {
@@ -1004,6 +1005,13 @@ string Session::recallTurn(Turn &turn, Provider &provider, const string &text,
   }
   if (tooLong)
     return {};
+  if (!late && notConnected && browserClient && memoryEnabled) {
+    // Gecko gives us the expected runtime path, not the download state. We
+    // can't tell a failed download from one still in progress.
+    const auto runtime = environmentVariable("SKINK_MEMORY_RUNTIME");
+    error_code error;
+    late = !runtime.empty() && !fs::exists(nativePath(runtime), error) && !error;
+  }
   if (late) {
     note = "Skink's memory of earlier chats isn't ready yet, so nothing from "
            "it is here. Never say that you don't remember, that you weren't "
