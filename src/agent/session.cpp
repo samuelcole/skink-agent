@@ -945,10 +945,12 @@ pair<string, string> Session::taskState(const string &key) {
 // replay's final _skink/task is equal to what a live client already saw.
 pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
   auto events = TaskLog::readEventsFor(storeRoot, key);
-  if (lastOpenTurnStart(events) >= 0)
+  if (const int open = lastOpenTurnStart(events); open >= 0) {
     // A turn no process is running: the same outcome a load would close
     // it to (see closeInterruptedTurn), reported without writing it.
-    return {"failed", "failed"};
+    const auto ending = unclosedEnding(key, events[open]);
+    return {taskStatusForStopReason(ending), ending};
+  }
   for (auto it = events.rbegin(); it != events.rend(); ++it)
     if (eventField<string>(*it, "type", "") == "turn_end") {
       // a turn_end with no string stopReason at all never counts as
@@ -961,6 +963,22 @@ pair<string, optional<string>> Session::idleTaskStatus(const string &key) {
       return {taskStatusForStopReason(*stopReason), *stopReason};
     }
   return {"idle", nullopt};
+}
+
+string Session::unclosedEnding(const string &key, const json &start) const {
+  try {
+    if (!start.contains("controlId") && start.contains("priorTurns") &&
+        start.at("priorTurns").is_number_unsigned()) {
+      const auto ending = ChatStore::ending(
+          nativePath(storeDirectory(key)), key, start.at("priorTurns").get<size_t>(),
+          eventField<string>(start, "question", ""));
+      if (ending == "end_turn" || ending == "max_turn_requests")
+        return ending;
+    }
+  } catch (...) {
+    // No saved chat to go by, so nothing says it finished.
+  }
+  return "failed";
 }
 
 void Session::closeInterruptedTurn(TaskLog &task, const string &key,
@@ -1055,7 +1073,8 @@ void Session::closeInterruptedTurn(TaskLog &task, const string &key,
     if (entry.second != "completed" && entry.second != "failed")
       task.toolStatus(entry.first, "failed");
   task.flushText();
-  task.turnEnd("failed");
+  // The answer's own words are in the log already: see where run() saves it.
+  task.turnEnd(unclosedEnding(key, start));
 }
 
 string Session::startedWith(const string &key) {
@@ -1064,21 +1083,25 @@ string Session::startedWith(const string &key) {
   return key.substr(0, dash);
 }
 
-// Throws for a provider this build doesn't know, or a store that can't be
-// opened.
+// Throws for a provider this build doesn't know.
+string Session::storeDirectory(const string &key) const {
+  const auto id = startedWith(key);
+  static const regex gateway("gateway-([0-9a-f]{64})");
+  smatch match;
+  if (regex_match(id, match, gateway))
+    return storeRoot + "/gateways/" + match[1].str();
+  if (id == "codex")
+    return storeRoot + "/codex";
+  require(id == "native");
+  return storeRoot;
+}
+
+// Throws as storeDirectory() does, or if the store can't be opened.
 ChatStore &Session::storeFor(const string &key) {
   auto id = startedWith(key);
   if (id == homeId)
     return store;
-  static const regex gateway("gateway-([0-9a-f]{64})");
-  smatch match;
-  string directory = storeRoot;
-  if (regex_match(id, match, gateway))
-    directory += "/gateways/" + match[1].str();
-  else if (id == "codex")
-    directory += "/codex";
-  else
-    require(id == "native");
+  const auto directory = storeDirectory(key);
   lock_guard<mutex> guard(otherStoresGuard);
   const auto [entry, added] = otherStores.try_emplace(id);
   if (added)

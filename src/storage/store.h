@@ -72,5 +72,12 @@ public:
   }
   void erase(const std::string &key);
   void commit(const std::string &sid, const std::string &question,
-              const std::string &answer, bool recalled = false);
+              const std::string &answer, bool recalled = false,
+              const std::string &ending = "");
+  // The ending commit() saved with the turn that came after `prior` others, if
+  // that is the newest one and asked this question (any, if empty). Empty if
+  // it has none. Reads the file without opening the store, so it takes no lock.
+  static std::string ending(const std::filesystem::path &directory,
+                            const std::string &key, std::size_t prior,
+                            const std::string &question);
 };

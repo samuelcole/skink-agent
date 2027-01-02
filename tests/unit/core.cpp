@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <thread>
 #ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #endif
 
@@ -115,6 +117,52 @@ static void checkTaskLog() {
 // S2/S3: a tool's title is capped at 256 bytes without splitting a UTF-8
 // code point, and no rawInput (an argument - a typed form value, a
 // password, a tokened URL) is ever logged at all.
+#ifndef _WIN32
+// A disk that fills partway through the buffered words, here as a limit on the
+// file's size. Once there's room, each of them is in the log once.
+static void checkWordsAfterAFullDisk() {
+  auto root = std::filesystem::temp_directory_path() /
+             ("skink-full-disk-test-" +
+              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(root);
+  TaskLog log;
+  log.create(utf8Path(root), "native-1", "native", "fixture");
+  log.turnStart("question");
+  const std::string answer = "The answer.", request(4000, 'x');
+  log.text(answer);
+  log.text(request, "sign_in");
+
+  const auto path = TaskLog::logPath(utf8Path(root), "native-1");
+  rlimit before{};
+  getrlimit(RLIMIT_FSIZE, &before);
+  auto full = before;
+  // Inside the second. That one is longer than the limit itself, because macOS
+  // seems to count only the write, not the file, when appending.
+  full.rlim_cur = std::filesystem::file_size(path) + 200;
+  const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+  setrlimit(RLIMIT_FSIZE, &full);
+  bool failed = false;
+  try {
+    log.flushText();
+  } catch (const std::exception &) {
+    failed = true;
+  }
+  setrlimit(RLIMIT_FSIZE, &before);
+  std::signal(SIGXFSZ, handler);
+  if (!failed)
+    throw std::runtime_error("the log was written past the limit");
+  log.turnEnd("end_turn");
+
+  std::vector<std::string> words;
+  for (const auto &event : TaskLog::readEventsFor(utf8Path(root), "native-1"))
+    if (event.at("type") == "text")
+      words.push_back(event.at("text"));
+  std::filesystem::remove_all(root);
+  if (words != std::vector{answer, request})
+    throw std::runtime_error("words lost or repeated after a full disk");
+}
+#endif
+
 static void checkTitleCapAndNoRawInput() {
   using json = nlohmann::json;
   auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -263,6 +311,9 @@ int main() {
   checkAccounts();
   checkChangesWhileRead();
   checkTaskLog();
+#ifndef _WIN32
+  checkWordsAfterAFullDisk();
+#endif
   checkTitleCapAndNoRawInput();
   ChatStore store;
   auto key = store.create("native", "/one");

@@ -388,6 +388,27 @@ def opens_an_address(server, store):
         assert server.calls == before + 2 and len(server.paths) == 1, server.paths
         assert ask("world") == "hello world"
         assert rpc(p, "session/delete", {"sessionId": sid})[0]["result"] is not None
+    # A crash after the save loses the log's last line, and with it the mark that
+    # no AI was asked. The task is still finished. Who had its words is unknown.
+    ai = {"connection": "Otari", "model": "test-model", "servingProvider": "safe", "zeroRetention": "yes"}
+    target = {"connection": "ChatGPT", "model": "fixture", "servingProvider": "OpenAI",
+              "zeroRetention": "no", "account": "second-account"}
+    crossing = lambda p: rpc(p, "_skink/chat_provenance", {
+        "sessionId": sid, "account": "first-account", "target": target})[0]["result"]["retentionCrossing"]
+    with agent(base + "/v1", store, account="first-account") as p:
+        sid = rpc(p, "session/new", {"cwd": store, "mcpServers": [pages]})[0]["result"]["sessionId"]
+        assert rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "open example.org/a"}],
+                                         "_meta": {"skinkAI": ai}})[1] == "Opened example.org."
+        assert crossing(p) == "none"
+    log = Path(store) / "tasks" / (sid + ".jsonl")
+    *kept, last = log.read_text(encoding="utf-8").splitlines(keepends=True)
+    assert json.loads(last).get("noAISend") is True, last
+    log.write_text("".join(kept), encoding="utf-8")
+    with agent(base + "/v1", store, account="first-account") as p:
+        assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store, "mcpServers": [pages]})[0]
+        closed = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+        assert (closed["type"], closed["stopReason"]) == ("turn_end", "end_turn"), closed
+        assert crossing(p) == "unknown"
     server.paths.clear()
 
 
