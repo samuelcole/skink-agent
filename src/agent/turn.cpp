@@ -1167,7 +1167,8 @@ constexpr auto kWantedAdvert =
 // Takes an advert like that, and the result that led to it, out of what's sent
 // for the answer from the next page. Told only to leave it out, a small model
 // offered both. The history keeps everything.
-void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url) {
+void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url,
+                    const string &read) {
   const auto lastOpen = [&](size_t before, const string &page) {
     while (before > 0 && (opensPage(sent[before - 1]).empty() ||
                           (!page.empty() && opensPage(sent[before - 1]) != page)))
@@ -1184,13 +1185,11 @@ void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url) {
     from = lastOpen(next - 1, "");
   if (!from)
     return;
-  // Every address it goes by.
-  set<string> names{landed, opensPage(sent[from - 1])};
+  // Every address it goes by. What was read is kept whole only in read: a long
+  // page may be gone from sent by now.
+  const set<string> names{landed, opensPage(sent[from - 1]), landedOn(read)};
   for (size_t i = from; i < next - 1; ++i) {
     auto &m = sent[i];
-    if (m.role == "tool" && (m.tool_name == "pages__webpane_read" ||
-                             m.tool_name == "pages__webpane_snapshot"))
-      names.insert(landedOn(m.content));
     if (m.role == "tool" && (m.tool_name == "pages__webpane_read" ||
                              m.tool_name == "pages__webpane_snapshot" ||
                              m.tool_name == "pages__webpane_point"))
@@ -1437,7 +1436,7 @@ void Session::pointAtAnswer(Attempt &attempt, Provider &provider,
   turn.sentBackPoint = true; // no second try here: a broad highlight beats none
   auto asked = messages;
   if (turn.before.wanted)
-    leaveOutAdvert(asked, turn.before.url);
+    leaveOutAdvert(asked, turn.before.url, turn.before.text);
   compactResults(asked);
   common_chat_msg note;
   note.role = "user";
@@ -2550,7 +2549,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // text is an answer in itself and streams once it's past that.
             const auto held = [&](auto sent, size_t limit) {
               if (turn.before.wanted)
-                leaveOutAdvert(sent, turn.before.url);
+                leaveOutAdvert(sent, turn.before.url, turn.before.text);
               string opening;
               bool streaming = false;
               const bool ranNothing = !turn.hadTool;

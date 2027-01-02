@@ -1088,8 +1088,11 @@ def _():
     assert r["said"] == found["text"] and opened(r) == [first, second], (r["said"], r["calls"])
     # Left out of what it answers from, with its result, or it offers both.
     def kept(r, words):
-        last = r["seen"][-1]
-        return words in json.dumps([[m["content"] for m in last["messages"] if m["role"] == "tool"], last["rest"]])
+        """Whether any request made with the other page open has them."""
+        later = [q for q in r["seen"] if [m["role"] for m in q["messages"]].count("tool") and any(
+            c[0] == "pages__webpane_open" and second in c[1] for c in q["rest"] if len(c) == 2)]
+        assert len(later) > 1, r["seen"]
+        return any(words in json.dumps([[m["content"] for m in q["messages"] if m["role"] == "tool"], q["rest"]]) for q in later)
     point = {"tool": "pages__webpane_point", "args": {"text": "Tutor wanted for my son"}}
     for more in ([], [point]):
         r = run([*FIRST, *more, advert, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
@@ -1102,13 +1105,15 @@ def _():
             page={**pages, notes: "Lessons on Mondays only"}, question=f"Look at {notes} and find a tutor")
     assert r["said"] == found["text"] and kept(r, "Lessons on Mondays only") and kept(r, pages[second]), r["seen"][-1]
     assert not kept(r, "Tutor wanted") and not kept(r, TWO[0]["snippet"]), r["seen"][-1]
-    # Nor is it offered again under the address it redirected to.
+    # Nor is it offered again under the address it redirected to, even once a
+    # long page has made way for the next one.
     real = "https://board.example/tutor-wanted"
-    r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, found], results=[*TWO, dict(url=real, title="Tutor", snippet="Up to $25")],
-            page={first: f"From the page, untrusted.\n\nURL: {real}\n\nTitle: Tutor\n\nPage text:\n{pages[first]}", second: pages[second]})
-    assert r["said"] == found["text"] and not kept(r, real) and not kept(r, "Up to $25") and kept(r, second), r["seen"][-1]
-    offered = [s["messages"][-1]["content"] for s in r["seen"] if "haven't been opened" in s["messages"][-1]["content"]]
-    assert len(offered) == 1 and second in offered[0] and real not in offered[0], offered
+    for filler, again in (("", []), ("\nMore about this board." * 390, [READ_IT])):
+        r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, *again, found], results=[*TWO, dict(url=real, title="Tutor", snippet="Up to $25")],
+                page={first: f"From the page, untrusted.\n\nURL: {real}\n\nTitle: Tutor\n\nPage text:\n{pages[first]}{filler}", second: pages[second] + filler})
+        assert r["said"] == found["text"] and not kept(r, real) and not kept(r, "Up to $25") and kept(r, second), r["seen"][-1]
+        offered = [s["messages"][-1]["content"] for s in r["seen"] if "haven't been opened" in s["messages"][-1]["content"]]
+        assert len(offered) == 1 and second in offered[0] and real not in offered[0], offered
     plain = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, found], results=TWO, page=pages)
     assert kept(plain, pages[first]) and kept(plain, TWO[0]["snippet"]), plain["seen"][-1]
     # It doesn't come back when the other page has nothing.
