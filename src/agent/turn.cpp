@@ -1247,6 +1247,12 @@ Session::Gives Session::givesIt(Turn &turn, Provider &provider,
               "A user asked:\n" + asked +
                   "\n\nIs the user offering or selling something, or looking "
                   "for work?",
+              true) == "no" &&
+      // Asked only together, it said no for most people after a job, and a
+      // "baker wanted" advert is just what they're looking for.
+      yesOrNo(turn, provider,
+              "A user asked:\n" + asked +
+                  "\n\nIs the user looking for a job or for work?",
               true) == "no")
     return Gives::wanted;
   return yesOrNo(turn, provider,
@@ -1357,10 +1363,9 @@ bool Session::shownBefore(const Turn &turn) {
 // the first page if the other was never read, if the passage the model meant is
 // only there, if the other is an advert from someone looking for the same thing,
 // or if all that's said about the other is that it doesn't say: the
-// first answer may have been put aside by mistake. An advert from someone
-// looking for the same thing doesn't come back that way, and an answer from one
-// says so. With the passage on the first page, the new words may still be the
-// right ones.
+// first answer may have been put aside by mistake. An answer from an advert by
+// someone looking for the same thing says so. With the passage on the first
+// page, the new words may still be the right ones.
 common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
                                       const string &asked, common_chat_msg got,
                                       bool usable) {
@@ -1389,7 +1394,7 @@ common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
                                    there ? before.text : turn.loaded.text);
   if (!before.read || !usable ||
       (gives == Gives::wanted && !before.wanted) ||
-      (gives != Gives::yes && (there || !before.wanted) && nothing())) {
+      (gives != Gives::yes && nothing())) {
     before.shows = true;
     got.content = before.answer;
     // "It doesn't say" beside a highlighted passage would contradict itself.

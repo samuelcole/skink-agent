@@ -33,6 +33,7 @@ public:
          {array{"Is the user's question answered", "gives", "yes"},
           array{"Is the writer of this page asking", "wanted", "no"},
           array{"Is the user offering or selling", "offers", "no"},
+          array{"Is the user looking for a job", "job", "no"},
           array{"Does the answer only say that", "lost", "no"}})
       if (step.messages.back().content.find(words) != string::npos &&
           !(next < script.size() && script.at(next).contains(key))) {

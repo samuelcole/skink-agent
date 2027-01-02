@@ -1116,11 +1116,11 @@ def _():
         assert len(offered) == 1 and second in offered[0] and real not in offered[0], offered
     plain = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, found], results=TWO, page=pages)
     assert kept(plain, pages[first]) and kept(plain, TWO[0]["snippet"]), plain["seen"][-1]
-    # It doesn't come back when the other page has nothing.
-    r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, NOT_THERE, NOT_GIVEN], results=TWO, page=pages)
-    assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second], (r["said"], r["calls"])
     says = "This looks like an advert from someone who wants the same thing, not someone offering it."
-    # The only result, or the other page fails: it's said what it is.
+    # The other page has nothing: it's said what it is, in case it's of use.
+    r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, NOT_THERE, NOT_GIVEN, LOST], results=TWO, page=pages)
+    assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
+    # So it is if it's the only result, or the other page fails.
     r = run([*FIRST, advert, wanted, seeks], results=TWO[:1], page=pages)
     assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first], (r["said"], r["calls"])
     r = run([*FIRST, advert, wanted, seeks, {"fails": 1}], results=TWO, page=pages)
@@ -1131,7 +1131,9 @@ def _():
     # An advert on the other page never takes the first answer's place.
     r = run([*FIRST, found, NOT_GIVEN, GOOD, READ_IT, advert, wanted, seeks], results=TWO, page={first: pages[second], second: pages[first]})
     assert r["said"] == found["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
-    # For someone with lessons to give, it's just what they asked for.
+    # For someone after such a job, or with lessons to give, it's just what they asked for.
+    r = run([*FIRST, advert, wanted, seeks, {"job": 1, "text": "Yes."}, GOOD], results=TWO, page=pages)
+    assert r["said"] == advert["text"] and opened(r) == [first], (r["said"], r["calls"])
     r = run([*FIRST, advert, wanted, {"offers": 1, "text": "Yes."}, GOOD], results=TWO, page=pages)
     assert r["said"] == advert["text"] and opened(r) == [first], (r["said"], r["calls"])
 
