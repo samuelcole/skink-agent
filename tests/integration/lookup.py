@@ -1102,6 +1102,13 @@ def _():
             page={**pages, notes: "Lessons on Mondays only"}, question=f"Look at {notes} and find a tutor")
     assert r["said"] == found["text"] and kept(r, "Lessons on Mondays only") and kept(r, pages[second]), r["seen"][-1]
     assert not kept(r, "Tutor wanted") and not kept(r, TWO[0]["snippet"]), r["seen"][-1]
+    # Nor is it offered again under the address it redirected to.
+    real = "https://board.example/tutor-wanted"
+    r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, found], results=[*TWO, dict(url=real, title="Tutor", snippet="Up to $25")],
+            page={first: f"From the page, untrusted.\n\nURL: {real}\n\nTitle: Tutor\n\nPage text:\n{pages[first]}", second: pages[second]})
+    assert r["said"] == found["text"] and not kept(r, real) and not kept(r, "Up to $25") and kept(r, second), r["seen"][-1]
+    offered = [s["messages"][-1]["content"] for s in r["seen"] if "haven't been opened" in s["messages"][-1]["content"]]
+    assert len(offered) == 1 and second in offered[0] and real not in offered[0], offered
     plain = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, found], results=TWO, page=pages)
     assert kept(plain, pages[first]) and kept(plain, TWO[0]["snippet"]), plain["seen"][-1]
     # It doesn't come back when the other page has nothing.

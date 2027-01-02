@@ -496,6 +496,16 @@ string plainPage(const string &url) {
     plain.pop_back();
   return plain;
 }
+// Where a page that was read really is, after any redirect, or empty. Skink's
+// window writes that above anything of the page's: see dropOldLooks().
+string landedOn(const string &read) {
+  constexpr string_view label = "\n\nURL: ";
+  const auto at = read.substr(0, 1500).find(label);
+  if (at == string::npos)
+    return "";
+  const auto start = at + label.size();
+  return plainPage(read.substr(start, read.find('\n', start) - start));
+}
 // The first page a message's calls open, or empty.
 string opensPage(const common_chat_msg &m) {
   for (const auto &call : m.tool_calls) {
@@ -1174,9 +1184,13 @@ void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url) {
     from = lastOpen(next - 1, "");
   if (!from)
     return;
-  const string asked = opensPage(sent[from - 1]);
+  // Every address it goes by.
+  set<string> names{landed, opensPage(sent[from - 1])};
   for (size_t i = from; i < next - 1; ++i) {
     auto &m = sent[i];
+    if (m.role == "tool" && (m.tool_name == "pages__webpane_read" ||
+                             m.tool_name == "pages__webpane_snapshot"))
+      names.insert(landedOn(m.content));
     if (m.role == "tool" && (m.tool_name == "pages__webpane_read" ||
                              m.tool_name == "pages__webpane_snapshot" ||
                              m.tool_name == "pages__webpane_point"))
@@ -1204,7 +1218,7 @@ void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url) {
                                     result.at("url").is_string()
                                 ? plainPage(result.at("url"))
                                 : string{};
-          if (page.empty() || (page != landed && page != asked))
+          if (page.empty() || !names.contains(page))
             results.push_back(std::move(result));
         }
         found["results"] = std::move(results);
@@ -2736,7 +2750,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   !silent(got.content) &&
                   !untrue(got.content) && !endsOnPromise(got.content) &&
                   got.content != noToolSummaryReply(sent.back())) {
-                const auto others = unopened(turn.searchText, messages);
+                auto others = unopened(turn.searchText, messages);
+                // The page that's open, under the address it redirected to.
+                erase_if(others, [here = landedOn(turn.loaded.text)](const auto &o) {
+                  return plainPage(o.at("url").template get<string>()) == here;
+                });
                 turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
                 const auto gives = givesIt(turn, provider, asked, got.content,
                                            turn.loaded.text);
