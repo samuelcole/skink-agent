@@ -38,15 +38,16 @@ public:
     for (const auto &t : step.tools)
       seen["rest"].push_back({t.name, t.description, t.parameters});
     seen["speakOnly"] = step.speakOnly;
-    // Each message whole, with the IDs that pair a call with its result.
-    seen["whole"] = json::array();
+    // The rest of each message, in the same order: the IDs that pair a call with
+    // its result. Not its words again, so two requests still differ only there.
+    seen["beside"] = json::array();
     for (const auto &m : step.messages) {
       json calls = json::array();
       for (const auto &t : m.tool_calls)
         calls.push_back({{"id", t.id}, {"name", t.name}, {"arguments", t.arguments}});
-      seen["whole"].push_back({{"role", m.role}, {"content", m.content}, {"calls", calls},
-                               {"tool_call_id", m.tool_call_id}, {"tool_name", m.tool_name},
-                               {"reasoning_content", m.reasoning_content}});
+      seen["beside"].push_back({{"calls", calls}, {"tool_call_id", m.tool_call_id},
+                                {"tool_name", m.tool_name},
+                                {"reasoning_content", m.reasoning_content}});
     }
     seen["maxTokens"] = step.maxTokens;
     ofstream(getenv("SKINK_TEST_REQUESTS"), ios::app) << seen.dump() << "\n";

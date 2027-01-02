@@ -274,11 +274,10 @@ def fixture_request(seen):
     """A request as tests/fixtures/lookup.cpp wrote it down: what the agent hands the
     AI on this computer, before that AI's own chat template."""
     messages = []
-    for m in seen["whole"]:
+    for said, m in zip(seen["messages"], seen["beside"], strict=True):
         extra = {k: m[k] for k in ("tool_call_id", "tool_name", "reasoning_content") if m[k]}
-        messages.append(dict(role=m["role"], content=m["content"], extra=extra, calls=[
+        messages.append(dict(role=said["role"], content=said["content"], extra=extra, calls=[
             (c["name"], c["arguments"], dict(id=c["id"])) for c in m["calls"]]))
-    assert [(m["role"], m["content"]) for m in messages] == [(m["role"], m["content"]) for m in seen["messages"]]
     more = dict(maxTokens=seen["maxTokens"], **({"speakOnly": True} if seen["speakOnly"] else {}))
     return dict(messages=messages, tools=[(*r, {}) for r in seen["rest"] if len(r) == 3], more=more)
 
