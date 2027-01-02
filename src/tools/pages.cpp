@@ -1056,15 +1056,20 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       const bool several = step.alike > 1;
       turn.heldBack = quotedName(step) +
                       (several ? " next to “" + step.near + "”" : "");
-      return unmade("The user said no to pressing " + turn.heldBack +
-                    " earlier, and this message doesn't ask for it, so they "
-                    "weren't asked again. Don't try it again now. " +
-                    (several ? "If they mean another " + quotedName(step) +
-                                   ", press that one, by its own ref. Otherwise answer "
-                             : "Answer ") +
-                    "their message from what you have. Only if what they want is "
-                    "behind that " + siteText(step.role, 40) +
-                    ", say so, and that they can ask you to press it.");
+      // It sees its own try, and wrote "after clicking the button", more so
+      // when told that nothing was tried. It copies a true sentence, and told
+      // to answer first, it still gives what the page shows.
+      return unmade(
+          turn.heldBack + " is waiting for the user's yes. They said no to it "
+          "earlier, and this message doesn't ask for it. " +
+          (several ? "If they mean another " + quotedName(step) +
+                         ", press that one, by its own ref. Otherwise: "
+                   : "") +
+          "Now write your answer in two parts. First, everything the page shows "
+          "that helps with their message. Second, only if they want something "
+          "that's behind that " + siteText(step.role, 40) +
+          ", this sentence: \"I haven't pressed " + turn.heldBack +
+          ", because you said no to it. Ask me to if you'd like me to now.\"");
     }
     // Asking for it after a no brings the question back, never the press.
     step.doubted = refused || notAskedFor(turn, *page, step);
