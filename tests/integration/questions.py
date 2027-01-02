@@ -283,7 +283,8 @@ def shown(messages, sid):
     were put to the person, and the task's status. How words were split over
     messages, and everything else in them, is left out.
 
-    Everything must be addressed to this task. A question is named by the step
+    Everything must be addressed to this task, and only a waiting task may name
+    a question it is waiting for. A question is named by the step
     it's about. It counts only if it comes as the window expects it: just after
     the task is said to be waiting for that very question, about a step the task
     has shown. Otherwise it's listed as it came, which no test expects."""
@@ -295,7 +296,9 @@ def shown(messages, sid):
         if message["method"] == "_skink/task":
             task = message["params"]["task"]
             status = (task["status"], task.get("stopReason"))
-            waiting = task.get("waiting") if task["status"] == "waiting" else None
+            # The window shows a question for as long as the task names one.
+            assert task["status"] == "waiting" or "waiting" not in task, f"still names a question: {task}"
+            waiting = task.get("waiting")
         if message["method"] == "session/request_permission":
             about = message["params"]["toolCall"]
             expected = {"requestId": message["id"], "toolCallId": about.get("toolCallId"), "title": about.get("title")}
