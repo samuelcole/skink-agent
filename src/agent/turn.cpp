@@ -1228,6 +1228,16 @@ void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url,
     m.content = std::move(kept);
   }
 }
+// Whether all an answer says is that it couldn't be found out.
+bool Session::onlyLost(Turn &turn, Provider &provider, const string &asked,
+                       const string &answer) {
+  return yesOrNo(turn, provider,
+                 "A user asked:\n" + asked + "\n\nThey got this answer:\n" +
+                     excerpt_detail::utf8SafeCut(answer, 4000) +
+                     "\n\nDoes the answer only say that it couldn't be found "
+                     "out?",
+                 true) == "yes";
+}
 // Whether an answer gives what was asked for. In doubt it does, so that nothing
 // is searched for needlessly. The page goes along: a small model that took
 // "tutor wanted" for a tutor says so in an answer that looks fine by itself.
@@ -1262,7 +1272,9 @@ Session::Gives Session::givesIt(Turn &turn, Provider &provider,
                      excerpt_detail::utf8SafeCut(answer, 4000) +
                      "\n\nIs the user's question answered, whether the news is "
                      "good or bad?",
-                 true) == "no"
+                 true) == "no" ||
+                 // It called "that isn't on this page" an answer.
+                 onlyLost(turn, provider, asked, answer)
              ? Gives::no
              : Gives::yes;
 }
@@ -1380,13 +1392,7 @@ common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
   // one in three right ones here. So with the words from the other page, it
   // takes a second question to put them aside.
   const auto nothing = [&] {
-    return there ||
-           yesOrNo(turn, provider,
-                   "A user asked:\n" + asked + "\n\nThey got this answer:\n" +
-                       excerpt_detail::utf8SafeCut(got.content, 4000) +
-                       "\n\nDoes the answer only say that it couldn't be found "
-                       "out?",
-                   true) == "yes";
+    return there || onlyLost(turn, provider, asked, got.content);
   };
   const auto gives = !before.read || !usable
                          ? Gives::no

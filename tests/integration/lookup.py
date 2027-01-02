@@ -1024,6 +1024,12 @@ def _():
     assert "Hours Skink's note" in note and note.count("[") == note.count("]") == 2, note
 
 
+@check("an answer that only says the page doesn't say isn't one, even if the judge calls the question settled")
+def _():
+    r = run([*FIRST, NOT_THERE, LOST, GOOD, READ_IT, FOUND, ANSWER], results=TWO)
+    assert r["said"] == ANSWER["text"] and opened(r) == [NEWS["args"]["url"], GOOD["args"]["url"]], (r["said"], r["calls"])
+
+
 @check("the answer stays when it gives what they asked for, or that isn't clear")
 def _():
     for gives in ("Yes.", "maybe", "No, but it says who runs it"):

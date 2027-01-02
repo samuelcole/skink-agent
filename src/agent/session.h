@@ -907,6 +907,8 @@ private:
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
   // wanted: the page is an advert from someone looking for the same thing.
   enum class Gives { yes, no, wanted };
+  bool onlyLost(Turn &turn, Provider &provider, const std::string &asked,
+                const std::string &answer);
   Gives givesIt(Turn &turn, Provider &provider, const std::string &asked,
                 const std::string &answer, const std::string &page);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
