@@ -338,6 +338,8 @@ private:
     std::vector<json> siteIndex;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
+    // Memories in this message's prompt that its AI isn't noted for yet.
+    std::vector<std::string> shownMemories;
     std::set<std::string> visitSites; // observed origins shown this turn
     std::string linkOutline; // ref hints only; the window checks the live link
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
@@ -553,6 +555,11 @@ private:
                    const std::string &text);
   void askToSend(Turn &turn);
   void sendsWords(Turn &turn);
+  // For the lists of AIs that saw each memory: what the browser said about the
+  // turn's, or the one on this Mac. Null if neither is known.
+  static json whichAI(const Turn &turn);
+  static json localAI(const Provider &provider);
+  void noteShown(Turn &turn);
   void logSent(Turn &turn);
   OtariAttempt watchOtari(Turn &turn);
   void stopSaying(Turn &turn);
@@ -742,6 +749,15 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    // The memories this chat's answers can repeat, in the order they came, and
+    // how many of them each AI is noted for. Only its turn's thread uses these.
+    std::vector<std::string> recalledIds;
+    std::map<std::string, size_t> notedFor;
+    size_t savedIds = 0; // how many are in chats.json
+    void addRecalled(const std::vector<std::string> &ids);
+    std::vector<std::string> unsavedIds() const {
+      return {recalledIds.begin() + savedIds, recalledIds.end()};
+    }
     std::map<std::string, std::string> siteFiles; // llms.txt and what it links to, never saved
     // Only live, browser-confirmed messages. Never populated from history.
     std::set<std::u32string> searchWords;

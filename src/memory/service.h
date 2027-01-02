@@ -45,6 +45,9 @@ public:
     bool online;
     std::function<Provider &()> get;
     const OtariAttempt *otari = nullptr;
+    // Which AI that is, for the lists of those that saw each memory: see
+    // skink-memory's CONTRACT.md. Null if it isn't known.
+    nlohmann::json ai = nullptr;
     Judge(Provider &provider)
         : online(provider.id != "native"), get([&provider]() -> Provider & { return provider; }) {}
     Judge(bool online, std::function<Provider &()> get)
@@ -89,7 +92,7 @@ private:
                const Judge *judge = nullptr, bool inTurn = false);
   static json sample(Provider &judge, const json &params,
                      const std::atomic_bool &stop, bool inTurn,
-                     const OtariAttempt *otari);
+                     const Judge &asked);
 
 public:
   json tools;
@@ -105,6 +108,13 @@ public:
   json call(const Judge &judge, const std::atomic_bool &stop,
             const std::string &tool, json args, json meta = json::object(),
             bool inTurn = false);
+  // Notes that an AI is about to be sent these memories, or with "chat" a chat
+  // that used them. Returns once that's on the disk, or after a quarter of a
+  // second: nothing is held back for it. Does nothing with an older service.
+  void seen(const std::atomic_bool &stop, const json &ai,
+            const std::vector<std::string> &ids, const std::string &kind = "seen");
+  // Whether the service keeps those lists, and so knows with_ids and skink/ai.
+  bool notesAIs() const;
   // During these the service may ask the AI in use to judge.
   static bool asksModel(const std::string &tool, const json &args);
   // Whether a save made now would have to wait for another's judge.

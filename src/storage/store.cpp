@@ -64,7 +64,8 @@ json ChatStore::info(const string &key, const json &defaults) const {
 // never serialize the live tool history, server headers or approval state.
 void ChatStore::commit(const string &sid, const string &question,
                        const string &answer, bool recalled,
-                       const string &ending) {
+                       const string &ending,
+                       const vector<string> &recalledIds) {
   const auto lock = forChange();
   auto next = sessions;
   auto &entry = next.at(sid);
@@ -75,8 +76,29 @@ void ChatStore::commit(const string &sid, const string &question,
   // In the same write as the answer, so a crash can't leave one without the other.
   if (!ending.empty())
     entry["turns"].back()["stopReason"] = ending;
+  if (!recalledIds.empty())
+    entry["turns"].back()["recalledIds"] = recalledIds;
   entry["updatedAt"] = now();
   persist(std::move(next));
+}
+
+vector<string> ChatStore::recalledIn(const json &turn) {
+  vector<string> ids;
+  if (const auto found = turn.find("recalledIds"); found != turn.end() && found->is_array())
+    for (const auto &id : *found)
+      if (id.is_string())
+        ids.push_back(id);
+  return ids;
+}
+
+vector<string> ChatStore::recalledIds(const string &key) const {
+  lock_guard lock(guard);
+  vector<string> ids;
+  if (const auto found = sessions.find(key); found != sessions.end())
+    for (const auto &turn : found->at("turns"))
+      for (auto &id : recalledIn(turn))
+        ids.push_back(std::move(id));
+  return ids;
 }
 
 string ChatStore::ending(const filesystem::path &directory, const string &key,

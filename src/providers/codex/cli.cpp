@@ -54,12 +54,16 @@ struct Cli::State {
   uv_process_t process{};
   uv_pipe_t input{}, output{};
   uv_write_t write{};
+  uv_timer_t timer{};
   bool running = false, eof = false;
   int status = 0, exited = -1;
   string pending, received;
   char bytes[16384];
 
-  State() { check(uv_loop_init(&loop) == 0); }
+  State() {
+    check(uv_loop_init(&loop) == 0);
+    uv_timer_init(&loop, &timer);
+  }
   ~State() {
     if (running)
       uv_process_kill(&process, SIGKILL);
@@ -75,10 +79,12 @@ struct Cli::State {
     uv_loop_close(&loop);
   }
 
+  // Waits for something to happen, up to 10 ms.
   void pump() {
-    uv_run(&loop, UV_RUN_NOWAIT);
-    if (received.empty())
-      this_thread::sleep_for(10ms);
+    uv_update_time(&loop);
+    uv_timer_start(&timer, [](uv_timer_t *) {}, 10, 0);
+    uv_run(&loop, UV_RUN_ONCE);
+    uv_timer_stop(&timer);
   }
 };
 

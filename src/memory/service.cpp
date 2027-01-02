@@ -1,3 +1,4 @@
+#include "net/http.h"
 #include "memory/service.h"
 #include "agent/check.h"
 #include "platform/platform.h"
@@ -202,7 +203,7 @@ void MemoryService::route(json message) {
 
 json MemoryService::sample(Provider &judge, const json &params,
                            const atomic_bool &stop, bool inTurn,
-                           const OtariAttempt *otari) {
+                           const Judge &asked) {
   vector<common_chat_msg> messages;
   auto append = [&](string role, string text) {
     common_chat_msg item;
@@ -223,12 +224,54 @@ json MemoryService::sample(Provider &judge, const json &params,
   // and one that runs out has judged nothing: the message isn't saved.
   Generation step{inTurn ? "memory-turn" : "memory-behind",
                   messages, {}, {}, false, &stop, 4096};
-  step.otari = otari;
+  // Otari can pass a question on to another provider than was expected.
+  string served;
+  const OtariAttempt track = [&](const OtariResponse *facts) {
+    if (facts)
+      served = facts->provider;
+    if (asked.otari)
+      (*asked.otari)(facts);
+  };
+  if (asked.otari || asked.ai.is_object())
+    step.otari = &track;
   auto reply = judge.generate(step);
-  return {{"role", "assistant"},
-          {"model", judge.id},
-          {"stopReason", "endTurn"},
-          {"content", {{"type", "text"}, {"text", reply.content}}}};
+  json answer = {{"role", "assistant"},
+                 {"model", judge.id},
+                 {"stopReason", "endTurn"},
+                 {"content", {{"type", "text"}, {"text", reply.content}}}};
+  if (asked.ai.is_object() && !served.empty() && served != asked.ai.value("servingProvider", "")) {
+    auto other = asked.ai;
+    other["servingProvider"] = served;
+    other["zeroRetention"] = "unknown";
+    answer["_meta"]["skink/ai"] = std::move(other);
+  }
+  return answer;
+}
+
+bool MemoryService::notesAIs() const {
+  const auto &offered = tools.at("tools");
+  return any_of(offered.begin(), offered.end(),
+                [](const auto &tool) { return tool.at("name") == "memory_seen"; });
+}
+
+void MemoryService::seen(const atomic_bool &stop, const json &ai,
+                         const vector<string> &ids, const string &kind) {
+  constexpr size_t most = 1000; // in one call
+  if (ids.empty() || !notesAIs())
+    return;
+  json params = {{"name", "memory_seen"},
+                 {"arguments", {{"ids", vector<string>(ids.end() - min(ids.size(), most), ids.end())},
+                                {"kind", kind}}},
+                 {"_meta", json::object()}};
+  if (ai.is_object())
+    params["_meta"]["skink/ai"] = ai;
+  try {
+    request("tools/call", std::move(params), 250ms, stop);
+  } catch (const CallStopped &) {
+    throw;
+  } catch (...) {
+    // The message goes all the same.
+  }
 }
 
 bool MemoryService::asksModel(const string &tool, const json &args) {
@@ -266,7 +309,7 @@ json MemoryService::request(const string &method, json params,
   const auto abandon = [&] {
     call->abandoned = true;
     // A lookup takes well under a second, a save as long as its judge.
-    call->giveUp = Clock::now() + (tool == "recall" ? 30s : 300s);
+    call->giveUp = Clock::now() + (tool == "recall" || tool == "memory_seen" ? 30s : 300s);
     for (const auto &question : call->questions)
       refuse(question);
     call->questions.clear();
@@ -287,7 +330,7 @@ json MemoryService::request(const string &method, json params,
       throw CallStopped(call->judged);
     }
     if (Clock::now() >= deadline) {
-      if (tool == "recall") {
+      if (tool == "recall" || tool == "memory_seen") {
         abandon();
         throw CallLate();
       }
@@ -305,7 +348,7 @@ json MemoryService::request(const string &method, json params,
     const auto asked = Clock::now();
     json answer;
     try {
-      answer = sample(judge->get(), question.at("params"), stop, inTurn, judge->otari);
+      answer = sample(judge->get(), question.at("params"), stop, inTurn, *judge);
     } catch (...) {
     }
     lock.lock();
@@ -332,6 +375,8 @@ json MemoryService::call(const Judge &judge, const atomic_bool &stop,
   // keeps those from an online model, to answer with or to judge with.
   if (judge.online && (tool == "recall" || asks))
     args["checked_only"] = true;
+  if (asks && judge.ai.is_object() && notesAIs())
+    meta["skink/ai"] = judge.ai;
   auto result =
       request("tools/call",
               {{"name", tool},

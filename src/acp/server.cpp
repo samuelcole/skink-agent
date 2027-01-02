@@ -513,6 +513,11 @@ void Session::serve(Provider *provider, const string &modelName) {
           } else {
             target = configuredGateway(storeRoot, stopped, route);
             joinAccount(*target);
+            if (browserClient && !browserApprovals) {
+              auto ai = readAISnapshot(p.value("/_meta/skinkAI"_json_pointer, json()));
+              if (ai.is_object() && ai.at("model") == route.at("model"))
+                target->facts = std::move(ai);
+            }
           }
         }
         turn.who = target->who();
@@ -537,9 +542,9 @@ void Session::serve(Provider *provider, const string &modelName) {
                         memoryEnabled &&
                         p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
         turn.writingContext.clear();
+        turn.aiSnapshot = target->facts;
         const string model = routed ? (turn.localTurn ? "" : p.at("route").at("model").get<string>()) : modelName;
-        turn.aiSnapshot = nullptr;
-        if (browserClient && !browserApprovals && !turn.localTurn) {
+        if (!routed && browserClient && !browserApprovals && !turn.localTurn) {
           auto ai = readAISnapshot(p.value("/_meta/skinkAI"_json_pointer, json()));
           if (ai.is_object() && ai.at("model") == model)
             turn.aiSnapshot = std::move(ai);

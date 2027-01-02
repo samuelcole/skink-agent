@@ -596,6 +596,13 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
         } else if (onlineMemory) {
           work.judge = configuredGateway(storeRoot, memoryStopped, route);
           joinAccount(*work.judge);
+          // The window says only where to ask. If a message went there, it also
+          // said which AI that is.
+          lock_guard guard(memoryGuard);
+          if (const auto known = newestJudges.find(work.judge->who());
+              known != newestJudges.end() && known->second->facts.is_object() &&
+              known->second->facts.at("model") == route.at("model"))
+            work.judge->facts = known->second->facts;
         }
       } catch (...) {
         work.judge.reset();
@@ -695,6 +702,8 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
       loadAlternate(*work.judge);
     return *work.judge;
   }};
+  if (work.judge)
+    judge.ai = local ? localAI(*work.judge) : work.judge->facts;
   try {
     const auto answer =
         service.call(judge, memoryStopped, tool, arguments, meta);
@@ -1082,8 +1091,10 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
       environmentVariable("SKINK_SITE_EPISODES") == "1" &&
       environmentVariable("SKINK_BROWSING_MEMORY") == "1")
     meta["skink/browsing"] = true;
-  auto result = service.call(provider, turn.stopped, "recall",
-                             {{"query", text}, {"top_k", 10}}, meta);
+  json query{{"query", text}, {"top_k", 10}};
+  if (service.notesAIs())
+    query["with_ids"] = true;
+  auto result = service.call(provider, turn.stopped, "recall", std::move(query), meta);
   // A failed purge must not turn off ordinary chat recall. A local model
   // can receive observations without the online opt-in, so filter here too.
   const bool holdVisits = pending || clearingVisits;
@@ -1136,6 +1147,8 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
       records.emplace_back(
           at, json{{"content", content}, {"provenance", provenance}});
       total += characters(content);
+      if (item.contains("id"))
+        turn.shownMemories.push_back(item.at("id"));
       if (source == "observed" && meta.contains("skink/browsing"))
         turn.visitSites.insert(p.at("site").get<string>());
     }
@@ -1321,10 +1334,45 @@ OtariAttempt Session::watchOtari(Turn &turn) {
   };
 }
 
+json Session::localAI(const Provider &provider) {
+  return {{"connection", "ThisComputer"}, {"model", provider.localModel()},
+          {"servingProvider", "ThisComputer"}, {"zeroRetention", "yes"}};
+}
+
+json Session::whichAI(const Turn &turn) {
+  return turn.localTurn && turn.judge ? localAI(*turn.judge) : turn.aiSnapshot;
+}
+
+void Session::LiveChat::addRecalled(const vector<string> &ids) {
+  for (const auto &id : ids)
+    if (find(recalledIds.begin(), recalledIds.end(), id) == recalledIds.end())
+      recalledIds.push_back(id);
+}
+
+// Its AI is about to have this message's memories, and with the chat what
+// earlier answers say of others.
+void Session::noteShown(Turn &turn) {
+  auto &chat = *turn.chat;
+  const auto shown = exchange(turn.shownMemories, {});
+  const auto ai = whichAI(turn);
+  auto &noted = chat.notedFor[ai.dump()];
+  if (shown.empty() && noted == chat.recalledIds.size())
+    return;
+  const auto service = currentMemory();
+  if (service && !service->hasEnded()) {
+    service->seen(turn.stopped, ai, {chat.recalledIds.begin() + noted, chat.recalledIds.end()}, "chat");
+    service->seen(turn.stopped, ai, shown);
+  }
+  chat.addRecalled(shown);
+  if (service)
+    noted = chat.recalledIds.size();
+}
+
 // Call just before anything with the turn's words goes to its AI.
 void Session::sendsWords(Turn &turn) {
   askToSend(turn);
   turn.askedAI = true;
+  noteShown(turn);
   logSent(turn);
   if (!turn.saying || exchange(turn.sent, true))
     return;
@@ -1755,6 +1803,7 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
       }
     };
     MemoryService::Judge judge{*save.judge};
+    judge.ai = save.judge->id == "native" ? localAI(*save.judge) : save.judge->facts;
     // A recovered job can record new attempts, but cannot attest that
     // requests before restart were all captured.
     judge.otari = save.trackOtari || (browserClient && !browserApprovals && save.leftOver)
