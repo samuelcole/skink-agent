@@ -316,12 +316,16 @@ class Rejoin(base.Proof):
         with self.keeper("back-early", "acp", "--gateway") as (kept, store):
             s.inflight.clear()
             s.release.clear()
+            since = len(s.requests)
             first = Client(kept.sock)
             sid = first.new(store, HELD)
             first.type(sid, HELD)
             assert first.until(s.inflight.is_set, 20), "the held request never reached the AI"
             first.leave()
             kept.gone(1)
+            print(f"    after the first client left: log {[(e['type'], e.get('stopReason')) for e in events(store, sid)]}; "
+                  f"keeper {[(n['event'], n['at']) for n in kept.notes()]}", flush=True)
+            self.digest(since)
             second = Client(kept.sock)
             listed = [(t.get("_meta") or {}).get("status") for t in second.result("session/list")["sessions"]
                       if t["sessionId"] == sid]
@@ -333,6 +337,10 @@ class Rejoin(base.Proof):
             arrived = second.until(lambda: DONE in "".join(second.said), 20)
             second.until(lambda: second.tasks[-1:] not in ([], ["running"]), 5)
             second.leave()
+            print(f"    before the release: shown {before[0]!r} said {before[1]!r} tasks {before[2]}; load {loaded}; "
+                  f"new {other}; after: said {''.join(second.said)!r} tasks {second.tasks}; "
+                  f"log {[(e['type'], e.get('stopReason')) for e in events(store, sid)]}", flush=True)
+            self.digest(since)
             obs("R2", f"a second client attached while the first one's task was still running: initialize answered "
                       f"{'result' in second.hello}; the task list says {listed}; opening the task "
                       f"{'worked' if 'result' in loaded else loaded.get('error')} and replayed the question "
@@ -381,7 +389,12 @@ class Rejoin(base.Proof):
                 asker = Client(kept.sock, yes, gecko=True)
                 shop = asker.new(store, SHOP, self.pages)
                 asker.type(shop, SHOP)
-                assert asker.until(s.inflight.is_set, 30), "the held request never reached the AI"
+                mark = len(s.requests)
+                if not asker.until(s.inflight.is_set, 30):
+                    self.digest(mark)
+                    raise AssertionError(f"the held request never reached the AI: asked {asker.asked} said {asker.said} "
+                                         f"tasks {asker.tasks} replies {asker.replies} pages {s.pages[-6:]} "
+                                         f"log {[(e['type'], e.get('stopReason')) for e in events(store, shop)]}")
                 asker.leave()
                 kept.gone(len(kept.notes("attached")))
                 began = time.monotonic()

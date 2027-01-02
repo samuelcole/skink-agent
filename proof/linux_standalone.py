@@ -155,7 +155,9 @@ class Fixture(BaseHTTPRequestHandler):
                            "reason": "synthetic", "secrets": []})
         elif last.get("role") == "tool" and SHOP.lower() in prompt:
             answer = "SCRIPTED: after the search step the agent told me: " + text[:160]
-        elif SHOP in text:  # the second proof: a search that needs the person's yes
+        elif SHOP.lower() in prompt and called:
+            answer = "SCRIPTED: nothing more to do."
+        elif SHOP.lower() in prompt:  # the second proof: a search that needs the person's yes
             if getattr(s, "hold", None) and s.hold.is_set():
                 s.inflight.set()
                 s.release.wait(30)
