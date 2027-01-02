@@ -1,0 +1,791 @@
+{
+  "format": [
+    "What skink-agent sends its memory service over MCP: the params of each tools/call, in order.",
+    "Written by tests/integration/memory_wire.py --record. Don't edit it by hand.",
+    "cases.NAME.steps is what happened, numbered from 1. cases.NAME.calls is what was sent:",
+    "  step: the step during which the call came.",
+    "  service: 1 for the first service process that got a call, 2 for the next one, and so on.",
+    "  params: as sent, but for the placeholders below.",
+    "  answer: the structuredContent the stand-in service gave, or null if it gave none.",
+    "<time of step N>: when that step began, or up to the next one. Later steps have later times.",
+    "<chat N>: the chat's ID. <message N>: a message's ID, numbered as they first appear.",
+    "A placeholder stands for one value throughout its case. Each case starts with an empty store."
+  ],
+  "cases": {
+    "typed": {
+      "about": "One typed message, to an online AI.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "typed_to_local_ai": {
+      "about": "One typed message, to the AI on this computer.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "query": "I play the cello.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "sent_again_after_a_crash": {
+      "about": "Memory ends without an answer. The message goes again before the next one.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
+            },
+            "name": "retain"
+          },
+          "answer": null
+        },
+        {
+          "step": 2,
+          "service": 2,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 2,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto.",
+              "late": true
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 2,
+          "service": 2,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 2>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "sent_again_when_not_judged": {
+      "about": "The AI didn't say whether to keep it. The message goes again before the next one.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": false,
+            "reason": "Not judged yet: no model answered."
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 2>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "try_again": {
+      "about": "The AI fails, something else is said in another chat, and then Try again.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 2>"
+        },
+        {
+          "did": "try again",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 2>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 3,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 3,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 2>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto.",
+              "late": true
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "restart_before_memory_started": {
+      "about": "Skink quits while memory is still starting, so the message was never sent.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "quit and restart"
+        }
+      ],
+      "calls": [
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto.",
+              "late": true
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "restart_while_saving": {
+      "about": "Skink is killed after the message was sent, and before memory answered.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "kill and restart"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
+            },
+            "name": "retain"
+          },
+          "answer": null
+        },
+        {
+          "step": 2,
+          "service": 2,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto.",
+              "late": true
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "forget": {
+      "about": "Something to remember, and then \"Forget ...\" typed in the same chat.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "type",
+          "text": "Forget where my sister lives.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "Forget where my sister lives.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 2>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "Forget where my sister lives."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "two_tasks": {
+      "about": "Two tasks at work at once. The second is answered first.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 2>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 2>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 2>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    }
+  }
+}
