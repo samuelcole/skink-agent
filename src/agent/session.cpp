@@ -383,17 +383,18 @@ string_view Session::retentionCrossing(const string &key, const json &target) {
       const auto slash = identity.find('/');
       const bool same = slash != string::npos && string_view(identity).substr(slash + 1) == *account;
       const auto answer = trimmed(words);
-      const bool answered = completed && prepared && !tool && !answer.empty() &&
+      const bool reply = completed && prepared && !answer.empty() &&
           !fixedAnswer(string_view(answer).substr(0, answer.find("\n\n")));
+      const bool answered = reply && !tool;
       if (!sent || ai.is_null()) {
         // A legacy account continuation did not change AIs. An unbound or
         // different account tells us nothing about what that AI retained.
         if (!same) risk = max(risk, uncertain);
       } else if ((completed && prepared && ai.at("zeroRetention") == "no") ||
-                 (answered && same && ai == next)) {
-        // A known retaining AI already had the history, even if its turn
-        // used tools. For other destinations, require an ordinary answer and
-        // clear the risk only for continuation at that same destination.
+                 (reply && same && ai == next && ai.at("zeroRetention") == "unknown")) {
+        // A retaining AI already had the history. An unknown AI that replied
+        // also had it, but that clears risk only for this exact destination.
+        // Tool replies do not establish a zero-retention source.
         risk = none;
       } else if (ai.at("zeroRetention") == "yes") {
         risk = max(risk, answered ? zero : possible);

@@ -777,6 +777,24 @@ def chat_provenance(server, store):
         assert crossing(continuation)["retentionCrossing"] == "none"
         assert crossing()["retentionCrossing"] == "fromZero"
 
+        # Mark the last answered turn as having used a page tool. Keep the
+        # real send/disclosure/answer rows and renumber the added tool row.
+        log = next(Path(store).rglob(f"{sid}.jsonl"))
+        head, *tail = [json.loads(row) for row in log.read_text().splitlines()]
+        last_answer = max(i for i, row in enumerate(tail) if row["type"] == "text")
+        tail.insert(last_answer, {"type": "tool", "toolCallId": "page-read"})
+        def write_tail(events):
+            log.write_text(json.dumps(head) + "\n" + "\n".join(
+                json.dumps(dict(event, seq=i)) for i, event in enumerate(events, 1)) + "\n")
+        write_tail(tail)
+        assert crossing(continuation)["retentionCrossing"] == "none", "the same unknown AI already answered with a tool"
+        assert crossing(dict(continuation, model="another-model"))["retentionCrossing"] == "fromZero"
+        assert crossing(dict(continuation, account="different-account"))["retentionCrossing"] == "fromZero"
+        assert crossing()["retentionCrossing"] == "fromZero"
+        last_sent = max(i for i, row in enumerate(tail) if row["type"] == "sent")
+        write_tail(tail[:last_sent] + tail[last_sent + 1:])
+        assert crossing(continuation)["retentionCrossing"] == "unknown"
+
     with agent(api, store, mode="acp", account="first-account") as p:
         sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
         assert rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "world"}],

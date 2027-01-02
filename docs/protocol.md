@@ -51,7 +51,9 @@ ambiguous output (including tool turns), or a damaged or missing log yields
 there is a `retentionCrossing` classification: `none`, `fromZero`,
 `possiblyFromZero`, or `unknown`. It considers every possible recipient after
 a completed turn from an AI known to keep data, including a turn that used
-tools. A turn that is explicitly marked as not sent does not establish a
+tools. A completed reply with tools from an AI whose retention is unknown
+also clears the crossing for that exact account and AI only. A turn that
+is explicitly marked as not sent does not establish a
 recipient. `fromZero` still needs an ordinary answer from a checked
 zero-retention offering. An attempt to that offering alone is `possiblyFromZero`.
 Legacy rows may be unknown; continuing the same legacy account does not by
