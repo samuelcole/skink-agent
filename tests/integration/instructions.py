@@ -271,27 +271,41 @@ def skink(binary, script=(), **options):
 
 
 def fixture_request(seen):
-    """A request as tests/fixtures/lookup.cpp wrote it down."""
-    rest = seen["rest"]
-    return dict(messages=[dict(role=m["role"], content=m["content"]) for m in seen["messages"]],
-                calls=[tuple(r) for r in rest if len(r) == 2], tools=[tuple(r) for r in rest if len(r) == 3],
-                more={"speakOnly": True} if seen["speakOnly"] else {})
+    """A request as tests/fixtures/lookup.cpp wrote it down: what the agent hands the
+    AI on this computer, before that AI's own chat template."""
+    messages = []
+    for m in seen["whole"]:
+        extra = {k: m[k] for k in ("tool_call_id", "tool_name", "reasoning_content") if m[k]}
+        messages.append(dict(role=m["role"], content=m["content"], extra=extra, calls=[
+            (c["name"], c["arguments"], dict(id=c["id"])) for c in m["calls"]]))
+    assert [(m["role"], m["content"]) for m in messages] == [(m["role"], m["content"]) for m in seen["messages"]]
+    more = dict(maxTokens=seen["maxTokens"], **({"speakOnly": True} if seen["speakOnly"] else {}))
+    return dict(messages=messages, tools=[(*r, {}) for r in seen["rest"] if len(r) == 3], more=more)
 
 
 def online_request(body):
-    """A request as the online AI's service received it."""
+    """A request as the online AI's service received it. Nothing in it is left out."""
     messages = []
     for m in body["messages"]:
         extra = {k: v for k, v in m.items() if k not in ("role", "content", "tool_calls")}
         messages.append(dict(role=m["role"], content=m.get("content"), extra=extra, calls=[
-            (c["function"]["name"], c["function"]["arguments"]) for c in m.get("tool_calls", [])]))
-    tools = [(t["function"]["name"], t["function"].get("description"), json.dumps(t["function"].get("parameters")))
-             for t in body.get("tools", [])]
-    return dict(messages=messages, tools=tools, calls=[],
+            (c.get("function", {}).get("name"), c.get("function", {}).get("arguments"),
+             dict({k: v for k, v in c.items() if k != "function"},
+                  **{k: v for k, v in c.get("function", {}).items() if k not in ("name", "arguments")}))
+            for c in m.get("tool_calls", [])]))
+    tools = []
+    for t in body.get("tools", []):
+        f = t.get("function", {})
+        rest = dict({k: v for k, v in t.items() if k != "function"},
+                    **{k: v for k, v in f.items() if k not in ("name", "description", "parameters")})
+        tools.append((f.get("name"), f.get("description"), json.dumps(f.get("parameters")), rest))
+    return dict(messages=messages, tools=tools,
                 more={k: v for k, v in body.items() if k not in ("messages", "tools")})
 
 
 situations = {}
+# Nothing the stand-ins say is worded like one of Skink's own dates, so only Skink's are replaced.
+assert not any(words in json.dumps([RESULTS, HOURS, QUESTION]) for words in ("Today is", "Tomorrow is", ", completed "))
 
 
 def situation(test):
@@ -460,10 +474,16 @@ def terminal_resumed(binary):
 
 
 class NewDay(Exception):
-    """The run crossed midnight, so its requests name two days."""
+    """The run crossed midnight, here or in UTC, so no one day is the right one."""
 
 
-DAY = r"(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, [A-Z][a-z]+ \d{1,2}, \d{4}"
+def clock():
+    """Today here, and today in UTC, by this test's own clock and never the agent's."""
+    return datetime.date.today(), datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def long(day):
+    return f"{day:%A}, {day:%B} {day.day}, {day.year}"
 
 
 def lines(text):
@@ -479,7 +499,8 @@ def lines(text):
 def shown(message):
     extra = " " + json.dumps(message["extra"], sort_keys=True) if message.get("extra") else ""
     return [f"--- {message['role']}{extra} ---", lines(message["content"]) if message["content"] else "(no words)",
-            *(f"(calls {name} with {arguments})" for name, arguments in message.get("calls", []))]
+            *(f"(calls {name} with {arguments} {json.dumps(rest, sort_keys=True)})"
+              for name, arguments, rest in message["calls"])]
 
 
 def render(about, requests):
@@ -496,7 +517,7 @@ def render(about, requests):
         like = max(range(len(past)), key=lambda n: (shared(n), n), default=None)
         if like is not None and not shared(like):
             like = None
-        old = past[like] if like is not None else dict(messages=[], calls=[], tools=None)
+        old = past[like] if like is not None else dict(messages=[], tools=None)
         same = []
 
         def as_before():
@@ -511,49 +532,40 @@ def render(about, requests):
                 as_before()
                 out += shown(message)
         as_before()
-        if request["calls"]:
-            kept = len(old["calls"]) if request["calls"][:len(old["calls"])] == old["calls"] else 0
-            out.append("--- the AI's calls so far ---")
-            out += [f"(the first {kept}: as in request {like + 1})"] * bool(kept)
-            out += [f"{name} {arguments}" for name, arguments in request["calls"][kept:]]
         if request["tools"] == old["tools"]:
             out.append(f"--- tools: as in request {like + 1} ---")
         else:
             out.append("--- tools ---" if request["tools"] else "--- tools: none ---")
-            for name, description, parameters in request["tools"]:
-                out += [f"{name} {parameters}", "  " + lines(description or "(no description)").replace("\n", "\n  ")]
+            for name, description, parameters, rest in request["tools"]:
+                out += [f"{name} {parameters}" + (f" {json.dumps(rest, sort_keys=True)}" if rest else ""),
+                        "  " + lines(description or "(no description)").replace("\n", "\n  ")]
         if request["more"] != old.get("more", {}):
             out += ["--- also sent ---", json.dumps(request["more"], sort_keys=True)]
         past.append(request)
     return "\n".join(out) + "\n"
 
 
-def steady(text):
-    """text with today's date replaced. Raises on a run that crossed midnight."""
-    days = set(re.findall(r"Today is (" + DAY + ")", text))
-    if len(days) > 1:
-        raise NewDay
-
-    def finished(found):  # the day a task was completed, which the agent may count in another time zone
-        day = datetime.date.fromisoformat(found[1])
-        return "completed <date>" if abs((day - datetime.date.today()).days) <= 1 else found[0]
-    text = re.sub(r"completed (\d{4}-\d{2}-\d{2})", finished, text)
-    for today in days:
-        date = datetime.datetime.strptime(today.split(", ", 1)[1], "%B %d, %Y").date()
-        assert abs((date - datetime.date.today()).days) <= 1, today
-        tomorrow = date + datetime.timedelta(1)
-        for day, name in ((date, "<today>"), (tomorrow, "<tomorrow>")):
-            text = text.replace(f"{day:%A}, {day:%B} {day.day}, {day.year}", name)
+def steady(text, today, utc):
+    """text with the three things that differ from day to day replaced, and only where
+    they are the right day by the test's own clock. A wrong date stays as it is, and so
+    fails the comparison. Any other date, in a page or a message, is left alone."""
+    tomorrow = today + datetime.timedelta(1)
+    for words, name in ((f"Today is {long(today)}", "Today is <today>"),
+                        (f"Tomorrow is {long(tomorrow)}", "Tomorrow is <tomorrow>"),
+                        (f'", completed {utc.isoformat()}', '", completed <date>')):
+        text = text.replace(words, name)
     return text
 
 
 def sent(binary, name):
     """What Skink sends in one situation, as its saved copy would have it."""
     test = situations[name]
-    try:
-        return steady(render(test.__doc__, test(binary)))
-    except NewDay:  # once more, on the new day
-        return steady(render(test.__doc__, test(binary)))
+    for _ in range(2):
+        before = clock()
+        requests = test(binary)
+        if clock() == before:
+            return steady(render(test.__doc__, requests), *before)
+    raise NewDay  # twice in a row: the clock is being changed
 
 
 def main():

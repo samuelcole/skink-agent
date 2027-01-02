@@ -32,3 +32,5 @@ Pack a blanket.
 --- user ---
 Show me that passage.
 --- tools: none ---
+--- also sent ---
+{"maxTokens": 4096}

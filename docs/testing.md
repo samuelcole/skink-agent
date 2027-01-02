@@ -30,7 +30,7 @@ python3 tests/integration/memory_wire.py build/cpu/skink-agent build/cpu/tests/m
 
 ### What the AI is told
 
-`tests/integration/instructions.py` (`ctest --preset cpu -R '^instructions$'`) compares everything Skink sends the AI with a saved copy, for each of a set of situations: no page open, a page open, a page the person has started using, an online AI, a task that goes on in a terminal, and others. The copies are in `tests/fixtures/instructions/`, one readable file for each situation, and the README there says how to read one. They are made from the requests the stand-in AIs received, not from the source. It needs no model, memory checkout or network.
+`tests/integration/instructions.py` (`ctest --preset cpu -R '^instructions$'`) compares everything Skink sends the AI with a saved copy, for each of a set of situations: no page open, a page open, a page the person has started using, an online AI, a task that goes on in a terminal, and others. The copies are in `tests/fixtures/instructions/`, one readable file for each situation, and the README there says how to read one. They are made from the requests the stand-in AIs received, not from the source: for an online AI the whole body its service was sent, and for the AI on this computer what the agent hands it, before that AI's own chat template. It needs no model, memory checkout or network.
 
 The copies show what Skink sends, not whether it helps: only a real model can show that. After a change that is meant to alter what the AI is told, build, write them again and review the difference:
 
