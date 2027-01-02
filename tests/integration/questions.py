@@ -3,9 +3,10 @@ run out of time, reloaded, or asked while a page closes. Each test looks from
 four sides on their own: what the client is sent, what a reload of the task
 replays, what the next request to the AI holds, and what the page was sent.
 
-The AI and the pages server are stand-ins on this computer. The pages server can
-hold a request, and the agent's own test gates hold it at an exact point, so an
-answer or a Stop lands where the test says and never depends on timing."""
+The AI and the pages server are stand-ins on this computer. Where the order of
+two things matters, the agent's own test gates or the pages server hold it at an
+exact point. Two tests can't be held that way and say so: one sends Stop and a
+yes together many times, and one goes by the clock, with seconds to spare."""
 import json
 import os
 import re
@@ -434,16 +435,25 @@ def a_yes_with_stop_right_behind_it(world):
 
 def stop_with_a_yes_right_behind_it(world):
     """Both arrive in one piece, Stop first. The yes counts for nothing, then and
-    later: the same press asks again."""
-    talk = [("user", QUESTION), ("assistant", CANCELLED), ("user", "next")]
+    later: the same press asks again.
+
+    Which of the two the agent has dealt with when the question closes isn't the
+    test's to choose: the yes can be taken while the question is still open, or
+    come too late to be taken at all. So it's done many times over. On a Mac the
+    yes was taken about one time in three."""
+    times = 20
+    talk = [("user", QUESTION), ("assistant", CANCELLED)] * times + [("user", "next")]
     with Agent(world) as agent:
         agent.new()
-        prompt = agent.prompt(QUESTION)
-        question = agent.question()
-        stop = agent.stop()
-        agent.write(stop, says(question, ALLOW))
-        reply = agent.reply(prompt)
-        live = shown(agent.messages)
+        replies, lives = [], []
+        for _ in range(times):
+            seen = len(agent.messages)
+            prompt = agent.prompt(QUESTION)
+            question = agent.question(seen)
+            stop = agent.stop()
+            agent.write(stop, says(question, ALLOW))
+            replies.append(agent.reply(prompt).get("result"))
+            lives.append(shown(agent.messages[seen:]))
         request_before_restart = next_request(world, agent)
         presses_then = list(world.pages.presses)
         # Asked again, it's a new question, and only its own yes presses.
@@ -458,13 +468,13 @@ def stop_with_a_yes_right_behind_it(world):
     stopped = [("user", QUESTION), step("failed", "cancelled", LEFT)]
     pressed = [("user", QUESTION), step("completed", "allowed", DONE), ("agent", ANSWER)]
     check(
-        reply=(reply.get("result"), {"stopReason": "cancelled"}),
-        live=(live, {"screen": stopped, "status": ("cancelled", "cancelled"), "questions": 1}),
+        replies=(replies, [{"stopReason": "cancelled"}] * times),
+        lives=(lives, [{"screen": stopped, "status": ("cancelled", "cancelled"), "questions": 1}] * times),
         asked_again=((second["id"] != question["id"], waiting), (True, "waiting")),
         later=(later, {"screen": pressed, "status": ("idle", "end_turn"), "questions": 1}),
-        replay=(replay, {"screen": stopped + [("agent", CANCELLED), *NEXT, *pressed],
+        replay=(replay, {"screen": (stopped + [("agent", CANCELLED)]) * times + NEXT + pressed,
                          "status": ("idle", "end_turn"), "questions": 0}),
-        closes=(closes(world), ["cancelled", "allowed"]),
+        closes=(closes(world), ["cancelled"] * times + ["allowed"]),
         request_before_restart=(request_before_restart, talk),
         request=(request, talk + [("assistant", "Next."), ("user", QUESTION), ("assistant", ANSWER),
                                   ("user", "next")]),
@@ -527,7 +537,8 @@ def a_yes_after_the_time_is_up(world):
             agent.until(over, "word that the question is over", limit + grace)
         except AssertionError:
             pass
-        assert time.monotonic() - asked > limit, "the question was over before its time"
+        # The agent's clock started a moment before this one.
+        assert time.monotonic() - asked > limit - .5, "the question was over before its time"
         agent.write(says(question, ALLOW))
         reply = agent.reply(prompt)
         live = shown(agent.messages)
@@ -664,37 +675,42 @@ def a_page_closes_under_a_question_about_it(world):
 
 
 def another_tasks_page_closes_under_a_question(world):
-    """Two tasks, each with its page. One asks about a press, and the other's page
-    is closed. The question stays open and its yes presses."""
-    talk = [("user", QUESTION), ("assistant", ANSWER), ("user", "next")]
+    """Two tasks, each with its page. One is given its page back and asks about a
+    press on it, and then the other's page is closed. The question stays open
+    and its yes presses."""
     with Agent(world, several=True) as agent:
         agent.new()
-        other = world.sid
-        closing = agent.item(other)
-        agent.new()
-        agent.item(world.sid)
-        prompt = agent.prompt(QUESTION)
-        question = agent.question()
+        closing = agent.item(world.sid)
+        leave_a_step(world, agent)
+        seen = len(agent.messages)
+        prompt = agent.hand_back()
+        question = agent.question(seen)
         closed = agent.ask("skink/items", **closing)
         still = listed_as(agent, world.sid)
         agent.write(says(question, ALLOW))
         reply = agent.reply(prompt)
-        live = shown([message for message in agent.messages
-                      if message.get("params", {}).get("sessionId") in (None, world.sid)])
+        live = agent.messages[seen:]
         request_before_restart = next_request(world, agent)
-    replay, request = after_restart(world)
-    pressed = [("user", QUESTION), step("completed", "allowed", DONE), ("agent", ANSWER)]
+    with Agent(world) as agent:
+        replay, replayed = agent.load(), list(agent.messages)
+        request = next_request(world, agent)
+    pressed = [("user", ""), LOOKED, step("completed", "allowed", DONE), ("agent", ANSWER)]
+    talk = [*GIVEN_BACK[:3], ("assistant", ANSWER), ("user", "next")]
     check(
         closed=("result" in closed, True),
         still_asking=(still, "waiting"),
         reply=(reply.get("result"), {"stopReason": "end_turn"}),
-        live=(live, {"screen": pressed, "status": ("idle", "end_turn"), "questions": 1}),
-        replay=(replay, {"screen": pressed + NEXT, "status": ("idle", "end_turn"), "questions": 0}),
-        closes=(closes(world), ["allowed"]),
-        request_before_restart=([told for told in request_before_restart if told[0] not in ("call", "tool")], talk),
+        live=((shown(live), offers(live)),
+              ({"screen": pressed, "status": ("idle", "end_turn"), "questions": 1}, 0)),
+        # The offer made before the page was given back is still in the record.
+        replay=((replay, offers(replayed)),
+                ({"screen": LEFT_STEP + pressed + NEXT, "status": ("idle", "end_turn"), "questions": 0}, 1)),
+        closes=(closes(world), ["allowed", "allowed"]),
+        request_before_restart=([heard for heard in request_before_restart if heard[0] not in ("call", "tool")],
+                                talk),
         request=(request, talk + [("assistant", "Next."), ("user", "next")]),
-        presses=(world.pages.presses, PRESSED))
-
+        # The one the page refused, and the one after the yes.
+        presses=(world.pages.presses, PRESSED * 2))
 
 TESTS = (a_yes_with_stop_right_behind_it, stop_with_a_yes_right_behind_it,
          a_question_that_ran_out_is_reloaded, a_yes_after_the_time_is_up,
