@@ -151,7 +151,7 @@ class World:
         self.ai.held, self.ai.released = threading.Event(), threading.Event()
         self.pages = self.serve(Pages)
         self.pages.presses = []
-        self.sid = None
+        self.sid = self.account = None
 
     @staticmethod
     def serve(handler):
@@ -191,7 +191,7 @@ class Agent:
         self.proc = subprocess.Popen([sys.argv[1], "gecko", "--gateway", str(world.store)], env=world.env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.write({"api": f"http://127.0.0.1:{world.ai.server_port}/v1", "model": "test-model",
-                    "key": "test-only"})
+                    "key": "test-only", **({"account": world.account} if world.account else {})})
         assert self.proc.stdout.readline().startswith("skink-agent ")
         threading.Thread(target=self.read, daemon=True).start()
         self.ask("initialize", protocolVersion=1)
@@ -250,10 +250,10 @@ class Agent:
     def ask(self, method, **params):
         return self.reply(self.send(method, **params))
 
-    def prompt(self, text, retry=False):
+    def prompt(self, text, retry=False, **meta):
         """Sends a message the person typed, or pressed Try again on."""
         return self.send("session/prompt", sessionId=self.world.sid, prompt=[{"type": "text", "text": text}],
-                         _meta={"skinkTyped": True, **({"skinkRetry": True} if retry else {})})
+                         _meta={"skinkTyped": True, **({"skinkRetry": True} if retry else {}), **meta})
 
     def new(self):
         self.world.sid = self.ask("session/new", **self.world.chat())["result"]["sessionId"]
@@ -425,15 +425,16 @@ def killed_before_the_answer_is_saved(world):
         presses=(world.pages.presses, PRESSED))
 
 
-def killed_after_the_answer_is_saved(world):
-    question = "step, then answer"
+def kill_after_the_save(world, question, **meta):
+    """Kills the agent after it saved the answer and before it closed the turn.
+    Returns what the client was shown."""
     hold, held = world.store / "hold", world.store / "held"
     with Agent(world) as agent:
         for action in ("enable", "connect"):
             assert "result" in agent.ask("_skink/memory", action=action), action
         hold.touch()
         agent.new()
-        agent.prompt(question)
+        agent.prompt(question, **meta)
         agent.until_shown(WHOLE)
         deadline = time.monotonic() + WAIT
         while not held.exists() and time.monotonic() < deadline:
@@ -443,6 +444,12 @@ def killed_after_the_answer_is_saved(world):
         agent.kill()
         live = shown(agent.messages)
     hold.unlink()
+    return live
+
+
+def killed_after_the_answer_is_saved(world):
+    question = "step, then answer"
+    live = kill_after_the_save(world, question)
     with Agent(world) as agent:  # a list shows the task before anyone opens it
         listed = [s["_meta"]["status"] for s in agent.ask("session/list")["result"]["sessions"]]
     replay, request = after_restart(world)
@@ -452,6 +459,22 @@ def killed_after_the_answer_is_saved(world):
         listed=(listed, ["idle"]),
         request=(request, [("user", question), ("assistant", WHOLE), ("user", "next")]),
         presses=(world.pages.presses, PRESSED))
+
+
+def killed_after_a_marked_answer_is_saved(world):
+    """The browser said which AI the message went to. After a crash the answer
+    still counts as that AI's when the browser asks who had the chat's words."""
+    question, world.account = "answer", "first-account"
+    ai = {"connection": "Otari", "model": "test-model", "servingProvider": "safe", "zeroRetention": "yes"}
+    kill_after_the_save(world, question, skinkAI=ai)
+    with Agent(world) as agent:
+        replay = agent.load()
+        had = agent.ask("_skink/chat_provenance", sessionId=world.sid, account=world.account, target={
+            "connection": "ChatGPT", "model": "other", "servingProvider": "OpenAI", "zeroRetention": "no",
+            "account": "second-account"}).get("result")
+    check(
+        replay=(replay, ([("user", question), ("agent", WHOLE)], ("idle", "end_turn"))),
+        had=(had, {"priorUse": "online", "retentionCrossing": "fromZero"}))
 
 
 def killed_after_a_note_is_saved(world):
@@ -478,10 +501,11 @@ def killed_after_a_note_is_saved(world):
 failed = []
 for test in (stop_after_the_first_words, stop_after_a_step, try_again_twice,
              killed_before_the_answer_is_saved, killed_after_the_answer_is_saved,
-             killed_after_a_note_is_saved):
+             killed_after_a_marked_answer_is_saved, killed_after_a_note_is_saved):
     # A killed agent's memory service can hold the folder a moment longer.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        world = World(folder, memory=test is killed_after_the_answer_is_saved)
+        world = World(folder, memory=test in (killed_after_the_answer_is_saved,
+                                            killed_after_a_marked_answer_is_saved))
         try:
             test(world)
             print("ok  ", test.__name__, flush=True)
