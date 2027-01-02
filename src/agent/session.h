@@ -301,6 +301,9 @@ private:
     // and none runs.
     bool looks = false;
     bool onSelection = false; // and part of the page was selected
+    // They said this message aloud to the window, which marks each one. Only
+    // these words let a model use the page's own controls.
+    bool spoken = false;
     bool retry = false; // window hint, checked against this chat's task log
     bool openedRequest = false;
     bool keptOpen = false; // the person declined a close this turn
@@ -672,6 +675,12 @@ private:
   bool siteToolsOnline(const Turn &turn) const {
     return !turn.localTurn && searches(turn);
   }
+  // Scrolling, zoom, history and playback. The old window gives them to its
+  // local model for any message, and asks for itself.
+  bool offersControls(const Turn &turn) const {
+    return turn.spoken || (turn.localTurn && (!browserClient || browserApprovals));
+  }
+  std::string controlRefusal(const Turn &turn) const;
   bool canLookUp(const Turn &turn) const;
   void pointAtAnswer(Attempt &attempt, Provider &provider,
                      const std::vector<common_chat_msg> &messages);
@@ -887,7 +896,8 @@ private:
   bool pageUsed(Turn &turn, bool reporting = false);
   static bool needsPage(const std::string &name) {
     return name == "pages__webpane_open" || name == "pages__webpane_point" ||
-           name == "pages__webpane_act" || name == "pages__set_site_level";
+           name == "pages__webpane_act" || name == "pages__set_site_level" ||
+           name == kControl;
   }
   std::string openSite(const Turn &turn) const;
   // page: which page the offer is about, in the form the window gives its tools.
