@@ -63,7 +63,8 @@ json ChatStore::info(const string &key, const json &defaults) const {
 // Only the committed transcript crosses a process boundary. In particular,
 // never serialize the live tool history, server headers or approval state.
 void ChatStore::commit(const string &sid, const string &question,
-                       const string &answer, bool recalled) {
+                       const string &answer, bool recalled,
+                       const string &ending) {
   const auto lock = forChange();
   auto next = sessions;
   auto &entry = next.at(sid);
@@ -71,8 +72,22 @@ void ChatStore::commit(const string &sid, const string &question,
   // Keep the disclosure requirement across reloads, never the recall block.
   if (recalled)
     entry["turns"].back()["recalled"] = true;
+  // In the same write as the answer, so a crash can't leave one without the other.
+  if (!ending.empty())
+    entry["turns"].back()["stopReason"] = ending;
   entry["updatedAt"] = now();
   persist(std::move(next));
+}
+
+string ChatStore::ending(const filesystem::path &directory, const string &key,
+                         size_t prior, const string &question) {
+  ifstream in(directory / "chats.json", ios::binary);
+  const auto saved = json::parse(in);
+  const auto &turns = saved.at(key).at("turns");
+  if (turns.size() != prior + 1 ||
+      (!question.empty() && turns.back().at("user") != question))
+    return "";
+  return turns.back().value("stopReason", "");
 }
 
 void ChatStore::rename(const string &key, const string &title) {

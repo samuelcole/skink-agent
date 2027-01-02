@@ -1793,9 +1793,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       } catch (...) {
         // A disk error here must not skip clearing turnRunning or sending
         // the terminal status below: each step is best-effort on its own.
-        // But the log itself has no turn_end now, so a later read's own
-        // idleTaskStatus (see lastOpenTurnStart) will call this turn
-        // failed regardless of stopReason: the live status sent below
+        // But the log itself has no turn_end now, so a later read goes by
+        // idleTaskStatus (see unclosedEnding): the live status sent below
         // must agree with that now, not with the stopReason this turn
         // actually ended with.
         logged = false;
@@ -1827,10 +1826,14 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     testGate("SKINK_TEST_GATE_CLOSETURN");
     try {
       lock_guard<mutex> stream(taskStream);
-      if (logged)
-        sendTask(turn.sid, turn.chat->task, taskStatusForStopReason(stopReason), stopReason);
-      else
-        sendTask(turn.sid, turn.chat->task, "failed", "failed");
+      pair<string, optional<string>> ended{taskStatusForStopReason(stopReason), stopReason};
+      if (!logged)
+        try {
+          ended = idleTaskStatus(turn.sid);
+        } catch (...) {
+          ended = {"failed", "failed"};
+        }
+      sendTask(turn.sid, turn.chat->task, ended.first, ended.second);
     } catch (...) {
     }
   };
@@ -3291,10 +3294,20 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
       }
       lock.lock();
       require(!turn.stopped);
+      // If Skink dies before closeTurn(), the next start closes this turn as
+      // finished, and shows the answer from the log. So the words go there
+      // first, and only then is the turn saved as one that ended.
+      string ending = stopsHere ? "max_turn_requests" : "end_turn";
+      try {
+        lock_guard<mutex> stream(taskStream);
+        chat.task.flushText();
+      } catch (...) {
+        ending.clear(); // closeTurn() tries again
+      }
       try {
         if (!said.empty())
           storeFor(turn.sid).commit(turn.sid, said, next.back().content,
-                                    turn.chat->recalled);
+                                    turn.chat->recalled, ending);
         saved = true;
       } catch (const Items::Held &) { // a deletion failed only just now
         lock.unlock();

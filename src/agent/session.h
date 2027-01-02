@@ -735,6 +735,7 @@ private:
   std::map<std::string, ChatStore> otherStores;
   std::mutex otherStoresGuard;
   static std::string startedWith(const std::string &key);
+  std::string storeDirectory(const std::string &key) const;
   ChatStore &storeFor(const std::string &key);
   // A retry can propose fewer controls than were left. Until a dispatch,
   // refusal or new request, only the original list describes what was left.
@@ -942,6 +943,9 @@ private:
   // report one from either.
   std::pair<std::string, std::optional<std::string>>
   idleTaskStatus(const std::string &key);
+  // How a turn that never closed in the log did end: the stopReason saved with
+  // its answer, or "failed" if no answer was saved. start is its turn_start.
+  std::string unclosedEnding(const std::string &key, const json &start) const;
   // A session's status now, and its task log's identifier (empty if the
   // log can't be read): what session/list and the item list both report.
   std::pair<std::string, std::string> taskState(const std::string &key);
@@ -966,7 +970,7 @@ private:
   // can hold a turn no process is still running: a turn_start with no
   // matching turn_end. Closes it truthfully, once, before replaying: any
   // open permission to "expired", any tool call still pending to "failed",
-  // then the turn itself to stopReason "failed". A no-op once the turn is
+  // then the turn itself to its unclosedEnding(). A no-op once the turn is
   // already closed, so loading the same session again writes nothing more.
   // Scans only events after the log's last turn_start, never the whole log.
   // Save the model's note before closing the log or binding live[key]/sid.
