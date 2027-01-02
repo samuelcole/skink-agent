@@ -1432,6 +1432,10 @@ def what_to_press_comes_from_the_pages_own_controls():
         # Not sure that it's the one: it looks, and nothing is named.
         assert say(c, "PICK e2? CALL []", page("e2"), page("e7")) == [look, look], c.window.calls
         assert "If nothing does, tell them it isn't on this page" in told() and "ref e7" not in told().split("Skink's note")[1], told()
+        # "Sum up the messages" got a pick too. Its answer stays, unless the words ask for a press.
+        assert c.reply == "OK", c.reply
+        say(c, "PLEASE DO it, PICK e2. CALL []", page("e2"), page("e7"))
+        assert c.reply == "That isn't done. Skink didn't press or type anything on this page.", c.reply
         # Gone by then: nothing is named.
         assert say(c, "PICK e2, please. CALL []", page("e2"), shown("Nothing here")) == [look, look]
         assert "does it: use it now" not in told(), told()

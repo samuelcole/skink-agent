@@ -2151,7 +2151,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.siteFailed = turn.remoteOnly = false;
     bool spoke = false; // words already shown before a tool call
     bool takenLate = false; // they used the page while the answer was written
-    bool askedIfWanted = false, askedWhich = false, offeredPress = false;
+    bool askedIfWanted = false, askedWhich = false, offeredPress = false, byControls = false;
     string draft; // a long text dropped before a tool call: maybe the answer
     stage = TurnStage::completion;
     bool stopsHere = false; // at kMostRequests, while it was getting somewhere
@@ -2497,7 +2497,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   askedWhich = true;
                   turn.wantedLine = wantedControl(turn);
                   require(!turn.stopped);
-                  picked = askedIfWanted = turn.wantsDone;
+                  picked = askedIfWanted = byControls = turn.wantsDone;
                 }
                 if (!askedIfWanted && (!looked || says) &&
                     (canPress || looked || (says && (attempt.recovering || lastRequest)))) {
@@ -2526,6 +2526,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   got.tool_calls.push_back(act);
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content) &&
+                           // "Sum up the messages" had found a control too, and
+                           // its summary must not be lost for that.
+                           (!byControls || wantsItDone(turn, got.content)) &&
                            !(turn.siteSearched && onlyTheSearch(turn, got.content))) {
                   const string truth = kActionNotDone;
                   if (streaming)
