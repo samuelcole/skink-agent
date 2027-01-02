@@ -68,6 +68,12 @@ struct Session::Attempt {
           throw ToolExecutionSkipped("Not done.");
         arguments = "{}";
       }
+      // On another search result, pages have their own check in execute(). The
+      // rest, such as earlier tasks, never gets that far.
+      if (!attempt.turn.before.url.empty() && !mayStillUse(name) &&
+          name != "pages__webpane_open")
+        throw ToolExecutionSkipped(
+            "Not done. Read this page, or answer the user now.");
       // Even a yes returning the page can't release calls queued before it.
       if (attempt.turn.takenThisReply && (needsPage(name) || siteTool(name)))
         throw ToolExecutionSkipped(unavailable);
@@ -1131,6 +1137,11 @@ bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
                  // "No, Oak Hill isn't checked yet" doesn't mean nothing is.
                  true) == "no";
 }
+// Said before an answer from such an advert when there's nothing better. The
+// answer stays below it, because the model can be wrong about the advert.
+constexpr auto kWantedAdvert =
+    "This looks like an advert from someone who wants the same thing, not "
+    "someone offering it.\n\n";
 // Whether an answer gives what was asked for. In doubt it does, so that nothing
 // is searched for needlessly. The page goes along: a small model that took
 // "tutor wanted" for a tutor says so in an answer that looks fine by itself.
@@ -1140,26 +1151,27 @@ Session::Gives Session::givesIt(Turn &turn, Provider &provider,
                                 const string &page) {
   if (asked.empty() || asked.size() > 4000)
     return Gives::yes;
-  if (yesOrNo(turn, provider,
-              "A user asked:\n" + asked + "\n\nThis page was opened for them:\n" +
-                  page + "\n\nThey got this answer:\n" +
-                  excerpt_detail::utf8SafeCut(answer, 4000) +
-                  "\n\nIs the user's question answered, whether the news is "
-                  "good or bad?",
-              true) == "no")
-    return Gives::no;
   // An advert says what it is near the top.
+  if (yesOrNo(turn, provider,
+              "Here is a web page:\n" + excerpt_detail::utf8SafeCut(page, 3000) +
+                  "\n\nIs the writer of this page asking for something, "
+                  "rather than offering it or giving information?",
+              true) == "yes" &&
+      yesOrNo(turn, provider,
+              "A user asked:\n" + asked +
+                  "\n\nIs the user offering or selling something, or looking "
+                  "for work?",
+              true) == "no")
+    return Gives::wanted;
   return yesOrNo(turn, provider,
-                 "Here is a web page:\n" + excerpt_detail::utf8SafeCut(page, 3000) +
-                     "\n\nIs the writer of this page asking for something, "
-                     "rather than offering it or giving information?",
-                 true) == "yes" &&
-                 yesOrNo(turn, provider,
-                         "A user asked:\n" + asked +
-                             "\n\nIs the user offering or selling something, "
-                             "or looking for work?",
-                         true) == "no"
-             ? Gives::wanted
+                 "A user asked:\n" + asked +
+                     "\n\nThis page was opened for them:\n" + page +
+                     "\n\nThey got this answer:\n" +
+                     excerpt_detail::utf8SafeCut(answer, 4000) +
+                     "\n\nIs the user's question answered, whether the news is "
+                     "good or bad?",
+                 true) == "no"
+             ? Gives::no
              : Gives::yes;
 }
 // What's left of a request once the step that was left has been tried.
@@ -1259,8 +1271,9 @@ bool Session::shownBefore(const Turn &turn) {
 // the first page if the other was never read, if the passage the model meant is
 // only there, or if all that's said about the other is that it doesn't say: the
 // first answer may have been put aside by mistake. An advert from someone
-// looking for the same thing never comes back that way. With the passage on the
-// first page, the new words may still be the right ones.
+// looking for the same thing doesn't come back that way, and an answer from one
+// says so. With the passage on the first page, the new words may still be the
+// right ones.
 common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
                                       const string &asked, common_chat_msg got,
                                       bool usable) {
@@ -1268,7 +1281,7 @@ common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
   const bool there = shownBefore(turn);
   before.shows = !before.read || there;
   // Nothing to judge: what's said next is asked for again.
-  if (!before.shows && (!usable || before.wanted))
+  if (!before.shows && !usable)
     return got;
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
   // Asked only whether an answer settles the question, a small model said no to
@@ -1283,14 +1296,18 @@ common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
                        "out?",
                    true) == "yes";
   };
+  const auto gives = !before.read || !usable
+                         ? Gives::no
+                         : givesIt(turn, provider, asked, got.content,
+                                   there ? before.text : turn.loaded.text);
   if (!before.read || !usable ||
-      (givesIt(turn, provider, asked, got.content,
-               there ? before.text : turn.loaded.text) != Gives::yes &&
-       nothing())) {
+      (gives != Gives::yes && (there || !before.wanted) && nothing())) {
     before.shows = true;
     got.content = before.answer;
     // "It doesn't say" beside a highlighted passage would contradict itself.
     before.missed.clear();
+  } else if (gives == Gives::wanted) {
+    got.content = kWantedAdvert + got.content;
   }
   return got;
 }
@@ -2642,11 +2659,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   got.content != noToolSummaryReply(sent.back())) {
                 const auto others = unopened(turn.searchText, messages);
                 turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
-                const auto gives =
-                    others.empty() ? Gives::yes
-                                   : givesIt(turn, provider, asked, got.content,
-                                             turn.loaded.text);
-                if (gives != Gives::yes) {
+                const auto gives = givesIt(turn, provider, asked, got.content,
+                                           turn.loaded.text);
+                const string plain = got.content;
+                if (gives == Gives::wanted)
+                  got.content = kWantedAdvert + plain;
+                if (gives != Gives::yes && !others.empty()) {
                   turn.triedAnother = true;
                   try {
                     json list = json::array();
@@ -2662,6 +2680,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     }
                     auto again = sent;
                     again.push_back(got);
+                    again.back().content = plain;
                     common_chat_msg note;
                     note.role = "user";
                     note.content =
@@ -2809,6 +2828,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                          : firstAnswer;
                       turn.before.shows = true;
                     }
+                  } else if (!turn.before.url.empty() && !streaming && !denied) {
+                    rest = chooseAnswer(turn, provider, asked, std::move(rest), true);
+                    require(!turn.stopped);
                   }
                   // Words already on screen stay, and the rest goes below.
                   spoke = spoke || streaming;

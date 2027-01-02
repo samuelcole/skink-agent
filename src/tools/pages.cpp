@@ -1666,6 +1666,11 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
+    // Trying another search result opens that one or nothing.
+    if (!turn.before.url.empty() && !turn.before.tried && address != wanted) {
+      turn.before.over = true;
+      return "Not done. Answer the user now.";
+    }
     if (opening && withRootPath(address) != indexed.at("origin").get<string>() + "/")
       return "The address changed. The saved tool did not run.";
     if (turn.keepPage && withRootPath(address) == turn.requestedAddress)

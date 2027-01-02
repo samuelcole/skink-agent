@@ -1039,7 +1039,7 @@ def _():
     r = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, lost, NOT_GIVEN, LOST], results=TWO, page=pages)
     assert r["said"] == right["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
     # An answer that says something is kept, even if the judge has doubts.
-    some = {"text": "The yard opens at noon."}
+    some = {"text": "Lunch is served until 2:30."}
     kept = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, some, NOT_GIVEN, dict(LOST, text="No.")], results=TWO, page=pages)
     assert kept["said"] == some["text"] and opened(kept) == [first, second], (kept["said"], kept["calls"])
     # Each answer is judged beside the page it came from.
@@ -1048,13 +1048,39 @@ def _():
     assert pages[second] in judged[1] and lost["text"] in judged[1] and pages[first] not in judged[1], judged
 
 
+@check("on the other result, earlier tasks can't be searched")
+def _():
+    look = {"tool": "tasks__search", "args": {"query": "library"}}
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, look, READ_IT, FOUND], mode="gecko", archived=True, results=TWO,
+            question="When does the library close today, as I asked before?")
+    answers = [m["content"] for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
+    assert any("Read this page, or answer the user now" in a for a in answers), answers
+    assert not any("earlier task" in a.lower() or "completed" in a for a in answers), answers
+
+
+@check("an answer recovered from silence picks its page too")
+def _():
+    first, second = NEWS["args"]["url"], GOOD["args"]["url"]
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, {"text": ""}, {"text": "I couldn't find out."}, NOT_GIVEN, LOST], results=TWO)
+    assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
+
+
+@check("another result is opened at its own address or not at all")
+def _():
+    # The person typed an address the second result only resembles.
+    near = dict(TWO[1], url="https://librarys.example/hours")
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, {"tool": "pages__webpane_open", "args": {"url": near["url"]}}, READ_IT, FOUND],
+            results=[TWO[0], near], question="When does the library close on Tuesday? Not library.example/private?key=7")
+    assert r["said"] == NOT_THERE["text"] and opened(r) == [NEWS["args"]["url"]], (r["said"], r["calls"])
+
+
 @check("an advert from someone who wants the same thing isn't the answer")
 def _():
     first, second = NEWS["args"]["url"], GOOD["args"]["url"]
     pages = {first: "Tutor wanted for my son, $25", second: "Lessons from $35"}
     advert, found = {"text": "A tutor is available for $25."}, {"text": "Lessons cost $35."}
-    gives, wanted, seeks = {"gives": 1, "text": "yes"}, {"wanted": 1, "text": "Yes."}, {"offers": 1, "text": "No."}
-    r = run([*FIRST, advert, gives, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
+    wanted, seeks = {"wanted": 1, "text": "Yes."}, {"offers": 1, "text": "No."}
+    r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
     assert r["said"] == found["text"] and opened(r) == [first, second], (r["said"], r["calls"])
     # Told so beside the other page, or it offers both.
     told = lambda r: [m["content"].count("leave that page out") for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
@@ -1062,10 +1088,19 @@ def _():
     plain = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, found], results=TWO, page=pages)
     assert sum(told(plain)) == 0, plain["seen"][-1]["messages"]
     # It doesn't come back when the other page has nothing.
-    r = run([*FIRST, advert, gives, wanted, seeks, GOOD, READ_IT, NOT_THERE, NOT_GIVEN], results=TWO, page=pages)
+    r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, NOT_THERE, NOT_GIVEN], results=TWO, page=pages)
     assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second], (r["said"], r["calls"])
+    says = "This looks like an advert from someone who wants the same thing, not someone offering it."
+    # The only result, or the other page fails: it's said what it is.
+    r = run([*FIRST, advert, wanted, seeks], results=TWO[:1], page=pages)
+    assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first], (r["said"], r["calls"])
+    r = run([*FIRST, advert, wanted, seeks, {"fails": 1}], results=TWO, page=pages)
+    assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first], (r["said"], r["calls"])
+    # So it is when the advert is the other page.
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, advert, wanted, seeks], results=TWO, page={first: "Our town", second: pages[first]})
+    assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first, second], (r["said"], r["calls"])
     # For someone with lessons to give, it's just what they asked for.
-    r = run([*FIRST, advert, gives, wanted, {"offers": 1, "text": "Yes."}, GOOD], results=TWO, page=pages)
+    r = run([*FIRST, advert, wanted, {"offers": 1, "text": "Yes."}, GOOD], results=TWO, page=pages)
     assert r["said"] == advert["text"] and opened(r) == [first], (r["said"], r["calls"])
 
 
