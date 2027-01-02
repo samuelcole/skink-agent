@@ -57,21 +57,21 @@ You are Skink, a browser with page controls.
  Otherwise your usual rules apply.]↵
 where is my order 3?
 --- tools ---
-pages__webpane_open {"properties": {"url": {"type": "string"}}, "type": "object"} {"type": "function"}
+pages__webpane_open {"properties": {"url": {"type": "string"}}, "type": "object"} {"function": {}, "type": "function"}
   Stand-in window: opens a page.
-pages__webpane_read {"properties": {}, "type": "object"} {"type": "function"}
+pages__webpane_read {"properties": {}, "type": "object"} {"function": {}, "type": "function"}
   Stand-in window: the open page's text.
-pages__webpane_snapshot {"properties": {}, "type": "object"} {"type": "function"}
+pages__webpane_snapshot {"properties": {}, "type": "object"} {"function": {}, "type": "function"}
   Stand-in window: the open page's buttons and fields.
-pages__webpane_act {"properties": {"actions": {"type": "array"}}, "type": "object"} {"type": "function"}
+pages__webpane_act {"properties": {"actions": {"type": "array"}}, "type": "object"} {"function": {}, "type": "function"}
   Stand-in window: presses and types on the open page.
-pages__webpane_point {"properties": {"text": {"type": "string"}}, "type": "object"} {"type": "function"}
+pages__webpane_point {"properties": {"text": {"type": "string"}}, "type": "object"} {"function": {}, "type": "function"}
   Stand-in window: highlights a passage.
-pages__set_site_level {"properties": {}, "type": "object"} {"type": "function"}
+pages__set_site_level {"properties": {}, "type": "object"} {"function": {}, "type": "function"}
   Stand-in window: how far Skink may go on a site.
-pages__shop_example_page__orders {"properties": {"id": {"type": "string"}, "skinkExpectedEffect": {"description": "Optional browser observation: mediaStart for playback starting, or an existing snapshot ref such as e7 for a target becoming visible. Omit for lookups. Not permission or proof.", "type": "string"}}, "type": "object"} {"type": "function"}
+pages__shop_example_page__orders {"properties": {"id": {"type": "string"}, "skinkExpectedEffect": {"description": "Optional browser observation: mediaStart for playback starting, or an existing snapshot ref such as e7 for a target becoming visible. Omit for lookups. Not permission or proof.", "type": "string"}}, "type": "object"} {"function": {}, "type": "function"}
   The site's words, not Skink's: Made-up site: looks up an order.
-pages__web_search {"properties": {"query": {"description": "What to search for. Only what the search needs, never personal details from the chat.", "type": "string"}}, "required": ["query"], "type": "object"} {"type": "function"}
+pages__web_search {"properties": {"query": {"description": "What to search for. Only what the search needs, never personal details from the chat.", "type": "string"}}, "required": ["query"], "type": "object"} {"function": {}, "type": "function"}
   Search the web to find the page that has the answer.
    Returns ranked results with address, title and a short snippet.
    The user doesn't see them: open the best one with pages__webpane_open and answer from that page, not from the snippets.
@@ -82,7 +82,7 @@ pages__web_search {"properties": {"query": {"description": "What to search for. 
 (messages 1 to 2: as in request 1)
 --- assistant ---
 (no words)
-(calls pages__shop_example_page__orders with {"id": "3"} {"id": "call-1", "type": "function"})
+(calls pages__shop_example_page__orders with {"id": "3"} {"function": {}, "id": "call-1", "type": "function"})
 --- tool {"tool_call_id": "call-1"} ---
 {"order": "3", "status": "shipped"}
 --- tools: as in request 1 ---

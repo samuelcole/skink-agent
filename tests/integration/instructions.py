@@ -279,25 +279,38 @@ def fixture_request(seen):
         messages.append(dict(role=said["role"], content=said["content"], extra=extra, calls=[
             (c["name"], c["arguments"], dict(id=c["id"])) for c in m["calls"]]))
     more = dict(maxTokens=seen["maxTokens"], **({"speakOnly": True} if seen["speakOnly"] else {}))
-    return dict(messages=messages, tools=[(*r, {}) for r in seen["rest"] if len(r) == 3], more=more)
+    return dict(messages=messages, tools=[(*r, {}) for r in seen["rest"] if len(r) == 3] or None, more=more)
+
+
+ABSENT = "(absent)"
+
+
+def apart(whole, inner, shown):
+    """(what is under inner at each of shown, all the rest of whole as it is nested)."""
+    rest = json.loads(json.dumps(whole))  # a copy
+    held = rest.get(inner) if isinstance(rest, dict) else None
+    if not isinstance(held, dict):
+        return [ABSENT] * len(shown), rest
+    return [held.pop(key, ABSENT) for key in shown], rest
 
 
 def online_request(body):
-    """A request as the online AI's service received it. Nothing in it is left out."""
+    """A request as the online AI's service received it. Nothing in it is left out, and
+    what was inside what stays so: a field that moves, goes or appears changes the copy."""
     messages = []
     for m in body["messages"]:
         extra = {k: v for k, v in m.items() if k not in ("role", "content", "tool_calls")}
-        messages.append(dict(role=m["role"], content=m.get("content"), extra=extra, calls=[
-            (c.get("function", {}).get("name"), c.get("function", {}).get("arguments"),
-             dict({k: v for k, v in c.items() if k != "function"},
-                  **{k: v for k, v in c.get("function", {}).items() if k not in ("name", "arguments")}))
-            for c in m.get("tool_calls", [])]))
-    tools = []
-    for t in body.get("tools", []):
-        f = t.get("function", {})
-        rest = dict({k: v for k, v in t.items() if k != "function"},
-                    **{k: v for k, v in f.items() if k not in ("name", "description", "parameters")})
-        tools.append((f.get("name"), f.get("description"), json.dumps(f.get("parameters")), rest))
+        calls = [(*apart(c, "function", ("name", "arguments")),) for c in m.get("tool_calls", [])]
+        messages.append(dict(role=m.get("role", ABSENT), content=m.get("content", ABSENT), extra=extra,
+                             calls=[(name, arguments, rest) for (name, arguments), rest in calls]))
+        if "tool_calls" in m and not m["tool_calls"]:
+            extra["tool_calls"] = m["tool_calls"]
+    tools = None
+    if "tools" in body:
+        tools = []
+        for t in body["tools"]:
+            (name, description, parameters), rest = apart(t, "function", ("name", "description", "parameters"))
+            tools.append((name, description, json.dumps(parameters), rest))
     return dict(messages=messages, tools=tools,
                 more={k: v for k, v in body.items() if k not in ("messages", "tools")})
 
@@ -497,7 +510,9 @@ def lines(text):
 
 def shown(message):
     extra = " " + json.dumps(message["extra"], sort_keys=True) if message.get("extra") else ""
-    return [f"--- {message['role']}{extra} ---", lines(message["content"]) if message["content"] else "(no words)",
+    words = message["content"]
+    return [f"--- {message['role']}{extra} ---",
+            lines(words) if isinstance(words, str) and words else "(no words)" if words == "" else f"(words: {json.dumps(words)})",
             *(f"(calls {name} with {arguments} {json.dumps(rest, sort_keys=True)})"
               for name, arguments, rest in message["calls"])]
 
@@ -516,7 +531,7 @@ def render(about, requests):
         like = max(range(len(past)), key=lambda n: (shared(n), n), default=None)
         if like is not None and not shared(like):
             like = None
-        old = past[like] if like is not None else dict(messages=[], tools=None)
+        old = past[like] if like is not None else dict(messages=[], tools=ABSENT)
         same = []
 
         def as_before():
@@ -534,10 +549,11 @@ def render(about, requests):
         if request["tools"] == old["tools"]:
             out.append(f"--- tools: as in request {like + 1} ---")
         else:
-            out.append("--- tools ---" if request["tools"] else "--- tools: none ---")
-            for name, description, parameters, rest in request["tools"]:
+            out.append("--- tools ---" if request["tools"] else
+                       "--- tools: none ---" if request["tools"] is None else "--- tools: an empty list ---")
+            for name, description, parameters, rest in request["tools"] or []:
                 out += [f"{name} {parameters}" + (f" {json.dumps(rest, sort_keys=True)}" if rest else ""),
-                        "  " + lines(description or "(no description)").replace("\n", "\n  ")]
+                        "  " + lines(description if isinstance(description, str) and description else f"(description: {json.dumps(description)})").replace("\n", "\n  ")]
         if request["more"] != old.get("more", {}):
             out += ["--- also sent ---", json.dumps(request["more"], sort_keys=True)]
         past.append(request)

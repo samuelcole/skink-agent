@@ -23,7 +23,7 @@ The first line says what the situation is. Then comes each request, in the order
 - A line that begins with a space goes on from the line before. The copy starts a new line after each sentence, so that a changed sentence is one changed line.
 - `↵` marks a line break that is in what was sent.
 - `(messages 1 to 4: as in request 2)` stands for messages that are the same as in an earlier request. `--- tools: as in request 2 ---` does the same for the tools.
-- `(calls NAME with INPUTS {…})` under an assistant's message is a tool call it made. The braces hold the rest of the call, such as its ID. A tool's result names the call it answers in the braces of its `--- tool {…} ---` line, so a call and its result can be paired.
+- `(calls NAME with INPUTS {…})` under an assistant's message is a tool call it made. The braces hold the rest of the call as it was sent, such as its ID, with `"function": {}` where its name and inputs were. A tool's result names the call it answers in the braces of its `--- tool {…} ---` line, so a call and its result can be paired.
 - `--- tools ---` lists each tool the AI was offered: its name and inputs on one line, with anything else sent about it in braces, and its description below.
 - `--- also sent ---` is the rest of the request.
 
