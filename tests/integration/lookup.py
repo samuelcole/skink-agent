@@ -1034,13 +1034,13 @@ def _():
 @check("a right answer put aside by mistake comes back when the other page doesn't give one")
 def _():
     first, second = NEWS["args"]["url"], GOOD["args"]["url"]
-    pages = {first: "Kitchen 11:30 to 2:30", second: "Friendly, with a sunny yard."}
+    pages = {first: "Kitchen 11:30 to 2:30", second: "Friendly, with a sunny yard. Lunch until 2:30."}
     right, lost = {"text": "No, the kitchen closes at 2:30."}, {"text": "I couldn't find out."}
-    r = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, lost, NOT_GIVEN, LOST], results=TWO, page=pages)
+    r = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, lost, NOT_GIVEN, LOST], results=TWO, page=pages, question="Is the kitchen open at 3 today?")
     assert r["said"] == right["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
-    # An answer that says something is kept, even if the judge has doubts.
+    # An answer the other page gives is kept, even if the judge has doubts.
     some = {"text": "Lunch is served until 2:30."}
-    kept = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, some, NOT_GIVEN, dict(LOST, text="No.")], results=TWO, page=pages)
+    kept = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, some, NOT_GIVEN, dict(LOST, text="No.")], results=TWO, page=pages, question="Is the kitchen open at 3 today?")
     assert kept["said"] == some["text"] and opened(kept) == [first, second], (kept["said"], kept["calls"])
     # Each answer is judged beside the page it came from.
     judged = [s["messages"][0]["content"] for s in r["seen"] if "question answered" in s["messages"][0]["content"]]
@@ -1062,6 +1062,10 @@ def _():
 def _():
     first, second = NEWS["args"]["url"], GOOD["args"]["url"]
     r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, {"text": ""}, {"text": "I couldn't find out."}, NOT_GIVEN, LOST], results=TWO)
+    assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
+    # So does one written beside a highlight, when nothing comes after it.
+    draft = "I looked through the whole page, and it has nothing about when the library closes on any day. " * 4
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, {**FOUND, "text": draft}, {"text": ""}, {"text": ""}, NOT_GIVEN, LOST], results=TWO)
     assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
 
 
@@ -1096,9 +1100,12 @@ def _():
     assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first], (r["said"], r["calls"])
     r = run([*FIRST, advert, wanted, seeks, {"fails": 1}], results=TWO, page=pages)
     assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first], (r["said"], r["calls"])
-    # So it is when the advert is the other page.
-    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, advert, wanted, seeks], results=TWO, page={first: "Our town", second: pages[first]})
+    # Both are adverts: it still says so, once.
+    r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, advert, wanted, seeks], results=TWO, page=dict.fromkeys(pages, pages[first]))
     assert r["said"] == says + "\n\n" + advert["text"] and opened(r) == [first, second], (r["said"], r["calls"])
+    # An advert on the other page never takes the first answer's place.
+    r = run([*FIRST, found, NOT_GIVEN, GOOD, READ_IT, advert, wanted, seeks], results=TWO, page={first: pages[second], second: pages[first]})
+    assert r["said"] == found["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
     # For someone with lessons to give, it's just what they asked for.
     r = run([*FIRST, advert, wanted, {"offers": 1, "text": "Yes."}, GOOD], results=TWO, page=pages)
     assert r["said"] == advert["text"] and opened(r) == [first], (r["said"], r["calls"])

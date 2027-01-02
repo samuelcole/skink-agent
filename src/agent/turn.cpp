@@ -1269,7 +1269,8 @@ bool Session::shownBefore(const Turn &turn) {
 // Which page the answer comes from, decided once, before it's shown: the same
 // choice picks the words, what's pointed at and the page that stays open. It's
 // the first page if the other was never read, if the passage the model meant is
-// only there, or if all that's said about the other is that it doesn't say: the
+// only there, if the other is an advert from someone looking for the same thing,
+// or if all that's said about the other is that it doesn't say: the
 // first answer may have been put aside by mistake. An advert from someone
 // looking for the same thing doesn't come back that way, and an answer from one
 // says so. With the passage on the first page, the new words may still be the
@@ -1301,6 +1302,7 @@ common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
                          : givesIt(turn, provider, asked, got.content,
                                    there ? before.text : turn.loaded.text);
   if (!before.read || !usable ||
+      (gives == Gives::wanted && !before.wanted) ||
       (gives != Gives::yes && (there || !before.wanted) && nothing())) {
     before.shows = true;
     got.content = before.answer;
@@ -2827,6 +2829,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                                          ? firstAnswer + "\n\n" + rest.content
                                          : firstAnswer;
                       turn.before.shows = true;
+                    } else if (!firstAnswer.empty() && !streaming && !denied) {
+                      rest = chooseAnswer(turn, provider, asked, std::move(rest), true);
+                      require(!turn.stopped);
                     }
                   } else if (!turn.before.url.empty() && !streaming && !denied) {
                     rest = chooseAnswer(turn, provider, asked, std::move(rest), true);
