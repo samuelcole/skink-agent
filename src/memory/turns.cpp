@@ -1345,7 +1345,7 @@ json Session::whichAI(const Turn &turn) {
 
 void Session::LiveChat::addRecalled(const vector<string> &ids) {
   for (const auto &id : ids)
-    if (find(recalledIds.begin(), recalledIds.end(), id) == recalledIds.end())
+    if (!id.empty() && find(recalledIds.begin(), recalledIds.end(), id) == recalledIds.end())
       recalledIds.push_back(id);
 }
 

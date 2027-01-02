@@ -112,11 +112,12 @@ Session::Favorite Session::favorite(Turn &turn, Provider &provider,
                          {"chat_id", p.at("chat_id")},
                          {"site", nullptr},
                          {"fragment", nullptr}}}});
+    const auto id = item.value("id", ""); // only to note who saw it
     if (const auto named = addressesIn(fact); named.empty())
-      facts.push_back(fact), factIds.push_back(item.at("id"));
+      facts.push_back(fact), factIds.push_back(id);
     else if (sites.size() < kMostSites)
-      sites.push_back({fact, siteOrigin(named.front()), item.at("id")});
-    idOf[fact] = item.at("id");
+      sites.push_back({fact, siteOrigin(named.front()), id});
+    idOf[fact] = id;
   }
   if (sites.empty())
     return {};

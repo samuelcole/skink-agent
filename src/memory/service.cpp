@@ -257,10 +257,12 @@ bool MemoryService::notesAIs() const {
 void MemoryService::seen(const atomic_bool &stop, const json &ai,
                          const vector<string> &ids, const string &kind) {
   constexpr size_t most = 1000; // in one call
-  if (ids.empty() || !notesAIs())
+  auto known = ids;
+  erase(known, "");
+  if (known.empty() || !notesAIs())
     return;
   json params = {{"name", "memory_seen"},
-                 {"arguments", {{"ids", vector<string>(ids.end() - min(ids.size(), most), ids.end())},
+                 {"arguments", {{"ids", vector<string>(known.end() - min(known.size(), most), known.end())},
                                 {"kind", kind}}},
                  {"_meta", json::object()}};
   if (ai.is_object())
