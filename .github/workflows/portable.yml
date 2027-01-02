@@ -1,14 +1,17 @@
-# Scratch runner recipe, not for the default branch.
+# Scratch runner recipe for one proof. Not for the default branch.
 name: Linux standalone proof
 on:
   push:
     branches: ['sam/skk-*-linux-proof']
 permissions:
   contents: read
+concurrency:
+  group: proof-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -19,25 +22,34 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Build the production agent
-        id: agent
+      # The agent's sources don't change on this branch, so later runs reuse the first build.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: ${{ runner.temp }}/stage
+          key: agent-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json') }}
+      - name: Build the agent as shipped, without its tests
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y libcurl4-openssl-dev ninja-build
           cmake --preset cpu -DBUILD_TESTING=OFF
           cmake --build --preset cpu --target skink-agent --parallel 4
           cmake --install build/cpu --component Agent --prefix "$RUNNER_TEMP/stage"
-      - name: Build and stage memory from source
+      - name: Build memory from its own source and lockfile
         env:
           HF_HUB_DISABLE_IMPLICIT_TOKEN: '1'
+          UV_PYTHON_PREFERENCE: only-managed
         run: |
           git clone --no-checkout https://github.com/samuelcole/skink-memory.git "$RUNNER_TEMP/memory-src"
           git -C "$RUNNER_TEMP/memory-src" checkout --detach 289cca9c0877515a825b34b14e2e7ee89a9f9cc7
           python -m pip install uv
+          # The layout the agent asks for: python/bin/python3.12 and hf-cache, side by side.
           runtime="$RUNNER_TEMP/runtime"
           cd "$RUNNER_TEMP/memory-src"
-          UV_PROJECT_ENVIRONMENT="$runtime/python" uv sync --frozen --python "$(command -v python)" --no-dev --no-editable
-          export HF_HOME="$runtime/hf-cache" SENTENCE_TRANSFORMERS_HOME="$runtime/hf-cache/hub"
+          UV_PROJECT_ENVIRONMENT="$runtime/python" uv sync --frozen --python '>=3.12.6,<3.13' --no-dev --no-editable
+          export HF_HOME="$runtime/hf-cache"
+          export HF_HUB_CACHE="$HF_HOME/hub" SENTENCE_TRANSFORMERS_HOME="$HF_HOME/hub"
           "$runtime/python/bin/python3.12" -I -B - <<'PY'
           import os
           from pathlib import Path
@@ -49,8 +61,12 @@ jobs:
           refs.mkdir(exist_ok=True)
           (refs / 'main').write_text(revision)
           PY
-      - name: Run proof with loopback as the only network
-        if: ${{ !cancelled() && steps.agent.outcome == 'success' }}
+          ls -l "$runtime/python/bin/python3.12" "$runtime/python/bin/skink-memory"
+      - name: Fetch the small test model the agent's own checks use
+        run: |
+          curl -fsSL --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o "$RUNNER_TEMP/model.gguf"
+          echo "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  $RUNNER_TEMP/model.gguf" | sha256sum -c
+      - name: Run the proof with loopback as the only network
         run: |
           mkdir "$RUNNER_TEMP/probe-home"
           sudo ip netns add skink-proof
@@ -60,4 +76,4 @@ jobs:
           sudo ip netns exec skink-proof runuser -u "$(id -un)" -- env -i \
             HOME="$RUNNER_TEMP/probe-home" PATH=/usr/bin:/bin \
             /usr/bin/python3 -u proof/linux_standalone.py \
-            "$RUNNER_TEMP/stage/bin/skink-agent" "$RUNNER_TEMP/runtime"
+            "$RUNNER_TEMP/stage/bin/skink-agent" "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/model.gguf"
