@@ -153,9 +153,12 @@ class Client:
         end = time.monotonic() + seconds
         while not done():
             while b"\n" not in self.buffer:
-                left = end - time.monotonic()
-                if left <= 0 or not select.select([self.link], [], [], left)[0]:
+                if done():  # it may come true without anything arriving here
+                    return True
+                if time.monotonic() >= end:
                     return False
+                if not select.select([self.link], [], [], 0.1)[0]:
+                    continue
                 chunk = self.link.recv(65536)
                 if not chunk:
                     raise EOFError("the keeper hung up")
