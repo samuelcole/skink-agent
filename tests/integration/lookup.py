@@ -1056,6 +1056,11 @@ def _():
     gives, wanted, seeks = {"gives": 1, "text": "yes"}, {"wanted": 1, "text": "Yes."}, {"offers": 1, "text": "No."}
     r = run([*FIRST, advert, gives, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
     assert r["said"] == found["text"] and opened(r) == [first, second], (r["said"], r["calls"])
+    # Told so beside the other page, or it offers both.
+    told = lambda r: [m["content"].count("leave that page out") for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
+    assert sum(told(r)) == 1 and told(r)[-1] == 1, r["seen"][-1]["messages"]
+    plain = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, found], results=TWO, page=pages)
+    assert sum(told(plain)) == 0, plain["seen"][-1]["messages"]
     # It doesn't come back when the other page has nothing.
     r = run([*FIRST, advert, gives, wanted, seeks, GOOD, READ_IT, NOT_THERE, NOT_GIVEN], results=TWO, page=pages)
     assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second], (r["said"], r["calls"])
