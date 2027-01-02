@@ -40,6 +40,36 @@ A `session/load` that is not that same-process, currently-busy case can still fi
 
 `_skink/task` then reports `status: failed` for it, never `waiting` or `running`. A second load of the same session finds the turn already closed and writes nothing further. `session/list` reports that same `failed` status for an idle session whose log ends this way too, not only on an explicit load. A session whose own first turn has only just started - logged, but not yet committed to `chats.json` - already appears in `session/list` once its task log shows a `turn_start`; a session with no turn at all stays unlisted.
 
+`_skink/chat_provenance` (`{sessionId, account}`, new Gecko client only) returns
+`{priorUse: "online" | "local" | "unknown"}` for an idle, bound chat. The
+window supplies the account ID it already holds for the chat's previous
+route, not a credential. The latest completed turn must identify the AI and
+show an ordinary answer. An online result also requires that exact account
+in the log: a choice or a send attempt alone isn't proof. An incomplete turn,
+ambiguous output (including tool turns), or a damaged or missing log yields
+`unknown`. With optional `target: {account, connection, model, servingProvider?, zeroRetention}`,
+there is a `retentionCrossing` classification: `none`, `fromZero`,
+`possiblyFromZero`, or `unknown`. It considers every possible recipient after
+a completed turn from an AI known to keep data, including a turn that used
+tools. A turn that is explicitly marked as not sent does not establish a
+recipient. `fromZero` still needs an ordinary answer from a checked
+zero-retention offering. An attempt to that offering alone is `possiblyFromZero`.
+Legacy rows may be unknown; continuing the same legacy account does not by
+itself cross a boundary. A checked zero-retention target is not a retention
+crossing. With `fromZero`, `priorOtariNoTraining: true` may also be present.
+It says the task log can account for every prior relevant Otari request and
+match it to a documented hosted provider that does not train on messages.
+Absent means the window must not make that claim. It never changes when to
+ask. This is a read, not permission to send. Neither reply contains text,
+serving-provider names, addresses, accounts, or models.
+
+Gecko chrome can attach `_meta.skinkAI` to either of its prompt methods. It
+contains `{connection, model, servingProvider?, zeroRetention}`. `connection`
+is `Otari` or `ChatGPT`; `zeroRetention` is `yes`, `no`, or `unknown`. The agent
+accepts it only from the new Gecko client, checks the model against the prompt's
+actual route and treats missing or malformed data as unknown. The transcript
+keeps this snapshot on `sent`, not in the provider request or memory store.
+
 An ordinary `session/load` reply can include `_meta.skinkLastAnswerProvider`: `local`, `codex` or `online` (a gateway). It describes the provider recorded with the last answer's replayed text, not the provider that started the task or the one that will answer next. It skips shortcut receipts and failure notes. It is absent when the latest answer lacks a known provider, matches a fixed Skink reply, or belongs to a turn with tool activity: the log doesn't always distinguish an AI's text from Skink's own reply. It exposes no provider address, account or model name and changes no routing or sharing rules.
 
 When Skink asks the person to pass a bot check or fill a protected field, the `agent_message_chunk` containing just that request (including any leading paragraph break) carries `update._meta.skink.needsEyes` with `{"reason":"bot_check"}` or `{"reason":"sign_in"}`. The words are ordinary text. A window may replace them with a way to see the page only if it can still identify the exact document that prompted the request in this session and turn. For `sign_in`, remember the document that supplied the protected field in `webpane_targets`: another page may have opened before the request arrives. The reason also covers codes and card fields. If the document changed or is uncertain, show the words, including after a restart without that page. Discard the cue on navigation, hand-back or a new turn. It never grants permission.

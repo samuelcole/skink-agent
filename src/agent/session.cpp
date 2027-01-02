@@ -63,6 +63,13 @@ string_view providerKind(string_view who) {
 }
 } // namespace
 
+bool Session::fixedAnswer(string_view words) {
+  return words == kNothingLeft || words == kActionFailed ||
+         words == kControlFailed || words == kAnswerTooLong ||
+         words == kActionNotDone || words == kCheckPageBeforeRetry ||
+         words == kNothingToAdd || words == kNoAnswerReply || words == "Stopped.";
+}
+
 static bool knownFailure(const string &reason) {
   return reason == "failed" || reason == "memory" || reason == "model_missing" ||
          reason == "model_refused" || reason == "context_too_long" ||
@@ -78,7 +85,8 @@ bool Session::replacesFailure(const vector<json> &events, size_t end,
   if (!prior || question.empty())
     return false;
   while (end && (events[end - 1].at("type") == "page_closed" ||
-                 events[end - 1].at("type") == "memory_done"))
+                 events[end - 1].at("type") == "memory_done" ||
+                 eventField<string>(events[end - 1], "type", "").starts_with("otari_memory_")))
     --end;
   if (!end)
     return false;
@@ -95,13 +103,15 @@ bool Session::replacesFailure(const vector<json> &events, size_t end,
   auto seq = last.at("seq").get<uint64_t>();
   while (end) {
     const auto &event = events[--end];
-    if (event.at("type") == "memory_done")
+    if (event.at("type") == "memory_done" ||
+        eventField<string>(event, "type", "").starts_with("otari_memory_"))
       continue; // it has no number, and can come at any time
     if (seq <= 1 || !event.contains("seq") || !event.at("seq").is_number_unsigned() ||
         event.at("seq") != --seq)
       return false;
     const auto &type = event.at("type");
-    if (type == "sent" || type == "disclosure")
+    if (type == "sent" || type == "disclosure" ||
+        eventField<string>(event, "type", "").starts_with("otari_"))
       continue;
     return type == "turn_start" && !event.contains("controlId") && !event.contains("echo") &&
            !event.contains("handedBack") && !event.contains("looked") &&
@@ -253,6 +263,278 @@ void Session::sendTask(const string &key, const TaskLog &log,
     task["waiting"] = waiting;
   send({{"method", "_skink/task"},
        {"params", {{"sessionId", key}, {"task", task}}}});
+}
+
+// A route is an intention, not proof. Only a completed, attributable answer
+// from the latest turn counts. Don't inherit earlier evidence after failure,
+// damage or a tool turn (whose text may come from Skink, not the provider).
+string_view Session::chatProvenance(const string &key, const string &account) {
+  try {
+    lock_guard stream(taskStream);
+    if (occupied(key) || !live.contains(key))
+      return "unknown";
+    const auto events = live.at(key).task.readEvents(true);
+    auto it = find_if(events.rbegin(), events.rend(), [](const auto &event) {
+      return eventField<string>(event, "type", "") == "turn_start";
+    });
+    if (it == events.rend() || it->contains("controlId") || it->contains("echo") ||
+        it->contains("handedBack") || trimmed(eventField<string>(*it, "question", "")).empty())
+      return "unknown";
+    const auto planned = requiredField<string>(*it, "provider");
+    if (it->contains("provider") && !planned)
+      return "unknown";
+    string who = planned.value_or("");
+    bool prepared = false, sent = false, finished = false;
+    string answer;
+    for (auto next = it.base(); next != events.end(); ++next) {
+      const auto &event = *next;
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "page_closed" || type.starts_with("otari_"))
+        continue; // not part of the visible answer
+      if (finished)
+        return "unknown";
+      if (type == "disclosure" && !prepared && answer.empty()) {
+        if (!requiredField<bool>(event, "recalled"))
+          return "unknown";
+        prepared = true;
+      } else if (type == "sent" && !sent && answer.empty()) {
+        const auto actual = eventField<string>(event, "provider", "");
+        if (actual.empty() || (!who.empty() && who != actual))
+          return "unknown";
+        who = actual;
+        sent = true;
+      } else if (type == "text" && prepared && !event.contains("needsEyes")) {
+        const auto text = requiredField<string>(event, "text");
+        if (!text)
+          return "unknown";
+        answer += *text;
+      } else if (type == "turn_end" && eventField<string>(event, "stopReason", "") == "end_turn" &&
+                 !event.contains("tool") && !event.contains("openedRequest") && !event.contains("signIn")) {
+        finished = true;
+      } else {
+        return "unknown";
+      }
+    }
+    const auto words = trimmed(answer);
+    const auto kind = providerKind(who);
+    // The agent can append its own notes after a fixed reply. They don't
+    // turn that first paragraph into evidence of a provider answer.
+    if (!finished || ((it->contains("memory") || it->contains("expectSent")) && !sent) || words.empty() ||
+        fixedAnswer(string_view(words).substr(0, words.find("\n\n"))))
+      return "unknown";
+    if (kind == "local")
+      return kind;
+    // Verify the account already in the browser's route. It may have
+    // changed that route without sending a message. Never report which
+    // account actually ran, and don't treat an old log without one as proof.
+    const auto slash = who.find('/');
+    if (kind == "online" && slash != string::npos && string_view(who).substr(slash + 1) == account)
+      return kind;
+  } catch (...) {
+    // A log with a missing or unreadable line is no evidence of sharing.
+  }
+  return "unknown";
+}
+
+// Copy only the bounded, non-secret facts this window is allowed to record.
+json Session::readAISnapshot(const json &value) {
+  if (!value.is_object()) return nullptr;
+  const auto name = [&](const char *key) -> optional<string> {
+    auto text = requiredField<string>(value, key);
+    if (!text || text->empty() || text->size() > 256 ||
+        any_of(text->begin(), text->end(), [](unsigned char c) { return c < 33 || c > 126; }))
+      return nullopt;
+    return text;
+  };
+  const auto connection = name("connection"), model = name("model"), zero = name("zeroRetention");
+  const auto serving = name("servingProvider");
+  if (!connection || (*connection != "Otari" && *connection != "ChatGPT") || !model ||
+      !zero || (*zero != "yes" && *zero != "no" && *zero != "unknown") ||
+      (value.contains("servingProvider") && !serving) || (*zero == "yes" && !serving))
+    return nullptr;
+  json ai = {{"connection", *connection}, {"model", *model}, {"zeroRetention", *zero}};
+  if (serving) ai["servingProvider"] = *serving;
+  return ai;
+}
+
+string_view Session::retentionCrossing(const string &key, const json &target) {
+  const auto next = readAISnapshot(target);
+  const auto account = requiredField<string>(target, "account");
+  if (next.is_null() || !account || account->empty() || account->size() > 256) return "unknown";
+  if (next.at("zeroRetention") == "yes") return "none";
+  try {
+    lock_guard stream(taskStream);
+    if (occupied(key) || !live.contains(key)) return "unknown";
+    const auto events = live.at(key).task.readEvents(true);
+    enum Risk { none, uncertain, possible, zero, missing } risk = none;
+    string planned, who, words;
+    json ai;
+    bool started = false, completed = false, prepared = false, tool = false, sent = false, expectSent = false, noAISend = false;
+    const auto settle = [&] {
+      if (!started || (noAISend && !sent)) return;
+      if (expectSent && !sent) {
+        // A write can fail immediately before a crash, leaving no later seq
+        // to show the gap. Don't substitute the previous AI in that case.
+        risk = missing;
+        return;
+      }
+      const string &identity = sent ? who : planned;
+      if (providerKind(identity) == "local") return;
+      const auto slash = identity.find('/');
+      const bool same = slash != string::npos && string_view(identity).substr(slash + 1) == *account;
+      const auto answer = trimmed(words);
+      const bool answered = completed && prepared && !tool && !answer.empty() &&
+          !fixedAnswer(string_view(answer).substr(0, answer.find("\n\n")));
+      if (!sent || ai.is_null()) {
+        // A legacy account continuation did not change AIs. An unbound or
+        // different account tells us nothing about what that AI retained.
+        if (!same) risk = max(risk, uncertain);
+      } else if ((completed && prepared && ai.at("zeroRetention") == "no") ||
+                 (answered && same && ai == next)) {
+        // A known retaining AI already had the history, even if its turn
+        // used tools. For other destinations, require an ordinary answer and
+        // clear the risk only for continuation at that same destination.
+        risk = none;
+      } else if (ai.at("zeroRetention") == "yes") {
+        risk = max(risk, answered ? zero : possible);
+      } else if (ai.at("zeroRetention") == "unknown" && !(same && ai == next)) {
+        risk = max(risk, uncertain);
+      }
+    };
+    for (const auto &event : events) {
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "turn_start") {
+        settle();
+        started = !event.contains("controlId") && !event.contains("echo");
+        expectSent = event.contains("expectSent");
+        planned = eventField<string>(event, "provider", "");
+        who.clear();
+        words.clear();
+        ai = nullptr;
+        completed = prepared = tool = sent = noAISend = false;
+      } else if (type == "sent") {
+        if (!started || sent) return "unknown";
+        who = eventField<string>(event, "provider", "");
+        if (who.empty() || (!planned.empty() && planned != who)) return "unknown";
+        ai = readAISnapshot(event.value("ai", json()));
+        sent = true;
+      } else if (type == "disclosure") {
+        prepared = true;
+      } else if (type == "text" && !event.contains("needsEyes")) {
+        words += eventField<string>(event, "text", "");
+      } else if (type == "turn_end") {
+        noAISend = eventField<bool>(event, "noAISend", false);
+        completed = eventField<string>(event, "stopReason", "") == "end_turn" &&
+                    !event.contains("tool") && !event.contains("openedRequest") && !event.contains("signIn");
+      } else if (type != "page_closed" && !type.starts_with("otari_")) {
+        tool = true; // tool turns and unexpected events don't prove an answer
+      }
+    }
+    settle();
+    switch (risk) {
+      case zero: return "fromZero";
+      case possible: return "possiblyFromZero";
+      case missing:
+      case uncertain: return "unknown";
+      case none: return "none";
+    }
+  } catch (...) {
+    // A missing send record cannot leave the previous answer's mark in use.
+  }
+  return "unknown";
+}
+
+bool Session::priorOtariNoTraining(const string &key) {
+  // Hosted instance IDs from the public Otari catalog, matched to its
+  // no-training table on 2027-01-01. Do not accept prefixes or display names.
+  // https://docs.otari.ai/privacy/zdr.md
+  // https://api.otari.ai/api/v1/catalog/providers
+  static constexpr string_view listed[]{"bedrock", "deepinfra", "fireworks",
+      "mistral", "nebius", "ovhcloud", "tinfoil", "together", "tokenhub", "verda"};
+  try {
+    lock_guard stream(taskStream);
+    if (occupied(key) || !live.contains(key)) return false;
+    const auto events = live.at(key).task.readEvents(true, true);
+    set<string> memory, memoryDone;
+    map<string, string> pending;
+    bool online = false, expected = false, unattributed = false;
+    bool done = false, seen = false, lesson = false, noAISend = false;
+    size_t replies = 0;
+    string connection, memoryId;
+    const auto checkTurn = [&] {
+      if (noAISend && !online) return true;
+      // An old queued turn might have answered without a recorded route.
+      // Never assume such a turn ran locally or sent nothing.
+      if (unattributed || (expected && !online)) return false;
+      if (!online) return true;
+      if (connection == "ChatGPT") return true;
+      if (connection != "Otari" || !done || !replies || lesson) return false;
+      seen = true;
+      if (!memoryId.empty()) memory.insert(memoryId);
+      return true;
+    };
+    for (const auto &event : events) {
+      const auto type = eventField<string>(event, "type", "");
+      if (type == "turn_start") {
+        if (!checkTurn()) return false;
+        const auto planned = providerKind(eventField<string>(event, "provider", ""));
+        expected = eventField<bool>(event, "expectSent", false) || planned == "online";
+        unattributed = planned.empty() && !event.contains("controlId") && !event.contains("echo");
+        online = done = lesson = noAISend = false;
+        replies = 0;
+        connection.clear();
+        memoryId = eventField<string>(eventField<json>(event, "memory", nullptr), "id", "");
+        if (event.contains("memory") && memoryId.empty()) return false;
+      } else if (type == "sent") {
+        if (online || done) return false;
+        const auto kind = providerKind(eventField<string>(event, "provider", ""));
+        unattributed = kind.empty();
+        if (kind == "online") {
+          online = true;
+          const auto ai = readAISnapshot(event.value("ai", json()));
+          connection = eventField<string>(ai, "connection", "");
+        }
+      } else if (type == "turn_end") {
+        if (event.contains("otariUncertain")) return false;
+        noAISend = eventField<bool>(event, "noAISend", false);
+        done = true;
+      } else if (type == "otari_lesson_pending") {
+        if (lesson) return false;
+        lesson = true;
+      } else if (type == "otari_lesson_done") {
+        if (!lesson) return false;
+        lesson = false;
+      } else if (type == "otari_memory_done") {
+        const auto id = eventField<string>(event, "id", "");
+        if (id.empty()) return false;
+        memoryDone.insert(id);
+      } else if (type == "otari_attempt" || type == "otari_result" ||
+                 type == "otari_memory_attempt" || type == "otari_memory_result") {
+        const auto id = eventField<string>(event, "id", "");
+        const bool behind = type.starts_with("otari_memory_");
+        const auto work = eventField<string>(event, "work", "");
+        if (id.empty() || (behind ? work.empty() : !online || connection != "Otari"))
+          return false;
+        if (type.ends_with("_attempt")) {
+          if (!pending.emplace(id, work).second) return false;
+        } else {
+          auto found = pending.find(id);
+          if (found == pending.end() || found->second != work) return false;
+          pending.erase(found);
+          const auto provider = eventField<string>(event, "provider", "");
+          if (eventField<string>(event, "hosted", "") != "yes" ||
+              !eventField<bool>(event, "singleAttempt", false) ||
+              ranges::find(listed, provider) == end(listed))
+            return false;
+          if (!behind) ++replies;
+        }
+      }
+    }
+    return checkTurn() && seen && pending.empty() &&
+           ranges::includes(memoryDone, memory);
+  } catch (...) {
+    return false;
+  }
 }
 
 // Replays one session's task log as standard ACP session/updates only, in
@@ -411,11 +693,7 @@ string_view Session::replayTaskLocked(const string &key) {
         if (const auto first = text->find_first_not_of(" \t\r\n"); first != string::npos) {
           const auto words = string_view(*text).substr(
               first, text->find_last_not_of(" \t\r\n") - first + 1);
-          if (words == kNothingLeft || words == kActionFailed ||
-              words == kControlFailed || words == kAnswerTooLong ||
-              words == kActionNotDone ||
-              words == kCheckPageBeforeRetry || words == kNothingToAdd ||
-              words == kNoAnswerReply || words == "Stopped.")
+          if (fixedAnswer(words))
             turnKind = {};
           noteAnswer();
         }

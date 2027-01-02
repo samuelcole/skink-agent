@@ -7,6 +7,11 @@
 #include <nlohmann/json_fwd.hpp>
 #include <string>
 
+struct OtariResponse;
+// An attempt begins with nullptr; a completed reply reports the observed facts.
+// Failures and interrupted replies do not complete the attempt.
+using OtariAttempt = std::function<void(const OtariResponse *)>;
+
 // One synchronous step. Only the agent loop may execute returned tool calls.
 struct Generation {
   const std::string &session;
@@ -27,6 +32,7 @@ struct Generation {
   // Told true when the server has too much to do and the step waits to ask it
   // again, and false when it does. Without this, such a step fails at once.
   const std::function<void(bool)> *held = nullptr;
+  const OtariAttempt *otari = nullptr;
 };
 
 // The provider rejected the input before producing any output. Distinct

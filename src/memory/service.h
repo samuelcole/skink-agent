@@ -44,6 +44,7 @@ public:
   struct Judge {
     bool online;
     std::function<Provider &()> get;
+    const OtariAttempt *otari = nullptr;
     Judge(Provider &provider)
         : online(provider.id != "native"), get([&provider]() -> Provider & { return provider; }) {}
     Judge(bool online, std::function<Provider &()> get)
@@ -87,7 +88,8 @@ private:
                std::chrono::milliseconds timeout, const std::atomic_bool &stop,
                const Judge *judge = nullptr, bool inTurn = false);
   static json sample(Provider &judge, const json &params,
-                     const std::atomic_bool &stop, bool inTurn);
+                     const std::atomic_bool &stop, bool inTurn,
+                     const OtariAttempt *otari);
 
 public:
   json tools;
