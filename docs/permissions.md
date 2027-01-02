@@ -49,7 +49,7 @@ Skink never types into a password or card field, presses a key that would change
 
 The model can say what an action will do in `happens`, before it picks `effect`. When the effect is `unsure`, the question carries that as `agent.guess`, on one line. It's the model's own text, which a page can influence, so the window shows it as plain text, labeled as a guess, and it never changes whether the action asks.
 
-When the local AI's check says a proposed step doesn't fit the request, Skink asks about that exact control instead of refusing. It asks separately even at `act_on_own`, and an earlier yes never covers it. Allow once lets only that step go ahead; Deny or no answer leaves it undone.
+When the local AI's check says a proposed step doesn't fit the request, Skink asks about that exact control instead of refusing. It asks separately even at `act_on_own`, and an earlier yes never covers it. Allow once lets only that step go ahead; Deny or no answer leaves it undone. If several controls share the name, the check also gets the words of that one's row. The first time in a message that it says no to such a control, the step goes back to the AI with those words, so it can use the right row or say that there isn't one. After that, the person is asked.
 
 An action that always asks never shares a yes, at either level. A list ends before it, it gets a question of its own, and a no ends the batch. After a yes it runs, and the actions behind it are handed back to the model, which has to look at the page again before proposing them.
 

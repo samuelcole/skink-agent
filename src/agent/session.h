@@ -224,6 +224,10 @@ private:
     // They asked for something to be done on the page, and a small model was
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
+    // The page's line for the control that does it, until the look it's for. And
+    // whether a press in the wrong row was sent back: once is enough.
+    std::string wantedLine;
+    bool wrongRowTold = false;
     // A small model was told it may press a button to find an answer. It can't
     // tell a question from a request well enough, so no press then goes unasked,
     // also on another site or at a higher level. A list of them still shares
@@ -967,6 +971,7 @@ private:
   bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
+  std::string wantedControl(Turn &turn);
   bool saysItIsDone(Turn &turn, const std::string &answer);
   bool onlyTheSearch(Turn &turn, const std::string &answer);
   std::string afterUnchangedPress(Turn &turn, const std::string &answer);

@@ -1042,6 +1042,14 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
   for (auto &step : steps) {
     step.pressPage = page->pressPage;
     step.doubted = notAskedFor(turn, *page, step);
+    // Said once, so it can find the right row, or say that there's none. Tried
+    // again, it's the person's to decide.
+    if (step.doubted && step.alike > 1 && !step.near.empty() &&
+        !exchange(turn.wrongRowTold, true))
+      return unmade("That " + siteText(step.role, 40) + " is next to “" + step.near +
+                    "”, which isn't what the user asked for. If another " +
+                    quotedName(step) + " is for what they asked, use that one's "
+                    "ref. If none is, tell them it isn't on this page.");
   }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
@@ -2558,7 +2566,25 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       snapshot && (says("The outline is too long to show at once") ||
                    says("of your last outline. The page may have changed") ||
                    says("[This outline is incomplete: "));
-  if (!failed && turn.wantsDone && !turn.didStep && !turn.siteSearched &&
+  // Each look numbers the page's controls anew. Only the ref goes in the note:
+  // the line is the page's own words.
+  string wanted;
+  if (snapshot && !turn.wantedLine.empty()) {
+    const string line = exchange(turn.wantedLine, "") + " [ref=";
+    // One of several that look the same is left to the AI.
+    if (const auto at = text.find(line); !failed && at != string::npos &&
+                                        text.find(line, at + 1) == string::npos) {
+      const auto from = at + line.size();
+      wanted = text.substr(from, text.find(']', from) - from);
+      if (!regex_match(wanted, regex("[a-z0-9]{1,12}")))
+        wanted.clear();
+    }
+  }
+  if (!wanted.empty() && !turn.didStep)
+    known += "\n\n[Skink's note, not the page's. The user asked for something to "
+             "be done here, and nothing is done yet. The control with ref " +
+             wanted + " does it: use it now with webpane_act.]";
+  else if (!failed && turn.wantsDone && !turn.didStep && !turn.siteSearched &&
       snapshot && !partial)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. If something above does "

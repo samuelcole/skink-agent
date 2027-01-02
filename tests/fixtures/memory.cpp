@@ -84,6 +84,18 @@ public:
                           .dump();
       return reply;
     }
+    // See wantedControl(): "PICK e2" wants that one done, "ASK e2" only asks.
+    if (words.ends_with("told or done.") || words.ends_with("told or used.") ||
+        words.ends_with("answer only: none.")) {
+      const auto says = words.substr(words.rfind("The user says: ") == string::npos
+                                         ? 0 : words.rfind("The user says: "));
+      smatch pick;
+      const bool some = regex_search(says, pick, regex("(PICK|ASK) (e[0-9]+)"));
+      reply.content = words.ends_with("none.") ? (some ? pick[2].str() : "none")
+                      : words.ends_with("used.") ? (some && pick[1] == "PICK" ? "Used." : "Told.")
+                                                 : (some ? "Done." : "Told.");
+      return reply;
+    }
     if (words.ends_with("yes or no.")) { // see yesOrNo(): asked about one button
       if (words.find("\"Broken\"") != string::npos)
         throw runtime_error("no answer");
@@ -118,7 +130,10 @@ public:
         return reply;
       }
       if (words.find("a step in doing what the user wants?") != string::npos) {
-        reply.content = words.find("\"Something else\"") != string::npos ? "No." : "Yes.";
+        reply.content = words.find("\"Something else\"") != string::npos ||
+                                words.find("next to \"Not theirs\"") != string::npos
+                            ? "No."
+                            : "Yes.";
         return reply;
       }
       // "keep going" means go on; it corrects nothing and asks for no more.

@@ -1953,7 +1953,8 @@ def _():
     add = "shop_example_page__add"
     look = call("webpane_snapshot")
     for again in ([], [look]):
-        r = run([{"text": "Done."}, YES, call(add), *again, ANSWER], question="Add this to my cart.",
+        # The first reply after "Done." is to whether they asked for something at all.
+        r = run([{"text": "Done."}, {"text": "told"}, YES, call(add), *again, ANSWER], question="Add this to my cart.",
                 mode="gecko", tools=(OPEN, READ, POINT, tool(add), tool("webpane_act"), tool("webpane_snapshot")),
                 open_page={"host": "shop.example"}, answers="allow", page=["Product", "In cart"])
         assert [n for n, _ in r["calls"]] == ["webpane_snapshot", add] + ["webpane_snapshot"] * len(again), r["calls"]
