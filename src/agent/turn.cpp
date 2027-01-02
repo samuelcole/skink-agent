@@ -826,7 +826,7 @@ string Session::askAlone(Turn &turn, Provider &provider,
   } join{done, clock};
   string said;
   try {
-    const auto track = watchOtari(turn);
+    const auto track = watchOtari(turn, false);
     const vector<common_chat_msg> messages{asked};
     Generation step{turn.sid, messages, {}, {}, false, &over};
     step.otari = turn.aiSnapshot.is_object() ? &track : nullptr;
@@ -1268,7 +1268,7 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       }
       if (!turn.localTurn)
         dropOldLooks(sent);
-      const auto track = watchOtari(turn);
+      const auto track = watchOtari(turn, true);
       Generation step{turn.sid, sent, tools, chunk, speakOnly, &turn.stopped};
       step.otari = turn.aiSnapshot.is_object() ? &track : nullptr;
       if (turn.line)
@@ -1381,7 +1381,8 @@ void Session::record(Turn &turn, const string &visible, const string &note) {
   if (visible.empty())
     return;
   auto &chat = *turn.chat;
-  storeFor(turn.sid).commit(turn.sid, visible, note, chat.recalled);
+  storeFor(turn.sid).commit(turn.sid, visible, note, chat.recalled, "", chat.unsavedIds());
+  chat.savedIds = chat.recalledIds.size();
   common_chat_msg user, assistant;
   user.role = "user";
   user.content = visible;
@@ -1700,6 +1701,9 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.recalledSite = false; // Only this message's recall can suggest a site.
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
     turn.visitSites.clear();
+    turn.shownMemories.clear();
+    turn.promptMemories.clear();
+    turn.answeredToo.clear();
     turn.linkOutline.clear();
     turn.leftNote.clear();
     turn.searchText.clear();
@@ -2870,9 +2874,11 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
         ending.clear(); // closeTurn() tries again
       }
       try {
-        if (!said.empty())
+        if (!said.empty()) {
           storeFor(turn.sid).commit(turn.sid, said, next.back().content,
-                                    turn.chat->recalled, ending);
+                                    chat.recalled, ending, chat.unsavedIds());
+          chat.savedIds = chat.recalledIds.size();
+        }
         saved = true;
       } catch (const Items::Held &) { // a deletion failed only just now
         lock.unlock();

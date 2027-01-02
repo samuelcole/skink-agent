@@ -1176,7 +1176,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
   vector<common_chat_msg> restored;
   set<size_t> superseded;
   bool recalled = false;
-  vector<string> guard, recalledTexts;
+  vector<string> guard, recalledTexts, recalledIds;
   vector<vector<string>> typedBefore;
   set<string> placesBefore;
   PersonalTerms said;
@@ -1201,6 +1201,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
       if (turn.contains("controlId"))
         continue;
       recalled |= turn.value("recalled", false);
+      for (auto &id : ChatStore::recalledIn(turn))
+        recalledIds.push_back(std::move(id));
       if (recalled) {
         recalledTexts.push_back(turn.at("assistant"));
         if (browserClient)
@@ -1230,6 +1232,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     bound.confirmedPresses = std::move(open->second.confirmedPresses);
     // Keep the stronger passage refusal alongside the live word exception.
     bound.recalledTexts = std::move(open->second.recalledTexts);
+    bound.recalledIds = std::move(open->second.recalledIds);
+    bound.notedFor = std::move(open->second.notedFor);
     bound.searchWords = std::move(open->second.searchWords);
     bound.lookedInCompletedTasks = open->second.lookedInCompletedTasks;
   }
@@ -1239,6 +1243,8 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     live.at(key).noteTyped(addresses);
   live.at(key).typedPlaces = std::move(placesBefore);
   noteRecalled(live.at(key), recalledTexts);
+  live.at(key).addRecalled(recalledIds);
+  live.at(key).savedIds = live.at(key).recalledIds.size();
   {
     lock_guard<mutex> guard(userWordsGuard);
     userWords.try_emplace(key, UserWords{std::move(said), {}});

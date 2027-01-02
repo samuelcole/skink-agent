@@ -596,6 +596,13 @@ function<void()> Session::memoryRequest(const shared_ptr<Provider> &provider,
         } else if (onlineMemory) {
           work.judge = configuredGateway(storeRoot, memoryStopped, route);
           joinAccount(*work.judge);
+          // The window says only where to ask. If a message went there, it also
+          // said which AI that is.
+          lock_guard guard(memoryGuard);
+          if (const auto known = newestJudges.find(work.judge->who());
+              known != newestJudges.end() && known->second.ai.is_object() &&
+              known->second.ai.at("model") == route.at("model"))
+            work.ai = known->second.ai;
         }
       } catch (...) {
         work.judge.reset();
@@ -695,6 +702,8 @@ json Session::memoryCall(MemoryService &service, const MemoryWork &work) {
       loadAlternate(*work.judge);
     return *work.judge;
   }};
+  if (work.judge)
+    judge.ai = local ? localAI(*work.judge) : work.ai;
   try {
     const auto answer =
         service.call(judge, memoryStopped, tool, arguments, meta);
@@ -842,7 +851,7 @@ void Session::findLeftOver() {
 
 // This AI is used now, so it can be asked about what was said to it before Skink
 // was closed. No other online AI is, but the one on this Mac can judge anything.
-void Session::takeUp(const shared_ptr<Provider> &judge) {
+void Session::takeUp(const shared_ptr<Provider> &judge, const json &ai) {
   lock_guard guard(memoryGuard);
   if (!memoryEnabled)
     return;
@@ -862,6 +871,7 @@ void Session::takeUp(const shared_ptr<Provider> &judge) {
     if (judge->id != "native" && (judge->account.empty() || judge->who() != who))
       return false;
     work.judge = judge;
+    work.ai = ai;
     first.push_back(std::move(work));
     return true;
   });
@@ -1082,8 +1092,10 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
       environmentVariable("SKINK_SITE_EPISODES") == "1" &&
       environmentVariable("SKINK_BROWSING_MEMORY") == "1")
     meta["skink/browsing"] = true;
-  auto result = service.call(provider, turn.stopped, "recall",
-                             {{"query", text}, {"top_k", 10}}, meta);
+  json query{{"query", text}, {"top_k", 10}};
+  if (service.notesAIs())
+    query["with_ids"] = true;
+  auto result = service.call(provider, turn.stopped, "recall", std::move(query), meta);
   // A failed purge must not turn off ordinary chat recall. A local model
   // can receive observations without the online opt-in, so filter here too.
   const bool holdVisits = pending || clearingVisits;
@@ -1136,6 +1148,8 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
       records.emplace_back(
           at, json{{"content", content}, {"provenance", provenance}});
       total += characters(content);
+      if (item.contains("id"))
+        turn.shownMemories.push_back(item.at("id"));
       if (source == "observed" && meta.contains("skink/browsing"))
         turn.visitSites.insert(p.at("site").get<string>());
     }
@@ -1248,6 +1262,7 @@ Session::MemoryWork Session::saveFor(const Turn &turn, shared_ptr<Provider> judg
   save.late = turn.late;
   save.turn = turn.messageId;
   save.trackOtari = turn.aiSnapshot.is_object();
+  save.ai = turn.aiSnapshot;
   return save;
 }
 
@@ -1294,8 +1309,10 @@ void Session::logSent(Turn &turn) {
     }
 }
 
-OtariAttempt Session::watchOtari(Turn &turn) {
-  return [this, &turn, id = string{}](const OtariResponse *facts) mutable {
+OtariAttempt Session::watchOtari(Turn &turn, bool withChat) {
+  return [this, &turn, withChat, id = string{}](const OtariResponse *facts) mutable {
+    if (facts && withChat)
+      noteAnswered(turn, facts->provider);
     try {
       lock_guard stream(taskStream);
       auto &log = turn.chat->task;
@@ -1321,10 +1338,71 @@ OtariAttempt Session::watchOtari(Turn &turn) {
   };
 }
 
+json Session::localAI(const Provider &provider) {
+  return {{"connection", "ThisComputer"}, {"model", provider.localModel()},
+          {"servingProvider", "ThisComputer"}, {"zeroRetention", "yes"}};
+}
+
+json Session::whichAI(const Turn &turn) {
+  return turn.localTurn && turn.judge ? localAI(*turn.judge) : turn.aiSnapshot;
+}
+
+void Session::LiveChat::addRecalled(const vector<string> &ids) {
+  for (const auto &id : ids)
+    if (!id.empty() && find(recalledIds.begin(), recalledIds.end(), id) == recalledIds.end())
+      recalledIds.push_back(id);
+}
+
+// Its AI is about to have this message's memories, and with the chat what
+// earlier answers say of others.
+void Session::noteShown(Turn &turn) {
+  auto &chat = *turn.chat;
+  const auto shown = exchange(turn.shownMemories, {});
+  const auto ai = whichAI(turn);
+  auto &noted = chat.notedFor[ai.dump()];
+  if (shown.empty() && noted == chat.recalledIds.size())
+    return;
+  const auto service = currentMemory();
+  if (service && !service->hasEnded()) {
+    service->seen(turn.stopped, ai, {chat.recalledIds.begin() + noted, chat.recalledIds.end()}, "chat");
+    service->seen(turn.stopped, ai, shown);
+  }
+  chat.addRecalled(shown);
+  turn.promptMemories.insert(turn.promptMemories.end(), shown.begin(), shown.end());
+  if (service)
+    noted = chat.recalledIds.size();
+}
+
+// Otari can pass a message on to another provider than was expected, and says so
+// only with the answer. The answer doesn't wait for this.
+void Session::noteAnswered(Turn &turn, const string &served) {
+  const auto ai = MemoryService::servedBy(whichAI(turn), served);
+  auto &chat = *turn.chat;
+  if (!ai.is_object() || chat.recalledIds.empty())
+    return;
+  try {
+    const auto service = currentMemory();
+    if (!service || service->hasEnded())
+      return;
+    auto &noted = chat.notedFor[ai.dump()];
+    vector<string> earlier;
+    for (size_t i = noted; i < chat.recalledIds.size(); ++i)
+      if (const auto &id = chat.recalledIds[i]; ranges::find(turn.promptMemories, id) == turn.promptMemories.end())
+        earlier.push_back(id);
+    service->saw(ai, earlier, "chat");
+    if (turn.answeredToo.insert(ai.dump()).second)
+      service->saw(ai, turn.promptMemories);
+    noted = chat.recalledIds.size();
+  } catch (...) {
+    // The answer stands.
+  }
+}
+
 // Call just before anything with the turn's words goes to its AI.
 void Session::sendsWords(Turn &turn) {
   askToSend(turn);
   turn.askedAI = true;
+  noteShown(turn);
   logSent(turn);
   if (!turn.saying || exchange(turn.sent, true))
     return;
@@ -1712,9 +1790,11 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
     }
     if (const auto newest = newestJudges.find(save.judge->who());
         save.again && newest != newestJudges.end() &&
-        sameJudge(*save.judge, *newest->second) &&
-        save.judge->sameKey(*newest->second))
-      save.judge = newest->second;
+        sameJudge(*save.judge, *newest->second.judge) &&
+        save.judge->sameKey(*newest->second.judge)) {
+      save.judge = newest->second.judge;
+      save.ai = newest->second.ai;
+    }
     // Another AI's later message may be a "Forget ..." that's still waiting.
     save.late = save.late || save.order < newestMemory ||
                 any_of(unjudged.begin(), unjudged.end(), [&](const auto &other) {
@@ -1755,6 +1835,7 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
       }
     };
     MemoryService::Judge judge{*save.judge};
+    judge.ai = save.judge->id == "native" ? localAI(*save.judge) : save.ai;
     // A recovered job can record new attempts, but cannot attest that
     // requests before restart were all captured.
     judge.otari = save.trackOtari || (browserClient && !browserApprovals && save.leftOver)

@@ -82,6 +82,17 @@ int main(int argc, char **argv) try {
   };
   const json process = recall("").at("pid");
 
+  // Without an answer to a note of which AI saw a memory, the service still works:
+  // see the end of this process, below.
+  service->seen(never, nullptr, {"silent"});
+  const auto unanswered = chrono::steady_clock::now();
+  // Every memory of a long chat is named, in calls of up to 1,000.
+  vector<string> many;
+  for (int i = 0; i < 2001; ++i)
+    many.push_back(to_string(i));
+  service->seen(never, nullptr, many, "chat");
+  expect(recall("").at("seen") == json({1, 1000, 1000, 1}), "all of them are named");
+
   // A lookup is answered while a judge is held.
   first.held = true;
   auto save = async(launch::async, [&] { retain(first, "A cat."); });
@@ -151,6 +162,9 @@ int main(int argc, char **argv) try {
   expect(late.get(), "a save stopped after its AI answered says so");
   until([&] { return !service->isJudging(); }, "the reply to it");
   expect(judged("A fox. ask twice") != "not saved", "it was saved");
+
+  this_thread::sleep_until(unanswered + 31s);
+  expect(recall("").at("pid") == process, "a note without an answer ends nothing");
 
   // An answer that says no isn't the service's end. A stopped delete is.
   expect(throws<runtime_error>([&] { recall("refuse"); }) &&

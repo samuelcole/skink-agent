@@ -72,6 +72,8 @@ public:
   // can differ. The window's service for ChatGPT has one for each message.
   virtual bool sameKey(const Provider &) const { return false; }
   virtual ~Provider() = default;
+  // The name of the model on this computer. Online, the browser says which.
+  virtual std::string localModel() const { return "unknown"; }
   // Called once after locking the store. Returns the model ID for this
   // connection.
   virtual std::string start() = 0;

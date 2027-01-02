@@ -30,7 +30,8 @@
             "arguments": {
               "checked_only": true,
               "query": "I play the cello.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -43,6 +44,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -81,7 +88,8 @@
             "_meta": {},
             "arguments": {
               "query": "I play the cello.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -94,6 +102,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "ThisComputer",
+                "model": "unknown",
+                "servingProvider": "ThisComputer",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -137,7 +151,8 @@
             "arguments": {
               "checked_only": true,
               "query": "My sister lives in Porto.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -150,6 +165,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -175,7 +196,8 @@
             "arguments": {
               "checked_only": true,
               "query": "I play the cello.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -188,6 +210,12 @@
           "service": 2,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -213,6 +241,12 @@
           "service": 2,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 2>",
                 "chat_id": "<chat 1>",
@@ -257,7 +291,8 @@
             "arguments": {
               "checked_only": true,
               "query": "My sister lives in Porto.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -270,6 +305,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -298,7 +339,8 @@
             "arguments": {
               "checked_only": true,
               "query": "I play the cello.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -311,6 +353,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -335,6 +383,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 2>",
                 "chat_id": "<chat 1>",
@@ -384,7 +438,8 @@
             "arguments": {
               "checked_only": true,
               "query": "My sister lives in Porto.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -400,7 +455,8 @@
             "arguments": {
               "checked_only": true,
               "query": "I play the cello.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -413,6 +469,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 2>",
                 "chat_id": "<chat 2>",
@@ -440,7 +502,8 @@
             "arguments": {
               "checked_only": true,
               "query": "My sister lives in Porto.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -453,6 +516,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -536,7 +605,8 @@
             "arguments": {
               "checked_only": true,
               "query": "My sister lives in Porto.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -549,6 +619,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -616,7 +692,8 @@
             "arguments": {
               "checked_only": true,
               "query": "My sister lives in Porto.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -629,6 +706,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -656,7 +739,8 @@
             "arguments": {
               "checked_only": true,
               "query": "Forget where my sister lives.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -669,6 +753,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 2>",
                 "chat_id": "<chat 1>",
@@ -713,7 +803,8 @@
             "arguments": {
               "checked_only": true,
               "query": "My sister lives in Porto.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -726,6 +817,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 1>",
                 "chat_id": "<chat 1>",
@@ -753,7 +850,8 @@
             "arguments": {
               "checked_only": true,
               "query": "I play the cello.",
-              "top_k": 10
+              "top_k": 10,
+              "with_ids": true
             },
             "name": "recall"
           },
@@ -766,6 +864,12 @@
           "service": 1,
           "params": {
             "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
               "skink/provenance": {
                 "at": "<time of step 2>",
                 "chat_id": "<chat 2>",
@@ -778,6 +882,677 @@
             "arguments": {
               "checked_only": true,
               "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "remembered": {
+      "about": "Two memories fit. The AI is noted for them before it's asked, and once. Then\nthe chat goes on with another AI, after a restart, and nothing fits any more.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "quit and restart"
+        },
+        {
+          "did": "type",
+          "text": "And now?",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10,
+              "with_ids": true
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": [
+              {
+                "id": "00000000000000000000000000000001",
+                "content": "The user's sister lives in Porto.",
+                "score": 0.9,
+                "provenance": {
+                  "source": "user_turn",
+                  "chat_id": "earlier",
+                  "at": "2026-12-01T10:00:00Z",
+                  "site": null,
+                  "fragment": null
+                }
+              },
+              {
+                "id": "00000000000000000000000000000002",
+                "content": "The user plays the cello.",
+                "score": 0.9,
+                "provenance": {
+                  "source": "user_turn",
+                  "chat_id": "earlier",
+                  "at": "2026-12-02T10:00:00Z",
+                  "site": null,
+                  "fragment": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              }
+            },
+            "arguments": {
+              "ids": [
+                "00000000000000000000000000000001",
+                "00000000000000000000000000000002"
+              ],
+              "kind": "seen"
+            },
+            "name": "memory_seen"
+          },
+          "answer": {
+            "noted": true
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10,
+              "with_ids": true
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 2>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 4,
+          "service": 2,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "And now?",
+              "top_k": 10,
+              "with_ids": true
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 4,
+          "service": 2,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "another",
+                "servingProvider": "acme",
+                "zeroRetention": "no"
+              }
+            },
+            "arguments": {
+              "ids": [
+                "00000000000000000000000000000001",
+                "00000000000000000000000000000002"
+              ],
+              "kind": "chat"
+            },
+            "name": "memory_seen"
+          },
+          "answer": {
+            "noted": true
+          }
+        },
+        {
+          "step": 4,
+          "service": 2,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "another",
+                "servingProvider": "acme",
+                "zeroRetention": "no"
+              },
+              "skink/provenance": {
+                "at": "<time of step 4>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 3>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "And now?"
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "remembered_by_an_older_service": {
+      "about": "A memory service that keeps no lists gets none of what's for them.",
+      "steps": [
+        {
+          "did": "quit and restart"
+        },
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": [
+              {
+                "content": "The user plays the cello.",
+                "score": 0.9,
+                "provenance": {
+                  "source": "user_turn",
+                  "chat_id": "earlier",
+                  "at": "2026-12-01T10:00:00Z",
+                  "site": null,
+                  "fragment": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "remembered_but_not_noted": {
+      "about": "Memory never says that it noted the AI. The message goes all the same.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10,
+              "with_ids": true
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": [
+              {
+                "id": "00000000000000000000000000000001",
+                "content": "The user plays the cello.",
+                "score": 0.9,
+                "provenance": {
+                  "source": "user_turn",
+                  "chat_id": "earlier",
+                  "at": "2026-12-01T10:00:00Z",
+                  "site": null,
+                  "fragment": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              }
+            },
+            "arguments": {
+              "ids": [
+                "00000000000000000000000000000001"
+              ],
+              "kind": "seen"
+            },
+            "name": "memory_seen"
+          },
+          "answer": null
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "remembered_by_the_first_ai": {
+      "about": "The message goes to the AI that Skink started with, so it names no route.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>",
+          "route": "none"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10,
+              "with_ids": true
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": [
+              {
+                "id": "00000000000000000000000000000001",
+                "content": "The user plays the cello.",
+                "score": 0.9,
+                "provenance": {
+                  "source": "user_turn",
+                  "chat_id": "earlier",
+                  "at": "2026-12-01T10:00:00Z",
+                  "site": null,
+                  "fragment": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              }
+            },
+            "arguments": {
+              "ids": [
+                "00000000000000000000000000000001"
+              ],
+              "kind": "seen"
+            },
+            "name": "memory_seen"
+          },
+          "answer": {
+            "noted": true
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        }
+      ]
+    },
+    "answered_by_another_provider": {
+      "about": "Otari passes the message on to another provider, and then the next one in the\nsame chat, when nothing fits any more.",
+      "steps": [
+        {
+          "did": "type",
+          "text": "I play the cello.",
+          "chat": "<chat 1>"
+        },
+        {
+          "did": "type",
+          "text": "My sister lives in Porto.",
+          "chat": "<chat 1>"
+        }
+      ],
+      "calls": [
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "I play the cello.",
+              "top_k": 10,
+              "with_ids": true
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": [
+              {
+                "id": "00000000000000000000000000000001",
+                "content": "The user plays the cello.",
+                "score": 0.9,
+                "provenance": {
+                  "source": "user_turn",
+                  "chat_id": "earlier",
+                  "at": "2026-12-01T10:00:00Z",
+                  "site": null,
+                  "fragment": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              }
+            },
+            "arguments": {
+              "ids": [
+                "00000000000000000000000000000001"
+              ],
+              "kind": "seen"
+            },
+            "name": "memory_seen"
+          },
+          "answer": {
+            "noted": true
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "other",
+                "zeroRetention": "unknown"
+              }
+            },
+            "arguments": {
+              "ids": [
+                "00000000000000000000000000000001"
+              ],
+              "kind": "seen"
+            },
+            "name": "memory_seen"
+          },
+          "answer": {
+            "noted": true
+          }
+        },
+        {
+          "step": 1,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
+              "skink/provenance": {
+                "at": "<time of step 1>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 1>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "I play the cello."
+            },
+            "name": "retain"
+          },
+          "answer": {
+            "stored": true
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {},
+            "arguments": {
+              "checked_only": true,
+              "query": "My sister lives in Porto.",
+              "top_k": 10,
+              "with_ids": true
+            },
+            "name": "recall"
+          },
+          "answer": {
+            "memories": []
+          }
+        },
+        {
+          "step": 2,
+          "service": 1,
+          "params": {
+            "_meta": {
+              "skink/ai": {
+                "connection": "Otari",
+                "model": "stand-in",
+                "servingProvider": "acme",
+                "zeroRetention": "yes"
+              },
+              "skink/provenance": {
+                "at": "<time of step 2>",
+                "chat_id": "<chat 1>",
+                "fragment": null,
+                "site": null,
+                "source": "user_turn"
+              },
+              "skink/turn_id": "<message 2>"
+            },
+            "arguments": {
+              "checked_only": true,
+              "content": "My sister lives in Porto."
             },
             "name": "retain"
           },

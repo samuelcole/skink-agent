@@ -6,6 +6,7 @@
 The recording, tests/fixtures/memory_calls.json, says what the agent does, not what
 it should do. After a change that's meant to alter these calls, record again and
 read the difference. The real agent runs, with a stand-in service and a loopback AI."""
+import inspect
 import json
 import os
 import queue
@@ -57,6 +58,15 @@ def send(**message):
 def call(req):
     params = req["params"]
     answer = dict(memories=[])
+    if params["name"] == "recall" and (storage / "remembered").exists():
+        answer = dict(memories=json.loads((storage / "remembered").read_text(encoding="utf-8")))
+        if not params["arguments"].get("with_ids"):
+            for memory in answer["memories"]:
+                del memory["id"]
+    if params["name"] == "memory_seen":
+        if (storage / "slow-to-note").exists():
+            return  # no answer at all
+        answer = dict(noted=True)
     if params["name"] == "retain":
         if (storage / "crash").exists():
             (storage / "crash").unlink()
@@ -86,7 +96,7 @@ for line in sys.stdin:
     else:
         send(id=req["id"], result=dict(tools=[
             dict(name=name, inputSchema=dict(properties=dict(late={}) if name == "retain" else {}))
-            for name in ("retain", "recall", "delete", "consolidate")]))
+            for name in ("retain", "recall", "delete", "consolidate") + (() if (storage / "older").exists() else ("memory_seen",))]))
 os._exit(0)
 '''
 
@@ -103,6 +113,7 @@ class Online(BaseHTTPRequestHandler):
         what = "judge" if messages[0]["content"] == JUDGE else "chat"
         ai = self.server
         ai.asked.append((what, said))
+        ai.on_ask(what)
         for held, text, release in list(ai.held):
             if held == what and text in said:
                 release.wait(60)
@@ -111,6 +122,10 @@ class Online(BaseHTTPRequestHandler):
         try:
             self.send_response(500 if fails else 200)
             self.send_header("Content-Type", "text/event-stream")
+            if ai.fallback:  # as Otari does when another provider answered
+                self.send_header("Otari-Fallback", "true")
+                self.send_header("Otari-Attempt-Count", "2")
+                self.send_header("Otari-Provider", ai.fallback)
             self.end_headers()
             if not fails:
                 self.wfile.write(f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n".encode())
@@ -132,9 +147,15 @@ class Skink:
         self.ai = ThreadingHTTPServer(("127.0.0.1", 0), Online)
         self.ai.daemon_threads = True
         self.ai.asked, self.ai.held, self.ai.failing = [], [], []
+        self.ai.on_ask = lambda what: None
+        self.ai.fallback = None
+        # Its word on who answered counts only from Otari, or from this address.
+        self.env["SKINK_TEST_OTARI"] = f"http://127.0.0.1:{self.ai.server_port}"
         threading.Thread(target=self.ai.serve_forever, daemon=True).start()
         self.proc = None
         self.route = dict(api=f"http://127.0.0.1:{self.ai.server_port}/v1", model="stand-in", key="key", account="ann")
+        # What the browser says about that AI with each message.
+        self.facts = dict(connection="Otari", model="stand-in", servingProvider="acme", zeroRetention="yes")
 
     def open(self):
         self.proc = subprocess.Popen([*self.command, str(self.root / "store")], stdin=subprocess.PIPE,
@@ -205,7 +226,7 @@ class Skink:
         self.step(**{"did": "try again" if retry else "type", "text": text, "chat": f"<chat {chat}>"})
         return self.ask("session/prompt" if self.local else "_skink/prompt", sessionId=self.chats[chat - 1],
                         prompt=[dict(type="text", text=text)],
-                        _meta=dict(skinkTyped=True, **(dict(skinkRetry=True) if retry else {})),
+                        _meta=dict(skinkTyped=True, **({} if self.local else dict(skinkAI=self.facts)), **(dict(skinkRetry=True) if retry else {})),
                         **({} if self.local else dict(route=self.route)))
 
     def finish(self, asked, fails=False):
@@ -396,8 +417,96 @@ def two_tasks(skink):
     skink.saved(2)
 
 
+def remember(skink, *facts):
+    """What a lookup finds from now on."""
+    (skink.storage / "remembered").write_text(json.dumps([
+        dict(id=f"{number:032x}", content=fact, score=.9,
+             provenance=dict(source="user_turn", chat_id="earlier", at=f"2026-12-0{number}T10:00:00Z", site=None, fragment=None))
+        for number, fact in enumerate(facts, 1)]), encoding="utf-8")
+
+
+def remembered(skink):
+    """Two memories fit. The AI is noted for them before it's asked, and once. Then
+    the chat goes on with another AI, after a restart, and nothing fits any more."""
+    remember(skink, "The user's sister lives in Porto.", "The user plays the cello.")
+    noted = []
+    skink.ai.on_ask = lambda what: what == "chat" and noted.append(
+        sum("answered" in note and note["answer"] == dict(noted=True) for note in skink.notes()))
+    chat = skink.chat()
+    skink.say(PORTO, chat)
+    skink.saved(1)
+    assert noted == [1], f"the AI was asked before it was noted: {noted}"
+    (skink.storage / "remembered").unlink()
+    skink.say(CELLO, chat)
+    skink.saved(2)
+    assert noted == [1, 1], f"noted again for the same AI: {noted}"
+    skink.restart()
+    skink.open()
+    skink.memory("connect")
+    skink.rpc("session/load", sessionId=skink.chats[chat - 1], cwd=str(skink.root), mcpServers=[])
+    skink.route = dict(skink.route, model="another")
+    skink.facts = dict(skink.facts, model="another", zeroRetention="no")
+    skink.say("And now?", chat)
+    skink.saved(3)
+    assert noted == [1, 1, 2], f"the other AI wasn't noted before it was asked: {noted}"
+
+
+def remembered_by_an_older_service(skink):
+    """A memory service that keeps no lists gets none of what's for them."""
+    (skink.storage / "older").touch()
+    skink.memory("disable")
+    skink.memory("enable")
+    skink.restart()
+    skink.open()
+    skink.memory("connect")
+    remember(skink, "The user plays the cello.")
+    skink.say(CELLO, skink.chat())
+    skink.saved(1)
+
+
+def remembered_but_not_noted(skink):
+    """Memory never says that it noted the AI. The message goes all the same."""
+    (skink.storage / "slow-to-note").touch()
+    remember(skink, "The user plays the cello.")
+    asked = []
+    skink.ai.on_ask = lambda what: asked.append(time.monotonic())
+    began = time.monotonic()
+    skink.say(CELLO, skink.chat())
+    assert asked and asked[0] - began < 5, "the message waited"
+    skink.saved(1)
+
+
+def remembered_by_the_first_ai(skink):
+    """The message goes to the AI that Skink started with, so it names no route."""
+    remember(skink, "The user plays the cello.")
+    chat = skink.chat()
+    skink.step(did="type", text=CELLO, chat=f"<chat {chat}>", route="none")
+    skink.finish(skink.ask("session/prompt", sessionId=skink.chats[chat - 1], prompt=[dict(type="text", text=CELLO)],
+                           _meta=dict(skinkTyped=True, skinkAI=skink.facts)))
+    skink.saved(1)
+    for tool in ("memory_seen", "retain"):
+        assert [params["_meta"].get("skink/ai") for params in skink.sent(tool)] == [skink.facts], tool
+
+
+def answered_by_another_provider(skink):
+    """Otari passes the message on to another provider, and then the next one in the
+    same chat, when nothing fits any more."""
+    remember(skink, "The user plays the cello.")
+    skink.ai.fallback = "other"
+    chat = skink.chat()
+    skink.say(CELLO, chat)
+    skink.saved(1)
+    (skink.storage / "remembered").unlink()
+    skink.say(PORTO, chat)
+    skink.saved(2)
+    noted = [params["_meta"]["skink/ai"]["servingProvider"] for params in skink.sent("memory_seen")]
+    assert noted == ["acme", "other"], noted
+
+
 CASES = [typed, typed_to_local_ai, sent_again_after_a_crash, sent_again_when_not_judged, try_again,
-         restart_before_memory_started, restart_while_saving, forget, two_tasks]
+         restart_before_memory_started, restart_while_saving, forget, two_tasks,
+         remembered, remembered_by_an_older_service, remembered_but_not_noted,
+         remembered_by_the_first_ai, answered_by_another_provider]
 
 
 def run(case, several, agent, scripted):
@@ -410,7 +519,7 @@ def run(case, several, agent, scripted):
             skink.memory("enable")
             skink.memory("connect")
             case(skink)
-            return dict(about=case.__doc__, **skink.recorded())
+            return dict(about=inspect.getdoc(case), **skink.recorded())
         finally:
             skink.end()
 

@@ -73,7 +73,11 @@ public:
   void erase(const std::string &key);
   void commit(const std::string &sid, const std::string &question,
               const std::string &answer, bool recalled = false,
-              const std::string &ending = "");
+              const std::string &ending = "",
+              const std::vector<std::string> &recalledIds = {});
+  // The memories a chat's answers can repeat. Empty if it isn't here.
+  std::vector<std::string> recalledIds(const std::string &key) const;
+  static std::vector<std::string> recalledIn(const json &turn);
   // The ending commit() saved with the turn that came after `prior` others, if
   // that is the newest one and asked this question (any, if empty). Empty if
   // it has none. Reads the file without opening the store, so it takes no lock.

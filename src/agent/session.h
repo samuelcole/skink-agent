@@ -341,6 +341,10 @@ private:
     std::vector<json> siteIndex;
     bool guideReadable = false;         // something was named that loads on its own
     std::string guidedSite; // the last site this turn's model saw a guide for
+    // Memories in this message's prompt that its AI isn't noted for yet.
+    std::vector<std::string> shownMemories;
+    std::vector<std::string> promptMemories; // all in it
+    std::set<std::string> answeredToo; // other AIs noted for those
     std::set<std::string> visitSites; // observed origins shown this turn
     std::string linkOutline; // ref hints only; the window checks the live link
     std::vector<std::string> guideSuffixes; // appended to online open results for this turn only
@@ -462,13 +466,14 @@ private:
     bool leftOver = false; // typed before Skink was last closed
     bool trackOtari = false; // a new Gecko task can record each comparison
     bool otariWriteFailed = false;
+    json ai = nullptr; // what the browser said about judge, if it's online
   };
   // What was typed before Skink was last closed and isn't known to be saved, by
   // the who() of the AI it was said to. It waits here, in order, until that AI
   // or the one on this Mac is used: see takeUp(). Under memoryGuard.
   std::vector<std::pair<std::string, MemoryWork>> leftOver;
   void findLeftOver();
-  void takeUp(const std::shared_ptr<Provider> &judge);
+  void takeUp(const std::shared_ptr<Provider> &judge, const json &ai = nullptr);
   void dropLeftOver(const std::string &chat);
   void forgetLeftOver(const std::string &who); // or how the who() of several ends
   void memoryIsDone(const MemoryWork &work);
@@ -507,7 +512,11 @@ private:
   // The online AI the latest message to each account went to, by who(). What is
   // asked again goes to it if only the model changed since: the person may have
   // replaced one that could store what it's sent. Under memoryGuard.
-  std::map<std::string, std::shared_ptr<Provider>> newestJudges;
+  struct Newest {
+    std::shared_ptr<Provider> judge;
+    json ai; // what the browser said about it with that message, or null
+  };
+  std::map<std::string, Newest> newestJudges;
   // What every connection to an account shares, by who(). Only the dispatch
   // thread uses it.
   std::map<std::string, std::shared_ptr<std::atomic_bool>> accounts;
@@ -556,8 +565,15 @@ private:
                    const std::string &text);
   void askToSend(Turn &turn);
   void sendsWords(Turn &turn);
+  // For the lists of AIs that saw each memory: what the browser said about the
+  // turn's, or the one on this Mac. Null if neither is known.
+  static json whichAI(const Turn &turn);
+  static json localAI(const Provider &provider);
+  void noteShown(Turn &turn);
+  void noteAnswered(Turn &turn, const std::string &served);
   void logSent(Turn &turn);
-  OtariAttempt watchOtari(Turn &turn);
+  // withChat: the question has the chat and its memories in it.
+  OtariAttempt watchOtari(Turn &turn, bool withChat);
   void stopSaying(Turn &turn);
   std::optional<std::vector<MemoryWork>>
   typedBefore(Turn &turn, std::unique_lock<std::mutex> &guard);
@@ -751,6 +767,15 @@ private:
     // What this chat was given from memory, and answers that may repeat it.
     // None of it may reach a page: see tools/disclosure.h.
     std::vector<std::string> recalledTexts;
+    // The memories this chat's answers can repeat, in the order they came, and
+    // how many of them each AI is noted for. Only its turn's thread uses these.
+    std::vector<std::string> recalledIds;
+    std::map<std::string, size_t> notedFor;
+    size_t savedIds = 0; // how many are in chats.json
+    void addRecalled(const std::vector<std::string> &ids);
+    std::vector<std::string> unsavedIds() const {
+      return {recalledIds.begin() + savedIds, recalledIds.end()};
+    }
     std::map<std::string, std::string> siteFiles; // llms.txt and what it links to, never saved
     // Only live, browser-confirmed messages. Never populated from history.
     std::set<std::u32string> searchWords;

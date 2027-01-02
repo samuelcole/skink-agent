@@ -33,6 +33,13 @@ class Local final : public Provider {
 public:
   Local(const string &file, const string &root, const atomic_bool &stop)
       : Provider("native", "Local GGUF", root, stop), file(file) {}
+  string localModel() const override {
+    auto name = utf8Path(nativePath(file).stem()).substr(0, 256);
+    for (auto &c : name)
+      if (c < 33 || c > 126)
+        c = '-';
+    return name.empty() ? "unknown" : name;
+  }
   string start() override {
     worker.start(file);
     return "local";
