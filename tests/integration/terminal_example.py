@@ -292,16 +292,8 @@ with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0)
     assert "Skink: marigold" in codex.stdout[prompt:], codex.stdout
     print("PASS a gateway-to-Codex continuation names the next AI before the prompt")
 
+    # What a resumed terminal task is told is compared whole, in instructions.py.
     system = Path(root) / "system.txt"
-    page = run(store, "Show me that passage.\n\n", "scripted", "--last",
-               env={"SKINK_TEST_SYSTEM_PROMPT": str(system)})
-    assert page.returncode == 0 and "Skink: OK" in page.stdout, page
-    instructions = system.read_text(encoding="utf-8")
-    assert "cannot browse the web, open pages, or highlight passages" in instructions, instructions
-    assert "ask which page to open before controlling it" not in instructions, instructions
-    assert "pages__" not in instructions, instructions
-    print("PASS the instructions for a resumed terminal task don't offer browser actions")
-
     events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert events[-1]["type"] == "turn_end"
     events.insert(-1, {"type": "hand_back", "tool": "pages__webpane_open",

@@ -21,6 +21,10 @@ add_test(NAME lookup COMMAND Python3::Interpreter
 add_test(NAME lookup-more COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/lookup.py" "$<TARGET_FILE:lookup-agent>" 2/2)
 set_tests_properties(lookup lookup-more PROPERTIES TIMEOUT 300)
+# Everything the AI is sent in each situation, compared with a saved copy.
+add_test(NAME instructions COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/instructions.py" "$<TARGET_FILE:lookup-agent>")
+set_tests_properties(instructions PROPERTIES TIMEOUT 300)
 
 add_executable(core-test unit/core.cpp)
 target_link_libraries(core-test PRIVATE skink-core)
