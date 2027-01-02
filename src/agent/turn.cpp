@@ -2093,6 +2093,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     turn.siteSearched = turn.wrongRowTold = false;
     turn.wantedLine.clear();
+    turn.wantedRef.clear();
     // Pressed for an earlier message and never looked at: this answer isn't
     // about that.
     if (!chat.pressedSince.empty()) {
@@ -2477,11 +2478,13 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 const bool looked = used("pages__webpane_snapshot") ||
                                     used("pages__webpane_act");
                 const bool says = ends && !silent(got.content);
+                bool picked = false;
                 if (!askedWhich && canPress && !streaming && !turn.siteSearched) {
                   askedWhich = true;
                   turn.wantedLine = wantedControl(turn);
                   require(!turn.stopped);
-                  if (!turn.wantedLine.empty())
+                  picked = !turn.wantedLine.empty();
+                  if (picked)
                     askedIfWanted = turn.wantsDone = true;
                 }
                 if (!askedIfWanted && (!looked || says) &&
@@ -2491,7 +2494,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   require(!turn.stopped);
                 }
                 if (turn.wantsDone && canPress && !streaming &&
-                    (!looked || !turn.wantedLine.empty())) {
+                    (!looked || picked)) {
                   lookFirst("look-first");
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content) &&

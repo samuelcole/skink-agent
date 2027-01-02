@@ -1450,6 +1450,30 @@ def a_press_in_the_wrong_row_goes_back_once():
             assert c.do(act("e1"), act("e1"), answer="deny") == [] and len(c.asked) == 1, c.asked
 
 
+def the_picked_control_is_the_persons_to_decide():
+    """Told "Take the mug out.", a small model picked the mug's Remove from the
+    whole page, and then its check of that one button said no and sent it away."""
+    page = dict(content=[dict(type="text", text='- button "Order" beside "Not theirs" [ref=e1]\n- button "Order" beside "Theirs" [ref=e3]')])
+    # About to point at something, it's made to look at the page instead.
+    point = dict(name="pages__webpane_point", arguments=dict(text="Order"))
+    press = lambda ref: dict(name="pages__webpane_act", arguments=dict(actions=[dict(NEXT, ref=ref)]))
+    def say(c, picks, *calls):
+        for seen in (c.window.calls, c.asked, c.said):
+            seen.clear()
+        c.window.results = [page, page]
+        c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text=f"PICK {picks}, please. CALL " + json.dumps([point, *calls]))])
+        return [args["actions"][0]["ref"] for name, args, *_ in c.window.calls if name == "webpane_act"]
+    with chat(OWN) as c:
+        c.window.shows = dict(host="library.example", path="/", title="Library")
+        c.window.targets["e1"] = dict(PLAIN, name="Order", alike=3, nth=2, near="Not theirs")
+        c.window.targets["e3"] = dict(PLAIN, name="Order", alike=3, nth=3, near="Theirs")
+        # Doubted, though it's the one picked: asked about, never sent back.
+        assert say(c, "e1", press("e1")) == ["e1"] and len(c.asked) == 1, (c.asked, c.window.calls)
+        # In another row than the one picked, it's told which that is.
+        assert say(c, "e3", press("e1"), press("e3")) == ["e3"] and c.asked == [], (c.asked, c.window.calls)
+        assert any("The control with ref e3 is: use that one." in said[1] for said in c.said), c.said
+
+
 def a_site_search_is_something_done():
     """It found the tablecloth and its price with the site's own search, and then
     said "That isn't done", for it had pressed and typed nothing."""
@@ -2967,7 +2991,7 @@ for check in ((retry_names_only_a_press_already_done_in_this_task,) if "repeat-p
               a_crash_keeps_the_steps_for_the_model, only_steps_that_could_have_run_survive,
               disclosure_after_a_crash,
               one_choice_never_disagrees_with_itself, a_reload_keeps_the_level,
-              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_handoff_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, a_doubted_choice_is_the_persons_to_decide, what_was_chosen_is_not_learned_about_the_site, asked_to_do_something_it_looks_at_the_buttons_first, what_to_press_comes_from_the_pages_own_controls, a_press_in_the_wrong_row_goes_back_once, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate)):
+              a_no_to_going_further_lasts, stops_when_something_changes, the_chat_says_what_was_done, what_was_done_survives_a_full_disk, a_handoff_survives_a_full_disk, a_small_model_is_told_to_act, what_was_not_done_is_said, an_empty_box_is_told_before_the_press, pressing_to_find_an_answer_always_asks, pressing_to_find_an_answer_needs_both_addresses, something_they_did_not_ask_for_is_not_pressed, a_doubted_press_is_the_persons_to_decide, a_doubted_choice_is_the_persons_to_decide, what_was_chosen_is_not_learned_about_the_site, asked_to_do_something_it_looks_at_the_buttons_first, what_to_press_comes_from_the_pages_own_controls, a_press_in_the_wrong_row_goes_back_once, the_picked_control_is_the_persons_to_decide, a_site_search_is_something_done, a_press_that_changed_nothing_is_told, the_answer_survives_an_unchanged_page, an_unfinished_answer_after_a_press, a_long_page_is_never_said_to_be_unchanged, a_press_nobody_is_asked_about_gets_a_second_look, plain_typing_needs_no_question_at_do_it_for_me, what_skink_knows_is_said_as_it_is, what_is_typed_is_what_is_shown, which_of_several_is_said, a_field_without_a_name_is_told_by_what_it_holds, no_answer_to_a_click_is_not_a_no, no_answer_after_a_first_step_is_not_a_no, no_answer_to_going_further_is_not_a_no, nothing_more_after_a_no, a_page_handed_back, a_reply_closes_the_question, does_nothing_it_cannot_check, only_a_window_that_offers_it_goes_further, a_stop_just_before_a_step_sends_nothing, says_it_was_not_done_only_when_nothing_was_sent, the_rest_of_a_list_is_named, a_long_errand_goes_on_while_it_gets_somewhere, other_clients_keep_their_own_gate)):
     # A hang ends the run without flushing, so the name goes out first.
     print("running", check.__name__, flush=True)
     faulthandler.dump_traceback_later(CHECK_SECONDS, exit=True)

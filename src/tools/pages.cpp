@@ -1043,13 +1043,18 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     step.pressPage = page->pressPage;
     step.doubted = notAskedFor(turn, *page, step);
     // Said once, so it can find the right row, or say that there's none. Tried
-    // again, it's the person's to decide.
+    // again, or picked from all of the page's controls, it's the person's to
+    // decide.
     if (step.doubted && step.alike > 1 && !step.near.empty() &&
-        !exchange(turn.wrongRowTold, true))
+        step.ref != turn.wantedRef && !exchange(turn.wrongRowTold, true))
       return unmade("That " + siteText(step.role, 40) + " is next to “" + step.near +
-                    "”, which isn't what the user asked for. If another " +
-                    quotedName(step) + " is for what they asked, use that one's "
-                    "ref. If none is, tell them it isn't on this page.");
+                    "”, which isn't what the user asked for. " +
+                    (turn.wantedRef.empty()
+                         ? "If another " + quotedName(step) +
+                               " is for what they asked, use that one's ref. If "
+                               "none is, tell them it isn't on this page."
+                         : "The control with ref " + turn.wantedRef +
+                               " is: use that one."));
   }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
@@ -2568,9 +2573,11 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                    says("[This outline is incomplete: "));
   // Each look numbers the page's controls anew. Only the ref goes in the note:
   // the line is the page's own words.
-  string wanted;
+  string &wanted = turn.wantedRef;
+  if (snapshot)
+    wanted.clear();
   if (snapshot && !turn.wantedLine.empty()) {
-    const string line = exchange(turn.wantedLine, "") + " [ref=";
+    const string line = turn.wantedLine + " [ref=";
     // One of several that look the same is left to the AI.
     if (const auto at = text.find(line); !failed && at != string::npos &&
                                         text.find(line, at + 1) == string::npos) {
@@ -2580,7 +2587,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
         wanted.clear();
     }
   }
-  if (!wanted.empty() && !turn.didStep)
+  if (snapshot && !wanted.empty() && !turn.didStep)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "
              "be done here, and nothing is done yet. The control with ref " +
              wanted + " does it: use it now with webpane_act.]";
