@@ -1106,7 +1106,7 @@ string Session::recalled(Turn &turn, MemoryService &service, Provider &provider,
         !p.at("fragment").is_null() ||
         (site ? !p.at("site").is_string() : !p.at("site").is_null()) ||
         (source == "user_turn" && chat == turn.sid) ||
-        item.value("score", 1.0) < 0.25 || content.empty() ||
+        item.value("score", 1.0) < (withheld ? 0.25 : 0.32) || content.empty() ||
         characters(content) > 1000 ||
         (!withheld && total + characters(content) > 4000))
       continue;

@@ -233,6 +233,10 @@ later = recalled("The user prefers another shop.", 12)
 later["provenance"]["at"] = "2026-01-12T14:00:00+02:00"
 overflow = recalled("This extra record must not enter the prompt.", 10)
 ineligible = dict(recalled("An irrelevant marked record.", 11), forgotten=True, score=0.1)
+# Less alike than a memory must be to be shown, but enough to keep guarding.
+weak = dict(cat, score=0.3)
+weak_marked = dict(curly, forgotten=True, score=0.3)
+weak_matched = dict(matched, score=0.3)
 during_clear = [claim, party]
 cases = (
     (during_clear, False, False),
@@ -250,6 +254,8 @@ cases = (
     ([marked, cat], False, False), ([party, dict(curly, forgotten=True)], False, False),
     # Marked hits must not spend the five-row or 4,000-character allowance.
     ([marked] * 5 + [cat], False, False),
+    ([dict(party, score=0.33), weak, weak_marked, weak_matched], False, False),
+    ([weak], False, False),
     ([dict(marked, content="X" * 1000)] * 4 + [cat], False, False),
     # Even after the prompt fills, an eligible marked hit belongs to the guard.
     ([recalled(str(i) * 1000, i) for i in range(1, 5)] + [overflow, marked, ineligible], True, False),
@@ -257,7 +263,7 @@ cases = (
 )
 for (memories, leads, reminded), provider in product(cases, ("local", "gateway-" + "1" * 64)):
     hidden = [m for m in memories if m.get("forgotten") or m.get("matched_forget")]
-    visible = [party] if memories is during_clear else [m for m in memories if m not in hidden and m != overflow]
+    visible = [party] if memories is during_clear else [m for m in memories if m not in hidden and m not in (overflow, weak)]
     with tempfile.TemporaryDirectory() as root:
         runtime = Path(root) / "runtime"
         make_runtime(runtime, Path(__file__).with_name("memory_child.py").read_text(encoding="utf-8"))
@@ -296,6 +302,8 @@ for (memories, leads, reminded), provider in product(cases, ("local", "gateway-"
                         assert (m["content"] in guarded) == (m != ineligible), guarded
                         assert m in lookup["result"]["memories"], lookup
                 assert overflow["content"] not in sent and overflow["content"] not in guarded
+                if weak in memories:
+                    assert weak["content"] not in sent and weak["content"] not in guarded, guarded
                 if not visible:
                     assert not shown, shown
                     assert "Recalled memories" not in sent, sent
