@@ -10,10 +10,13 @@
 #include <unordered_set>
 #include <vector>
 
+// The browser's own controls for the page on show.
+inline constexpr const char *kControl = "pages__browser_control";
+
 // A retry without conversation history must not broaden the request.
 template <class Calls>
 bool matchesControl(const Calls &calls, const std::string &action) {
-  if (calls.size() != 1 || calls.front().name != "pages__browser_control")
+  if (calls.size() != 1 || calls.front().name != kControl)
     return false;
   const auto args =
       nlohmann::json::parse(calls.front().arguments, nullptr, false);

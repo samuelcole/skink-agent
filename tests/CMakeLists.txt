@@ -161,6 +161,9 @@ set_tests_properties(acting PROPERTIES TIMEOUT 300)
 add_test(NAME closing COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/acting.py" "$<TARGET_FILE:memory-agent>" closing)
 set_tests_properties(closing PROPERTIES TIMEOUT 300)
+add_test(NAME press-policy COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/press_policy.py" "$<TARGET_FILE:memory-agent>")
+set_tests_properties(press-policy PROPERTIES TIMEOUT 600)
 add_test(NAME shared-memory COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/shared_memory.py"
   "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")
