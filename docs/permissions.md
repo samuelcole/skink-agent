@@ -51,6 +51,8 @@ The model can say what an action will do in `happens`, before it picks `effect`.
 
 When the local AI's check says a proposed step doesn't fit the request, Skink asks about that exact control instead of refusing. It asks separately even at `act_on_own`, and an earlier yes never covers it. Allow once lets only that step go ahead; Deny or no answer leaves it undone. If several controls share the name, the check also gets the words of that one's row. The first time in a message that it says no to such a control, the step goes back to the AI with those words, so it can use the right row or say that there isn't one. After that, the person is asked.
 
+When the local AI is sure which link or button does what was asked, but only says so, Skink proposes that one press itself. It always asks first, at every level, and does this at most once in a message and never after a Deny.
+
 An action that always asks never shares a yes, at either level. A list ends before it, it gets a question of its own, and a no ends the batch. After a yes it runs, and the actions behind it are handed back to the model, which has to look at the page again before proposing them.
 
 If the person says no when Skink asks to go further on a site, the agent remembers it for that site in that chat and refuses to ask again, until they change that site's setting themselves or the agent restarts. A question that ran out of time isn't a no.

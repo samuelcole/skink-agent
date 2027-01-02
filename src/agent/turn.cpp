@@ -2504,6 +2504,22 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.wantsDone && canPress && !streaming &&
                     (!looked || picked)) {
                   lookFirst("look-first");
+                } else if (canPress && !streaming && !turn.wantedRef.empty() &&
+                           !used("pages__webpane_act") &&
+                           regex_search(turn.wantedLine, regex("^\\s*- (button|link)\\b"))) {
+                  // It's sure which one, and only said to press it. "Unsure"
+                  // always asks the person first, whatever the site allows.
+                  const json press = {{"do", "click"},
+                                      {"ref", turn.wantedRef},
+                                      {"why", "This looks like what you asked for."},
+                                      {"effect", "unsure"}};
+                  common_chat_tool_call act;
+                  act.name = "pages__webpane_act";
+                  act.arguments = json{{"actions", json::array({press})}}.dump();
+                  act.id = "press-wanted";
+                  got = {};
+                  got.role = "assistant";
+                  got.tool_calls.push_back(act);
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content) &&
                            !(turn.siteSearched && onlyTheSearch(turn, got.content))) {

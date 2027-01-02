@@ -2609,6 +2609,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
         turn.siteSearched = true;
     }
     turn.chat->look = {}; // another page now
+    turn.wantedLine.clear();
+    turn.wantedRef.clear();
     turn.chat->pressedSince.clear();
     turn.changedNothing.clear();
     turn.unseenStep = false;
