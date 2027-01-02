@@ -489,15 +489,27 @@ constexpr auto kLookRules =
 // go on. The page's text doesn't: like any page read, it's read again.
 constexpr auto kLooked =
     "[The user pressed Skink's button on the open page, without typing.]";
+// An address without what doesn't change which page it is.
+string plainPage(const string &url) {
+  auto plain = url.substr(0, url.find('#'));
+  while (plain.ends_with('/'))
+    plain.pop_back();
+  return plain;
+}
+// The first page a message's calls open, or empty.
+string opensPage(const common_chat_msg &m) {
+  for (const auto &call : m.tool_calls) {
+    const auto args = json::parse(call.arguments, nullptr, false);
+    if (call.name == "pages__webpane_open" && args.is_object() &&
+        args.contains("url") && args.at("url").is_string())
+      return plainPage(args.at("url"));
+  }
+  return "";
+}
 // The results this turn's searches found and nothing has opened, best first.
 vector<json> unopened(const string &searchText,
                       const vector<common_chat_msg> &messages) {
-  const auto page = [](const string &url) {
-    auto plain = url.substr(0, url.find('#'));
-    while (plain.ends_with('/'))
-      plain.pop_back();
-    return plain;
-  };
+  const auto &page = plainPage;
   set<string> seen;
   for (const auto &m : messages)
     for (const auto &call : m.tool_calls) {
@@ -1146,35 +1158,62 @@ constexpr auto kWantedAdvert =
 // for the answer from the next page. Told only to leave it out, a small model
 // offered both. The history keeps everything.
 void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url) {
-  size_t next = sent.size(); // where the other page was opened
-  while (next > 0 && sent[next - 1].tool_name != "pages__webpane_open")
-    --next;
-  for (size_t i = 0; i + 1 < next; ++i) {
+  const auto lastOpen = [&](size_t before, const string &page) {
+    while (before > 0 && (opensPage(sent[before - 1]).empty() ||
+                          (!page.empty() && opensPage(sent[before - 1]) != page)))
+      --before;
+    return before; // one past the call
+  };
+  const size_t next = lastOpen(sent.size(), "");
+  if (!next)
+    return;
+  // By its address, or the last one opened if it moved to another.
+  const string landed = plainPage(url);
+  size_t from = lastOpen(next - 1, landed);
+  if (!from)
+    from = lastOpen(next - 1, "");
+  if (!from)
+    return;
+  const string asked = opensPage(sent[from - 1]);
+  for (size_t i = from; i < next - 1; ++i) {
     auto &m = sent[i];
-    if (m.role != "tool")
-      continue;
-    if (m.tool_name == "pages__webpane_read" ||
-        m.tool_name == "pages__webpane_snapshot" ||
-        m.tool_name == "pages__webpane_point") {
+    if (m.role == "tool" && (m.tool_name == "pages__webpane_read" ||
+                             m.tool_name == "pages__webpane_snapshot" ||
+                             m.tool_name == "pages__webpane_point"))
       m.content = "[Skink's note: left out. This page is from someone who wants "
                   "the same thing as the user, so it has nothing for them.]";
-    } else if (m.tool_name == kSearchTool) {
-      auto found = json::parse(m.content, nullptr, false);
-      if (!found.is_object() || !found.contains("results") ||
-          !found.at("results").is_array())
-        continue;
-      auto &results = found.at("results");
-      for (auto it = results.begin(); it != results.end();)
-        it = it->is_object() && it->value("url", "") == url ? results.erase(it)
-                                                            : it + 1;
-      m.content = found.dump();
-    }
-  }
-  // What it pointed at was the advert's words too.
-  for (size_t i = 0; i + 1 < next; ++i)
-    for (auto &call : sent[i].tool_calls)
+    // What it pointed at was the advert's words too.
+    for (auto &call : m.tool_calls)
       if (call.name == "pages__webpane_point")
         call.arguments = "{}";
+  }
+  // The results can have Skink's notes around them, which stay.
+  for (size_t i = 0; i < next - 1; ++i) {
+    auto &m = sent[i];
+    if (m.role != "tool" || m.tool_name != kSearchTool)
+      continue;
+    string kept;
+    istringstream lines(m.content);
+    for (string line; getline(lines, line);) {
+      auto found = json::parse(line, nullptr, false);
+      if (found.is_object() && found.contains("results") &&
+          found.at("results").is_array()) {
+        json results = json::array();
+        for (auto &result : found.at("results")) {
+          const auto page = result.is_object() && result.contains("url") &&
+                                    result.at("url").is_string()
+                                ? plainPage(result.at("url"))
+                                : string{};
+          if (page.empty() || (page != landed && page != asked))
+            results.push_back(std::move(result));
+        }
+        found["results"] = std::move(results);
+        line = found.dump();
+      }
+      kept += (kept.empty() ? "" : "\n") + line;
+    }
+    m.content = std::move(kept);
+  }
 }
 // Whether an answer gives what was asked for. In doubt it does, so that nothing
 // is searched for needlessly. The page goes along: a small model that took

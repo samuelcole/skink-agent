@@ -1095,6 +1095,13 @@ def _():
         r = run([*FIRST, *more, advert, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
         assert r["said"] == found["text"] and kept(r, pages[second]) and kept(r, second), r["seen"][-1]
         assert not kept(r, "Tutor wanted") and not kept(r, TWO[0]["snippet"]), r["seen"][-1]
+    # A page read before the search stays, and so does everything if it's no advert.
+    notes = "https://notes.example/mine"
+    start = [{"tool": "pages__webpane_open", "args": {"url": notes}}, READ_IT]
+    r = run([*start, *FIRST, advert, wanted, seeks, GOOD, READ_IT, found], results=[dict(TWO[0], url=first + "/#top"), TWO[1]],
+            page={**pages, notes: "Lessons on Mondays only"}, question=f"Look at {notes} and find a tutor")
+    assert r["said"] == found["text"] and kept(r, "Lessons on Mondays only") and kept(r, pages[second]), r["seen"][-1]
+    assert not kept(r, "Tutor wanted") and not kept(r, TWO[0]["snippet"]), r["seen"][-1]
     plain = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, found], results=TWO, page=pages)
     assert kept(plain, pages[first]) and kept(plain, TWO[0]["snippet"]), plain["seen"][-1]
     # It doesn't come back when the other page has nothing.
