@@ -1086,11 +1086,17 @@ def _():
     wanted, seeks = {"wanted": 1, "text": "Yes."}, {"offers": 1, "text": "No."}
     r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
     assert r["said"] == found["text"] and opened(r) == [first, second], (r["said"], r["calls"])
-    # Told so beside the other page, or it offers both.
-    told = lambda r: [m["content"].count("leave that page out") for m in r["seen"][-1]["messages"] if m["role"] == "tool"]
-    assert sum(told(r)) == 1 and told(r)[-1] == 1, r["seen"][-1]["messages"]
+    # Left out of what it answers from, with its result, or it offers both.
+    def kept(r, words):
+        last = r["seen"][-1]
+        return words in json.dumps([[m["content"] for m in last["messages"] if m["role"] == "tool"], last["rest"]])
+    point = {"tool": "pages__webpane_point", "args": {"text": "Tutor wanted for my son"}}
+    for more in ([], [point]):
+        r = run([*FIRST, *more, advert, wanted, seeks, GOOD, READ_IT, found], results=TWO, page=pages)
+        assert r["said"] == found["text"] and kept(r, pages[second]) and kept(r, second), r["seen"][-1]
+        assert not kept(r, "Tutor wanted") and not kept(r, TWO[0]["snippet"]), r["seen"][-1]
     plain = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, found], results=TWO, page=pages)
-    assert sum(told(plain)) == 0, plain["seen"][-1]["messages"]
+    assert kept(plain, pages[first]) and kept(plain, TWO[0]["snippet"]), plain["seen"][-1]
     # It doesn't come back when the other page has nothing.
     r = run([*FIRST, advert, wanted, seeks, GOOD, READ_IT, NOT_THERE, NOT_GIVEN], results=TWO, page=pages)
     assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second], (r["said"], r["calls"])

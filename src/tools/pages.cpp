@@ -2675,16 +2675,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                  "yet. If something they asked is on a page you haven't "
                  "opened, say you haven't checked it yet. It isn't missing, so "
                  "never say it wasn't found.]";
-    else if (turn.searched && looked) {
-      // The first page is still in the conversation, and was offered again
-      // beside the real answer.
-      if (turn.before.wanted && turn.before.read)
-        context += "\n\n[Skink's note, not the page's. The page before this one "
-                   "is from someone who wants the same thing as the user. They "
-                   "have nothing to offer, so leave that page out of your "
-                   "answer.]";
+    else if (turn.searched && looked)
       context += checkPage(turn.quotedQuestion);
-    }
     // The local model otherwise stops at "the page doesn't say". Only on
     // an initial read, never after navigating, searching or taking action.
     else if (name == "pages__webpane_read" && !turn.hadTool &&

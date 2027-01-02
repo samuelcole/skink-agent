@@ -1142,6 +1142,40 @@ bool Session::answeredAll(Turn &turn, Provider &provider, const string &asked,
 constexpr auto kWantedAdvert =
     "This looks like an advert from someone who wants the same thing, not "
     "someone offering it.\n\n";
+// Takes an advert like that, and the result that led to it, out of what's sent
+// for the answer from the next page. Told only to leave it out, a small model
+// offered both. The history keeps everything.
+void leaveOutAdvert(vector<common_chat_msg> &sent, const string &url) {
+  size_t next = sent.size(); // where the other page was opened
+  while (next > 0 && sent[next - 1].tool_name != "pages__webpane_open")
+    --next;
+  for (size_t i = 0; i + 1 < next; ++i) {
+    auto &m = sent[i];
+    if (m.role != "tool")
+      continue;
+    if (m.tool_name == "pages__webpane_read" ||
+        m.tool_name == "pages__webpane_snapshot" ||
+        m.tool_name == "pages__webpane_point") {
+      m.content = "[Skink's note: left out. This page is from someone who wants "
+                  "the same thing as the user, so it has nothing for them.]";
+    } else if (m.tool_name == kSearchTool) {
+      auto found = json::parse(m.content, nullptr, false);
+      if (!found.is_object() || !found.contains("results") ||
+          !found.at("results").is_array())
+        continue;
+      auto &results = found.at("results");
+      for (auto it = results.begin(); it != results.end();)
+        it = it->is_object() && it->value("url", "") == url ? results.erase(it)
+                                                            : it + 1;
+      m.content = found.dump();
+    }
+  }
+  // What it pointed at was the advert's words too.
+  for (size_t i = 0; i + 1 < next; ++i)
+    for (auto &call : sent[i].tool_calls)
+      if (call.name == "pages__webpane_point")
+        call.arguments = "{}";
+}
 // Whether an answer gives what was asked for. In doubt it does, so that nothing
 // is searched for needlessly. The page goes along: a small model that took
 // "tutor wanted" for a tutor says so in an answer that looks fine by itself.
@@ -1349,6 +1383,8 @@ void Session::pointAtAnswer(Attempt &attempt, Provider &provider,
   turn.unpointedRead = false;
   turn.sentBackPoint = true; // no second try here: a broad highlight beats none
   auto asked = messages;
+  if (turn.before.wanted)
+    leaveOutAdvert(asked, turn.before.url);
   compactResults(asked);
   common_chat_msg note;
   note.role = "user";
@@ -2460,6 +2496,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
             // opening words until it's clear no tool call follows. A longer
             // text is an answer in itself and streams once it's past that.
             const auto held = [&](auto sent, size_t limit) {
+              if (turn.before.wanted)
+                leaveOutAdvert(sent, turn.before.url);
               string opening;
               bool streaming = false;
               const bool ranNothing = !turn.hadTool;
