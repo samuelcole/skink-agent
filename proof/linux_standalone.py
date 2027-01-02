@@ -34,6 +34,7 @@ WEB = "What exact closing time is printed on the Rivet Library's current hours p
 NO_WEB = "SCRIPTED: I have no tool to look that up."
 HELD = "Wait for the fixture, then give the picnic result."
 DONE = "SCRIPTED: The picnic result is a red blanket."
+SHOP = "Find a shop for my favorite picnic drink."
 SEARCH, OPEN = "pages__web_search", "pages__webpane_open"
 OBSERVED, ERRORS = [], []
 
@@ -152,6 +153,19 @@ class Fixture(BaseHTTPRequestHandler):
             keep = FACT.lower() in text.lower()
             answer = dump({"keep": keep, "facts": ["The user's favorite picnic drink is tamarind soda."] if keep else [],
                            "reason": "synthetic", "secrets": []})
+        elif last.get("role") == "tool" and SHOP.lower() in prompt:
+            answer = "SCRIPTED: after the search step the agent told me: " + text[:160]
+        elif SHOP in text:  # the second proof: a search that needs the person's yes
+            if getattr(s, "hold", None) and s.hold.is_set():
+                s.inflight.set()
+                s.release.wait(30)
+            if SEARCH in tools:
+                call = (SEARCH, {"query": "fizzy drink shops open today"})
+            answer = NO_WEB
+        elif HELD in text:
+            s.inflight.set()
+            s.release.wait(20)
+            answer = DONE
         elif last.get("role") == "tool":
             if called == SEARCH and "rivet.example" in text and OPEN in tools:
                 call = (OPEN, {"url": "https://rivet.example/hours"})

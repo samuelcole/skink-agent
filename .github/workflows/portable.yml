@@ -62,11 +62,7 @@ jobs:
           (refs / 'main').write_text(revision)
           PY
           ls -l "$runtime/python/bin/python3.12" "$runtime/python/bin/skink-memory"
-      - name: Fetch the small test model the agent's own checks use
-        run: |
-          curl -fsSL --retry 3 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf' -o "$RUNNER_TEMP/model.gguf"
-          echo "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db  $RUNNER_TEMP/model.gguf" | sha256sum -c
-      - name: Run the proof with loopback as the only network
+      - name: Run the second proof (leave and come back) with loopback as the only network
         run: |
           mkdir "$RUNNER_TEMP/probe-home"
           sudo ip netns add skink-proof
@@ -75,5 +71,7 @@ jobs:
           sudo ip netns exec skink-proof ip -brief address
           sudo ip netns exec skink-proof runuser -u "$(id -un)" -- env -i \
             HOME="$RUNNER_TEMP/probe-home" PATH=/usr/bin:/bin \
-            /usr/bin/python3 -u proof/linux_standalone.py \
-            "$RUNNER_TEMP/stage/bin/skink-agent" "$RUNNER_TEMP/runtime" "$RUNNER_TEMP/model.gguf"
+            /usr/bin/python3 -u proof/linux_rejoin.py \
+            "$RUNNER_TEMP/stage/bin/skink-agent" "$RUNNER_TEMP/runtime"
+          # The first proof, already answered in run 53259142543:
+          #   proof/linux_standalone.py AGENT RUNTIME [MODEL.gguf]
