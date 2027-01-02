@@ -1,0 +1,36 @@
+The AI on this computer, when a task begun in the browser with an online AI goes on in a terminal.
+Written by tests/integration/instructions.py --record. Don't edit it by hand.
+README.md, beside this file, says how to read it.
+
+===== to the online AI, request 1 =====
+--- system ---
+You are Skink.
+ Today is <today>.
+ You cannot browse the web, open pages, or highlight passages in this chat.
+ Answer directly and use the conversation for recall.
+ If a passage is already in the conversation, quote it.
+ If a request needs an open page, say you cannot open it here.
+ Do not ask which page to open or offer to open one.
+--- user ---
+Plan a picnic
+--- tools: none ---
+--- also sent ---
+{"max_tokens": 4096, "model": "stand-in", "stream": true, "temperature": 0}
+===== to the AI on this computer, request 1 =====
+--- system ---
+You are Skink.
+ Today is <today>.
+ You cannot browse the web, open pages, or highlight passages in this chat.
+ Answer directly and use the conversation for recall.
+ If a passage is already in the conversation, quote it.
+ If a request needs an open page, say you cannot open it here.
+ Do not ask which page to open or offer to open one.
+--- user ---
+Plan a picnic
+--- assistant ---
+Pack a blanket.
+--- user ---
+Show me that passage.
+--- tools: none ---
+--- also sent ---
+{"maxTokens": 4096}
