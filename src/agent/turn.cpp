@@ -826,7 +826,7 @@ string Session::askAlone(Turn &turn, Provider &provider,
   } join{done, clock};
   string said;
   try {
-    const auto track = watchOtari(turn);
+    const auto track = watchOtari(turn, false);
     const vector<common_chat_msg> messages{asked};
     Generation step{turn.sid, messages, {}, {}, false, &over};
     step.otari = turn.aiSnapshot.is_object() ? &track : nullptr;
@@ -1268,7 +1268,7 @@ common_chat_msg Session::generate(Turn &turn, Provider &provider,
       }
       if (!turn.localTurn)
         dropOldLooks(sent);
-      const auto track = watchOtari(turn);
+      const auto track = watchOtari(turn, true);
       Generation step{turn.sid, sent, tools, chunk, speakOnly, &turn.stopped};
       step.otari = turn.aiSnapshot.is_object() ? &track : nullptr;
       if (turn.line)
@@ -1702,6 +1702,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.pageTaken = false; // before tools(), which leaves some out while it's set
     turn.visitSites.clear();
     turn.shownMemories.clear();
+    turn.promptMemories.clear();
+    turn.answeredToo.clear();
     turn.linkOutline.clear();
     turn.leftNote.clear();
     turn.searchText.clear();

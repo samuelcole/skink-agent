@@ -55,6 +55,9 @@ public:
   };
 
 private:
+  void tell(std::chrono::milliseconds wait, const std::atomic_bool &stop,
+            const nlohmann::json &ai, const std::vector<std::string> &ids,
+            const std::string &kind);
   using json = nlohmann::json;
   using Clock = std::chrono::steady_clock;
   struct Call {
@@ -113,6 +116,12 @@ public:
   // second: nothing is held back for it. Does nothing with an older service.
   void seen(const std::atomic_bool &stop, const json &ai,
             const std::vector<std::string> &ids, const std::string &kind = "seen");
+  // The same, without waiting, for one that has answered already.
+  void saw(const json &ai, const std::vector<std::string> &ids,
+           const std::string &kind = "seen");
+  // Another provider than that AI's answered: what's known of the one that did.
+  // Null if it's the same, or not named.
+  static json servedBy(const json &ai, const std::string &provider);
   // Whether the service keeps those lists, and so knows with_ids and skink/ai.
   bool notesAIs() const;
   // During these the service may ask the AI in use to judge.

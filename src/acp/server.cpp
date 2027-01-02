@@ -513,22 +513,24 @@ void Session::serve(Provider *provider, const string &modelName) {
           } else {
             target = configuredGateway(storeRoot, stopped, route);
             joinAccount(*target);
-            if (browserClient && !browserApprovals) {
-              auto ai = readAISnapshot(p.value("/_meta/skinkAI"_json_pointer, json()));
-              if (ai.is_object() && ai.at("model") == route.at("model"))
-                target->facts = std::move(ai);
-            }
           }
         }
         turn.who = target->who();
         turn.left.reset();
         turn.localTurn = target->id == "native";
+        const string model = routed ? (turn.localTurn ? "" : p.at("route").at("model").get<string>()) : modelName;
+        turn.aiSnapshot = nullptr;
+        if (browserClient && !browserApprovals && !turn.localTurn) {
+          auto ai = readAISnapshot(p.value("/_meta/skinkAI"_json_pointer, json()));
+          if (ai.is_object() && ai.at("model") == model)
+            turn.aiSnapshot = std::move(ai);
+        }
         if (!turn.localTurn) {
           lock_guard guard(memoryGuard);
-          newestJudges[target->who()] = target;
+          newestJudges[target->who()] = {target, turn.aiSnapshot};
         }
         if (remembers(*target))
-          takeUp(target);
+          takeUp(target, turn.aiSnapshot);
         turn.alternate = alternateLocal && target.get() == alternateLocal.get();
         turn.line = severalTasks ? &lineFor(*target) : nullptr;
         const bool reply =
@@ -542,13 +544,6 @@ void Session::serve(Provider *provider, const string &modelName) {
                         memoryEnabled &&
                         p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
         turn.writingContext.clear();
-        turn.aiSnapshot = target->facts;
-        const string model = routed ? (turn.localTurn ? "" : p.at("route").at("model").get<string>()) : modelName;
-        if (!routed && browserClient && !browserApprovals && !turn.localTurn) {
-          auto ai = readAISnapshot(p.value("/_meta/skinkAI"_json_pointer, json()));
-          if (ai.is_object() && ai.at("model") == model)
-            turn.aiSnapshot = std::move(ai);
-        }
         if (!turn.useSteps || (!chat.writingAccount && !chat.history.empty()) ||
             (chat.writingAccount && (chat.writingAccount != target->left || chat.writingModel != model)))
           chat.mayContinue = false;

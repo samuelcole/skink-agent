@@ -10,7 +10,7 @@ from memory_runtime import make_runtime
 SERVICE = '''
 import json, os, queue, sys, threading, time
 out, writes = threading.Lock(), threading.Lock()
-answers, saved = {}, {}
+answers, saved, seen = {}, {}, []
 def send(**message):
     with out:
         print(json.dumps(dict(jsonrpc="2.0", **message)), flush=True)
@@ -23,13 +23,18 @@ def ask(name, text):
 def call(req):
     p = req["params"]
     args = p["arguments"]
-    if p["name"] == "recall":
+    if p["name"] == "memory_seen":
+        seen.append(len(args["ids"]))
+        if "silent" in args["ids"]:
+            return
+        result = dict(structuredContent=dict(noted=True))
+    elif p["name"] == "recall":
         query = args["query"]
         if query.startswith("wait "):
             time.sleep(float(query.split()[1]))
         if query == "crash":
             os._exit(1)
-        result = dict(structuredContent=dict(query=query, pid=os.getpid(), saved=dict(saved)),
+        result = dict(structuredContent=dict(query=query, pid=os.getpid(), saved=dict(saved), seen=list(seen)),
                       isError=query == "refuse")
     else:
         text = args.get("content") or args["query"]
@@ -50,7 +55,7 @@ for line in sys.stdin:
     elif req["method"] == "tools/call":
         threading.Thread(target=call, args=(req,), daemon=True).start()
     else:
-        names = ["retain", "recall", "delete", "consolidate"]
+        names = ["retain", "recall", "delete", "consolidate", "memory_seen"]
         send(id=req["id"], result=dict(tools=[dict(name=n) for n in names]))
 '''
 

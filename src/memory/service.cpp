@@ -239,12 +239,8 @@ json MemoryService::sample(Provider &judge, const json &params,
                  {"model", judge.id},
                  {"stopReason", "endTurn"},
                  {"content", {{"type", "text"}, {"text", reply.content}}}};
-  if (asked.ai.is_object() && !served.empty() && served != asked.ai.value("servingProvider", "")) {
-    auto other = asked.ai;
-    other["servingProvider"] = served;
-    other["zeroRetention"] = "unknown";
+  if (auto other = servedBy(asked.ai, served); other.is_object())
     answer["_meta"]["skink/ai"] = std::move(other);
-  }
   return answer;
 }
 
@@ -254,25 +250,52 @@ bool MemoryService::notesAIs() const {
                 [](const auto &tool) { return tool.at("name") == "memory_seen"; });
 }
 
+json MemoryService::servedBy(const json &ai, const string &provider) {
+  if (!ai.is_object() || provider.empty() || provider == ai.value("servingProvider", ""))
+    return nullptr;
+  auto other = ai;
+  other["servingProvider"] = provider;
+  other["zeroRetention"] = "unknown";
+  return other;
+}
+
 void MemoryService::seen(const atomic_bool &stop, const json &ai,
                          const vector<string> &ids, const string &kind) {
-  constexpr size_t most = 1000; // in one call
+  tell(250ms, stop, ai, ids, kind);
+}
+
+void MemoryService::saw(const json &ai, const vector<string> &ids,
+                        const string &kind) {
+  static const atomic_bool never{false};
+  tell(0ms, never, ai, ids, kind);
+}
+
+void MemoryService::tell(chrono::milliseconds wait, const atomic_bool &stop,
+                         const json &ai, const vector<string> &ids,
+                         const string &kind) {
+  constexpr ptrdiff_t most = 1000; // in one call
   auto known = ids;
   erase(known, "");
   if (known.empty() || !notesAIs())
     return;
-  json params = {{"name", "memory_seen"},
-                 {"arguments", {{"ids", vector<string>(known.end() - min(known.size(), most), known.end())},
-                                {"kind", kind}}},
-                 {"_meta", json::object()}};
-  if (ai.is_object())
-    params["_meta"]["skink/ai"] = ai;
-  try {
-    request("tools/call", std::move(params), 250ms, stop);
-  } catch (const CallStopped &) {
-    throw;
-  } catch (...) {
-    // The message goes all the same.
+  const auto until = Clock::now() + wait; // for all of them together
+  for (auto at = known.begin(); at != known.end();) {
+    const auto end = at + min(most, known.end() - at);
+    json params = {{"name", "memory_seen"},
+                   {"arguments", {{"ids", vector<string>(at, end)}, {"kind", kind}}},
+                   {"_meta", json::object()}};
+    if (ai.is_object())
+      params["_meta"]["skink/ai"] = ai;
+    at = end;
+    try {
+      // Sent even with no time left to wait for the answer.
+      request("tools/call", std::move(params),
+              max(0ms, chrono::duration_cast<chrono::milliseconds>(until - Clock::now())), stop);
+    } catch (const CallStopped &) {
+      throw;
+    } catch (...) {
+      // The message goes all the same.
+    }
   }
 }
 
@@ -310,8 +333,13 @@ json MemoryService::request(const string &method, json params,
   auto deadline = Clock::now() + timeout;
   const auto abandon = [&] {
     call->abandoned = true;
+    // Nothing depends on this one. Without an answer the service still works.
+    if (tool == "memory_seen") {
+      calls.erase(id);
+      return;
+    }
     // A lookup takes well under a second, a save as long as its judge.
-    call->giveUp = Clock::now() + (tool == "recall" || tool == "memory_seen" ? 30s : 300s);
+    call->giveUp = Clock::now() + (tool == "recall" ? 30s : 300s);
     for (const auto &question : call->questions)
       refuse(question);
     call->questions.clear();
