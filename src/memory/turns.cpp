@@ -1,6 +1,7 @@
 #include "agent/check.h"
 #include "agent/session.h"
 #include "platform/platform.h"
+#include "net/http.h"
 #include "tools/lookup.h"
 #include <algorithm>
 #include <chrono>
@@ -895,7 +896,10 @@ void Session::dropLeftOver(const string &chat) {
 // noted, the service still knows the message by its ID.
 void Session::memoryIsDone(const MemoryWork &work) {
   try {
-    TaskLog::memoryDone(storeRoot, work.provenance.at("chat_id"), work.turn);
+    const string chat = work.provenance.at("chat_id");
+    TaskLog::memoryDone(storeRoot, chat, work.turn);
+    if (work.trackOtari && !work.otariWriteFailed)
+      TaskLog::otariMemory(storeRoot, chat, {{"type", "otari_memory_done"}, {"id", work.turn}});
   } catch (...) {
   }
 }
@@ -1243,6 +1247,7 @@ Session::MemoryWork Session::saveFor(const Turn &turn, shared_ptr<Provider> judg
   save.order = turn.order;
   save.late = turn.late;
   save.turn = turn.messageId;
+  save.trackOtari = turn.aiSnapshot.is_object();
   return save;
 }
 
@@ -1283,10 +1288,37 @@ void Session::logSent(Turn &turn) {
     try {
       lock_guard<mutex> stream(taskStream);
       if (turn.chat->task.isOpen())
-        turn.chat->task.sentTo(who);
+        turn.chat->task.sentTo(who, turn.aiSnapshot);
     } catch (...) {
       // Not known to have had it, so the person is asked before it's found.
     }
+}
+
+OtariAttempt Session::watchOtari(Turn &turn) {
+  return [this, &turn, id = string{}](const OtariResponse *facts) mutable {
+    try {
+      lock_guard stream(taskStream);
+      auto &log = turn.chat->task;
+      if (!log.isOpen()) {
+        turn.otariWriteFailed = true;
+        return;
+      }
+      if (!facts) {
+        id.clear();
+        auto attempt = newTurnId();
+        log.otariAttempt(attempt);
+        id = std::move(attempt);
+      } else if (!id.empty()) {
+        using Hosted = OtariResponse::Hosted;
+        log.otariResult(exchange(id, ""), facts->provider,
+                        facts->hosted == Hosted::yes ? "yes" :
+                        facts->hosted == Hosted::no ? "no" : "unknown",
+                        facts->singleAttempt);
+      }
+    } catch (...) {
+      turn.otariWriteFailed = true;
+    }
+  };
 }
 
 // Call just before anything with the turn's words goes to its AI.
@@ -1700,10 +1732,36 @@ bool Session::saveMessage(MemoryService &service, MemoryWork &save,
   }
   json result;
   try {
-    result = service.call(*save.judge, stop, "retain", std::move(words),
+    const string chat = save.provenance.at("chat_id");
+    const OtariAttempt track = [&, id = string{}](const OtariResponse *facts) mutable {
+      try {
+        if (!facts) {
+          id.clear();
+          auto attempt = newTurnId();
+          TaskLog::otariMemory(storeRoot, chat, {{"type", "otari_memory_attempt"},
+                               {"id", attempt}, {"work", save.turn}});
+          id = std::move(attempt);
+        } else if (!id.empty()) {
+          using Hosted = OtariResponse::Hosted;
+          json event{{"type", "otari_memory_result"}, {"id", exchange(id, "")},
+                     {"work", save.turn}, {"singleAttempt", facts->singleAttempt},
+                     {"hosted", facts->hosted == Hosted::yes ? "yes" :
+                                 facts->hosted == Hosted::no ? "no" : "unknown"}};
+          if (!facts->provider.empty()) event["provider"] = facts->provider;
+          TaskLog::otariMemory(storeRoot, chat, std::move(event));
+        }
+      } catch (...) {
+        save.otariWriteFailed = true;
+      }
+    };
+    MemoryService::Judge judge{*save.judge};
+    // A recovered job can record new attempts, but cannot attest that
+    // requests before restart were all captured.
+    judge.otari = save.trackOtari || (browserClient && !browserApprovals && save.leftOver)
+                      ? &track : nullptr;
+    result = service.call(judge, stop, "retain", std::move(words),
                           {{"skink/provenance", save.provenance},
-                           {"skink/turn_id", save.turn}},
-                          inTurn);
+                           {"skink/turn_id", save.turn}}, inTurn);
   } catch (const CallUnsent &) {
     throw;
   } catch (const CallStopped &stopped) {

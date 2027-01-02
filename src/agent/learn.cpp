@@ -583,7 +583,10 @@ void Session::learnSites(Turn &turn, const Lesson &lesson, Provider &provider) {
     // A refused tool or a private note can be put right once, not both.
     for (int tries = 2; tries && allowed() && chrono::steady_clock::now() < deadline; --tries) {
       // Background work: a chat's own message goes first.
-      const auto reply = provider.generate({"memory-behind", asked, tools, {}, false, &learnStopped});
+      const auto track = watchOtari(turn);
+      Generation step{"memory-behind", asked, tools, {}, false, &learnStopped};
+      step.otari = turn.aiSnapshot.is_object() ? &track : nullptr;
+      const auto reply = provider.generate(step);
       if (!allowed() || chrono::steady_clock::now() >= deadline)
         break;
       if (reply.tool_calls.empty()) {

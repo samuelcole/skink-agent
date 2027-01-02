@@ -1,6 +1,7 @@
 """Real ACP subprocess and isolated Chat Completions and MCP endpoints."""
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -145,12 +146,17 @@ class Fixture(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        for name, value in getattr(self.server, "otari_headers", []):
+            self.send_header(name, value)
         self.end_headers()
 
         def event(delta, finish=None):
             data = {"choices": [{"delta": delta, "finish_reason": finish}]}
             self.wfile.write(("data: " + json.dumps(data) + "\r\n\r\n").encode())
 
+        if text == "cut the stream":
+            event({"content": "Partial answer."})
+            return
         if text == "before silence" or (prompt["role"] == "tool" and hasattr(self.server, "steps")):
             if self.server.steps:
                 words, tool, args = self.server.steps.pop(0)
@@ -276,16 +282,19 @@ def rpc(p, method, params, allow=False, cancel=False):
 
 
 @contextmanager
-def agent(api, store, key=KEY, mode="gecko"):
+def agent(api, store, key=KEY, mode="gecko", account=None, binary=None):
     with subprocess.Popen(
-        [sys.argv[1], mode, "--gateway", store],
+        [binary or sys.argv[1], mode, "--gateway", store],
         stdin=-1,
         stdout=-1,
         stderr=-1,
         text=True,
     ) as p:
         try:
-            write(p, {"api": api, "model": "test-model", "key": key})
+            gateway = {"api": api, "model": "test-model", "key": key}
+            if account is not None:
+                gateway["account"] = account
+            write(p, gateway)
             if mode == "gecko":
                 assert p.stdout.readline() == "skink-agent 0.2.0\n"
             yield p
@@ -622,6 +631,239 @@ def idle(server, store):
                 assert reply["result"]["stopReason"] == "cancelled" and elapsed < 5
 
 
+def chat_provenance(server, store):
+    api = f"http://127.0.0.1:{server.server_port}/v1"
+    method = "_skink/chat_provenance"
+
+    def kind(p, expected, account="first-account"):
+        before = len(server.paths)
+        reply, chunks = rpc(p, method, {"sessionId": sid, "account": account})
+        assert reply.get("result") == {"priorUse": expected}, reply
+        assert not chunks and len(server.paths) == before
+
+    def prompt(p, words):
+        return rpc(p, "session/prompt", {"sessionId": sid,
+                                          "prompt": [{"type": "text", "text": words}]})
+
+    with agent(api, store, account="first-account") as p:
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        kind(p, "unknown")  # creating a chat with an online default sends nothing
+        assert prompt(p, "world")[1] == "hello world"
+        kind(p, "online")
+        kind(p, "unknown", "different-account")
+    with agent(api, store, account="first-account") as p:
+        assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
+        kind(p, "online")
+        assert "error" in prompt(p, "unauthorized")[0]
+        kind(p, "unknown")  # do not inherit an older online answer
+        assert prompt(p, "world")[1] == "hello world"
+        kind(p, "online")
+
+    log = next(Path(store).rglob(f"{sid}.jsonl"))
+    original = log.read_text()
+    rows = original.splitlines()
+    latest = max(i for i, row in enumerate(rows) if json.loads(row).get("type") == "turn_start")
+    memory_id = "00000000-0000-4000-8000-000000000001"
+    at = "2026-01-01T00:00:00Z"
+    for damage, expected in (("bad line", "unknown"), ("sent without answer", "unknown"),
+                             ("fixed reply with note", "unknown"), ("local", "local"),
+                             ("memory done", "online"), ("missing send record", "unknown")):
+        changed = rows[:]
+        start = json.loads(changed[latest])
+        if damage == "bad line":
+            changed += ["{\"type\":\"turn_st"]
+        elif damage == "sent without answer":
+            changed = changed[:latest + 1] + [json.dumps({"type": "sent", "provider": start["provider"],
+                                                         "seq": start["seq"] + 1})]
+        elif damage == "memory done":
+            changed += [json.dumps({"type": "memory_done", "id": memory_id, "at": at})]
+        elif damage == "missing send record":
+            start["memory"] = {"id": memory_id, "at": at}
+            changed[latest] = json.dumps(start)
+            kept = [json.loads(row) for row in changed[latest:] if json.loads(row)["type"] != "sent"]
+            changed[latest:] = [json.dumps(dict(event, seq=start["seq"] + i)) for i, event in enumerate(kept)]
+        else:
+            for i in range(latest, len(changed)):
+                event = json.loads(changed[i])
+                if damage == "fixed reply with note" and event["type"] == "text":
+                    event["text"] = "Stopped.\n\nThe page is still open."
+                if damage == "local" and "provider" in event:
+                    event["provider"] = "native"
+                changed[i] = json.dumps(event)
+        log.write_text("\n".join(changed) + "\n")
+        with agent(api, store) as p:
+            assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
+            kind(p, expected)
+    log.write_text(original)
+    with agent(api, store, mode="acp") as p:
+        assert "error" in rpc(p, method, {"sessionId": sid, "account": "first-account"})[0]
+
+    quick = {"connection": "Otari", "model": "test-model", "servingProvider": "safe", "zeroRetention": "yes"}
+    target = {"connection": "ChatGPT", "model": "fixture", "servingProvider": "OpenAI",
+              "zeroRetention": "no", "account": "second-account"}
+    with agent(api, store, account="first-account") as p:
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        def say(words, ai):
+            return rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": words}],
+                                              "_meta": {"skinkAI": ai}})
+        def crossing(destination=target):
+            return rpc(p, method, {"sessionId": sid, "account": "first-account", "target": destination})[0]["result"]
+        assert say("world", quick)[1] == "hello world"
+        log = next(Path(store).rglob(f"{sid}.jsonl"))
+        rows = [json.loads(row) for row in log.read_text().splitlines()]
+        sent = [row for row in rows if row["type"] == "sent"]
+        assert len(sent) == 1 and sent[0].get("ai") == quick, sent
+        assert [r["type"] for r in rows].index("sent") < [r["type"] for r in rows].index("text")
+        assert crossing() == {"priorUse": "online", "retentionCrossing": "fromZero"}
+        assert crossing(dict(quick, account="first-account"))["retentionCrossing"] == "none"
+        assert "error" in say("unauthorized", quick)[0]
+        assert crossing() == {"priorUse": "unknown", "retentionCrossing": "fromZero"}
+        assert say("world", dict(quick, zeroRetention="bogus"))[1] == "hello world"
+        sent = [json.loads(row) for row in log.read_text().splitlines() if json.loads(row)["type"] == "sent"]
+        assert "ai" not in sent[-1], sent[-1]
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        assert "error" in say("unauthorized", quick)[0]
+        assert crossing()["retentionCrossing"] == "possiblyFromZero"
+        assert say("world", dict(quick, zeroRetention="no"))[1] == "hello world"
+        assert crossing()["retentionCrossing"] == "none"
+        assert say("world", quick)[1] == "hello world"
+        assert crossing()["retentionCrossing"] == "fromZero"
+        assert say("world", quick)[1] == "hello world"
+        log = next(Path(store).rglob(f"{sid}.jsonl"))
+        rows = log.read_text().splitlines()
+        last_sent = max(i for i, row in enumerate(rows) if json.loads(row)["type"] == "sent")
+        without_sent = rows[:last_sent] + rows[last_sent + 1:]
+        log.write_text("\n".join(without_sent) + "\n")
+        assert crossing()["retentionCrossing"] == "unknown"  # a failed append leaves a sequence gap
+        # A crash following the failed write means no later sequence was
+        # allocated; a restart can close that turn without a gap in the log.
+        renumbered = [json.loads(without_sent[0])] + [dict(json.loads(row), seq=i)
+                                                      for i, row in enumerate(without_sent[1:], 1)]
+        log.write_text("\n".join(map(json.dumps, renumbered)) + "\n")
+        assert crossing() == {"priorUse": "unknown", "retentionCrossing": "unknown"}
+
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        assert prompt(p, "world")[1] == "hello world"
+        assert crossing(dict(target, account="first-account"))["retentionCrossing"] == "none"
+        assert crossing()["retentionCrossing"] == "unknown"
+
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        unmarked = dict(quick, zeroRetention="unknown")
+        continuation = dict(unmarked, account="first-account")
+        assert say("world", quick)[1] == "hello world"
+        assert crossing(continuation)["retentionCrossing"] == "fromZero"
+        assert say("world", unmarked)[1] == "hello world"
+        assert crossing(continuation)["retentionCrossing"] == "none"
+        assert crossing()["retentionCrossing"] == "fromZero"
+
+    with agent(api, store, mode="acp", account="first-account") as p:
+        sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+        assert rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "world"}],
+                                          "_meta": {"skinkAI": quick}})[1] == "hello world"
+        log = next(Path(store).rglob(f"{sid}.jsonl"))
+        assert not any("ai" in json.loads(row) for row in log.read_text().splitlines())
+
+    # An official-route stand-in must leave response facts in the local task,
+    # not only the model selection facts that were known before it answered.
+    # The identical response from a custom server must not attest anything.
+    provider_header, paid_header = "Otari-Provider", "Otari-Deployment-Paid"
+    paid = [(provider_header, "fireworks"), (paid_header, "true"),
+            ("Otari-Attempt-Count", "1"), ("Otari-Fallback", "false")]
+    previous = os.environ.pop("SKINK_TEST_OTARI", None)
+    try:
+        for case, headers, hosted, proven in (
+            ("custom", paid, None, False),
+            ("listed", paid, "yes", True),
+            ("own key", [(paid_header, "false"), paid[0], *paid[2:]], "no", False),
+            ("missing", [], "unknown", False),
+            ("contradictory", [*paid, (paid_header, "false")], "unknown", False),
+            ("unlisted", [(provider_header, "unknown-hosted"), *paid[1:]], "yes", False),
+            ("routed retry", [*paid[:2], ("Otari-Attempt-Count", "2"), ("Otari-Fallback", "true")], "yes", False),
+        ):
+            if case != "custom":
+                os.environ["SKINK_TEST_OTARI"] = api.removesuffix("/v1")
+            server.otari_headers = headers
+            with agent(api, store, account="first-account") as p:
+                sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+                assert rpc(p, "session/prompt", {"sessionId": sid,
+                           "prompt": [{"type": "text", "text": "world"}],
+                           "_meta": {"skinkAI": quick}})[1] == "hello world"
+                crossing = rpc(p, method, {"sessionId": sid, "account": "first-account", "target": target})[0]["result"]
+                assert crossing["retentionCrossing"] == "fromZero", (case, crossing)
+                assert (crossing.get("priorOtariNoTraining") is True) == proven, (case, crossing)
+            log = next(Path(store).rglob(f"{sid}.jsonl"))
+            results = [row for line in log.read_text().splitlines()
+                       if (row := json.loads(line))["type"] == "otari_result"]
+            assert [result["hosted"] for result in results] == ([] if hosted is None else [hosted]), (case, results)
+            if not proven:
+                continue
+            assert results[0]["provider"] == "fireworks", results
+            if old := os.environ.get("SKINK_TEST_R6_AGENT"):
+                original_replay = log.read_text()
+                head, *tail = original_replay.splitlines()
+                opening = [{"type": "turn_start", "question": "Open a page", "expectSent": True},
+                           {"type": "text", "text": "Opened a page."},
+                           {"type": "turn_end", "stopReason": "end_turn", "noAISend": True}]
+                events = opening + [json.loads(row) for row in tail]
+                log.write_text(head + "\n" + "\n".join(json.dumps(dict(event, seq=i))
+                               for i, event in enumerate(events, 1)) + "\n")
+                print(f"Replay with noAISend using {Path(old).resolve()}", flush=True)
+                with agent(api, store, account="first-account", binary=old) as p:
+                    reply, chunks = rpc(p, "session/load", {"sessionId": sid, "cwd": store})
+                    assert "result" in reply and "hello world" in chunks and "Opened a page." in chunks, (reply, chunks)
+                log.write_text(original_replay)
+            with agent(api, store, account="first-account") as p:
+                assert "result" in rpc(p, "session/load", {"sessionId": sid, "cwd": store})[0]
+                def hosted_crossing():
+                    return rpc(p, method, {"sessionId": sid, "account": "first-account", "target": target})[0]["result"]
+                assert hosted_crossing().get("priorOtariNoTraining") is True
+                original = log.read_text()
+                head, *tail = original.splitlines()
+                prior = [{"type": "turn_start", "question": "An older queued turn"},
+                         {"type": "text", "text": "An older answer"},
+                         {"type": "turn_end", "stopReason": "end_turn"}]
+                events = prior + [json.loads(row) for row in tail]
+                log.write_text(head + "\n" + "\n".join(json.dumps(dict(event, seq=i))
+                               for i, event in enumerate(events, 1)) + "\n")
+                assert hosted_crossing() == {"priorUse": "online", "retentionCrossing": "fromZero"}
+                log.write_text(original)
+                server.otari_headers = [(provider_header, "deepinfra"), *paid[1:]]
+                def say_again(words):
+                    return rpc(p, "session/prompt", {"sessionId": sid,
+                               "prompt": [{"type": "text", "text": words}], "_meta": {"skinkAI": quick}})
+                assert say_again("two hosted providers")[1] == "hello two hosted providers"
+                assert hosted_crossing().get("priorOtariNoTraining") is True
+                server.otari_headers = [(paid_header, "false"), paid[0], *paid[2:]]
+                assert say_again("mixed keys")[1] == "hello mixed keys"
+                assert "priorOtariNoTraining" not in hosted_crossing()
+                sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+                server.otari_headers = paid
+                assert say_again("before the cut")[1] == "hello before the cut"
+                assert hosted_crossing().get("priorOtariNoTraining") is True
+                say_again("cut the stream")
+                assert "priorOtariNoTraining" not in hosted_crossing()
+                assert say_again("after an interrupted send")[1] == "hello after an interrupted send"
+                assert "priorOtariNoTraining" not in hosted_crossing()
+                rows = [json.loads(line) for line in next(Path(store).rglob(f"{sid}.jsonl")).read_text().splitlines()]
+                attempts = {row["id"] for row in rows if row["type"] == "otari_attempt"}
+                answered = {row["id"] for row in rows if row["type"] == "otari_result"}
+                assert len(attempts - answered) == 1, (attempts, answered)
+    finally:
+        del server.otari_headers
+        os.environ.pop("SKINK_TEST_OTARI", None)
+        if previous is not None:
+            os.environ["SKINK_TEST_OTARI"] = previous
+
+    if old := os.environ.get("SKINK_TEST_R6_AGENT"):
+        with agent(api, store, account="first-account") as p:
+            sid = rpc(p, "session/new", {"cwd": store})[0]["result"]["sessionId"]
+            assert rpc(p, "session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "world"}],
+                                              "_meta": {"skinkAI": quick}})[1] == "hello world"
+        with agent(api, store, account="first-account", binary=old) as p:
+            reply, chunks = rpc(p, "session/load", {"sessionId": sid, "cwd": store})
+            assert "result" in reply and "hello world" in chunks, (reply, chunks)
+
+
 def exercise(server, store):
     base = f"http://127.0.0.1:{server.server_port}"
     mcp = {
@@ -796,6 +1038,9 @@ with (
         server.new_ui = True
         if "--idle" in sys.argv:
             idle(server, store)
+            sys.exit(0)
+        if "--chat-provenance" in sys.argv:
+            chat_provenance(server, store)
             sys.exit(0)
         exercise(server, store)
         with tempfile.TemporaryDirectory() as other:

@@ -21,6 +21,13 @@ struct HttpStatus : std::runtime_error {
 struct NotSent : std::runtime_error {
   NotSent() : std::runtime_error("Nothing was sent") {}
 };
+// Only requested by a caller that has verified the destination is Otari.
+struct OtariResponse {
+  enum class Hosted { unknown, no, yes };
+  std::string provider;
+  Hosted hosted = Hosted::unknown;
+  bool singleAttempt = false;
+};
 struct HttpOptions {
   std::vector<std::string> headers;
   long timeoutSeconds = 0; // 0 keeps postJson's own limit
@@ -28,6 +35,7 @@ struct HttpOptions {
   std::string *refusal = nullptr;
   // Ends the request like stop: the account it's for was left.
   const std::atomic_bool *left = nullptr;
+  OtariResponse *otari = nullptr;
 };
 std::string postJson(const std::string &url, const std::string &auth,
                      const nlohmann::json &payload,

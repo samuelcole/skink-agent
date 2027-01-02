@@ -27,7 +27,8 @@ common_chat_msg chatCompletion(const Generation &step,
                                const std::string &key, Inference *local,
                                bool background = false,
                                std::atomic_bool *omitTemperature = nullptr,
-                               const std::atomic_bool *left = nullptr);
+                               const std::atomic_bool *left = nullptr,
+                               bool officialOtari = false);
 
 inline constexpr const char *kNothingToAdd = "Nothing to add.";
 inline constexpr const char *kNoAnswerReply =

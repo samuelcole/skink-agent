@@ -171,6 +171,7 @@ private:
     bool late = false;        // so memory takes it as said back then
     std::string messageId;    // its random ID for the memory service
     bool noted = false; // its log says it's to be remembered, if it ends well
+    bool otariWriteFailed = false; // response facts are best-effort, not proof if lost
     // Skink is closing. The person didn't stop it, so what they typed is still
     // saved the next time. Set before stopped.
     std::atomic_bool closing{false};
@@ -306,7 +307,8 @@ private:
     bool onlyOpening = false; // the turn asked to open an address, and no more
     bool addressOnly = false; // the same, and it stays so once it's opened
     bool askedAI = false;     // an AI was given something of this turn
-    std::string unlogged; // its AI, until the log says that has the words
+    std::string unlogged; // its AI, until the log says it is about to get the words
+    json aiSnapshot; // browser chrome's facts at send time, kept on the sent row
     // It had to wait for an online AI, so the window is asked again before the
     // words go: see askToSend(). unsent: there was no yes, and they never went.
     bool asksToSend = false, unsent = false;
@@ -455,6 +457,8 @@ private:
     bool early = false; // typed before the service had seen to all before it
     bool again = false; // left for later before: see newestJudges
     bool leftOver = false; // typed before Skink was last closed
+    bool trackOtari = false; // a new Gecko task can record each comparison
+    bool otariWriteFailed = false;
   };
   // What was typed before Skink was last closed and isn't known to be saved, by
   // the who() of the AI it was said to. It waits here, in order, until that AI
@@ -550,6 +554,7 @@ private:
   void askToSend(Turn &turn);
   void sendsWords(Turn &turn);
   void logSent(Turn &turn);
+  OtariAttempt watchOtari(Turn &turn);
   void stopSaying(Turn &turn);
   std::optional<std::vector<MemoryWork>>
   typedBefore(Turn &turn, std::unique_lock<std::mutex> &guard);
@@ -848,6 +853,11 @@ private:
   // taskStream (assumed already held by the caller): flush, snapshot and
   // emit as one atomic step relative to any live write.
   std::string_view replayTaskLocked(const std::string &key);
+  std::string_view chatProvenance(const std::string &key, const std::string &account);
+  static json readAISnapshot(const json &value);
+  std::string_view retentionCrossing(const std::string &key, const json &target);
+  bool priorOtariNoTraining(const std::string &key);
+  static bool fixedAnswer(std::string_view words);
   // The ordinary cold-load case: takes taskStream itself, flushes, and
   // replays.
   std::string_view replayTask(const std::string &key);

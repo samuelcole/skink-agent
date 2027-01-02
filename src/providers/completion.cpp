@@ -232,7 +232,13 @@ common_chat_msg chatCompletion(const Generation &step,
                                const string &model, const string &key,
                                Inference *local, bool background,
                                atomic_bool *omitTemperature,
-                               const atomic_bool *left) {
+                               const atomic_bool *left, bool officialOtari) {
+  const auto track = officialOtari ? step.otari : nullptr;
+  const auto observe = [&](const OtariResponse *facts) noexcept {
+    if (track)
+      try { (*track)(facts); } catch (...) {} // don't interrupt the answer
+  };
+  OtariResponse serving;
   ChatPayload payload(step);
   Stream stream;
   stream.on_chunk = step.chunk;
@@ -264,6 +270,10 @@ common_chat_msg chatCompletion(const Generation &step,
         if (step.session == "memory" || step.session == "memory-turn" ||
             step.session == "memory-behind")
           options.timeoutSeconds = 120;
+        if (track) {
+          observe(nullptr);
+          options.otari = &serving;
+        }
         postJson(url, "Bearer " + key, request, &stopped, line, options);
         if (stream.tooLong)
           throw ContextTooLong{};
@@ -317,5 +327,10 @@ common_chat_msg chatCompletion(const Generation &step,
   }
   if (omitTemperature && !request.contains("temperature"))
     *omitTemperature = true;
+  if (track && !stopped && !(left && *left)) {
+    if (serving.provider.find(key) != string::npos)
+      serving = {};
+    observe(&serving);
+  }
   return stream.msg;
 }
