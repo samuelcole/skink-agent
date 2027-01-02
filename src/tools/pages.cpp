@@ -452,8 +452,8 @@ json Session::tools(Turn &turn) {
          (!browserClient || browserApprovals)) ||
         name.starts_with("pages__linked__") ||
         (siteToolsOnline(turn) && siteTool(name) && fits(name, t)) ||
-        (turn.localTurn && (siteTool(name) || name == "pages__browser_control" ||
-                        name == "pages__browser_choose"))) {
+        (name == kControl && offersControls(turn)) ||
+        (turn.localTurn && (siteTool(name) || name == "pages__browser_choose"))) {
       t["name"] = name;
       list.push_back(t);
     }
@@ -881,6 +881,28 @@ Permissions::Acting Session::acting(const string &origin) const {
     allowed.start = min(allowed.start, ActingLevel::WithOk);
   }
   return allowed;
+}
+// The site whose page the listed controls are for, as the window names it.
+static json controlOrigin(const json &catalog) {
+  for (const auto &t : catalog)
+    if (t.at("name") == kControl)
+      return t.value("/_meta/skink/origin"_json_pointer, json());
+  return {};
+}
+// Why the page's controls can't be used now, or nothing. Said to the model,
+// and as it is to the person.
+string Session::controlRefusal(const Turn &turn) const {
+  const json origin = controlOrigin(turn.catalog);
+  try {
+    if (origin.is_string() && !siteOrigin(origin).empty())
+      return actingLevel(turn, origin) < ActingLevel::WithOk
+                 ? "Skink can't control this page, because this site is set to "
+                   "\u201cYou drive\u201d."
+                 : "";
+  } catch (...) {
+    // Settings that can't be read might have said no.
+  }
+  return "Skink couldn't check whether it may control this page, so nothing was done.";
 }
 ActingLevel Session::actingLevel(const Turn &turn, const string &origin) const {
   const auto allowed = acting(origin);
@@ -1759,6 +1781,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
   json done = {{"toolCallId", key}};
   turn.stepLines = json::array();
   json capturedPassage; // see tools/passage.h
+  const bool control = turn.spoken && name == kControl;
+  const bool startsPlaying = control && args.contains("action") && args.at("action") == "play";
   // Set only when a permission was actually asked for this call, so the
   // final tool_call_update (success, failure or the catch below) can carry
   // the same _meta.skink.permission a later replay computes from the log.
@@ -1805,6 +1829,14 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
         permissionOutcome = approve(turn, call);
         return permissionOutcome == "allowed";
       };
+      // Starting sound is the person's to agree to each time, whatever a site's
+      // setting allows. The setting may change while the question is up.
+      if (startsPlaying) {
+        call["_meta"]["skink"]["ask"] = {
+            {"kind", "control"},
+            {"browser", {{"origin", controlOrigin(turn.catalog)}, {"action", "play"}}}};
+        return !ask() || !controlRefusal(turn).empty();
+      }
       if (browserApprovals || !siteTool(name))
         return disclosure && !ask();
       const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
@@ -1981,6 +2013,9 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     } else if (const string why = chat.denied ? "" : changedSince();
                !why.empty()) {
       text = why;
+    } else if (const string why = control && !chat.denied ? controlRefusal(turn) : "";
+               !why.empty()) {
+      text = why;
     } else if (turn.chat->denied || denied()) {
       turn.chat->denied = true;
       text = turn.replied ? repliedInstead(turn, "use " + name.substr(7))
@@ -2045,6 +2080,10 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
         // which cuts it for the local model only.
         if (name == "pages__webpane_snapshot" && !turn.localTurn)
           asked["_meta"]["skink"]["online"] = true;
+        // The window plays nothing without this, so an agent that doesn't ask
+        // can't start anything.
+        if (startsPlaying)
+          asked["_meta"]["skink"]["approved"] = true;
         if (const auto it = find_if(turn.catalog.begin(), turn.catalog.end(),
                                     [&](auto &t) { return t.at("name") == name; });
             it != turn.catalog.end())
@@ -2120,12 +2159,16 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
         turn.keptOpen = true;
         text = keptMessage;
       }
-      left = failed && !browserApprovals &&
-             (name == "pages__webpane_open" ||
-                        name == "pages__webpane_point" || siteTool(name)) &&
-             r.contains("structuredContent") &&
-             r.at("structuredContent").is_object() &&
-             r.at("structuredContent").value("skink", json()) == "page_in_use";
+      const bool inUse = failed && !browserApprovals &&
+                         r.contains("structuredContent") &&
+                         r.at("structuredContent").is_object() &&
+                         r.at("structuredContent").value("skink", json()) == "page_in_use";
+      left = inUse && (name == "pages__webpane_open" ||
+                       name == "pages__webpane_point" || siteTool(name));
+      // A control isn't a step to hand back: what they said aloud was for the
+      // page as it was.
+      if (inUse && control)
+        turn.takePage();
       // The old window asks after dispatch. Match its exact No/Talk replies
       // on its gated built-ins only, never errors from a page's own tool.
       const bool talk = text == "The user wants to talk this over first. Nothing was done. "
@@ -2291,8 +2334,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     turn.chat->denied = true;
     turn.terminalReply =
         "The site action did not complete. Check the page before trying again.";
-  } else if (turn.localTurn && failed &&
-             (name == "pages__browser_control" ||
+  } else if (turn.localTurn && failed && !(control && chat.denied) &&
+             (name == kControl ||
               name == "pages__browser_choose")) {
     turn.terminalReply =
         text.empty() ? "The browser could not complete that action." : text;
@@ -2444,7 +2487,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     turn.searched = true;
   if (name == kSearchTool && !failed)
     turn.searchText += text + "\n";
-  if (!turn.quickControl.empty() && !failed && name == "pages__browser_control" &&
+  if (!turn.quickControl.empty() && !failed && name == kControl &&
       args.contains("action") && args.at("action") == turn.quickControl &&
       text == "Completed " + turn.quickControl) {
     replace(turn.quickControl.begin(), turn.quickControl.end(), '_', ' ');

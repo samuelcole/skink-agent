@@ -501,6 +501,11 @@ void Session::serve(Provider *provider, const string &modelName) {
                      p.value("/_meta/skinkRetry"_json_pointer, json()) == true;
         turn.keepPage = turn.retry &&
                         p.value("/_meta/skinkHasPage"_json_pointer, json()) == true;
+        // Said for this message alone, and only by the window. Trying again,
+        // handing back the page or asking about it is a press, not speech.
+        turn.spoken = browserClient && !browserApprovals && userTyped && !looks &&
+                      !handedBack && !turn.retry &&
+                      p.value("/_meta/skinkSpoken"_json_pointer, json()) == true;
         // Only browser chrome writes this private method. Public prompts
         // ignore route fields, even in a Gecko process.
         // The session's own providers outlive every use of them.
