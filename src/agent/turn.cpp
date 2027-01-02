@@ -915,6 +915,18 @@ bool Session::wantsItDone(Turn &turn, const string &answer) {
                       "instead of asking for information?",
                   true) == "yes");
 }
+// Whether they asked for a change to the page, after the model took one of
+// several buttons with the same name. wantsItDone() misses "Take the mug out."
+bool Session::wantsAChange(Turn &turn) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "A user with a web page open tells an assistant: " +
+                     json(siteText(turn.asked, 600)).dump() +
+                     "\nTo do this, does the assistant have to change what's on "
+                     "the page or in the user's account, instead of only "
+                     "answering in words?",
+                 true) == "yes";
+}
 // The same after a press was held back. saysItIsDone() asks about what they
 // wanted, so it misses an answer that says the wrong item is gone, and it takes
 // a translation or a sum they asked for as done.
@@ -1029,6 +1041,19 @@ string Session::afterUnchangedPress(Turn &turn, const string &answer) {
   return kept.empty() ? warning : kept + "\n\n" + warning;
 }
 
+// What a short reply such as "yes" answers. A question comes last in it.
+static string endOfLastAnswer(const vector<common_chat_msg> &history) {
+  const auto last = find_if(history.rbegin(), history.rend(), [](const auto &m) {
+    return m.role == "assistant" && !m.content.empty();
+  });
+  if (last == history.rend())
+    return "";
+  const string &said = last->content;
+  size_t cut = said.size() > 400 ? said.size() - 400 : 0;
+  while (cut && cut < said.size() && (said[cut] & 0xC0) == 0x80)
+    ++cut; // mid UTF-8 sequence
+  return said.substr(cut);
+}
 // Whether a small model thinks the step doesn't fit the request. That calls
 // for a separate question, even when the step could otherwise go ahead.
 bool Session::notAskedFor(Turn &turn, const LivePage &page,
@@ -1041,20 +1066,7 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
   };
   // "Yes" and "the second one" mean nothing without what they answer. What it
   // asked them comes last.
-  string before;
-  const auto &history = turn.chat->history;
-  const auto last = find_if(history.rbegin(), history.rend(), [](const auto &m) {
-    return m.role == "assistant" && !m.content.empty();
-  });
-  if (last != history.rend()) {
-    before = last->content;
-    if (before.size() > 400) {
-      size_t cut = before.size() - 400;
-      while (cut < before.size() && (before[cut] & 0xC0) == 0x80)
-        ++cut; // mid UTF-8 sequence
-      before = before.substr(cut);
-    }
-  }
+  const string before = endOfLastAnswer(turn.chat->history);
   const string control = siteText(step.role, 40);
   return yesOrNo(turn, *turn.judge,
                  (before.empty() ? ""
@@ -1071,12 +1083,23 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
 }
 // Whether their no to this button still stands: nothing in the new message asks
 // for it. A question the button would help with doesn't. In doubt, they're asked.
+// "Sounds good" asks for it only if Skink had just offered to press it.
 bool Session::stillDenied(Turn &turn, const LivePage &page,
                           const PageStep &step) {
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
   const auto quoted = [](const string &text, size_t most) {
     return json(siteText(text, most)).dump();
   };
+  const string before = endOfLastAnswer(turn.chat->history);
+  if (!before.empty() &&
+      yesOrNo(turn, *turn.judge,
+              "The assistant said: " + quoted(before, 400) +
+                  "\nThe user answered: " + quoted(turn.asked, 600) +
+                  "\nDid the assistant offer to press the " +
+                  siteText(step.role, 40) + " " + quoted(step.name, 256) +
+                  ", and is the user saying yes to that?",
+              true) == "yes")
+    return false;
   return yesOrNo(turn, *turn.judge,
                  "An assistant asked the user if it could press the " +
                      siteText(step.role, 40) + " " + quoted(step.name, 256) +
@@ -2462,7 +2485,8 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 if (turn.wantsDone && !looked && canPress && !streaming) {
                   lookFirst("look-first");
                 } else if (says && !turn.heldBack.empty() &&
-                           (turn.wantsDone || claimsAPress(turn, got.content)) &&
+                           (turn.wantsDone || claimsAPress(turn, got.content) ||
+                            (turn.heldRow && wantsAChange(turn))) &&
                            !(turn.siteSearched && onlyTheSearch(turn, got.content))) {
                   // Known, so not left to the model: it took the wrong row, was
                   // held back, and said that item was gone. Writing or advice

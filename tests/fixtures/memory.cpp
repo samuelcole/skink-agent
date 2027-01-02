@@ -110,6 +110,17 @@ public:
                                                                 : "No.";
         return reply;
       }
+      if (words.find("is the user saying yes to that?") != string::npos) {
+        reply.content = words.find("like me to press Next?") != string::npos &&
+                                words.find("SOUNDS GOOD") != string::npos
+                            ? "Yes."
+                            : "No.";
+        return reply;
+      }
+      if (words.find("instead of only answering in words?") != string::npos) {
+        reply.content = words.find("SWAP OUT") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
       if (words.find("Does the answer claim that the assistant did") != string::npos) {
         reply.content = words.find("IS GONE") != string::npos ? "Yes." : "No.";
         return reply;

@@ -1053,7 +1053,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
       require(!turn.stopped);
       // Which of several it was: a small model takes the wrong row, and then
       // says that the right one has no button.
-      const bool several = step.alike > 1;
+      const bool several = turn.heldRow = step.alike > 1;
       turn.heldBack = quotedName(step) +
                       (several ? " next to “" + step.near + "”" : "");
       // It sees its own try, and wrote "after clicking the button", more so

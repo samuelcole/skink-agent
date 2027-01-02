@@ -1976,6 +1976,21 @@ def a_denied_button_waits_to_be_asked_for():
             show(start | change)
             c.act(NEXT, answer="deny")
             assert len(c.asked) == (0 if same else 1), (what, c.asked)
+    # A yes to Skink's own offer asks for it, and still needs Allow. A yes to anything else doesn't.
+    for offer, words, again in (
+        ("Would you like me to press Next?", "SOUNDS GOOD.", True),
+        ("Would you like me to press Next?", "Thanks!", False),
+        ("Would you like a packing list?", "SOUNDS GOOD.", False),
+        (None, "SOUNDS GOOD.", False),
+    ):
+        with chat() as c:
+            c.act(NEXT, answer="deny")
+            if offer:
+                assert c.act(NEXT, says=offer) == [] and not c.asked and c.reply == offer, (c.asked, c.reply)
+            assert c.act(NEXT, words=words, answer="deny") == [] and len(c.asked) == again, (offer, words, c.asked)
+            if again:
+                c.act(NEXT, says=offer)
+                assert c.act(NEXT, words=words) == [SENT_NEXT] and len(c.asked) == 1, c.asked
     # A small model can take the wrong row. It's told which one that was, and can still take the right one.
     with chat() as c:
         c.window.targets = dict(e1=row("Blue tent", 1), e3=row("Red tent", 2))
@@ -1993,6 +2008,7 @@ def a_denied_button_waits_to_be_asked_for():
         for words, says, shown in (
             ("TAKE IT OUT, the red one.", "The blue tent IS GONE.", held),  # says it was done
             ("PLEASE DO the red one.", "There's no button for that.", held),  # asked for a press
+            ("SWAP OUT the red one.", "The blue tent is still there.", held),  # asked for a change, and it took the wrong row
             ("TAKE IT OUT of this page and into a poem.", "Open until five.", "Open until five."),  # asked for words
         ):
             assert c.act(NEXT, words=words, says=says) == [] and not c.asked, c.asked

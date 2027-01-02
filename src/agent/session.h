@@ -226,6 +226,7 @@ private:
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
     std::string heldBack; // a press they said no to before, named for the person
+    bool heldRow = false; // that one shares its name with others
     // A small model was told it may press a button to find an answer. It can't
     // tell a question from a request well enough, so no press then goes unasked,
     // also on another site or at a higher level. A list of them still shares
@@ -983,6 +984,7 @@ private:
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
   bool claimsAPress(Turn &turn, const std::string &answer);
+  bool wantsAChange(Turn &turn);
   bool saysItIsDone(Turn &turn, const std::string &answer);
   bool onlyTheSearch(Turn &turn, const std::string &answer);
   std::string afterUnchangedPress(Turn &turn, const std::string &answer);
