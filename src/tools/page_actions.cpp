@@ -400,6 +400,37 @@ optional<ButtonPress> buttonPress(const LivePage &page, const PageStep &step) {
                      step.alike > 1 ? step.near : step.pressContext, step.alike};
 }
 
+bool DeniedPress::same(const DeniedPress &other) const {
+  // An older window gives no key for the address, and not every button has one
+  // for what's around it.
+  const bool samePage = page.empty() || other.page.empty()
+                            ? document == other.document
+                            : page == other.page;
+  return samePage && origin == other.origin && role == other.role &&
+         name == other.name && under == other.under && near == other.near &&
+         around == other.around &&
+         (context.empty() || other.context.empty() || context == other.context);
+}
+
+optional<DeniedPress> deniedPress(const LivePage &page, const PageStep &step) {
+  // Enter and Space press a button as a click does. In a field they don't.
+  const bool presses =
+      step.act == "click" || ((step.key == "Enter" || step.key == "Space") &&
+                              (step.role == "button" || step.role == "link"));
+  if (!presses || step.name.empty())
+    return nullopt;
+  string near;
+  if (step.alike > 1) {
+    // Only the words in its row tell it apart: its number changes as rows move.
+    near = stringAt(step.target, "near");
+    if (near.empty() || near.find("[private]") != string::npos)
+      return nullopt;
+  }
+  return DeniedPress{page.origin, step.pressPage, page.document, step.role,
+                     step.name,   step.under,     near,          step.around,
+                     step.pressContext};
+}
+
 bool effectAsks(const string &effect) { return effect != "none"; }
 bool alwaysAsks(const PageStep &step) {
   return step.doubted || effectAsks(step.effect) || !step.alwaysAsks.empty();

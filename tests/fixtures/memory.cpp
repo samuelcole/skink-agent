@@ -110,11 +110,38 @@ public:
                                                                 : "No.";
         return reply;
       }
+      if (words.find("Is the user saying yes to what the assistant said about") != string::npos) {
+        reply.content = words.find("like me to press Next?") != string::npos &&
+                                (words.find("SOUNDS GOOD") != string::npos ||
+                                 words.find("MAKE A TABLE") != string::npos)
+                            ? "Yes."
+                            : "No.";
+        return reply;
+      }
+      if (words.find("Is that only a go-ahead") != string::npos) {
+        reply.content = words.find("SOUNDS GOOD") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("instead of only answering in words?") != string::npos) {
+        reply.content = words.find("SWAP OUT") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
+      if (words.find("Does the answer claim that the assistant did") != string::npos) {
+        reply.content = words.find("IS GONE") != string::npos ? "Yes." : "No.";
+        return reply;
+      }
       if (words.find("say that this was done?") != string::npos) {
         reply.content = words.find("answered: \"OK\"") != string::npos ||
                                 words.find("RESERVED") != string::npos
                             ? "Yes."
                             : "No.";
+        return reply;
+      }
+      if (words.find("to be pressed after all?") != string::npos) {
+        reply.content = words.find("AFTER ALL PLEASE") != string::npos ? "Yes."
+                        : words.find("Thanks!") != string::npos        ? "No, they're only saying thanks."
+                        : words.find("NOT SURE") != string::npos       ? "Perhaps."
+                                                                       : "No.";
         return reply;
       }
       if (words.find("a step in doing what the user wants?") != string::npos) {

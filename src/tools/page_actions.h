@@ -65,6 +65,16 @@ struct ButtonPress {
 };
 // No identity from a ref, an ordinal alone, or text clipped for display.
 std::optional<ButtonPress> buttonPress(const LivePage &page, const PageStep &step);
+// A button or other control the person said no to. Looser than ButtonPress: a
+// wrong match only leaves out a question, which they can ask for, and never
+// presses anything.
+struct DeniedPress {
+  std::string origin, page, document, role, name, under, near, around, context;
+  bool same(const DeniedPress &other) const;
+};
+// Nothing if the step presses nothing, or if it can't be told from the others
+// with its name.
+std::optional<DeniedPress> deniedPress(const LivePage &page, const PageStep &step);
 // The window's answer to webpane_targets, or nothing if it doesn't name a page.
 std::optional<LivePage> livePage(const nlohmann::json &result);
 // Adds what the window says each element is and why it always asks. Returns

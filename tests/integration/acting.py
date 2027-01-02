@@ -134,14 +134,17 @@ class Chat:
         assert "result" in reply, reply
         self.sid = sid or reply["result"]["sessionId"]
 
-    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go.", typed=False, private=None):
+    def do(self, *calls, answer="allow", on_ask=None, ended="end_turn", words="Go.", typed=False, private=None, says=None):
         """One turn that makes exactly these calls. Returns the steps the page was sent."""
         self.window.calls.clear()
         self.window.described.clear()
         self.asked, self.said, self.updates, self.answer, self.on_ask, self.lines = [], [], [], answer, on_ask, []
         self.worded = getattr(self, "worded", [])
         self.reply = ""
-        script = json.dumps([dict(name="pages__" + name, arguments=args) for name, args in calls])
+        script = [dict(name="pages__" + name, arguments=args) for name, args in calls]
+        if says:
+            script[-1]["answer"] = says
+        script = json.dumps(script)
         meta = dict(_meta=dict(skinkTyped=True)) if typed else {}
         if private is not None:
             meta.setdefault("_meta", {})["privateBrowsing"] = private
@@ -354,9 +357,11 @@ def what_matters_never_shares_a_yes():
             assert c.said[0][1].startswith("Denied.") and "2. Done" in c.said[0][1] and "3." not in c.said[0][1], c.said
             assert c.reply == "Skink did the first part and left the rest.", c.reply
             # First in line, nothing comes before its question.
+            c.open()
             c.answers = ["deny"]
             assert c.act(pay, NEXT) == [] and shown(c) == [1], c.said
             # Two in a row are two questions, the second only after a fresh look.
+            c.open()
             assert len(c.act(pay, pay)) == 1 and shown(c) == [1], c.said
     with chat() as c:
         # An ordinary step that turns into a form that sends, after the yes.
@@ -645,11 +650,11 @@ def stops_when_something_changes():
         assert c.said and "1. Done" in c.said[0][1] and "3. Not done: the user stopped it" in c.said[0][1], c.said
         c.window.during = None
         assert c.act(NEXT) == [SENT_NEXT], c.said
-    # After a no, it says so, and the next message starts afresh.
+    # After a no, it says so, and the next message can ask for it.
     with chat() as c:
         c.act(NEXT, answer="deny")
         assert c.reply == "Skink didn't do that." and c.updates[0]["_meta"]["skink"]["permission"] == "denied"
-        assert c.act(NEXT) == [SENT_NEXT] and c.reply == "OK", c.reply
+        assert c.act(NEXT, words="AFTER ALL PLEASE.") == [SENT_NEXT] and c.reply == "OK", c.reply
     # A window that doesn't say it worked hasn't said it worked.
     with chat(OWN) as c:
         c.window.results = [dict()]
@@ -900,10 +905,13 @@ def the_chat_says_what_was_done():
         for answer in ("deny", None):
             c.act(NEXT, typing, answer=answer)
             assert c.lines == [left("Left 2 things alone")], c.lines
+            c.open()
         c.act(NEXT, NEXT, typing, dict(ref="form", do="click", **WHY), answer="deny")
         assert c.lines == [left("Left 3 things alone")], c.lines
+        c.open()
         c.act(NEXT, answer="deny")
         assert c.lines == [left("Left “Next” alone")], c.lines
+        c.open()
         c.act(NEXT, dict(ref="form", do="click", **WHY), typing, answer="allow",
               on_ask=lambda: setattr(c, "answer", "allow" if len(c.asked) == 1 else "deny"))
         assert c.lines == [done("Clicked “Next”"), left("Left “Place hold” alone")], c.lines
@@ -1198,7 +1206,7 @@ def something_they_did_not_ask_for_is_not_pressed():
             def before_answer():
                 assert all(name != "webpane_act" for name, *_ in c.window.calls), c.window.calls
             for answer in ("deny", "nothing", "allow"):
-                assert c.act(NEXT, answer=answer, on_ask=before_answer) == ([SENT_NEXT] if answer == "allow" else []), c.said
+                assert c.act(NEXT, answer=answer, on_ask=before_answer, words="AFTER ALL PLEASE.") == ([SENT_NEXT] if answer == "allow" else []), c.said
                 ask, = c.asked
                 step, = ask["_meta"]["skink"]["ask"]["steps"]
                 assert step["page"]["name"] == "Something else" and step["agent"] == WHY, step
@@ -1211,6 +1219,7 @@ def something_they_did_not_ask_for_is_not_pressed():
                                 "There was no answer, so Skink didn't do that.")
                     assert c.reply == expected, c.reply
             assert c.do(act, act, answer="deny") == [] and len(c.asked) == 1, c.asked
+            c.open()
             c.answers = ["allow", "deny"]
             assert c.do(act, act) == [SENT_NEXT] and len(c.asked) == 2, c.asked
             # The existing harmlessness check can still require a question independently.
@@ -1232,11 +1241,11 @@ def a_doubted_press_is_the_persons_to_decide():
             c.window.targets["e2"] = dict(PLAIN, role="textbox", name="Something else")
             for step in (dict(ref="e2", do="type", text="Monday", **WHY),
                          dict(ref="e1", do="press", key="Enter", **WHY)):
-                assert c.act(step, answer="deny") == [] and named(c) == [["Something else"]], c.asked
+                assert c.act(step, answer="deny", words="AFTER ALL PLEASE.") == [] and named(c) == [["Something else"]], c.asked
             # Even after consent, a renamed element no longer matches the question.
             def rename():
                 c.window.targets["e1"] = dict(PLAIN, name="Renamed")
-            assert c.act(NEXT, on_ask=rename) == [] and named(c) == [["Something else"]], c.said
+            assert c.act(NEXT, on_ask=rename, words="AFTER ALL PLEASE.") == [] and named(c) == [["Something else"]], c.said
 
 
 def a_doubted_choice_is_the_persons_to_decide():
@@ -1701,7 +1710,7 @@ def a_long_page_is_never_said_to_be_unchanged():
         c.window.targets = {"e1": dict(PLAIN, name="Something else")}
         for shown in (listed, part, same):
             c.window.results = [shown]
-            assert c.do(look, act, answer="deny") == [] and len(c.asked) == 1, c.said
+            assert c.do(look, act, answer="deny", words="AFTER ALL PLEASE.") == [] and len(c.asked) == 1, c.said
             step, = c.asked[0]["_meta"]["skink"]["ask"]["steps"]
             assert step["page"]["name"] == "Something else", step
         c.window.targets = {"e1": PLAIN}
@@ -1737,10 +1746,12 @@ def a_press_nobody_is_asked_about_gets_a_second_look():
         c.window.targets["e1"] = named("Remove")
         assert c.act(NEXT, answer="deny") == [] and c.reply == "Skink didn't do that.", c.reply
         # In the middle of a list, what came before is done, and it gets its own question.
+        c.open()
         c.window.targets["e3"] = named("Next")
         assert c.act(dict(ref="e3", do="click", **WHY), typing, NEXT, answer="deny") == [dict(ref="e3", do="click"), dict(ref="e2", do="type", text="made-up words")], c.said
         assert len(c.asked) == 1 and len(c.asked[0]["_meta"]["skink"]["ask"]["steps"]) == 1, c.asked
         # A key that presses a button is a press too. Typing isn't.
+        c.open()
         assert c.act(dict(ref="e1", do="press", key="Enter", **WHY), answer="deny") == [], c.said
         c.window.targets["e2"] = dict(PLAIN, role="textbox", name="Remove")
         assert len(c.act(typing)) == 1 and c.asked == [], c.asked
@@ -1892,7 +1903,141 @@ def nothing_more_after_a_no():
                  ("set_site_level", dict(level="act_on_own", reason="to go on")), ("webpane_open", dict(url="https://library.example/more"))]
         c.do(*calls, answer="deny")
         assert len(c.asked) == 1 and not [n for n, *_ in c.window.calls if n != "webpane_targets"], (c.asked, c.window.calls)
-        assert c.act(NEXT) == [SENT_NEXT], "a new message starts afresh"
+        other = dict(ref="e3", do="click", **WHY)
+        c.window.targets["e3"] = dict(PLAIN, name="More")
+        assert c.act(other) == [dict(ref="e3", do="click")], "a new message starts afresh"
+
+
+def a_denied_button_waits_to_be_asked_for():
+    """After Deny, a later message brings the question back only by asking for that button."""
+    again = dict(words="AFTER ALL PLEASE.")
+    page = "12345678-abcd-abcd-abcd-123456789012"
+    other_page = "abcdef01-abcd-abcd-abcd-123456789012"
+    row = lambda name, nth: dict(PLAIN, name="Remove", near=name, alike=2, nth=nth)
+    for acting in (None, OWN):
+        with chat(acting) as c:
+            quiet = lambda *steps, **how: (c.act(*steps, **how), len(c.asked)) == ([], 0)
+            asked = lambda *steps, **how: (c.act(*steps, answer="deny", **how), len(c.asked)) == ([], 1)
+            doubtful = dict(NEXT, effect="unsure")  # asks at any level
+            assert asked(doubtful), c.said
+            for _ in range(2):
+                assert quiet(NEXT, words="Thanks!"), (c.asked, c.window.calls)
+            assert "said no" in c.said[-1][1] and "Nothing was done" in c.said[-1][1], c.said
+            assert "Skink didn't do that." not in c.reply, c.reply
+            # When the model can't say, the person can.
+            assert asked(NEXT, words="NOT SURE"), c.asked
+            # By key, or among others: the same button.
+            assert quiet(dict(ref="e1", do="press", key="Enter", **WHY)), c.asked
+            assert quiet(dict(ref="e2", do="type", text="ferns", **WHY), NEXT), c.asked
+            # Asking for it brings the question back, also where nobody would be asked. A second no counts too.
+            assert asked(NEXT, **again) and quiet(NEXT), c.asked
+            # A yes takes the no back.
+            assert c.act(NEXT, **again) == [SENT_NEXT] and len(c.asked) == 1, c.asked
+            assert c.act(NEXT) == [SENT_NEXT], c.asked
+    with chat() as c:
+        quiet = lambda *steps: (c.act(*steps), len(c.asked)) == ([], 0)
+        asked = lambda *steps: (c.act(*steps, answer="deny"), len(c.asked)) == ([], 1)
+        # Any part of a list they said no to.
+        c.window.targets["e3"] = dict(PLAIN, name="More")
+        more = dict(ref="e3", do="click", **WHY)
+        assert asked(NEXT, more) and quiet(more) and quiet(NEXT), c.asked
+        # Nobody answering isn't a no, nor is writing back.
+    for answer in ("nothing", "reply"):
+        with chat(SKINK_TEST_PERMISSION_SECONDS="1") as c:
+            assert c.act(NEXT, answer=answer) == [] and len(c.asked) == 1, c.asked
+            assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1, c.asked
+    # What counts as the same button: (before, after, the same?)
+    before = dict(target=PLAIN, page=dict(pressPage=page), around="Adults 12")
+    cases = (
+        ("reloaded", dict(page=dict(pressPage=page, document="doc-2")), True),
+        ("another address", dict(page=dict(pressPage=other_page)), False),
+        ("another heading", dict(target=dict(PLAIN, under="Your basket")), False),
+        ("other words beside it", dict(around="Adults 15"), False),
+        ("another name", dict(target=dict(PLAIN, name="Forward")), False),
+        ("an older window, same document", dict(page={}), True),
+        ("an older window, another document", dict(page=dict(document="doc-2")), False),
+        ("rows moved", dict(target=row("Blue tent", 2)), True),
+        ("another row", dict(target=row("Red tent", 1)), False),
+        ("a row it can't tell apart", dict(target=row("", 1)), False),
+        ("a hidden row", dict(target=row("[private]", 1)), False),
+    )
+    for what, change, same in cases:
+        with chat() as c:
+            def show(facts):
+                c.window.page = dict(dict(origin=ORIGIN, document="doc-1"), **facts["page"])
+                c.window.targets, c.window.around = dict(e1=facts["target"]), facts["around"]
+            start = dict(before)
+            if "older window" in what:
+                start["page"] = {}
+            elif "row" in what:
+                start["target"] = row("Blue tent", 1) if change["target"]["near"] not in ("", "[private]") else change["target"]
+            show(start)
+            assert c.act(NEXT, answer="deny") == [] and len(c.asked) == 1, (what, c.asked)
+            show(start | change)
+            c.act(NEXT, answer="deny")
+            assert len(c.asked) == (0 if same else 1), (what, c.asked)
+    # A yes to Skink's own offer asks for it, and still needs Allow. A yes to anything else doesn't.
+    for offer, words, again in (
+        ("Would you like me to press Next?", "SOUNDS GOOD.", True),
+        ("Would you like me to press Next?", "Thanks!", False),
+        ("Would you like me to press Next?", "MAKE A TABLE of it.", False),  # a task of its own
+        ("Would you like a packing list?", "SOUNDS GOOD.", False),
+        (None, "SOUNDS GOOD.", False),
+    ):
+        with chat() as c:
+            c.act(NEXT, answer="deny")
+            if offer:
+                assert c.act(NEXT, says=offer) == [] and not c.asked and c.reply == offer, (c.asked, c.reply)
+            assert c.act(NEXT, words=words, answer="deny") == [] and len(c.asked) == again, (offer, words, c.asked)
+            if again:
+                c.act(NEXT, says=offer)
+                assert c.act(NEXT, words=words) == [SENT_NEXT] and len(c.asked) == 1, c.asked
+    # A small model can take the wrong row. It's told which one that was, and can still take the right one.
+    with chat() as c:
+        c.window.targets = dict(e1=row("Blue tent", 1), e3=row("Red tent", 2))
+        press = lambda ref: ("webpane_act", dict(actions=[dict(ref=ref, do="click", **WHY)]))
+        assert c.do(press("e1"), answer="deny") == [] and len(c.asked) == 1, c.asked
+        assert c.do(press("e1"), press("e3")) == [dict(ref="e3", do="click")] and len(c.asked) == 1, c.said
+        assert "next to “Blue tent”" in c.said[0][1] and "by its own ref" in c.said[0][1], c.said
+        assert c.asked[0]["_meta"]["skink"]["ask"]["steps"][0]["page"]["near"] == "Red tent", c.asked
+    # Asked to do something, with only that held back, Skink says so itself: the model said the wrong item was gone.
+    with chat() as c:
+        c.window.shows = dict(host="library.example", path="/", title="Library")
+        c.window.targets = dict(e1=row("Blue tent", 1), e3=row("Red tent", 2))
+        c.act(NEXT, answer="deny")
+        held = "Nothing was pressed. Skink picked “Remove” next to “Blue tent”, but you said no to that one earlier. If you've changed your mind, ask for it again."
+        for words, says, shown in (
+            ("TAKE IT OUT, the red one.", "The blue tent IS GONE.", held),  # says it was done
+            ("PLEASE DO the red one.", "There's no button for that.", held),  # asked for a press
+            ("SWAP OUT the red one.", "The blue tent is still there.", held),  # asked for a change, and it took the wrong row
+            ("TAKE IT OUT of this page and into a poem.", "Open until five.", "Open until five."),  # asked for words
+        ):
+            assert c.act(NEXT, words=words, says=says) == [] and not c.asked, c.asked
+            assert c.reply == shown, (words, c.reply)
+        # A page opened or searched for them since is what the answer is about.
+        press = ("webpane_act", dict(actions=[NEXT]))
+        for first, then in (((press,), dict(url=ORIGIN + "/hours")), ((press,), dict(url=ORIGIN, search="ferns")),
+                            ((), dict(url=ORIGIN, search="ferns"))):
+            c.window.searches = True
+            led = dict(content=[dict(type="text", text=json.dumps(dict(url=ORIGIN + "/s", note="This is where the site's own search led.")))])
+            c.window.results = [led] if "search" in then else []
+            c.do(*first, ("webpane_open", then), *(() if first else (press,)), words="PLEASE DO TAKE IT OUT.", says="Open until five.")
+            assert c.reply == "Open until five." and not c.asked, (first, then, c.reply)
+        # A question keeps its answer, and so does a later message.
+        assert c.act(NEXT) == [] and c.reply == "OK", c.reply
+        assert c.do(words="TAKE IT OUT, the red one.") == [] and "said no" not in c.reply, c.reply
+    # It's this task's, lasts while the app runs, and is never saved.
+    with tempfile.TemporaryDirectory() as where:
+        with chat(where=where) as c:
+            first = c.sid
+            c.act(NEXT, answer="deny")
+            c.open(first)
+            assert c.act(NEXT) == [] and not c.asked, c.asked
+            c.open()
+            assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1, c.asked
+        with chat(where=where) as c:
+            c.open(first)
+            assert c.act(NEXT) == [SENT_NEXT] and len(c.asked) == 1, c.asked
 
 
 def left_steps(count, label="Review"):
@@ -2146,7 +2291,7 @@ def only_a_window_that_offers_it_goes_further():
             assert c.act(NEXT, answer="deny") == [], saved
             status, text = c.level("act_on_own")
             assert "always asks first" in text and not c.asked, (saved, text)
-            c.act(NEXT)
+            c.act(NEXT, words="AFTER ALL PLEASE.")
             assert len(c.asked) == 1, saved
             # Nor does "without asking first" carry over to a smaller step up.
             c.level("guide")
@@ -2904,8 +3049,9 @@ closing = (only_an_explicit_close_withdraws_for_good, a_hand_back_stops_wherever
            a_close_waits_its_turn_for_another_store)
 # A test of its own, "closing", so that neither runs out of time.
 for check in ((retry_names_only_a_press_already_done_in_this_task,) if "repeat-press" in sys.argv[2:]
+              else (a_denied_button_waits_to_be_asked_for,) if "denied" in sys.argv[2:]
               else closing if "closing" in sys.argv[2:] else
-              (retry_names_only_a_press_already_done_in_this_task,
+              (retry_names_only_a_press_already_done_in_this_task, a_denied_button_waits_to_be_asked_for,
                replying_instead_of_allowing_keeps_the_memory_warning, skinks_own_answer_keeps_the_memory_warning,
               going_further_reads_in_plain_words, only_a_yes_can_follow_the_task_into_the_background,
               asks_unless_the_person_said_otherwise, the_question_says_who_says_what,

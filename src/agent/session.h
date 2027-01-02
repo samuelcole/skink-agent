@@ -225,6 +225,8 @@ private:
     // They asked for something to be done on the page, and a small model was
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
+    std::string heldBack; // a press they said no to before, named for the person
+    bool heldRow = false; // that one shares its name with others
     // A small model was told it may press a button to find an answer. It can't
     // tell a question from a request well enough, so no press then goes unasked,
     // also on another site or at a higher level. A list of them still shares
@@ -791,6 +793,9 @@ private:
     std::string pressedSince;
     // For wording the next question only. Never saved or given to a model.
     std::deque<ButtonPress> confirmedPresses;
+    // What the person pressed Deny for in this task. The local model's later
+    // tries don't bring the question back unless they ask for it. Never saved.
+    std::deque<DeniedPress> deniedPresses;
     // Whether the window was told so. Until then there's nothing to take up.
     bool leftOffered = false;
     // How often the person closed the task's last page. A step that was left
@@ -988,9 +993,12 @@ private:
   // question of its own, about that button alone: anything but a clear no asks.
   bool surelyHarmless(Turn &turn, const LivePage &page, const PageStep &step);
   bool notAskedFor(Turn &turn, const LivePage &page, const PageStep &step);
+  bool stillDenied(Turn &turn, const LivePage &page, const PageStep &step);
   bool asksBeforePress(const Turn &turn) const;
   bool pressable(const Turn &turn) const;
   bool wantsItDone(Turn &turn, const std::string &answer);
+  bool claimsAPress(Turn &turn, const std::string &answer);
+  bool wantsAChange(Turn &turn);
   bool saysItIsDone(Turn &turn, const std::string &answer);
   bool onlyTheSearch(Turn &turn, const std::string &answer);
   std::string afterUnchangedPress(Turn &turn, const std::string &answer);

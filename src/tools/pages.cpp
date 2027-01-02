@@ -1059,11 +1059,42 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
     return unmade("The name of the list, entry or group is too long to show "
                   "in a question in full. Leave that "
                   "action out, and ask the user to choose it themselves.");
+  auto &denied = turn.chat->deniedPresses;
+  const auto sameAs = [&](const PageStep &step) {
+    return [press = deniedPress(*page, step)](const DeniedPress &past) {
+      return press && past.same(*press);
+    };
+  };
   // A small model can be wrong about what fits. Ask about that live step
   // alone: neither the site's acting level nor a yes to other steps covers it.
   for (auto &step : steps) {
     step.pressPage = page->pressPage;
-    step.doubted = notAskedFor(turn, *page, step);
+    const bool refused = turn.localTurn && turn.judge &&
+                         ranges::any_of(denied, sameAs(step));
+    if (refused && stillDenied(turn, *page, step)) {
+      require(!turn.stopped);
+      // Which of several it was: a small model takes the wrong row, and then
+      // says that the right one has no button.
+      const bool several = turn.heldRow = step.alike > 1;
+      turn.heldBack = quotedName(step) +
+                      (several ? " next to “" + step.near + "”" : "");
+      // It sees its own try, and wrote "after clicking the button", more so
+      // when told that nothing was tried. It copies a true sentence, and told
+      // to answer first, it still gives what the page shows.
+      return unmade(
+          turn.heldBack + " is waiting for the user's yes. They said no to it "
+          "earlier, and this message doesn't ask for it. " +
+          (several ? "If they mean another " + quotedName(step) +
+                         ", press that one, by its own ref. Otherwise: "
+                   : "") +
+          "Now write your answer in two parts. First, everything the page shows "
+          "that helps with their message. Second, only if they want something "
+          "that's behind that " + siteText(step.role, 40) +
+          ", this sentence: \"I haven't pressed " + turn.heldBack +
+          ", because you said no to it. Ask me to if you'd like me to now.\"");
+    }
+    // Asking for it after a no brings the question back, never the press.
+    step.doubted = refused || notAskedFor(turn, *page, step);
   }
   require(!turn.stopped);
   // The step as the page has it now, or nothing if the page is another one or
@@ -1095,6 +1126,16 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         throw;
       permission = "expired"; // the steps before it still have to be told
     }
+    if (permission == "denied" || permission == "allowed")
+      for (const auto &step : shown) {
+        std::erase_if(denied, sameAs(step));
+        auto press = deniedPress(*page, step);
+        if (permission == "allowed" || !press)
+          continue;
+        if (denied.size() >= 64)
+          denied.pop_front();
+        denied.push_back(std::move(*press));
+      }
     return permission == "allowed";
   };
   // Says in the chat what became of a step, at once: a crash or a stop right
@@ -2621,6 +2662,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     turn.chat->look = {}; // another page now
     turn.chat->pressedSince.clear();
     turn.changedNothing.clear();
+    turn.heldBack.clear(); // the answer is about this page
     turn.unseenStep = false;
   }
   // Only a look at the whole page shows whether a press changed it. A long page

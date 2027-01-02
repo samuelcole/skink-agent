@@ -915,6 +915,34 @@ bool Session::wantsItDone(Turn &turn, const string &answer) {
                       "instead of asking for information?",
                   true) == "yes");
 }
+// Whether they asked for a change to the page, after the model took one of
+// several buttons with the same name. wantsItDone() misses "Take the mug out."
+bool Session::wantsAChange(Turn &turn) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "A user with a web page open tells an assistant: " +
+                     json(siteText(turn.asked, 600)).dump() +
+                     "\nTo do this, does the assistant have to change what's on "
+                     "the page or in the user's account, instead of only "
+                     "answering in words?",
+                 true) == "yes";
+}
+// The same after a press was held back. saysItIsDone() asks about what they
+// wanted, so it misses an answer that says the wrong item is gone, and it takes
+// a translation or a sum they asked for as done.
+bool Session::claimsAPress(Turn &turn, const string &answer) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  return yesOrNo(turn, *turn.judge,
+                 "An assistant was about to press " + json(turn.heldBack).dump() +
+                     " on a web page, but it was stopped. It pressed nothing "
+                     "and changed nothing.\nThe user had said: " +
+                     json(siteText(turn.asked, 600)).dump() +
+                     "\nThe assistant answered: " +
+                     json(siteText(answer, 2000)).dump() +
+                     "\nDoes the answer claim that the assistant did or "
+                     "changed something on the page?",
+                 true) == "yes";
+}
 // Whether an answer says it was done. Asked only when nothing was pressed or
 // typed, so then it isn't true: a small model wrote "Successfully pressed".
 bool Session::saysItIsDone(Turn &turn, const string &answer) {
@@ -1013,6 +1041,19 @@ string Session::afterUnchangedPress(Turn &turn, const string &answer) {
   return kept.empty() ? warning : kept + "\n\n" + warning;
 }
 
+// What a short reply such as "yes" answers. A question comes last in it.
+static string endOfLastAnswer(const vector<common_chat_msg> &history) {
+  const auto last = find_if(history.rbegin(), history.rend(), [](const auto &m) {
+    return m.role == "assistant" && !m.content.empty();
+  });
+  if (last == history.rend())
+    return "";
+  const string &said = last->content;
+  size_t cut = said.size() > 400 ? said.size() - 400 : 0;
+  while (cut && cut < said.size() && (said[cut] & 0xC0) == 0x80)
+    ++cut; // mid UTF-8 sequence
+  return said.substr(cut);
+}
 // Whether a small model thinks the step doesn't fit the request. That calls
 // for a separate question, even when the step could otherwise go ahead.
 bool Session::notAskedFor(Turn &turn, const LivePage &page,
@@ -1025,20 +1066,7 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
   };
   // "Yes" and "the second one" mean nothing without what they answer. What it
   // asked them comes last.
-  string before;
-  const auto &history = turn.chat->history;
-  const auto last = find_if(history.rbegin(), history.rend(), [](const auto &m) {
-    return m.role == "assistant" && !m.content.empty();
-  });
-  if (last != history.rend()) {
-    before = last->content;
-    if (before.size() > 400) {
-      size_t cut = before.size() - 400;
-      while (cut < before.size() && (before[cut] & 0xC0) == 0x80)
-        ++cut; // mid UTF-8 sequence
-      before = before.substr(cut);
-    }
-  }
+  const string before = endOfLastAnswer(turn.chat->history);
   const string control = siteText(step.role, 40);
   return yesOrNo(turn, *turn.judge,
                  (before.empty() ? ""
@@ -1052,6 +1080,45 @@ bool Session::notAskedFor(Turn &turn, const LivePage &page,
                      ".\nIs using that " + control +
                      " a step in doing what the user wants?",
                  true) == "no";
+}
+// Whether their no to this button still stands: nothing in the new message asks
+// for it. A question the button would help with doesn't. In doubt, they're asked.
+// "Sounds good" asks for it only if Skink had just offered to press it.
+bool Session::stillDenied(Turn &turn, const LivePage &page,
+                          const PageStep &step) {
+  turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(20);
+  const auto quoted = [](const string &text, size_t most) {
+    return json(siteText(text, most)).dump();
+  };
+  const string before = endOfLastAnswer(turn.chat->history);
+  // Told that the button waits for a yes, it also knows "the page is waiting for
+  // confirmation" for an offer. Asked if there was one, it didn't. But it took
+  // "Make a table of the prices" for a yes too, so that's ruled out first.
+  if (!before.empty() &&
+      yesOrNo(turn, *turn.judge,
+              "A user wrote to an assistant: " + quoted(turn.asked, 600) +
+                  "\nIs that only a go-ahead, such as \"yes\" or \"do it\", with "
+                  "no question or task of its own?",
+              true) == "yes" &&
+      yesOrNo(turn, *turn.judge,
+              "The " + siteText(step.role, 40) + " " + quoted(step.name, 256) +
+                  " is waiting for the user's yes. The assistant said: " +
+                  quoted(before, 400) +
+                  "\nThe user answered: " + quoted(turn.asked, 600) +
+                  "\nIs the user saying yes to what the assistant said about " +
+                  quoted(step.name, 256) + "?",
+              true) == "yes")
+    return false;
+  return yesOrNo(turn, *turn.judge,
+                 "An assistant asked the user if it could press the " +
+                     siteText(step.role, 40) + " " + quoted(step.name, 256) +
+                     (step.alike > 1 ? " next to " + quoted(step.near, 80) : "") +
+                     " under " +
+                     quoted(step.under.empty() ? siteOf(page.origin) : step.under, 160) +
+                     " on a web page. The user said no, so it wasn't pressed.\n"
+                     "Then the user wrote: " + quoted(turn.asked, 600) +
+                     "\nAre they now asking for that " + siteText(step.role, 40) +
+                     " to be pressed after all?") == "no"; // "No, they're only saying thanks" is one
 }
 // Whether a message sent after an answer was cut short asks for the rest of it.
 string Session::meansGoOn(Turn &turn, Provider &provider, const string &message,
@@ -2034,6 +2101,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneSteps.clear();
     turn.undoneShown.clear();
     turn.emptyTold.clear();
+    turn.heldBack.clear();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
     turn.siteSearched = false;
     // Pressed for an earlier message and never looked at: this answer isn't
@@ -2428,6 +2496,20 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                 }
                 if (turn.wantsDone && !looked && canPress && !streaming) {
                   lookFirst("look-first");
+                } else if (says && !turn.heldBack.empty() &&
+                           (turn.wantsDone || claimsAPress(turn, got.content) ||
+                            (turn.heldRow && wantsAChange(turn))) &&
+                           !(turn.siteSearched && onlyTheSearch(turn, got.content))) {
+                  // Known, so not left to the model: it took the wrong row, was
+                  // held back, and said that item was gone. Writing or advice
+                  // that claims no press keeps its answer.
+                  const string truth =
+                      "Nothing was pressed. Skink picked " + turn.heldBack +
+                      ", but you said no to that one earlier. If you've "
+                      "changed your mind, ask for it again.";
+                  if (streaming)
+                    chunk("\n\n" + truth); // already on screen
+                  got.content = streaming ? got.content + "\n\n" + truth : truth;
                 } else if (turn.wantsDone && says &&
                            saysItIsDone(turn, got.content) &&
                            !(turn.siteSearched && onlyTheSearch(turn, got.content))) {

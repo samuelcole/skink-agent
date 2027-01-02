@@ -1228,6 +1228,7 @@ void Session::openChat(Provider &provider, const json &p, bool load, bool peek,
     bound.leftNotice = open->second.leftNotice;
     bound.toldNoMemory = open->second.toldNoMemory;
     bound.confirmedPresses = std::move(open->second.confirmedPresses);
+    bound.deniedPresses = std::move(open->second.deniedPresses);
     // Keep the stronger passage refusal alongside the live word exception.
     bound.recalledTexts = std::move(open->second.recalledTexts);
     bound.searchWords = std::move(open->second.searchWords);
