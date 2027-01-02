@@ -1688,6 +1688,11 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     const string address =
         asTyped(wanted, {turn.typedNow, task.typedAddresses, turn.typedOpened},
                 task.seenSites, guided);
+    // Trying another search result opens that one or nothing.
+    if (!turn.before.url.empty() && !turn.before.tried && address != wanted) {
+      turn.before.over = true;
+      return "Not done. Answer the user now.";
+    }
     if (opening && withRootPath(address) != indexed.at("origin").get<string>() + "/")
       return "The address changed. The saved tool did not run.";
     if (turn.keepPage && withRootPath(address) == turn.requestedAddress)
@@ -1923,9 +1928,17 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                    "the tools it has now."
                  : "";
     };
+    // Trying another search result was Skink's idea, not theirs. So it may open
+    // that one page, and then only read it, point at it and answer.
+    const bool offLimits =
+        !turn.before.url.empty() && !mayStillUse(name) &&
+        (turn.before.tried || name != "pages__webpane_open");
     if (queued) {
       sentBack = true;
       text = *queued;
+    } else if (offLimits) {
+      sentBack = true;
+      text = "Not done. Read this page, or answer the user now.";
     } else if (siteSearch && args.at("search").get<string>().size() > kLongestSiteSearch) {
       // Words to look for, never a passage or what they wrote.
       sentBack = true;
@@ -2421,6 +2434,30 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
                        name == "pages__webpane_open" ||
                        name == "pages__webpane_close"))
     turn.unpointedRead = false;
+  if (name == "pages__webpane_open" && ran && !left && !sentBack) {
+    if (!failed && args.contains("url") && args.at("url").is_string())
+      turn.loaded = {args.at("url").get<string>(), ""};
+    turn.before.lost = failed && !turn.before.url.empty() &&
+                       turn.loaded.url == turn.before.url;
+  }
+  if (!turn.before.url.empty()) {
+    if (name == "pages__webpane_open" && !turn.before.tried) {
+      turn.before.tried = true;
+      turn.before.over = failed && !chat.denied;
+      // They never asked for that page, so it's not offered to them either.
+      if (left) {
+        turn.leftNote.clear();
+        chat.leftUndone = nullptr;
+      }
+    } else if (name == "pages__webpane_point" && ran && !left && !sentBack) {
+      turn.before.missed =
+          failed && args.contains("text") && args.at("text").is_string()
+              ? args.at("text").get<string>()
+              : "";
+    }
+    if (asksForPerson(turn.sid))
+      turn.before.over = true;
+  }
   if (turn.localTurn && failed && !left && turn.terminalReply.empty()) {
     const bool refused = turn.chat->denied;
     if (name == "pages__webpane_act" && !unmade && !asksForPerson(turn.sid)) {
@@ -2432,7 +2469,7 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       // The answer matters more than the highlight.
       text += "\nNothing is highlighted. Copy a shorter exact passage from "
               "what you read, or answer without pointing.";
-    } else if (name == "pages__webpane_open") {
+    } else if (name == "pages__webpane_open" && turn.before.url.empty()) {
       if (++turn.failedOpens >= 3 || !canLookUp(turn))
         turn.terminalReply = turn.failedOpens > 1
                             ? "The last page didn't open either."
@@ -2540,6 +2577,8 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
       string page = context;
       replace(page.begin(), page.end(), '[', '(');
       replace(page.begin(), page.end(), ']', ')');
+      turn.loaded.text = page;
+      turn.before.read = !turn.before.url.empty();
       turn.readPages.push_back(std::move(page));
       // The oldest go first. One is 12 KB at most: see toolContext().
       if (turn.readPages.size() > 3)

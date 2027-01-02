@@ -268,6 +268,25 @@ private:
     bool unpointedRead = false;
     bool sentBackPoint = false;
     bool searched = false;
+    bool triedAnother = false; // sent on to another search result, once a turn
+    // The last page that loaded this turn, with what was read there.
+    struct {
+      std::string url, text;
+    } loaded;
+    // While another search result is tried: the page that was open before it,
+    // what was read there, and the answer that came from it. Until the turn
+    // ends, only the other page can be read and pointed at.
+    struct {
+      std::string url, text, answer;
+      std::string missed; // the passage that wasn't on the other page
+      size_t said = 0;    // how much of the turn was already on screen
+      bool tried = false; // the other page was asked for
+      bool read = false;  // and read
+      bool over = false;  // it didn't open, or wants a person: answer stands
+      bool lost = false;  // nothing else loaded, and this one may be gone
+      bool shows = false; // the answer given is from this page, not the other
+      bool wanted = false; // it's from someone looking for the same thing
+    } before;
     // The window stopped saying what it offers, so nothing more is done.
     bool toolsLost = false;
     // Addresses in this turn's message, and which of them were tried.
@@ -680,6 +699,16 @@ private:
   }
   std::string controlRefusal(const Turn &turn) const;
   bool canLookUp(const Turn &turn) const;
+  static bool shownBefore(const Turn &turn);
+  static bool namesOpenSite(const Turn &turn);
+  static bool mayStillUse(const std::string &tool) {
+    return tool == "pages__webpane_read" || tool == "pages__webpane_snapshot" ||
+           tool == "pages__webpane_point";
+  }
+  common_chat_msg chooseAnswer(Turn &turn, Provider &provider,
+                               const std::string &asked, common_chat_msg got,
+                               bool usable);
+  void goBack(Turn &turn);
   void pointAtAnswer(Attempt &attempt, Provider &provider,
                      const std::vector<common_chat_msg> &messages);
   void record(Turn &turn, const std::string &visible, const std::string &note);
@@ -886,6 +915,12 @@ private:
   void pageClosed(const std::string &key);
   void endResumed(Turn &turn);
   bool asksMore(Turn &turn, Provider &provider, const std::string &message);
+  // wanted: the page is an advert from someone looking for the same thing.
+  enum class Gives { yes, no, wanted };
+  bool onlyLost(Turn &turn, Provider &provider, const std::string &asked,
+                const std::string &answer);
+  Gives givesIt(Turn &turn, Provider &provider, const std::string &asked,
+                const std::string &answer, const std::string &page);
   bool answeredAll(Turn &turn, Provider &provider, const std::string &asked,
                    const std::string &answer);
   bool pageUsed(Turn &turn, bool reporting = false);

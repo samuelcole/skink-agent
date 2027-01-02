@@ -7,6 +7,7 @@
 // SKINK_TEST_ONLINE makes it stand in for an online model.
 #include "providers/completion.h"
 #include "providers/provider.h"
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <thread>
@@ -25,6 +26,21 @@ public:
   }
   string start() override { return "fixture"; }
   common_chat_msg generate(const Generation &step) override {
+    // What Skink asks about an answer and its page. A reply with the question's
+    // own key in it is for that question alone. Without one it gets the usual
+    // answer, and isn't noted.
+    for (const auto &[words, key, usual] :
+         {array{"Is the user's question answered", "gives", "yes"},
+          array{"Is the writer of this page asking", "wanted", "no"},
+          array{"Is the user offering or selling", "offers", "no"},
+          array{"Is the user looking for a job", "job", "no"},
+          array{"Does the answer only say that", "lost", "no"}})
+      if (step.messages.back().content.find(words) != string::npos &&
+          !(next < script.size() && script.at(next).contains(key))) {
+        common_chat_msg reply;
+        reply.content = usual;
+        return reply;
+      }
     json seen = {{"messages", json::array()}, {"tools", json::array()}};
     for (const auto &m : step.messages)
       seen["messages"].push_back({{"role", m.role}, {"content", m.content}});
