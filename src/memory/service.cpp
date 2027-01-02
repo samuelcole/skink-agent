@@ -201,7 +201,8 @@ void MemoryService::route(json message) {
 }
 
 json MemoryService::sample(Provider &judge, const json &params,
-                           const atomic_bool &stop, bool inTurn) {
+                           const atomic_bool &stop, bool inTurn,
+                           const OtariAttempt *otari) {
   vector<common_chat_msg> messages;
   auto append = [&](string role, string text) {
     common_chat_msg item;
@@ -220,8 +221,10 @@ json MemoryService::sample(Provider &judge, const json &params,
   require(!messages.empty());
   // An online model may think for well over 1,000 tokens before it answers,
   // and one that runs out has judged nothing: the message isn't saved.
-  auto reply = judge.generate({inTurn ? "memory-turn" : "memory-behind",
-                               messages, {}, {}, false, &stop, 4096});
+  Generation step{inTurn ? "memory-turn" : "memory-behind",
+                  messages, {}, {}, false, &stop, 4096};
+  step.otari = otari;
+  auto reply = judge.generate(step);
   return {{"role", "assistant"},
           {"model", judge.id},
           {"stopReason", "endTurn"},
@@ -302,7 +305,7 @@ json MemoryService::request(const string &method, json params,
     const auto asked = Clock::now();
     json answer;
     try {
-      answer = sample(judge->get(), question.at("params"), stop, inTurn);
+      answer = sample(judge->get(), question.at("params"), stop, inTurn, judge->otari);
     } catch (...) {
     }
     lock.lock();

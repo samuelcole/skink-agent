@@ -213,6 +213,18 @@ void Session::serve(Provider *provider, const string &modelName) {
           busy = true;
           startWork(std::move(rest));
         }
+      } else if (m == "_skink/chat_provenance") {
+        require(provider && browserClient && !browserApprovals && p.size() == (p.contains("target") ? 3 : 2));
+        const string key = p.at("sessionId"), account = p.at("account");
+        require(!account.empty() && account.size() <= 256);
+        json classified = {{"priorUse", chatProvenance(key, account)}};
+        if (p.contains("target")) {
+          const auto crossing = retentionCrossing(key, p.at("target"));
+          classified["retentionCrossing"] = crossing;
+          if (crossing == "fromZero" && priorOtariNoTraining(key))
+            classified["priorOtariNoTraining"] = true;
+        }
+        result(id, std::move(classified));
       } else if (m == "_skink/leave") {
         // From the window, never a page. It carries no key and grants nothing.
         require(browserClient && p.size() == (p.contains("reason") ? 3 : 2));
@@ -526,6 +538,12 @@ void Session::serve(Provider *provider, const string &modelName) {
                         p.value("/_meta/privateBrowsing"_json_pointer, json()) == false;
         turn.writingContext.clear();
         const string model = routed ? (turn.localTurn ? "" : p.at("route").at("model").get<string>()) : modelName;
+        turn.aiSnapshot = nullptr;
+        if (browserClient && !browserApprovals && !turn.localTurn) {
+          auto ai = readAISnapshot(p.value("/_meta/skinkAI"_json_pointer, json()));
+          if (ai.is_object() && ai.at("model") == model)
+            turn.aiSnapshot = std::move(ai);
+        }
         if (!turn.useSteps || (!chat.writingAccount && !chat.history.empty()) ||
             (chat.writingAccount && (chat.writingAccount != target->left || chat.writingModel != model)))
           chat.mayContinue = false;

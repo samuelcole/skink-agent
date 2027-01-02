@@ -58,11 +58,13 @@ endfunction()
 agent_test(codex isolation)
 agent_test(codex-reuse codex_reuse)
 agent_test(gateway gateway)
+agent_test(chat-provenance gateway --chat-provenance)
 # Exercise the production timeouts once, not on every platform.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   agent_test(gateway-idle gateway --idle)
 endif()
 agent_test(turn-failures turn_failures)
+agent_test(turn-endings turn_endings)
 agent_test(frames frames)
 agent_test(local compat MODEL)
 agent_test(long-task long_task MODEL)
@@ -144,6 +146,10 @@ set_tests_properties(memory-approval PROPERTIES TIMEOUT 120)
 add_test(NAME memory-queue COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_queue.py" "$<TARGET_FILE:memory-agent>")
 set_tests_properties(memory-queue PROPERTIES TIMEOUT 120)
+add_test(NAME memory-wire COMMAND Python3::Interpreter
+  "${CMAKE_CURRENT_SOURCE_DIR}/integration/memory_wire.py"
+  "$<TARGET_FILE:skink-agent>" "$<TARGET_FILE:memory-agent>")
+set_tests_properties(memory-wire PROPERTIES TIMEOUT 300)
 add_test(NAME page-safety COMMAND Python3::Interpreter
   "${CMAKE_CURRENT_SOURCE_DIR}/integration/page_safety.py" "$<TARGET_FILE:memory-agent>"
   "$<TARGET_FILE:skink-agent>")
