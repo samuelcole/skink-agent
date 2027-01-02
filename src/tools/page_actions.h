@@ -89,6 +89,9 @@ nlohmann::json question(const LivePage &page,
                         const std::vector<PageStep> &steps);
 
 // At most this many bytes, never cutting a character in half.
+// The heading a line of a page's outline comes under, or nothing. Many rows have
+// the same "Add to basket", and only that says what it's for.
+std::string headingAbove(const std::string &outline, size_t lineStart);
 std::string shorten(std::string text, size_t most);
 
 // Why the window didn't take a step, in words for the model.

@@ -225,9 +225,11 @@ private:
     // They asked for something to be done on the page, and a small model was
     // about to answer without looking at what the page's buttons are.
     bool wantsDone = false;
-    // The page's line for the control that does it, and its ref in the latest
-    // look. And whether a press in the wrong row was sent back: once is enough.
-    std::string wantedLine, wantedRef;
+    // The page's line for the control that does it, the heading it's under, and
+    // its ref in the latest look. Whether a press in the wrong row was sent
+    // back: once is enough. And whether the person was asked about any press.
+    std::string wantedLine, wantedUnder, wantedRef;
+    bool askedStep = false;
     bool wrongRowTold = false;
     // A small model was told it may press a button to find an answer. It can't
     // tell a question from a request well enough, so no press then goes unasked,

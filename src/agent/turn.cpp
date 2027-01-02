@@ -963,7 +963,10 @@ string Session::wantedControl(Turn &turn) {
   const auto start = page.rfind('\n', at) + 1; // the first line has no break
   const string line = page.substr(start, at - start);
   // "When do I sow it?" has a Notes link that would help. They didn't ask for it.
-  const string control = json(siteText(line, 300)).dump();
+  const string under = headingAbove(page, start);
+  const string control =
+      json(siteText(line, 300)).dump() +
+      (under.empty() ? "" : " under the heading " + json(siteText(under, 160)).dump());
   if (answers("A web page is open. It has this control: " + control +
               "\nThe user says: " + said +
               "\nAre they asking to be told something, or asking for that "
@@ -972,6 +975,7 @@ string Session::wantedControl(Turn &turn) {
   // With no blue potato there, it picked the turnip. Unless it's sure, the AI
   // is only told to look for what does it, and that there may be nothing.
   turn.wantsDone = true;
+  turn.wantedUnder = under;
   return answers("The user is looking at a web page and says: " + said +
                  "\nWhich is right?\n1. This control on the page does that: " +
                  control +
@@ -2101,7 +2105,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.undoneShown.clear();
     turn.emptyTold.clear();
     turn.wantsDone = turn.unseenStep = turn.didStep = turn.triedStep = false;
-    turn.siteSearched = turn.wrongRowTold = false;
+    turn.siteSearched = turn.wrongRowTold = turn.askedStep = false;
     turn.wantedLine.clear();
     turn.wantedRef.clear();
     // Pressed for an earlier message and never looked at: this answer isn't
@@ -2147,7 +2151,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
     turn.siteFailed = turn.remoteOnly = false;
     bool spoke = false; // words already shown before a tool call
     bool takenLate = false; // they used the page while the answer was written
-    bool askedIfWanted = false, askedWhich = false;
+    bool askedIfWanted = false, askedWhich = false, offeredPress = false;
     string draft; // a long text dropped before a tool call: maybe the answer
     stage = TurnStage::completion;
     bool stopsHere = false; // at kMostRequests, while it was getting somewhere
@@ -2505,7 +2509,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                     (!looked || picked)) {
                   lookFirst("look-first");
                 } else if (canPress && !streaming && !turn.wantedRef.empty() &&
-                           !used("pages__webpane_act") &&
+                           !turn.askedStep && !exchange(offeredPress, true) &&
                            regex_search(turn.wantedLine, regex("^\\s*- (button|link)\\b"))) {
                   // It's sure which one, and only said to press it. "Unsure"
                   // always asks the person first, whatever the site allows.

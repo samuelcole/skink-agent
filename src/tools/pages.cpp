@@ -1079,6 +1079,7 @@ Session::PageResult Session::actOnPage(Turn &turn, const json &call,
         step.repeat = ranges::find(confirmed, *press) != confirmed.end();
     json request = call;
     request["_meta"]["skink"]["ask"] = question(*page, shown);
+    turn.askedStep = true;
     try {
       permission = approve(turn, request);
     } catch (...) {
@@ -2578,14 +2579,18 @@ string Session::execute(Turn &turn, const string &requested, const json &given,
     wanted.clear();
   if (snapshot && !turn.wantedLine.empty()) {
     const string line = turn.wantedLine + " [ref=";
-    // One of several that look the same is left to the AI.
-    if (const auto at = text.find(line); !failed && at != string::npos &&
-                                        text.find(line, at + 1) == string::npos) {
+    size_t found = 0;
+    for (auto at = failed ? string::npos : text.find(line); at != string::npos;
+         at = text.find(line, at + 1)) {
+      if ((at && text[at - 1] != '\n') || headingAbove(text, at) != turn.wantedUnder)
+        continue;
       const auto from = at + line.size();
       wanted = text.substr(from, text.find(']', from) - from);
-      if (!regex_match(wanted, regex("[a-z0-9]{1,12}")))
-        wanted.clear();
+      ++found;
     }
+    // One of several that look the same is left to the AI.
+    if (found != 1 || !regex_match(wanted, regex("[a-z0-9]{1,12}")))
+      wanted.clear();
   }
   if (snapshot && !wanted.empty() && !turn.didStep)
     known += "\n\n[Skink's note, not the page's. The user asked for something to "

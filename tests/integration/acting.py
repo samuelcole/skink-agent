@@ -1423,6 +1423,12 @@ def what_to_press_comes_from_the_pages_own_controls():
         # Also when it had looked, and was about to say how to do it.
         assert say(c, "PICK e2, please. CALL " + one(look), page("e1"), page("e2"), page("e7")) == [look] * 3, c.window.calls
         assert "ref e7 does it" in told(), told()
+        # Every row says the same: the heading over it tells which one.
+        rows = lambda a, b: shown(f'Outline:\n- heading "Moth" [level=2]\n- checkbox "Thank" [ref={a}]\n- heading "Lamp" [level=2]\n- checkbox "Thank" [ref={b}]')
+        assert say(c, "PICK e2, please. CALL []", rows("e1", "e2"), rows("e6", "e7")) == [look, look] and "ref e7 does it" in told(), told()
+        # Under the same heading too, it can't tell, and names none.
+        twice = shown('Outline:\n- heading "Lamp" [level=2]\n- checkbox "Thank" [ref=e2]\n- checkbox "Thank" [ref=e3]')
+        assert say(c, "PICK e2, please. CALL []", twice, twice) == [look, look] and "does it: use it now" not in told(), told()
         # Not sure that it's the one: it looks, and nothing is named.
         assert say(c, "PICK e2? CALL []", page("e2"), page("e7")) == [look, look], c.window.calls
         assert "If nothing does, tell them it isn't on this page" in told() and "ref e7" not in told().split("Skink's note")[1], told()
@@ -1496,6 +1502,12 @@ def a_sure_pick_is_proposed_when_it_only_says_so():
             # Not when it isn't sure, when they only ask, or for a field that needs words.
             for text, line in (("PICK e3?", '- button "Report"'), ("ASK e3.", '- button "Report"'), ("PICK e3, please.", '- textbox "Report"')):
                 assert say(c, text, line) == [] and c.asked == [], (text, c.asked)
+            # It tried, but what it sent wasn't a press: nobody was asked yet.
+            c.window.calls.clear(), c.asked.clear()
+            c.answer, c.window.results = "allow", [page('- button "Report"')] * 2
+            bad = [dict(name="pages__webpane_act", arguments=dict(actions=[dict(NEXT, do="none", ref="e3")]))]
+            c.rpc("session/prompt", sessionId=c.sid, prompt=[dict(type="text", text="PICK e3, please. CALL " + json.dumps(bad))])
+            assert len(c.asked) == 1 and [n for n, *_ in c.window.calls].count("webpane_act") == 1, (c.asked, c.window.calls)
             # A no is the end of it.
             assert say(c, "PICK e3, please.", '- button "Report"', "deny") == [] and len(c.asked) == 1, c.asked
 

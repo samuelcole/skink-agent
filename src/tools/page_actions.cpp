@@ -43,6 +43,24 @@ constexpr array<string_view, 6> kEffects = {"none",  "pays",    "publishes",
                                             "sends", "deletes", "unsure"};
 } // namespace
 
+string headingAbove(const string &outline, size_t lineStart) {
+  const auto indent = [&](size_t from) {
+    const auto words = outline.find_first_not_of(' ', from);
+    return words == string::npos ? 0 : words - from;
+  };
+  const auto most = indent(lineStart);
+  while (lineStart > 0) {
+    const auto end = lineStart - 1;
+    const auto before = end ? outline.rfind('\n', end - 1) : string::npos;
+    lineStart = before == string::npos ? 0 : before + 1;
+    const auto in = indent(lineStart);
+    if (in <= most && outline.compare(lineStart + in, 10, "- heading ") == 0) {
+      const auto line = outline.substr(lineStart + in + 10, end - lineStart - in - 10);
+      return line.substr(0, min(line.find(" [ref="), line.find(" [level=")));
+    }
+  }
+  return "";
+}
 string shorten(string text, size_t most) {
   if (text.size() <= most)
     return text;
