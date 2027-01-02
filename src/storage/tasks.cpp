@@ -344,14 +344,15 @@ void TaskLog::flushText() {
     lock_guard lock(*guard);
     pending.swap(textBuffer);
   }
-  if (pending.empty())
-    return;
+  auto next = pending.begin();
   try {
-    appendAll(pending);
+    // One at a time, so that a retry never writes again what is already there.
+    for (; next != pending.end(); ++next)
+      append(*next);
   } catch (...) {
     // Kept for the next try, or the turn could close without its answer.
     lock_guard lock(*guard);
-    textBuffer.insert(textBuffer.begin(), pending.begin(), pending.end());
+    textBuffer.insert(textBuffer.begin(), next, pending.end());
     throw;
   }
 }

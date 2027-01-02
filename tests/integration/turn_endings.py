@@ -32,10 +32,10 @@ CANCELLED = "[Cancelled before finishing.]"
 WAIT = 20  # seconds, for anything that should take a moment
 
 # Holds the agent just after it saved an answer: that is when it asks for the
-# message to be remembered, and it closes the turn only after the reply. It exits
-# once the agent is gone.
+# message to be remembered, and it closes the turn only after the reply. It goes
+# on once the test takes the file "hold" away.
 MEMORY = '''
-import json, sys
+import json, sys, time
 from pathlib import Path
 root = Path(sys.argv[sys.argv.index("--storage") + 1]).parent
 for line in sys.stdin:
@@ -49,8 +49,8 @@ for line in sys.stdin:
     elif request["method"] == "tools/call":
         if request["params"]["name"] == "retain" and (root / "hold").exists():
             (root / "held").touch()
-            sys.stdin.read()
-            break
+            while (root / "hold").exists():
+                time.sleep(.02)
         result = {"structuredContent": {"memories": []}}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 '''
@@ -87,6 +87,10 @@ class AI(BaseHTTPRequestHandler):
                 self.hold()
             elif "hold after" in question:
                 self.hold()
+            elif "hold the end" in question:
+                self.say({"content": WHOLE})
+                self.hold()
+                self.say({}, "stop")
             elif "hold whole answer" in question:
                 # Every word is there. Only the end of the reply is missing.
                 self.say({"content": WHOLE})
@@ -425,38 +429,57 @@ def killed_before_the_answer_is_saved(world):
         presses=(world.pages.presses, PRESSED))
 
 
-def kill_after_the_save(world, question, **meta):
+def kill_after_the_save(world, question, unwritable=False, kill=True, **meta):
     """Kills the agent after it saved the answer and before it closed the turn.
-    Returns what the client was shown."""
+    Returns what the client was shown. unwritable: the log can't be written at
+    the save. kill=False: the agent goes on and closes the turn."""
     hold, held = world.store / "hold", world.store / "held"
     with Agent(world) as agent:
         for action in ("enable", "connect"):
             assert "result" in agent.ask("_skink/memory", action=action), action
         hold.touch()
         agent.new()
-        agent.prompt(question, **meta)
+        prompt = agent.prompt(question, **meta)
         agent.until_shown(WHOLE)
+        if unwritable:
+            assert world.ai.held.wait(WAIT), "the AI never held its reply"
+            [log] = world.store.rglob(f"tasks/{world.sid}.jsonl")
+            log.chmod(0o400)
+            world.ai.released.set()
         deadline = time.monotonic() + WAIT
         while not held.exists() and time.monotonic() < deadline:
             time.sleep(.02)
         assert held.exists(), "the agent never asked memory to keep the message"
         assert (world.saved(), world.closed()) == ([(question, WHOLE)], []), "killed at the wrong time to test this"
-        agent.kill()
+        if unwritable:
+            assert WHOLE not in log.read_text(encoding="utf-8"), "the log was written"
+            log.chmod(0o600)
+        if kill:
+            agent.kill()
+        else:
+            hold.unlink()
+            assert agent.reply(prompt)["result"]["stopReason"] == "end_turn"
         live = shown(agent.messages)
-    hold.unlink()
+    hold.unlink(missing_ok=True)
     return live
+
+
+def listed(world):
+    """The task's status in a list, which reads it without opening the task."""
+    with Agent(world) as agent:
+        [task] = agent.ask("session/list")["result"]["sessions"]
+        return task["_meta"]["status"]
 
 
 def killed_after_the_answer_is_saved(world):
     question = "step, then answer"
     live = kill_after_the_save(world, question)
-    with Agent(world) as agent:  # a list shows the task before anyone opens it
-        listed = [s["_meta"]["status"] for s in agent.ask("session/list")["result"]["sessions"]]
+    before = listed(world)
     replay, request = after_restart(world)
     check(
         live=(live, ([("user", question), STEP, ("agent", WHOLE)], ("running", None))),
         replay=(replay, ([("user", question), STEP, ("agent", WHOLE)], ("idle", "end_turn"))),
-        listed=(listed, ["idle"]),
+        listed=(before, "idle"),
         request=(request, [("user", question), ("assistant", WHOLE), ("user", "next")]),
         presses=(world.pages.presses, PRESSED))
 
@@ -475,6 +498,44 @@ def killed_after_a_marked_answer_is_saved(world):
     check(
         replay=(replay, ([("user", question), ("agent", WHOLE)], ("idle", "end_turn"))),
         had=(had, {"priorUse": "online", "retentionCrossing": "fromZero"}))
+
+
+def killed_after_the_log_could_not_be_written(world):
+    """The answer is saved, but its words aren't in the log for a reload to show.
+    The task mustn't look finished with no answer."""
+    question = "hold the end"
+    kill_after_the_save(world, question, unwritable=True)
+    replay, request = after_restart(world)
+    check(
+        replay=(replay, ([("user", question), ("agent", FAILED)], ("failed", "failed"))),
+        request=(request, [("user", question), ("assistant", WHOLE), ("user", "next")]))
+
+
+def log_writable_again_before_the_close(world):
+    """Words that couldn't be written at the save go in when the turn closes."""
+    question = "hold the end"
+    kill_after_the_save(world, question, unwritable=True, kill=False)
+    with Agent(world) as agent:
+        replay = agent.load()
+    check(replay=(replay, ([("user", question), ("agent", WHOLE)], ("idle", "end_turn"))))
+
+
+def a_mark_counts_only_for_its_own_turn(world):
+    """The newest saved turn must be the one the log left open."""
+    kill_after_the_save(world, "answer")
+    [path] = world.store.rglob("chats.json")
+    saved = json.loads(path.read_text(encoding="utf-8"))
+
+    def status(change):
+        chats = json.loads(json.dumps(saved))
+        change(chats[world.sid]["turns"])
+        path.write_text(json.dumps(chats), encoding="utf-8")
+        return listed(world)
+
+    check(
+        its_own=(status(lambda turns: None), "idle"),
+        another_question=(status(lambda turns: turns[-1].update(user="other")), "failed"),
+        a_later_turn=(status(lambda turns: turns.append(dict(turns[-1]))), "failed"))
 
 
 def killed_after_a_note_is_saved(world):
@@ -501,11 +562,15 @@ def killed_after_a_note_is_saved(world):
 failed = []
 for test in (stop_after_the_first_words, stop_after_a_step, try_again_twice,
              killed_before_the_answer_is_saved, killed_after_the_answer_is_saved,
-             killed_after_a_marked_answer_is_saved, killed_after_a_note_is_saved):
+             killed_after_a_marked_answer_is_saved, killed_after_the_log_could_not_be_written,
+             log_writable_again_before_the_close, a_mark_counts_only_for_its_own_turn,
+             killed_after_a_note_is_saved):
     # A killed agent's memory service can hold the folder a moment longer.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        world = World(folder, memory=test in (killed_after_the_answer_is_saved,
-                                            killed_after_a_marked_answer_is_saved))
+        world = World(folder, memory=test in (
+            killed_after_the_answer_is_saved, killed_after_a_marked_answer_is_saved,
+            killed_after_the_log_could_not_be_written, log_writable_again_before_the_close,
+            a_mark_counts_only_for_its_own_turn))
         try:
             test(world)
             print("ok  ", test.__name__, flush=True)
