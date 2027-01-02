@@ -1980,6 +1980,7 @@ def a_denied_button_waits_to_be_asked_for():
     for offer, words, again in (
         ("Would you like me to press Next?", "SOUNDS GOOD.", True),
         ("Would you like me to press Next?", "Thanks!", False),
+        ("Would you like me to press Next?", "MAKE A TABLE of it.", False),  # a task of its own
         ("Would you like a packing list?", "SOUNDS GOOD.", False),
         (None, "SOUNDS GOOD.", False),
     ):

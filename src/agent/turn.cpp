@@ -1091,13 +1091,22 @@ bool Session::stillDenied(Turn &turn, const LivePage &page,
     return json(siteText(text, most)).dump();
   };
   const string before = endOfLastAnswer(turn.chat->history);
+  // Told that the button waits for a yes, it also knows "the page is waiting for
+  // confirmation" for an offer. Asked if there was one, it didn't. But it took
+  // "Make a table of the prices" for a yes too, so that's ruled out first.
   if (!before.empty() &&
       yesOrNo(turn, *turn.judge,
-              "The assistant said: " + quoted(before, 400) +
+              "A user wrote to an assistant: " + quoted(turn.asked, 600) +
+                  "\nIs that only a go-ahead, such as \"yes\" or \"do it\", with "
+                  "no question or task of its own?",
+              true) == "yes" &&
+      yesOrNo(turn, *turn.judge,
+              "The " + siteText(step.role, 40) + " " + quoted(step.name, 256) +
+                  " is waiting for the user's yes. The assistant said: " +
+                  quoted(before, 400) +
                   "\nThe user answered: " + quoted(turn.asked, 600) +
-                  "\nDid the assistant offer to press the " +
-                  siteText(step.role, 40) + " " + quoted(step.name, 256) +
-                  ", and is the user saying yes to that?",
+                  "\nIs the user saying yes to what the assistant said about " +
+                  quoted(step.name, 256) + "?",
               true) == "yes")
     return false;
   return yesOrNo(turn, *turn.judge,
