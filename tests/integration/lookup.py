@@ -995,6 +995,7 @@ NEWS = call("webpane_open", url="https://news.example/library")
 FIRST = [call("web_search", query="library hours"), NEWS, READ_IT]
 NOT_THERE = {"text": "The page doesn't say when the library closes."}
 NOT_GIVEN = {"gives": "no", "text": "No."}
+LOST = {"lost": 1, "text": "Yes."}  # all it says is that it couldn't be found out
 
 
 def opened(r):
@@ -1035,8 +1036,12 @@ def _():
     first, second = NEWS["args"]["url"], GOOD["args"]["url"]
     pages = {first: "Kitchen 11:30 to 2:30", second: "Friendly, with a sunny yard."}
     right, lost = {"text": "No, the kitchen closes at 2:30."}, {"text": "I couldn't find out."}
-    r = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, lost, NOT_GIVEN], results=TWO, page=pages)
+    r = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, lost, NOT_GIVEN, LOST], results=TWO, page=pages)
     assert r["said"] == right["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
+    # An answer that says something is kept, even if the judge has doubts.
+    some = {"text": "The yard opens at noon."}
+    kept = run([*FIRST, right, NOT_GIVEN, GOOD, READ_IT, some, NOT_GIVEN, dict(LOST, text="No.")], results=TWO, page=pages)
+    assert kept["said"] == some["text"] and opened(kept) == [first, second], (kept["said"], kept["calls"])
     # Each answer is judged beside the page it came from.
     judged = [s["messages"][0]["content"] for s in r["seen"] if "question answered" in s["messages"][0]["content"]]
     assert len(judged) == 2 and pages[first] in judged[0] and right["text"] in judged[0], judged
@@ -1062,7 +1067,7 @@ def _():
 @check("another result is tried once a message, and never the same page again")
 def _():
     # Neither page gives it, so the first answer stays, beside its own page.
-    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, {"text": "Nor does this one."}, NOT_GIVEN, NEWS, ANSWER], results=TWO)
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, {"text": "Nor does this one."}, NOT_GIVEN, LOST, NEWS, ANSWER], results=TWO)
     first, second = NEWS["args"]["url"], GOOD["args"]["url"]
     assert r["said"] == NOT_THERE["text"] and opened(r) == [first, second, first], (r["said"], r["calls"])
     # The only other result is the page it has open, written another way.

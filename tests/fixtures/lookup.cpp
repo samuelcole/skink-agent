@@ -32,7 +32,8 @@ public:
     for (const auto &[words, key, usual] :
          {array{"Is the user's question answered", "gives", "yes"},
           array{"Is the writer of this page asking", "wanted", "no"},
-          array{"Is the user offering or selling", "offers", "no"}})
+          array{"Is the user offering or selling", "offers", "no"},
+          array{"Does the answer only say that", "lost", "no"}})
       if (step.messages.back().content.find(words) != string::npos &&
           !(next < script.size() && script.at(next).contains(key))) {
         common_chat_msg reply;

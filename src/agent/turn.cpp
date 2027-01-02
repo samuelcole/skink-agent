@@ -1253,10 +1253,10 @@ bool Session::shownBefore(const Turn &turn) {
 // Which page the answer comes from, decided once, before it's shown: the same
 // choice picks the words, what's pointed at and the page that stays open. It's
 // the first page if the other was never read, if the passage the model meant is
-// only there, or if the other doesn't give what was asked either: the first
-// answer may have been put aside by mistake. An advert from someone looking for
-// the same thing never comes back that way. With the passage on the first page,
-// the new words may still be the right ones.
+// only there, or if all that's said about the other is that it doesn't say: the
+// first answer may have been put aside by mistake. An advert from someone
+// looking for the same thing never comes back that way. With the passage on the
+// first page, the new words may still be the right ones.
 common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
                                       const string &asked, common_chat_msg got,
                                       bool usable) {
@@ -1267,9 +1267,22 @@ common_chat_msg Session::chooseAnswer(Turn &turn, Provider &provider,
   if (!before.shows && (!usable || before.wanted))
     return got;
   turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
+  // Asked only whether an answer settles the question, a small model said no to
+  // one in three right ones here. So with the words from the other page, it
+  // takes a second question to put them aside.
+  const auto nothing = [&] {
+    return there ||
+           yesOrNo(turn, provider,
+                   "A user asked:\n" + asked + "\n\nThey got this answer:\n" +
+                       excerpt_detail::utf8SafeCut(got.content, 4000) +
+                       "\n\nDoes the answer only say that it couldn't be found "
+                       "out?",
+                   true) == "yes";
+  };
   if (!before.read || !usable ||
-      givesIt(turn, provider, asked, got.content,
-              there ? before.text : turn.loaded.text) != Gives::yes) {
+      (givesIt(turn, provider, asked, got.content,
+               there ? before.text : turn.loaded.text) != Gives::yes &&
+       nothing())) {
     before.shows = true;
     got.content = before.answer;
     // "It doesn't say" beside a highlighted passage would contradict itself.
