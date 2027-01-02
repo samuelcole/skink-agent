@@ -14,21 +14,26 @@ How a row's result is written:
   a question is the names of the steps it showed, in order. "(unsure)" after a
   name means Skink told the person it can't say the step is harmless.
   "go further: act_on_own" is the question about a site's level.
-  a press is the name of what was pressed. "(own yes)" after it means it was
+  a press is the name of what the window was sent to press, counted as it
+  arrives, whatever the window then answers. "(own yes)" after it means it was
   sent as approved by a question about it alone. "(unchecked)" means the agent
   passed the call on without looking at the page, for the window to decide.
 
-A row that asked runs a second time with a no to every question. Then nothing
-may be sent from the first question on.
+A row that asked runs again for each of its questions, with a yes to those
+before it and a no to that one. The same must happen up to that question, and
+then nothing: no press, no further question, and the call is told of the no.
+A call that failed is told apart by what the AI was told became of it: refused
+because the site is at "You drive", refused because the settings can't be
+read, or stopped because the level was lowered. Any other failure fails the row.
 
 Mixes that can't occur, so they have no row:
 - A press when the window doesn't offer the tool that presses. A row shows that
   such a call reaches neither the person nor the page.
 - A press in answer to a look at a page (a message for the AI alone). A look is
   given no tools.
-- The page in the person's hands as a message starts. That mark is cleared
-  before every message. When they take the page in the middle of one, the steps
-  that are left are theirs, and none is pressed.
+- The agent counting the page as the person's as a message starts. It forgets
+  that before every message, and finds out again when the window sends a press
+  back. Rows show what happens then.
 - A question at "You drive". The press is refused before anyone is asked.
 - "Do it for me" in a window that doesn't offer it, in the old window, or with
   another client. The first counts as "Ask me first"; the other two do their
@@ -39,6 +44,11 @@ Mixes that can't occur, so they have no row:
 - That note together with "Do it for me" on the same site, unless something
   changes in the middle of the message. Each such change has a row: the level
   is raised, the person changes the setting, or the page moves to another site.
+
+Not repeated here, because tests/integration/acting.py has them and the level
+doesn't change them: password and card fields, which are never typed into;
+choosing from a list; a page that changed between the question and the press;
+and what the question says.
 
 Left out on purpose: a page whose title repeats the sentence that tells the AI
 it may press. Today that makes every press in the message ask, also at "Do it
@@ -73,6 +83,10 @@ ON_THE_PAGE = {
     "remove": dict(PLAIN, name="Remove"),
     "hold": dict(PLAIN, name="Place hold", clickAlwaysAsks="form"),
     "search": dict(PLAIN, role="textbox", name="Search"),
+    # What the window says about a box in a form that is sent with Enter.
+    "title": dict(PLAIN, role="textbox", name="Title", enterAlwaysAsks="form"),
+    "pay": dict(PLAIN, name="Continue", clickAlwaysAsks="sensitive", enterAlwaysAsks="sensitive"),
+    "unchecked": {"role": "button", "name": "Open"},  # the window didn't say whether it asks
 }
 WHY = {"why": "To carry on", "effect": "none"}
 
@@ -140,14 +154,16 @@ class Window(BaseHTTPRequestHandler):
                     "targets": [ON_THE_PAGE.get(ref) for ref in given["refs"]],
                     "around": [""] * count, "holds": [""] * count}}
             elif name == "webpane_act":
+                # Counted as it arrives, whatever the window then answers.
                 about = request["params"].get("_meta", {}).get("skink")
-                if world.results:
-                    result = world.results.pop(0)
-                else:
-                    mark = (" (unchecked)" if about is None else " (own yes)" if about["approved"] else "")
-                    with world.order:
-                        world.events += [("pressed", ON_THE_PAGE[action["ref"]]["name"] + mark)
-                                         for action in given["actions"]]
+                mark = (" (unchecked)" if about is None else " (own yes)" if about.get("approved") else "")
+                with world.order:
+                    world.events += [("pressed", ON_THE_PAGE.get(action.get("ref"), {}).get("name", "?") + mark)
+                                     for action in given["actions"]]
+                    if world.taken_at == world.presses:
+                        world.events.append(("the window said", "the person is using the page"))
+                        result = TAKEN
+                    world.presses += 1
                 for change in world.during:
                     world.change(*change)
                 world.during = ()
@@ -168,7 +184,8 @@ class World:
         self.root = Path(root)
         self.order, self.events = threading.Lock(), []
         self.tools, self.open, self.at = TOOLS, None, LIBRARY
-        self.results, self.during, self.at_first_look = [], (), ()
+        self.taken_at, self.presses = None, 0
+        self.during, self.at_first_look, self.at_question = (), (), ()
         self.window = ThreadingHTTPServer(("127.0.0.1", 0), Window)
         self.window.daemon_threads, self.window.world = True, self
         threading.Thread(target=self.window.serve_forever, args=(0.02,), daemon=True).start()
@@ -180,7 +197,8 @@ class World:
     def change(self, what, to):
         """saved: the person's settings. open: the page open as a message starts.
         at: the site the page is on. tools: what the window offers.
-        taken: the person uses the page at the next press."""
+        taken: the person is using the page when this press arrives, counted
+        from 0 at the change, so the window sends it back undone."""
         if what == "saved" and to is None:
             pass  # nothing chosen yet
         elif what == "saved":
@@ -191,7 +209,7 @@ class World:
             (folder / "new").write_text(text, encoding="utf-8")
             os.replace(folder / "new", folder / "grants.json")
         elif what == "taken":
-            self.results.append(TAKEN)
+            self.taken_at, self.presses = to, 0
         else:
             assert what in ("open", "at", "tools"), what
             setattr(self, what, to)
@@ -207,8 +225,8 @@ class Agent:
     window: "new", "new, asks only" (it doesn't offer "Do it for me"), "old",
     or "another client" (not a browser)."""
 
-    def __init__(self, world, ai, window, answer):
-        self.world, self.answer, self.serial, self.sid = world, answer, 0, None
+    def __init__(self, world, ai, window):
+        self.world, self.answers, self.serial, self.sid = world, [], 0, None
         self.messages, self.news, self.gone = [], threading.Condition(), False
         self.writing = threading.Lock()
         browser = window != "another client"
@@ -219,7 +237,11 @@ class Agent:
             [sys.argv[1], "gecko" if browser else "acp", "local" if ai == "local" else "codex", str(world.root)],
             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         if browser:
-            assert self.proc.stdout.readline().startswith("skink-agent ")
+            stalled = threading.Timer(WAIT, self.proc.kill)  # so a start that hangs is named
+            stalled.start()
+            started = self.proc.stdout.readline()
+            stalled.cancel()
+            assert started.startswith("skink-agent "), f"the agent didn't start: {started!r}"
         threading.Thread(target=self.read, daemon=True).start()
         offers = {"clientCapabilities": {"_meta": {"skink": {"onItsOwn": True}}}} if window == "new" else {}
         assert "result" in self.ask("initialize", protocolVersion=1, **offers)
@@ -245,8 +267,12 @@ class Agent:
             if message.get("method") == "session/request_permission":
                 with self.world.order:
                     self.world.events.append(("asked", question(message["params"]["toolCall"])))
+                for change in self.world.at_question:  # while the question is up
+                    self.world.change(*change)
+                self.world.at_question = ()
                 self.write({"jsonrpc": "2.0", "id": message["id"],
-                            "result": {"outcome": {"outcome": "selected", "optionId": self.answer}}})
+                            "result": {"outcome": {"outcome": "selected", "optionId":
+                                                   self.answers.pop(0) if self.answers else "allow"}}})
             with self.news:
                 self.messages.append(message)
                 self.news.notify_all()
@@ -272,8 +298,9 @@ class Agent:
 
     def say(self, calls, words="Go.", text=None, **meta):
         """One message in which the AI makes exactly these calls. Returns what
-        happened: the questions, the presses, and how the last call ended.
-        text: the whole message, when it goes on with calls from an earlier one."""
+        happened, in order (the questions and the presses), and how each call
+        that was made ended. text: the whole message, when it goes on with calls
+        from an earlier one."""
         with self.world.order:
             self.world.events.clear()
         with self.news:
@@ -289,11 +316,31 @@ class Agent:
             if update.get("sessionUpdate") == "tool_call" and update["title"] not in names:
                 continue
             if update.get("sessionUpdate") == "tool_call" or update.get("toolCallId") in status:
-                status[update["toolCallId"]] = update.get("status", status.get(update["toolCallId"]))
-        made = list(status.values())
+                status[update["toolCallId"]] = ending(update, status.get(update["toolCallId"]))
         with self.world.order:
             events = list(self.world.events)
-        return events, made[-1] if len(made) == len(calls) else "never made"
+        return events, list(status.values())
+
+
+def ending(update, before):
+    """How a call ended, from what the agent said became of it: its status, the
+    person's answer, and for one that failed, which refusal the AI was given."""
+    if "status" not in update:
+        return before
+    said = "".join(part["content"]["text"] for part in update.get("content", []))
+    if update["status"] != "failed":
+        return update["status"]
+    about = update.get("_meta", {}).get("skink", {})
+    if about.get("permission") == "denied":
+        return "denied"
+    if about.get("left") is True:
+        return "left to the person"
+    for name, words in (('refused: "You drive"', "(guide) there"),
+                        ("refused: settings unreadable", "couldn't be read from the user's settings"),
+                        ("stopped: the level was lowered", "lowered how far you may act")):
+        if words in said:
+            return name
+    return "failed: " + said[:120]  # no row expects this
 
 
 def question(call):
@@ -304,7 +351,7 @@ def question(call):
     if ask["kind"] == "level":
         return "go further: " + ask["browser"]["to"]
     assert ask["kind"] == "actions", ask
-    return ", ".join(step["page"]["name"] + (" (unsure)" if step["agent"]["effect"] == "unsure" else "")
+    return ", ".join(step["page"]["name"] + ("" if step["agent"]["effect"] == "none" else f" ({step['agent']['effect']})")
                      for step in ask["steps"])
 
 
@@ -323,50 +370,61 @@ def happens(*events, ended="completed"):
     return list(events), ended
 
 
-REFUSED = ([], "failed")  # nobody is asked and nothing is pressed
+# Nobody is asked and nothing is pressed, and the AI is told why.
+REFUSED = ([], 'refused: "You drive"')
+UNREAD = ([], "refused: settings unreadable")
 failures, rows = [], 0
 
 
-def row(name, expected, calls=None, *, ai="local", window="new", before=(), at_first_look=(), during=(),
-        words="Go.", text=None, meta=None, **world_at_start):
+def row(name, expected, calls=None, *, ai="local", window="new", before=(), at_first_look=(), at_question=(),
+        during=(), words="Go.", text=None, meta=None, **world_at_start):
     """One chat. world_at_start, before, at_first_look and during are changes to
     the world: see World.change. before: done before the message that counts,
     each either a change or an earlier message (its calls, or all that Agent.say
-    takes). at_first_look: made as the agent first looks at the page in that
-    message, which is after the AI was told what it may do. during: made as its
-    first press reaches the window."""
+    takes, and as "ends" how its last call must end if not completed).
+    at_first_look: made as the agent first looks at the page in that message,
+    which is after the AI was told what it may do. at_question: made while its
+    first question is up. during: made as its first press reaches the window."""
     global rows
     rows += 1
     calls = [press(click("next"))] if calls is None else calls
 
-    def run(answer):
+    def run(answers):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             world = World(folder)
             try:
                 for change in world_at_start.items():
                     world.change(*change)
-                with Agent(world, ai, window, answer) as agent:
+                with Agent(world, ai, window) as agent:
                     for step in before:
                         if isinstance(step, tuple):
                             world.change(*step)
                         else:
-                            agent.answer = "allow"
-                            agent.say(**step) if isinstance(step, dict) else agent.say(step)
-                            agent.answer = answer
-                    world.at_first_look, world.during = at_first_look, during
+                            step = dict(step) if isinstance(step, dict) else dict(calls=step)
+                            ends = step.pop("ends", "completed")
+                            _, endings = agent.say(**step)
+                            assert len(endings) == len(step["calls"]) and endings[-1] == ends, (
+                                f"the message before ended {endings}, not {ends}")
+                    world.at_first_look, world.at_question, world.during = at_first_look, at_question, during
+                    agent.answers = list(answers)
                     return agent.say(calls, words, text, **(meta or {}))
             finally:
                 world.close()
 
     try:
-        got = run("allow")
+        events, endings = run([])
+        got = events, endings[-1] if len(endings) == len(calls) else "never made"
         wrong = [] if got == expected else [f"expected {expected}", f"got      {got}"]
-        if not wrong and any(kind == "asked" for kind, _ in got[0]):
-            first = [kind for kind, _ in got[0]].index("asked")
-            events, _ = run("deny")
-            pressed = [event for event in events if event[0] == "pressed"]
-            if pressed != got[0][:first]:
-                wrong = [f"after a no, expected only {got[0][:first]}", f"pressed  {pressed}"]
+        # A no to each question in turn, after a yes to those before it: the
+        # same happens up to that question, then nothing, and the call it
+        # belongs to is told of the no.
+        questions = [at for at, (kind, _) in enumerate(events) if kind == "asked"]
+        for number, at in enumerate([] if wrong else questions):
+            got = run(["allow"] * number + ["deny"])
+            if (got[0], got[1][-1:]) != (events[:at + 1], ["denied"]):
+                wrong = [f"after a no to question {number + 1}, expected {(events[:at + 1], ['denied'])}",
+                         f"got      {(got[0], got[1][-1:])}"]
+                break
     except Exception:
         wrong = traceback.format_exc().splitlines()
     if wrong:
@@ -402,7 +460,7 @@ def the_sites_level_decides():
                 ("the same site over http", saved(FOR_ME, {"http://library.example": site(FOR_ME, True)}), asks("Next")),
                 ("a limit that makes no sense", saved(5), asks("Next")),
                 ("a site setting that makes no sense", saved(FOR_ME, {LIBRARY: FOR_ME}), asks("Next")),
-                ("settings that can't be read", UNREADABLE, REFUSED)):
+                ("settings that can't be read", UNREADABLE, UNREAD)):
             row(f"level: {name}, {ai} AI", expected, ai=ai, saved=setting)
 
 
@@ -463,9 +521,22 @@ def the_level_changes_in_the_chat():
                 ("the person raised the site in the middle of a message", happens(
                     ("asked", "Next"), ("pressed", "Next"), ("pressed", "More")),
                  [press(click("next")), press(click("more"))], dict(during=[("saved", AT_THE_LIMIT)])),
-                ("the person lowered the site in the middle of a message", happens(("pressed", "Next"), ended="failed"),
+                ("the person lowered the site in the middle of a message", happens(("pressed", "Next"), ended=REFUSED[1]),
                  [press(click("next")), press(click("more"))],
-                 dict(saved=AT_THE_LIMIT, during=[("saved", saved(YOU_DRIVE))]))):
+                 dict(saved=AT_THE_LIMIT, during=[("saved", saved(YOU_DRIVE))])),
+                ("the person lowered the site in the middle of a list",
+                 happens(("pressed", "Next"), ended="stopped: the level was lowered"),
+                 [press(click("next"), click("more"))],
+                 dict(saved=AT_THE_LIMIT, during=[("saved", saved(YOU_DRIVE))])),
+                ("the person lowered the site to Ask me first in the middle of a list",
+                 happens(("pressed", "Next"), ended="stopped: the level was lowered"),
+                 [press(click("next"), click("more"))],
+                 dict(saved=AT_THE_LIMIT, during=[("saved", saved(ASK_FIRST))])),
+                ("the person lowered the site while the question was up",
+                 happens(("asked", "Next"), ended="stopped: the level was lowered"),
+                 None, dict(at_question=[("saved", saved(YOU_DRIVE))])),
+                ("the person raised the site while the question was up", asks("Next"),
+                 None, dict(at_question=[("saved", AT_THE_LIMIT)]))):
             row(f"in the chat: {name}{who}", expected, calls, ai=ai, **more)
 
 
@@ -479,9 +550,33 @@ KINDS = {
     "a press that may do harm": [click("remove")],
     "a press, then one that may do harm": [click("next"), click("remove")],
     "a press that sends a form": [click("hold")],
+    "Enter in a form's box": [dict(ENTER, ref="title")],
+    "typing, then Enter in a form's box": [dict(TYPE, ref="title"), dict(ENTER, ref="title")],
+    "a press, one that sends a form, then another": [click("next"), click("hold"), click("more")],
+    "a press beside a card field": [click("pay")],
+    "a press the window said nothing about": [click("unchecked")],
+    "a press the AI says sends something": [dict(click("next"), effect="sends")],
+    "a press the AI is unsure of": [dict(click("next"), effect="unsure")],
+    "typing the AI is unsure of": [dict(TYPE, effect="unsure")],
+    "typing with a line break": [dict(TYPE, text="made-up\nwords")],
 }
-ALONE = [("asked", "Remove (unsure)"), ("pressed", "Remove (own yes)")]
-FORM = happens(("asked", "Place hold"), ("pressed", "Place hold (own yes)"))
+def alone(name, shown=None):
+    """A question about this step only, and after a yes it is sent as approved."""
+    return [("asked", shown or name), ("pressed", name + " (own yes)")]
+
+
+ALONE = alone("Remove", "Remove (unsure)")
+FORM = happens(*alone("Place hold"))
+# These ask alone at every level.
+ALWAYS = {
+    "a press that sends a form": FORM,
+    "Enter in a form's box": happens(*alone("Title")),
+    "a press beside a card field": happens(*alone("Continue")),
+    "a press the window said nothing about": happens(*alone("Open")),
+    "a press the AI says sends something": happens(*alone("Next", "Next (sends)")),
+    "a press the AI is unsure of": happens(*alone("Next", "Next (unsure)")),
+    "typing with a line break": happens(*alone("Search")),
+}
 AT_ASK_FIRST = {  # every list asks, and what may do harm never shares a yes
     "one press": asks("Next"),
     "two presses": asks("Next", "More"),
@@ -491,7 +586,11 @@ AT_ASK_FIRST = {  # every list asks, and what may do harm never shares a yes
     # By itself it's asked about anyway, so nothing is judged.
     "a press that may do harm": asks("Remove"),
     "a press, then one that may do harm": happens(("asked", "Next"), ("pressed", "Next"), *ALONE),
-    "a press that sends a form": FORM,
+    "typing, then Enter in a form's box": happens(("asked", "Title"), ("pressed", "Title"), *alone("Title")),
+    # What comes after the one that asks alone is handed back to the AI.
+    "a press, one that sends a form, then another": happens(("asked", "Next"), ("pressed", "Next"), *alone("Place hold")),
+    "typing the AI is unsure of": happens(*alone("Search", "Search (unsure)")),
+    **ALWAYS,
 }
 AT_FOR_ME = {  # only what may do harm asks
     "one press": goes_ahead("Next"),
@@ -501,11 +600,15 @@ AT_FOR_ME = {  # only what may do harm asks
     "Enter in a box": goes_ahead("Search"),
     "a press that may do harm": happens(*ALONE),
     "a press, then one that may do harm": happens(("pressed", "Next"), *ALONE),
-    "a press that sends a form": FORM,
+    "typing, then Enter in a form's box": happens(("pressed", "Title"), *alone("Title")),
+    "a press, one that sends a form, then another": happens(("pressed", "Next"), *alone("Place hold")),
+    "typing the AI is unsure of": goes_ahead("Search"),
+    **ALWAYS,
 }
 # Told it may press to find an answer, and then at "Do it for me": every press
 # asks. Typing alone doesn't.
-AT_FOR_ME_AFTER_THE_NOTE = dict(AT_ASK_FIRST, typing=goes_ahead("Search"))
+AT_FOR_ME_AFTER_THE_NOTE = {**AT_ASK_FIRST, "typing": goes_ahead("Search"),
+                            "typing the AI is unsure of": goes_ahead("Search")}
 
 
 def each_kind_of_press():
@@ -526,6 +629,30 @@ def each_kind_of_press():
             [press(*actions)], saved=elsewhere, open=OPEN, at=SHOP)
         row(f"{kind} at Do it for me, a page open elsewhere, online AI", AT_FOR_ME[kind],
             [press(*actions)], ai="online", saved=elsewhere, open=OPEN, at=SHOP)
+
+
+def the_person_takes_the_page():
+    """The window sends a press back undone when the person is using the page.
+    What is left of the call is theirs, and nothing more is sent."""
+    in_use = ("the window said", "the person is using the page")
+    two = [press(click("next"), click("more"))]
+    for ai in BOTH_AIS:
+        for name, expected, calls, more in (
+                ("at the first press of a list, Do it for me",
+                 happens(("pressed", "Next"), in_use, ended="left to the person"), two, dict(saved=AT_THE_LIMIT, taken=0)),
+                ("at the second press of a list, Do it for me",
+                 happens(("pressed", "Next"), ("pressed", "More"), in_use, ended="left to the person"),
+                 two, dict(saved=AT_THE_LIMIT, taken=1)),
+                ("at the first press of a list, Ask me first",
+                 happens(("asked", "Next, More"), ("pressed", "Next"), in_use, ended="left to the person"),
+                 two, dict(taken=0)),
+                ("at the one that asks alone, after a press",
+                 happens(("pressed", "Next"), *alone("Place hold"), in_use, ended="left to the person"),
+                 [press(click("next"), click("hold"))], dict(saved=AT_THE_LIMIT, taken=1)),
+                ("and the AI's next call is never made",
+                 happens(("pressed", "Next"), in_use, ended="never made"),
+                 [press(click("next")), press(click("more"))], dict(saved=AT_THE_LIMIT, taken=0))):
+            row(f"the person takes the page {name}, {ai} AI", expected, calls, ai=ai, **more)
 
 
 def told_it_may_press_to_find_an_answer():
@@ -576,7 +703,7 @@ def the_note_lasts_one_message():
     one_by_one = [("asked", "Next"), ("pressed", "Next"), ("asked", "More"), ("pressed", "More")]
     elsewhere = saved(FOR_ME, {SHOP: site(FOR_ME, True)})
     # REDO: the scripted AI makes the call again when a message goes on with it.
-    left = [("taken", True), dict(calls=[press(click("next"))], words="Go. REDO")]
+    left = [("taken", 0), dict(calls=[press(click("next"))], words="Go. REDO", ends="left to the person")]
     for name, expected, calls, more in (
             ("the level is raised in the middle", happens(further, *one_by_one),
              [level("act_on_own"), *both], dict(saved=MAY_GO_FURTHER)),
@@ -621,7 +748,7 @@ def the_note_lasts_one_message():
 
 
 for group in (the_sites_level_decides, the_window_and_the_client, the_level_changes_in_the_chat,
-              each_kind_of_press, told_it_may_press_to_find_an_answer, the_note_lasts_one_message):
+              each_kind_of_press, the_person_takes_the_page, told_it_may_press_to_find_an_answer, the_note_lasts_one_message):
     failed, ran = len(failures), rows
     group()
     print("FAIL" if len(failures) > failed else "ok  ", group.__name__, f"({rows - ran} rows)", flush=True)
