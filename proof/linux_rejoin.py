@@ -173,7 +173,8 @@ class Client:
                 self.link.sendall((dump(dict(jsonrpc="2.0", id=msg["id"], result={"outcome": outcome})) + "\n").encode())
             elif msg.get("method") == "session/update":
                 update = msg["params"]["update"]
-                text = (update.get("content") or {}).get("text", "")
+                content = update.get("content")  # a tool step carries a list here
+                text = content.get("text", "") if isinstance(content, dict) else ""
                 (self.said if update.get("sessionUpdate") == "agent_message_chunk" else self.shown).append(text)
                 if step := (update.get("_meta") or {}).get("skink", {}).get("step"):
                     self.steps.append(step)
