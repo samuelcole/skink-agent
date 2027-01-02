@@ -443,20 +443,42 @@ def killed_after_the_answer_is_saved(world):
         agent.kill()
         live = shown(agent.messages)
     hold.unlink()
+    with Agent(world) as agent:  # a list shows the task before anyone opens it
+        listed = [s["_meta"]["status"] for s in agent.ask("session/list")["result"]["sessions"]]
     replay, request = after_restart(world)
     check(
         live=(live, ([("user", question), STEP, ("agent", WHOLE)], ("running", None))),
-        # A known gap: the answer is saved and the AI is told it, but the person
-        # sees only the note for any turn a crash interrupted, not the answer. This
-        # is what the agent does today, not what it should do. Change it with the fix.
-        replay=(replay, ([("user", question), STEP, ("agent", FAILED)], ("failed", "failed"))),
+        replay=(replay, ([("user", question), STEP, ("agent", WHOLE)], ("idle", "end_turn"))),
+        listed=(listed, ["idle"]),
         request=(request, [("user", question), ("assistant", WHOLE), ("user", "next")]),
         presses=(world.pages.presses, PRESSED))
 
 
+def killed_after_a_note_is_saved(world):
+    """A stopped turn saves its note the way a finished one saves its answer."""
+    question = "hold first words"
+    with Agent(world) as agent:
+        agent.new()
+        prompt = agent.prompt(question)
+        agent.until_shown(FIRST)
+        agent.ask("session/cancel", sessionId=world.sid)
+        agent.reply(prompt)
+    # As a kill between the two writes leaves the log: without its last line.
+    [log] = world.store.rglob(f"tasks/{world.sid}.jsonl")
+    *kept, last = log.read_bytes().splitlines(keepends=True)
+    assert json.loads(last)["type"] == "turn_end", last
+    log.write_bytes(b"".join(kept))
+    assert (world.saved(), world.closed()) == ([(question, CANCELLED)], []), "not what a kill leaves"
+    replay, request = after_restart(world)
+    check(
+        replay=(replay, ([("user", question), ("agent", FIRST + "\n\n" + FAILED)], ("failed", "failed"))),
+        request=(request, [("user", question), ("assistant", CANCELLED), ("user", "next")]))
+
+
 failed = []
 for test in (stop_after_the_first_words, stop_after_a_step, try_again_twice,
-             killed_before_the_answer_is_saved, killed_after_the_answer_is_saved):
+             killed_before_the_answer_is_saved, killed_after_the_answer_is_saved,
+             killed_after_a_note_is_saved):
     # A killed agent's memory service can hold the folder a moment longer.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         world = World(folder, memory=test is killed_after_the_answer_is_saved)

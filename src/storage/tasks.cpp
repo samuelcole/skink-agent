@@ -318,8 +318,16 @@ void TaskLog::flushText() {
     lock_guard lock(*guard);
     pending.swap(textBuffer);
   }
-  if (!pending.empty())
-    appendAll(std::move(pending));
+  if (pending.empty())
+    return;
+  try {
+    appendAll(pending);
+  } catch (...) {
+    // Kept for the next try, or the turn could close without its answer.
+    lock_guard lock(*guard);
+    textBuffer.insert(textBuffer.begin(), pending.begin(), pending.end());
+    throw;
+  }
 }
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
