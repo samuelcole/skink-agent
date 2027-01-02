@@ -1272,9 +1272,7 @@ Session::Gives Session::givesIt(Turn &turn, Provider &provider,
                      excerpt_detail::utf8SafeCut(answer, 4000) +
                      "\n\nIs the user's question answered, whether the news is "
                      "good or bad?",
-                 true) == "no" ||
-                 // It called "that isn't on this page" an answer.
-                 onlyLost(turn, provider, asked, answer)
+                 true) == "no"
              ? Gives::no
              : Gives::yes;
 }
@@ -2766,8 +2764,12 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   return plainPage(o.at("url").template get<string>()) == here;
                 });
                 turn.judgeBy = chrono::steady_clock::now() + chrono::seconds(5);
-                const auto gives = givesIt(turn, provider, asked, got.content,
-                                           turn.loaded.text);
+                auto gives = givesIt(turn, provider, asked, got.content,
+                                     turn.loaded.text);
+                // It can call "that isn't on this page" an answer.
+                if (gives == Gives::yes && !others.empty() &&
+                    onlyLost(turn, provider, asked, got.content))
+                  gives = Gives::no;
                 const string plain = got.content;
                 if (gives == Gives::wanted)
                   got.content = kWantedAdvert + plain;

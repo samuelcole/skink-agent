@@ -1030,6 +1030,13 @@ def _():
     assert r["said"] == ANSWER["text"] and opened(r) == [NEWS["args"]["url"], GOOD["args"]["url"]], (r["said"], r["calls"])
 
 
+@check("the other page's answer isn't asked about twice")
+def _():
+    r = run([*FIRST, NOT_THERE, NOT_GIVEN, GOOD, READ_IT, FOUND, ANSWER, LOST], results=TWO)
+    lost = [s for s in r["seen"] if "couldn't be found out?" in s["messages"][0]["content"] and ANSWER["text"] in s["messages"][0]["content"]]
+    assert r["said"] == ANSWER["text"] and not lost, (r["said"], lost)
+
+
 @check("the answer stays when it gives what they asked for, or that isn't clear")
 def _():
     for gives in ("Yes.", "maybe", "No, but it says who runs it"):
