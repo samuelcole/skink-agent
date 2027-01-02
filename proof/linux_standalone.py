@@ -177,7 +177,8 @@ class ACP:
         return sid
 
     def ask(self, sid, text):
-        stop, words = self.result("session/prompt", sessionId=sid, prompt=[dict(type="text", text=text)])
+        stop, words = self.result("session/prompt", sessionId=sid, _meta={"skinkTyped": True},
+                                  prompt=[dict(type="text", text=text)])
         print(f"Prompt {text!r}: {stop}; transcript chunks {words!r}")
         assert stop["stopReason"] == "end_turn", stop
         return words
@@ -280,7 +281,24 @@ def run(binary, runtime, root, server):
     print("POINT 6 control: agent sent the query to its own search backend only when a catalog declared page-open; no page was opened")
 
     print("POINTS 1, 3, 5: use real memory and gateway; browser-protocol client, no browser or page catalog")
-    assert (runtime / "python/bin/python3.12").is_file(), runtime
+    memory_python = runtime / "python/bin/python3.12"
+    assert memory_python.is_file(), runtime
+    memory_env = dict(os.environ, HF_HOME=str(runtime / "hf-cache"), HF_HUB_OFFLINE="1",
+                      SENTENCE_TRANSFORMERS_HOME=str(runtime / "hf-cache/hub"))
+    with subprocess.Popen([runtime / "python/bin/skink-memory", "--storage", root / "memory-startup",
+                           "--llm", "none"], env=memory_env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as memory:
+        try:
+            mcp = ACP(memory)
+            mcp.result("initialize", protocolVersion="2025-06-18", capabilities={},
+                       clientInfo={"name": "proof", "version": "1"})
+            line(memory.stdin, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+            standalone = mcp.result("tools/list")[0]
+            assert {"retain", "recall"} <= {t["name"] for t in standalone["tools"]}
+        finally:
+            memory.stdin.close()
+            print(f"standalone memory exit={memory.wait(timeout=25)}")
+            assert memory.returncode == 0
     store = root / "agent-memory"
     with gateway(store, "gecko") as acp:
         acp.result("_skink/memory", action="enable")
@@ -294,6 +312,8 @@ def run(binary, runtime, root, server):
             return any(json.loads(row).get("type") == "memory_done"
                        for row in (store / "tasks" / f"{original}.jsonl").read_text().splitlines())
         eventually(saved, 40)
+        listed = acp.result("_skink/memory", action="call", name="memory_list", arguments={})[0]
+        assert "tamarind soda" in dump(listed).lower(), listed
         assert KNOW in acp.ask(acp.new(store, ASK), ASK)
         assert "_skink/recalled" in acp.answered, acp.answered
         assert any(recalled and has_fact and ASK in text for _, text, _, recalled, has_fact, _ in server.requests)
