@@ -68,11 +68,17 @@ bool parseLine(const string &line, const string &path, json &out,
 // binary, or Windows would end some lines, or the file, elsewhere. header gets
 // the first line.
 void scan(const filesystem::path &path, const function<void(json &)> &each,
-          string *header = nullptr) {
+          string *header = nullptr, bool strict = false,
+          bool includeDetachedOtari = false) {
   ifstream in(path, ios::binary);
+  if (strict)
+    require(in.is_open());
   const auto name = utf8Path(path);
   bool first = true;
+  int64_t seq = 0;
   for (string line; getline(in, line);) {
+    if (strict)
+      require(!in.eof() && !line.empty() && line != "\r");
     if (line.empty() || line == "\r")
       continue;
     if (exchange(first, false)) {
@@ -81,9 +87,29 @@ void scan(const filesystem::path &path, const function<void(json &)> &each,
       continue;
     }
     json event;
-    if (parseLine(line, name, event, in.eof()))
+    const bool parsed = parseLine(line, name, event, in.eof());
+    if (strict) {
+      // The memory service appends settlement outside the open TaskLog's
+      // event sequence. It never establishes that a turn reached an AI.
+      require(parsed);
+      if (event.at("type") == "memory_done") {
+        require(event.size() == 3 && !eventField<string>(event, "id", "").empty() &&
+                !eventField<string>(event, "at", "").empty());
+        continue;
+      }
+      if (!event.contains("seq") && (event.at("type") == "otari_memory_attempt" ||
+          event.at("type") == "otari_memory_result" || event.at("type") == "otari_memory_done")) {
+        if (includeDetachedOtari) each(event);
+        continue;
+      }
+      require(eventField<int64_t>(event, "seq", 0) == ++seq &&
+              event.at("seq").is_number_integer());
+    }
+    if (parsed)
       each(event);
   }
+  if (strict)
+    require(!first && in.eof() && !in.bad());
 }
 } // namespace
 
@@ -332,9 +358,11 @@ void TaskLog::flushText() {
 
 void TaskLog::turnStart(const string &question, bool handedBack, bool looked,
                         const string &provider, bool typed, optional<size_t> priorTurns,
-                        bool retry, const json &memory) {
+                        bool retry, const json &memory, bool expectSent) {
   flushText();
   json event = {{"type", "turn_start"}, {"question", question}};
+  if (expectSent)
+    event["expectSent"] = true;
   if (priorTurns)
     event["priorTurns"] = *priorTurns;
   if (retry)
@@ -423,9 +451,35 @@ void TaskLog::memoryDone(const string &root, const string &session,
     appendStore(path, dumpSafe(event) + "\n", false);
 }
 
-void TaskLog::sentTo(const string &provider) {
+void TaskLog::otariMemory(const string &root, const string &session, json facts) {
+  // The memory comparison can run after its turn is closed, or after the
+  // session is unloaded. Only the open TaskLog can assign sequence numbers.
+  const auto path = logPath(root, session);
+  facts["at"] = now();
+  lock_guard one(appending);
+  if (filesystem::exists(path))
+    appendStore(path, dumpSafe(facts) + "\n", false);
+}
+
+void TaskLog::sentTo(const string &provider, const json &ai) {
   flushText();
-  append({{"type", "sent"}, {"provider", provider}});
+  json event = {{"type", "sent"}, {"provider", provider}};
+  if (ai.is_object())
+    event["ai"] = ai;
+  append(std::move(event));
+}
+
+void TaskLog::otariAttempt(const string &id) {
+  append({{"type", "otari_attempt"}, {"id", id}});
+}
+
+void TaskLog::otariResult(const string &id, const string &provider,
+                          const char *hosted, bool singleAttempt) {
+  json event{{"type", "otari_result"}, {"id", id}, {"hosted", hosted},
+             {"singleAttempt", singleAttempt}};
+  if (!provider.empty())
+    event["provider"] = provider;
+  append(std::move(event));
 }
 
 void TaskLog::disclosure(bool recalled) {
@@ -520,7 +574,8 @@ void TaskLog::permissionClose(const string &requestId,
 
 void TaskLog::turnEnd(const string &stopReason, const string &tool,
                       bool openedRequest, const string &company,
-                      const string &reason, bool notRemembered) {
+                      const string &reason, bool notRemembered, bool otariUncertain,
+                      bool noAISend) {
   flushText();
   json event = {{"type", "turn_end"}, {"stopReason", stopReason}};
   if (!tool.empty())
@@ -529,6 +584,10 @@ void TaskLog::turnEnd(const string &stopReason, const string &tool,
     event["openedRequest"] = true;
   if (notRemembered)
     event["memory"] = false;
+  if (otariUncertain)
+    event["otariUncertain"] = true;
+  if (noAISend)
+    event["noAISend"] = true;
   if (auto signIn = signInStop(reason, company); !signIn.is_null())
     event["signIn"] = std::move(signIn);
   append(std::move(event));
@@ -553,10 +612,11 @@ bool TaskLog::hasReceipt(const string &controlId) const {
   return !controlId.empty() && receiptIds.contains(controlId);
 }
 
-vector<json> TaskLog::readEvents() const {
+vector<json> TaskLog::readEvents(bool strict, bool includeDetachedOtari) const {
   lock_guard lock(*guard);
   vector<json> events;
   if (!path.empty() && filesystem::exists(path))
-    scan(path, [&](json &event) { events.push_back(std::move(event)); });
+    scan(path, [&](json &event) { events.push_back(std::move(event)); }, nullptr, strict,
+         includeDetachedOtari);
   return events;
 }
