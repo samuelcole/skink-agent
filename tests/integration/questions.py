@@ -6,7 +6,7 @@ replays, what the next request to the AI holds, and what the page was sent.
 The AI and the pages server are stand-ins on this computer. Where the order of
 two things matters, the agent's own test gates or the pages server hold it at an
 exact point. Two tests can't be held that way and say so: one sends Stop and a
-yes together many times, and one goes by the clock, with seconds to spare."""
+yes together many times, and one goes by the clock, with a second to spare."""
 import json
 import os
 import re
@@ -26,7 +26,7 @@ PRESS = {"actions": [{"ref": "e1", "do": "click", "why": "To carry on", "effect"
 PRESSED = [{"ref": "e1", "do": "click"}]
 BUTTON = {"role": "button", "name": "Next", "under": "", "secret": False,
           "clickAlwaysAsks": False, "enterAlwaysAsks": False}
-ORIGIN = "https://ok.example"
+ORIGIN, OTHER = "https://ok.example", "https://other.example"
 ANSWER = "That's the answer."
 CANCELLED = "[Cancelled before finishing.]"
 WAIT = 20  # seconds, for anything that should take a moment
@@ -92,6 +92,7 @@ class Pages(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server = self.server
+        origin = server.origin
         if server.hold and server.hold(request):
             server.hold = None  # once
             server.held.set()
@@ -107,14 +108,14 @@ class Pages(BaseHTTPRequestHandler):
             if name == "webpane_targets":
                 count = len(asked["refs"])
                 result["structuredContent"] = {
-                    "origin": ORIGIN, "document": "doc-1", "choices": [None] * count,
+                    "origin": origin, "document": "doc-1", "choices": [None] * count,
                     "targets": [BUTTON] * count, "around": [""] * count, "holds": [""] * count}
             elif name == "webpane_act":
                 server.presses += asked["actions"]
                 if server.taken:
                     server.taken -= 1
                     result = {"isError": True, "content": [{"type": "text", "text": "They are using it."}],
-                              "structuredContent": {"skink": "page_in_use", "site": ORIGIN}}
+                              "structuredContent": {"skink": "page_in_use", "site": origin}}
             elif name != "webpane_snapshot":
                 server.others.append((name, asked))
         elif request["method"] == "skink/page_used":
@@ -132,9 +133,7 @@ class World:
         self.env = dict(os.environ)
         self.ai = self.serve(AI)
         self.ai.requests, self.ai.given_back = [], "press"
-        self.pages = self.serve(Pages)
-        self.pages.presses, self.pages.others, self.pages.more, self.pages.taken = [], [], [], 0
-        self.pages.hold, self.pages.held, self.pages.released = None, threading.Event(), threading.Event()
+        self.pages, self.other_pages = self.window(ORIGIN), self.window(OTHER)
         self.sid = None
 
     @staticmethod
@@ -144,15 +143,22 @@ class World:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
+    def window(self, origin):
+        """A page of its own, for one task."""
+        pages = self.serve(Pages)
+        pages.origin, pages.presses, pages.others, pages.more, pages.taken = origin, [], [], [], 0
+        pages.hold, pages.held, pages.released = None, threading.Event(), threading.Event()
+        return pages
+
     def close(self):
         self.pages.released.set()
-        for server in (self.ai, self.pages):
+        for server in (self.ai, self.pages, self.other_pages):
             server.shutdown()
             server.server_close()
 
-    def chat(self):
+    def chat(self, pages=None):
         return {"cwd": str(self.root), "mcpServers": [{
-            "name": "pages", "url": f"http://127.0.0.1:{self.pages.server_port}/mcp",
+            "name": "pages", "url": f"http://127.0.0.1:{(pages or self.pages).server_port}/mcp",
             "headers": [{"name": "Authorization", "value": "Bearer test-only"}]}]}
 
     def log(self):
@@ -186,6 +192,7 @@ class Agent:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 raise
+        assert wrong or self.proc.returncode == 0, f"the agent ended with {self.proc.returncode}"
 
     def read(self):
         for line in self.proc.stdout:
@@ -239,19 +246,19 @@ class Agent:
         return self.send("session/prompt", sessionId=self.world.sid,
                          prompt=[{"type": "text", "text": "Handed back the page"}], _meta={"skinkHandBack": True})
 
-    def item(self, sid):
+    def item(self, sid, origin=ORIGIN):
         """Puts a task on the list, with its page open. Returns what closes that page."""
         item = self.ask("skink/items", action="add", text="Book")["result"]["item"]["identifier"]
-        assert "result" in self.ask("skink/items", action="update", id=item, sessionId=sid, page=ORIGIN + "/")
+        assert "result" in self.ask("skink/items", action="update", id=item, sessionId=sid, page=origin + "/")
         return {"action": "update", "id": item, "page": None, "closedPage": True}
 
-    def new(self):
-        self.world.sid = self.ask("session/new", **self.world.chat())["result"]["sessionId"]
+    def new(self, pages=None):
+        self.world.sid = self.ask("session/new", **self.world.chat(pages))["result"]["sessionId"]
 
     def load(self):
         self.messages.clear()
         assert "result" in self.ask("session/load", sessionId=self.world.sid, **self.world.chat())
-        return shown(self.messages)
+        return shown(self.messages, self.world.sid)
 
     def question(self, after=0):
         """Waits for a question to the person, and returns it."""
@@ -270,19 +277,34 @@ def says(question, option):
             "result": {"outcome": {"outcome": "selected", "optionId": option}}}
 
 
-def shown(messages):
-    """What a client has on screen after these messages: the words, each step
-    with what became of it and of its question, the questions that were put to
-    the person, and the task's status. How words were split over messages, and
-    everything else in them, is left out."""
-    screen, steps, status, questions = [], {}, None, 0
+def shown(messages, sid):
+    """What a client has on screen for a task after these messages: the words,
+    each step with what became of it and of its question, the questions that
+    were put to the person, and the task's status. How words were split over
+    messages, and everything else in them, is left out.
+
+    Everything must be addressed to this task. A question is named by the step
+    it's about. It counts only if it comes as the window expects it: just after
+    the task is said to be waiting for that very question, about a step the task
+    has shown. Otherwise it's listed as it came, which no test expects."""
+    screen, steps, status, questions, waiting = [], {}, None, [], None
     for message in messages:
-        if message.get("method") == "_skink/task":
+        if "method" not in message:
+            continue
+        assert message["params"]["sessionId"] == sid, f"sent to another task: {message}"
+        if message["method"] == "_skink/task":
             task = message["params"]["task"]
             status = (task["status"], task.get("stopReason"))
-        if message.get("method") == "session/request_permission":
-            questions += 1
-        if message.get("method") != "session/update":
+            waiting = task.get("waiting") if task["status"] == "waiting" else None
+        if message["method"] == "session/request_permission":
+            about = message["params"]["toolCall"]
+            expected = {"requestId": message["id"], "toolCallId": about.get("toolCallId"), "title": about.get("title")}
+            in_order = waiting == expected and about.get("toolCallId") in steps and \
+                screen[steps[about["toolCallId"]]][1] == about["title"]
+            questions.append(about["title"] if in_order else ("out of order", waiting, expected))
+        if message["method"] != "_skink/task":
+            waiting = None
+        if message["method"] != "session/update":
             continue
         update = message["params"]["update"]
         kind = update["sessionUpdate"]
@@ -418,15 +440,15 @@ def a_yes_with_stop_right_behind_it(world):
         agent.reply(stop["id"])
         world.pages.released.set()
         reply = agent.reply(prompt)
-        live = shown(agent.messages)
+        live = shown(agent.messages, world.sid)
         request_before_restart = next_request(world, agent)
     replay, request = after_restart(world)
     stopped = [("user", QUESTION), step("failed", "allowed", LEFT)]
     check(
         reply=(reply.get("result"), {"stopReason": "cancelled"}),
-        live=(live, {"screen": stopped, "status": ("cancelled", "cancelled"), "questions": 1}),
+        live=(live, {"screen": stopped, "status": ("cancelled", "cancelled"), "questions": [ACT]}),
         replay=(replay, {"screen": stopped + [("agent", CANCELLED), *NEXT],
-                         "status": ("idle", "end_turn"), "questions": 0}),
+                         "status": ("idle", "end_turn"), "questions": []}),
         closes=(closes(world), ["allowed"]),
         request_before_restart=(request_before_restart, talk),
         request=(request, talk + [("assistant", "Next."), ("user", "next")]),
@@ -453,7 +475,7 @@ def stop_with_a_yes_right_behind_it(world):
             stop = agent.stop()
             agent.write(stop, says(question, ALLOW))
             replies.append(agent.reply(prompt).get("result"))
-            lives.append(shown(agent.messages[seen:]))
+            lives.append(shown(agent.messages[seen:], world.sid))
         request_before_restart = next_request(world, agent)
         presses_then = list(world.pages.presses)
         # Asked again, it's a new question, and only its own yes presses.
@@ -463,17 +485,17 @@ def stop_with_a_yes_right_behind_it(world):
         waiting = listed(agent)
         agent.write(says(second, ALLOW))
         assert agent.reply(again)["result"]["stopReason"] == "end_turn"
-        later = shown(agent.messages[seen:])
+        later = shown(agent.messages[seen:], world.sid)
     replay, request = after_restart(world)
     stopped = [("user", QUESTION), step("failed", "cancelled", LEFT)]
     pressed = [("user", QUESTION), step("completed", "allowed", DONE), ("agent", ANSWER)]
     check(
         replies=(replies, [{"stopReason": "cancelled"}] * times),
-        lives=(lives, [{"screen": stopped, "status": ("cancelled", "cancelled"), "questions": 1}] * times),
+        lives=(lives, [{"screen": stopped, "status": ("cancelled", "cancelled"), "questions": [ACT]}] * times),
         asked_again=((second["id"] != question["id"], waiting), (True, "waiting")),
-        later=(later, {"screen": pressed, "status": ("idle", "end_turn"), "questions": 1}),
+        later=(later, {"screen": pressed, "status": ("idle", "end_turn"), "questions": [ACT]}),
         replay=(replay, {"screen": (stopped + [("agent", CANCELLED)]) * times + NEXT + pressed,
-                         "status": ("idle", "end_turn"), "questions": 0}),
+                         "status": ("idle", "end_turn"), "questions": []}),
         closes=(closes(world), ["cancelled"] * times + ["allowed"]),
         request_before_restart=(request_before_restart, talk),
         request=(request, talk + [("assistant", "Next."), ("user", QUESTION), ("assistant", ANSWER),
@@ -495,10 +517,10 @@ def a_question_that_ran_out_is_reloaded(world):
         before = len(agent.messages)
         assert "result" in agent.ask("session/load", sessionId=world.sid, **world.chat())
         after = len(agent.messages)
-        at_once = shown(agent.messages[before:after])
+        at_once = shown(agent.messages[before:after], world.sid)
         go()
         reply = agent.reply(prompt)
-        live = shown(agent.messages[:before] + agent.messages[after:])
+        live = shown(agent.messages[:before] + agent.messages[after:], world.sid)
         status_after = listed(agent)
         reloaded = agent.load()
         request_after_reload = next_request(world, agent)
@@ -506,12 +528,12 @@ def a_question_that_ran_out_is_reloaded(world):
     ran_out = [("user", QUESTION), step("failed", "expired", LEFT), ("agent", NO_ANSWER)]
     check(
         reply=(reply.get("result"), {"stopReason": "end_turn"}),
-        live=(live, {"screen": ran_out, "status": ("idle", "end_turn"), "questions": 1}),
+        live=(live, {"screen": ran_out, "status": ("idle", "end_turn"), "questions": [ACT]}),
         at_once=(at_once, {"screen": [("user", QUESTION), step("pending", None, [])],
-                           "status": ("running", None), "questions": 0}),
+                           "status": ("running", None), "questions": []}),
         status_after=(status_after, "idle"),
-        reloaded=(reloaded, {"screen": ran_out, "status": ("idle", "end_turn"), "questions": 0}),
-        replay=(replay, {"screen": ran_out + NEXT, "status": ("idle", "end_turn"), "questions": 0}),
+        reloaded=(reloaded, {"screen": ran_out, "status": ("idle", "end_turn"), "questions": []}),
+        replay=(replay, {"screen": ran_out + NEXT, "status": ("idle", "end_turn"), "questions": []}),
         closes=(closes(world), ["expired"]),
         request_after_reload=(request_after_reload, talk),
         request=(request, talk + [("assistant", "Next."), ("user", "next")]),
@@ -519,29 +541,24 @@ def a_question_that_ran_out_is_reloaded(world):
 
 
 def a_yes_after_the_time_is_up(world):
-    """It counts for nothing, whether or not the agent has said the time is up,
-    and it doesn't answer the next question either."""
-    limit, grace = 1, 4
+    """It counts for nothing, and it doesn't answer the next question either.
+
+    The yes is sent a second after the time is up. An agent stalled for longer
+    than that would fail this wrongly, and one that listens less than a second
+    too long would pass."""
+    limit, spare = 1, 1
     talk = [("user", QUESTION), ("assistant", NO_ANSWER), ("user", "next")]
     with Agent(world, SKINK_TEST_PERMISSION_SECONDS=str(limit)) as agent:
         agent.new()
         prompt = agent.prompt(QUESTION)
         question = agent.question()
-        asked = time.monotonic()
-        at = agent.messages.index(question)
-
-        def over(message):
-            return message.get("method") == "_skink/task" and agent.messages.index(message) > at
-        # As soon as the agent says so. If it never does, the time is up all the same.
-        try:
-            agent.until(over, "word that the question is over", limit + grace)
-        except AssertionError:
-            pass
-        # The agent's clock started a moment before this one.
-        assert time.monotonic() - asked > limit - .5, "the question was over before its time"
+        # By the clock, whatever the agent has said by then: an agent that goes
+        # on listening past its own time must not pass. Its clock started a
+        # moment before this one.
+        time.sleep(limit + spare)
         agent.write(says(question, ALLOW))
         reply = agent.reply(prompt)
-        live = shown(agent.messages)
+        live = shown(agent.messages, world.sid)
         request_before_restart = next_request(world, agent)
         presses_then = list(world.pages.presses)
         # The old yes is no answer to a new question about the same press.
@@ -552,17 +569,17 @@ def a_yes_after_the_time_is_up(world):
         still = (listed(agent), list(world.pages.presses))
         agent.write(says(second, ALLOW))
         assert agent.reply(again)["result"]["stopReason"] == "end_turn"
-        later = shown(agent.messages[seen:])
+        later = shown(agent.messages[seen:], world.sid)
     replay, request = after_restart(world)
     ran_out = [("user", QUESTION), step("failed", "expired", LEFT), ("agent", NO_ANSWER)]
     pressed = [("user", QUESTION), step("completed", "allowed", DONE), ("agent", ANSWER)]
     check(
         reply=(reply.get("result"), {"stopReason": "end_turn"}),
-        live=(live, {"screen": ran_out, "status": ("idle", "end_turn"), "questions": 1}),
+        live=(live, {"screen": ran_out, "status": ("idle", "end_turn"), "questions": [ACT]}),
         still_asking=(still, ("waiting", [])),
-        later=(later, {"screen": pressed, "status": ("idle", "end_turn"), "questions": 1}),
+        later=(later, {"screen": pressed, "status": ("idle", "end_turn"), "questions": [ACT]}),
         replay=(replay, {"screen": ran_out + NEXT + pressed,
-                         "status": ("idle", "end_turn"), "questions": 0}),
+                         "status": ("idle", "end_turn"), "questions": []}),
         closes=(closes(world), ["expired", "allowed"]),
         request_before_restart=(request_before_restart, UNANSWERED),
         request=(request, talk + [("assistant", "Next."), ("user", QUESTION), ("assistant", ANSWER),
@@ -577,6 +594,10 @@ GIVEN_BACK = [("user", QUESTION), ("assistant", LEFT_TO_THEM), ("user", "Handed 
               ("assistant", CANCELLED), ("user", "next")]
 
 
+FINISHED = ('Finished.\n1. Done: click button "Next".\nThe page may have changed. Take a fresh '
+            'webpane_snapshot before acting again.')
+
+
 def leave_a_step(world, agent):
     """The person takes the page as Skink goes to press, so the press is left to
     them and the page is theirs to hand back. Returns what closes the page."""
@@ -586,7 +607,7 @@ def leave_a_step(world, agent):
     prompt = agent.prompt(QUESTION)
     agent.write(says(agent.question(), ALLOW))
     assert agent.reply(prompt)["result"]["stopReason"] == "end_turn"
-    assert (shown(agent.messages)["screen"], offers(agent.messages)) == (LEFT_STEP, 1), shown(agent.messages)
+    assert (shown(agent.messages, world.sid)["screen"], offers(agent.messages)) == (LEFT_STEP, 1), shown(agent.messages, world.sid)
     assert world.pages.presses == PRESSED, "the page was never asked to press"
     return closing
 
@@ -627,11 +648,12 @@ def a_page_closes_under_a_question_about_something_else(world):
         closed=("result" in closed, True),
         still_asking=(still, "waiting"),
         reply=(reply.get("result"), {"stopReason": "cancelled"}),
-        live=((shown(live), offers(live)),
-              ({"screen": [("user", ""), LOOKED, searched], "status": ("cancelled", "cancelled"), "questions": 1}, 0)),
+        live=((shown(live, world.sid), offers(live)),
+              ({"screen": [("user", ""), LOOKED, searched], "status": ("cancelled", "cancelled"),
+               "questions": [SEARCH]}, 0)),
         replay=((replay, offers(replayed)),
                 ({"screen": LEFT_STEP + [("user", ""), LOOKED, searched, ("agent", CANCELLED), *NEXT],
-                  "status": ("idle", "end_turn"), "questions": 0}, 0)),
+                  "status": ("idle", "end_turn"), "questions": []}, 0)),
         closes=(closes(world), ["allowed", "allowed"]),
         request_before_restart=(request_before_restart, GIVEN_BACK),
         request=(request, GIVEN_BACK + [("assistant", "Next."), ("user", "next")]),
@@ -660,11 +682,11 @@ def a_page_closes_under_a_question_about_it(world):
         asks=(question["params"]["toolCall"]["title"], ACT),
         closed=("result" in closed, True),
         reply=(reply.get("result"), {"stopReason": "cancelled"}),
-        live=((shown(live), offers(live)),
-              ({"screen": [("user", ""), LOOKED, withdrawn], "status": ("cancelled", "cancelled"), "questions": 1}, 0)),
+        live=((shown(live, world.sid), offers(live)),
+              ({"screen": [("user", ""), LOOKED, withdrawn], "status": ("cancelled", "cancelled"), "questions": [ACT]}, 0)),
         replay=((replay, offers(replayed)),
                 ({"screen": LEFT_STEP + [("user", ""), LOOKED, withdrawn, ("agent", CANCELLED), *NEXT],
-                  "status": ("idle", "end_turn"), "questions": 0}, 0)),
+                  "status": ("idle", "end_turn"), "questions": []}, 0)),
         closes=(closes(world), ["allowed", "cancelled"]),
         # In the process that asked, an online AI's own steps stay in the conversation.
         request_before_restart=(request_before_restart,
@@ -675,12 +697,12 @@ def a_page_closes_under_a_question_about_it(world):
 
 
 def another_tasks_page_closes_under_a_question(world):
-    """Two tasks, each with its page. One is given its page back and asks about a
-    press on it, and then the other's page is closed. The question stays open
-    and its yes presses."""
+    """Two tasks, each with a page of its own. One is given its page back and asks
+    about a press on it, and then the other's page is closed. The question stays
+    open, and its yes presses on the page it was about."""
     with Agent(world, several=True) as agent:
-        agent.new()
-        closing = agent.item(world.sid)
+        agent.new(world.other_pages)
+        closing = agent.item(world.sid, OTHER)
         leave_a_step(world, agent)
         seen = len(agent.messages)
         prompt = agent.hand_back()
@@ -700,17 +722,21 @@ def another_tasks_page_closes_under_a_question(world):
         closed=("result" in closed, True),
         still_asking=(still, "waiting"),
         reply=(reply.get("result"), {"stopReason": "end_turn"}),
-        live=((shown(live), offers(live)),
-              ({"screen": pressed, "status": ("idle", "end_turn"), "questions": 1}, 0)),
+        live=((shown(live, world.sid), offers(live)),
+              ({"screen": pressed, "status": ("idle", "end_turn"), "questions": [ACT]}, 0)),
         # The offer made before the page was given back is still in the record.
         replay=((replay, offers(replayed)),
-                ({"screen": LEFT_STEP + pressed + NEXT, "status": ("idle", "end_turn"), "questions": 0}, 1)),
+                ({"screen": LEFT_STEP + pressed + NEXT, "status": ("idle", "end_turn"), "questions": []}, 1)),
         closes=(closes(world), ["allowed", "allowed"]),
-        request_before_restart=([heard for heard in request_before_restart if heard[0] not in ("call", "tool")],
-                                talk),
+        # In the process that asked, an online AI's own steps stay in the conversation,
+        # and with them the look Skink took at the page when it was given back.
+        request_before_restart=(request_before_restart, [
+            ("user", QUESTION), ("call", ACT), ("tool", "They are using it."), ("assistant", LEFT_TO_THEM),
+            ("user", "Handed back the page"), ("call", "pages__webpane_snapshot"), ("tool", "ok"),
+            ("call", ACT), ("tool", FINISHED), ("assistant", ANSWER), ("user", "next")]),
         request=(request, talk + [("assistant", "Next."), ("user", "next")]),
-        # The one the page refused, and the one after the yes.
-        presses=(world.pages.presses, PRESSED * 2))
+        # The one the page refused, and the one after the yes. Nothing on the other page.
+        presses=((world.pages.presses, world.other_pages.presses), (PRESSED * 2, [])))
 
 TESTS = (a_yes_with_stop_right_behind_it, stop_with_a_yes_right_behind_it,
          a_question_that_ran_out_is_reloaded, a_yes_after_the_time_is_up,
