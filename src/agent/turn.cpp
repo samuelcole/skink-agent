@@ -963,10 +963,20 @@ string Session::wantedControl(Turn &turn) {
   const auto start = page.rfind('\n', at) + 1; // the first line has no break
   const string line = page.substr(start, at - start);
   // "When do I sow it?" has a Notes link that would help. They didn't ask for it.
-  return answers("A web page is open. It has this control: " +
-                 json(siteText(line, 300)).dump() + "\nThe user says: " + said +
-                 "\nAre they asking to be told something, or asking for that "
-                 "control to be used? Answer with one word, told or used.") == "used"
+  const string control = json(siteText(line, 300)).dump();
+  if (answers("A web page is open. It has this control: " + control +
+              "\nThe user says: " + said +
+              "\nAre they asking to be told something, or asking for that "
+              "control to be used? Answer with one word, told or used.") != "used")
+    return "";
+  // With no blue potato there, it picked the turnip. Unless it's sure, the AI
+  // is only told to look for what does it, and that there may be nothing.
+  turn.wantsDone = true;
+  return answers("The user is looking at a web page and says: " + said +
+                 "\nWhich is right?\n1. This control on the page does that: " +
+                 control +
+                 "\n2. That control is for something else, and the page can't "
+                 "do what they ask.\nAnswer with only the number.") == "1"
              ? line
              : "";
 }
@@ -2483,9 +2493,7 @@ void Session::run(Turn &turn, shared_ptr<Provider> judge, json id,
                   askedWhich = true;
                   turn.wantedLine = wantedControl(turn);
                   require(!turn.stopped);
-                  picked = !turn.wantedLine.empty();
-                  if (picked)
-                    askedIfWanted = turn.wantsDone = true;
+                  picked = askedIfWanted = turn.wantsDone;
                 }
                 if (!askedIfWanted && (!looked || says) &&
                     (canPress || looked || (says && (attempt.recovering || lastRequest)))) {

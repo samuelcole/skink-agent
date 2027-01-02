@@ -84,14 +84,16 @@ public:
                           .dump();
       return reply;
     }
-    // See wantedControl(): "PICK e2" wants that one done, "ASK e2" only asks.
+    // See wantedControl(): "PICK e2" wants that one done, "ASK e2" only asks,
+    // and "PICK e2?" isn't sure that it's the one.
     if (words.ends_with("told or done.") || words.ends_with("told or used.") ||
-        words.ends_with("answer only: none.")) {
+        words.ends_with("answer only: none.") || words.ends_with("only the number.")) {
       const auto says = words.substr(words.rfind("The user says: ") == string::npos
                                          ? 0 : words.rfind("The user says: "));
       smatch pick;
       const bool some = regex_search(says, pick, regex("(PICK|ASK) (e[0-9]+)"));
-      reply.content = words.ends_with("none.") ? (some ? pick[2].str() : "none")
+      reply.content = words.ends_with("number.") ? (says.find("PICK " + pick[2].str() + "?") == string::npos ? "1" : "2")
+                      : words.ends_with("none.") ? (some ? pick[2].str() : "none")
                       : words.ends_with("used.") ? (some && pick[1] == "PICK" ? "Used." : "Told.")
                                                  : (some ? "Done." : "Told.");
       return reply;

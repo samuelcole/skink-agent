@@ -1422,6 +1422,9 @@ def what_to_press_comes_from_the_pages_own_controls():
         # Also when it had looked, and was about to say how to do it.
         assert say(c, "PICK e2, please. CALL " + one(look), page("e1"), page("e2"), page("e7")) == [look] * 3, c.window.calls
         assert "ref e7 does it" in told(), told()
+        # Not sure that it's the one: it looks, and nothing is named.
+        assert say(c, "PICK e2? CALL []", page("e2"), page("e7")) == [look, look], c.window.calls
+        assert "If nothing does, tell them it isn't on this page" in told() and "ref e7" not in told().split("Skink's note")[1], told()
         # Gone by then: nothing is named.
         assert say(c, "PICK e2, please. CALL []", page("e2"), shown("Nothing here")) == [look, look]
         assert "does it: use it now" not in told(), told()
