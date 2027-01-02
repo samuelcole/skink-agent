@@ -283,12 +283,17 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
             except json.JSONDecodeError:
                 time.sleep(0.05)  # the service is writing it
 
+    read_so_far = {}  # how much of each store's list earlier looks took
+
     def checked_only():
-        """What the service was told with each call since the last look."""
+        """What the service was told with each call since the last look. The
+        list is never deleted: the service can be adding to it for a save that
+        goes on behind the chat, and Windows won't delete a file that's open."""
         path = root / "memory/checked-only"
-        told = {tuple(json.loads(line)) for line in path.read_text().splitlines()}
-        path.unlink()
-        return told
+        text = path.read_text() if path.exists() else ""
+        seen, end = read_so_far.get(path, 0), text.rfind("\n") + 1  # whole lines only
+        read_so_far[path] = end
+        return {tuple(json.loads(line)) for line in text[seen:end].splitlines()}
 
     def received(name, judging=False):
         """What this server got since the last look, as chat or as judge."""
@@ -1102,7 +1107,7 @@ with tempfile.TemporaryDirectory(prefix="skink-shared-") as tmp, \
         with start(online) as rpc:
             assert "result" in rpc(CONTROL, action="connect")[0]
             server.requests.clear()
-            (root / "memory/checked-only").unlink(missing_ok=True)
+            checked_only()  # what earlier checks left is none of these
             selected = route(online) if online else "local"
             for name, arguments in listing:
                 meta = {"skink/provenance": now} if name == "memory_edit" else {}
